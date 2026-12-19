@@ -249,7 +249,83 @@ function splitAsks(asks, now = Date.now()) {
   return { open, later };
 }
 
+// Design / architect mockups: `images` are names (or {name, alt}) served by drover at
+// /api/v1/asks/{id}/images/{name}; any other URL is ignored so an ask can't point off-origin.
+function askImages(a) {
+  return (Array.isArray(a.images) ? a.images : []).map((im) => {
+    const name = String((im && typeof im === 'object' ? im.name : im) ?? '').trim();
+    if (!name) return null;
+    const alt = String((im && typeof im === 'object' && (im.alt || im.caption)) || name);
+    return { name, alt, src: `/api/v1/asks/${encodeURIComponent(a.id)}/images/${encodeURIComponent(name)}` };
+  }).filter(Boolean);
+}
+
+function askGalleryHtml(a) {
+  const imgs = askImages(a);
+  if (!imgs.length) return '';
+  return `<div class="imgs ask-imgs" data-ask-gallery>${imgs.map((im, i) =>
+    `<a href="${esc(im.src)}" data-ask-img="${i}" title="${esc(im.alt)}"><img src="${esc(im.src)}" alt="${esc(im.alt)}" loading="lazy"></a>`
+  ).join('')}</div>`;
+}
+
+const APPROVAL_KINDS = ['design', 'architect'];
+function isApprovalAsk(a) {
+  return APPROVAL_KINDS.includes(String(a.kind || '').toLowerCase());
+}
+
+// The three approval verbs. When drover offered a matching option we answer with its number
+// (so drover records its own label); otherwise we send the label as free text.
+const APPROVAL_VERBS = [
+  { verb: 'approve', label: 'Approve and continue', re: /^approve/i },
+  { verb: 'revise', label: 'Request revisions', re: /^(request )?revis/i },
+  { verb: 'park', label: 'Park issue', re: /^park/i },
+];
+
+function approvalChoice(a, verb, feedback = '') {
+  const v = APPROVAL_VERBS.find((x) => x.verb === verb);
+  if (!v) return '';
+  const opts = a.options || [];
+  const idx = opts.findIndex((o) => v.re.test(String(o).trim()));
+  if (verb === 'revise') {
+    const f = String(feedback ?? '').trim();
+    return f ? `${idx >= 0 ? opts[idx] : v.label}: ${f}` : '';
+  }
+  return idx >= 0 ? String(idx + 1) : v.label;
+}
+
+function approvalCardHtml(a) {
+  const ref = a.issue != null ? `${a.repo}#${a.issue}` : a.repo;
+  const questions = (Array.isArray(a.questions) ? a.questions : Array.isArray(a.open_questions) ? a.open_questions : [])
+    .map((q) => String(q ?? '').trim()).filter(Boolean);
+  const summary = String(a.summary || '').trim();
+  const extra = (a.options || [])
+    .map((opt, idx) => ({ opt, idx }))
+    .filter(({ opt }) => !APPROVAL_VERBS.some((v) => v.re.test(String(opt).trim())))
+    .map(({ opt, idx }) => `<button type="button" class="pick" data-ask-opt="${idx + 1}"><span>${idx + 1}. ${esc(opt)}</span></button>`)
+    .join('');
+  return `
+    <div class="card warn k-ask k-approve" data-ask-card="${esc(a.id)}">
+      <div class="ch"><b>${esc(ref)}</b> <span class="tag needs">${esc(a.kind)}</span> <span class="m">${esc(relAge(a.created_at))}</span></div>
+      <div class="txt"><b>${esc(a.question)}</b></div>
+      ${summary ? `<div class="txt ask-sum">${esc(summary)}</div>` : ''}
+      ${askGalleryHtml(a)}
+      ${questions.length ? `<p class="sh">open questions (${questions.length})</p><ol class="ask-oq">${questions.map((q) => `<li>${esc(q)}</li>`).join('')}</ol>` : ''}
+      ${a.spec ? `<details class="ask-spec"><summary>spec preview</summary><div class="body-md">${esc(a.spec)}</div></details>` : ''}
+      <div class="choice">
+        <button type="button" class="pick ok" data-ask-verb="approve"><span>Approve and continue</span></button>
+        <form class="other" data-ask-reply data-ask-revise>
+          <input name="other" type="text" placeholder="what to change…" autocomplete="off" value="${esc(askDrafts.get(a.id) || '')}">
+          <button type="submit"><span>Request revisions</span></button>
+        </form>
+        <button type="button" class="pick" data-ask-verb="park"><span>Park issue</span></button>
+        ${extra}
+      </div>
+      <div class="bar"><button type="button" data-ask-later><span>later</span></button></div>
+    </div>`;
+}
+
 function askCardHtml(a) {
+  if (isApprovalAsk(a)) return approvalCardHtml(a);
   const ref = a.issue != null ? `${a.repo}#${a.issue}` : a.repo;
   const opts = (a.options || []).map((opt, idx) =>
     `<button type="button" class="pick" data-ask-opt="${idx + 1}"><span>${idx + 1}. ${esc(opt)}</span></button>`
@@ -258,6 +334,7 @@ function askCardHtml(a) {
     <div class="card warn k-ask" data-ask-card="${esc(a.id)}">
       <div class="ch"><b>${esc(ref)}</b> <span class="tag needs">${esc(a.kind || 'ask')}</span> <span class="m">${esc(relAge(a.created_at))}</span></div>
       <div class="txt">${esc(a.question)}</div>
+      ${askGalleryHtml(a)}
       <div class="choice">
         ${opts}
         <form class="other" data-ask-reply>
@@ -278,6 +355,7 @@ async function answerAsk(id, choice) {
       body: JSON.stringify({ choice: c, actor: 'owner' }),
     });
     askDrafts.delete(id);
+    if (document.querySelector?.('#sheet-body [data-ask-sheet]')) closeSheet();
     showToast('ask answered', 'g');
     refresh(true);
     return true;
@@ -323,15 +401,24 @@ function renderAskCards(host, asks, head = '') {
     if (!form) return;
     e.preventDefault();
     const card = form.closest('[data-ask-card]');
-    answerAsk(card.dataset.askCard, form.elements.other.value);
+    const id = card.dataset.askCard;
+    if (form.hasAttribute('data-ask-revise')) {
+      const choice = approvalChoice(findAsk(id) || { options: [] }, 'revise', form.elements.other.value);
+      if (!choice) return showToast('say what to revise first', 'a');
+      return answerAsk(id, choice);
+    }
+    answerAsk(id, form.elements.other.value);
   });
   host.addEventListener('click', (e) => {
     const t = e.target instanceof Element ? e.target : null;
     const card = t?.closest('[data-ask-card]');
     const opt = t?.closest('[data-ask-opt]');
-    if (card && opt) {
+    const verb = t?.closest('[data-ask-verb]');
+    if (card && (opt || verb)) {
+      const id = card.dataset.askCard;
+      const choice = opt ? opt.dataset.askOpt : approvalChoice(findAsk(id) || { options: [] }, verb.dataset.askVerb);
       card.classList.add('pending');
-      answerAsk(card.dataset.askCard, opt.dataset.askOpt).then((ok) => { if (!ok) card.classList.remove('pending'); });
+      answerAsk(id, choice).then((ok) => { if (!ok) card.classList.remove('pending'); });
       return;
     }
     if (card && t.closest('[data-ask-later]')) return snoozeAsk(card.dataset.askCard);
@@ -364,6 +451,91 @@ function renderAsksBanner() {
     (later.length ? `<button type="button" data-ask-unsnooze><span>later ${later.length} · show</span></button>` : '') +
     `</div>`;
   renderAskCards(host, open, head);
+}
+
+function findAsk(id) {
+  return (state.status?.open_asks || []).find((a) => a.id === id) || null;
+}
+
+// Full-screen lightbox over a card's mockup gallery (v1 #iv): prev/next, tap image to zoom
+// to natural size (scroll to pan), open original, Esc / backdrop / close to dismiss.
+let lightbox = null;
+
+function lightboxHtml(imgs, idx, zoom = false) {
+  const im = imgs[idx];
+  const many = imgs.length > 1;
+  return `
+    <img src="${esc(im.src)}" alt="${esc(im.alt)}" class="${zoom ? 'zoom' : ''}" data-iv-zoom>
+    <div class="bar">
+      ${many ? `<button type="button" data-iv-step="-1" aria-label="previous"><span>‹</span></button>` : ''}
+      <span class="m">${many ? `${idx + 1}/${imgs.length} · ` : ''}${esc(im.alt)}</span>
+      ${many ? `<button type="button" data-iv-step="1" aria-label="next"><span>›</span></button>` : ''}
+      <button type="button" data-iv-zoom><span>${zoom ? 'fit' : 'zoom'}</span></button>
+      <a href="${esc(im.src)}" target="_blank" rel="noopener">open</a>
+      <button type="button" data-iv-close><span>close</span></button>
+    </div>`;
+}
+
+function drawLightbox() {
+  const { el, imgs, idx, zoom } = lightbox;
+  el.classList.toggle('zoom', zoom);
+  el.innerHTML = lightboxHtml(imgs, idx, zoom);
+}
+
+function openLightbox(imgs, idx = 0) {
+  if (!imgs.length) return;
+  closeLightbox();
+  const el = document.createElement('div');
+  el.id = 'iv';
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-modal', 'true');
+  el.addEventListener('click', (e) => {
+    const t = e.target instanceof Element ? e.target : null;
+    if (!t || t === el || t.closest('[data-iv-close]')) return closeLightbox();
+    const step = t.closest('[data-iv-step]');
+    if (step) return stepLightbox(Number(step.dataset.ivStep));
+    if (t.closest('[data-iv-zoom]')) { lightbox.zoom = !lightbox.zoom; drawLightbox(); }
+  });
+  document.body.appendChild(el);
+  lightbox = { el, imgs, idx: Math.min(Math.max(0, idx), imgs.length - 1), zoom: false };
+  drawLightbox();
+}
+
+function stepLightbox(d) {
+  if (!lightbox) return;
+  const n = lightbox.imgs.length;
+  lightbox.idx = (lightbox.idx + d + n) % n;
+  lightbox.zoom = false;
+  drawLightbox();
+}
+
+function closeLightbox() {
+  if (!lightbox) return false;
+  lightbox.el.remove();
+  lightbox = null;
+  return true;
+}
+
+function onGalleryClick(e) {
+  const t = e.target instanceof Element ? e.target : null;
+  const a = t?.closest('[data-ask-img]');
+  if (!a) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const id = a.closest('[data-ask-card]')?.dataset.askCard;
+  const ask = id ? findAsk(id) : null;
+  const imgs = ask ? askImages(ask) : [...a.closest('[data-ask-gallery]').querySelectorAll('[data-ask-img]')]
+    .map((x) => ({ src: x.getAttribute('href'), alt: x.title }));
+  openLightbox(imgs, Number(a.dataset.askImg));
+}
+
+// Stage badges for queue and lane rows; architect / design / verify get their own colour.
+const STAGE_TONES = { architect: 'p', design: 'c', verify: 'l', review: 'l', 'waiting-ask': 'a' };
+function stageBadge(stage, extra = '') {
+  const s = String(stage || '').trim();
+  if (!s) return '';
+  const tone = STAGE_TONES[s] || 'g';
+  return `<span class="lbl stage s-${tone}" data-stage="${esc(s)}">${esc(s)}${extra}</span>`;
 }
 
 function renderScene() {
@@ -400,6 +572,8 @@ function sparkSvg(values) {
     <polyline points="${pts.join(' ')}"></polyline>
   </svg>`;
 }
+
+const IN_PROGRESS_STAGES = ['architect', 'design', 'impl', 'checking', 'verify', 'review', 'fix', 'ready-to-merge', 'waiting-ask'];
 
 function renderQueue() {
   const repos = state.status?.repos || [];
@@ -455,8 +629,8 @@ function renderQueue() {
     })
     .filter((it) => matchesSearch(it.repo, it.number, it.title, it.labels, `${it.stage} ${it.waiting}`));
 
-  const inProgressItems = enrichedQueue.filter((i) => ['impl', 'checking', 'review', 'fix', 'ready-to-merge', 'waiting-ask'].includes(i.stage));
-  const queuedOnlyItems = enrichedQueue.filter((i) => !['impl', 'checking', 'review', 'fix', 'ready-to-merge', 'waiting-ask'].includes(i.stage));
+  const inProgressItems = enrichedQueue.filter((i) => IN_PROGRESS_STAGES.includes(i.stage));
+  const queuedOnlyItems = enrichedQueue.filter((i) => !IN_PROGRESS_STAGES.includes(i.stage));
 
   const backlogItems = state.issues.filter((it) => {
     if (it.queued || queueByKey.has(`${it.repo}#${it.number}`)) return false;
@@ -467,12 +641,12 @@ function renderQueue() {
 
   const issueRowHtml = (it) => {
     const spKey = it.stage === 'impl' || it.stage === 'fix' ? 'impl'
-      : it.stage === 'review' ? 'rev'
+      : ['review', 'verify', 'architect', 'design'].includes(it.stage) ? 'rev'
       : it.stage === 'waiting-ask' ? 'needs'
       : 'queued';
     const labels = (it.labels || []).slice(0, 3).map((l) => `<span class="lbl">${esc(l)}</span>`).join(' ');
     const stageTag = it.queued
-      ? `<span class="lbl queued">${esc(it.stage || 'queued')}${it.pr_number ? ` · PR #${it.pr_number}` : ''}</span>`
+      ? stageBadge(it.stage || 'queued', it.pr_number ? ` · PR #${it.pr_number}` : '')
       : (it.paused ? `<span class="lbl paused">paused</span>` : '');
     const waitTag = it.waiting ? `<span class="lbl paused">${esc(it.waiting)}</span>` : '';
     return `
@@ -803,12 +977,15 @@ function renderLanes() {
   const liveLanes = state.lanes.filter((l) => ['starting', 'running', 'working', 'idle', 'asleep'].includes(l.state));
   const otherLanes = state.lanes.filter((l) => !liveLanes.includes(l));
 
+  const stageByKey = new Map(state.queue.map((q) => [`${q.repo}#${q.issue}`, q.stage]));
+  const laneStage = (l) => stageByKey.get(`${l.repo}#${l.issue}`)
+    || (['architect', 'design', 'verify'].includes(l.role) ? l.role : '');
   const laneRow = (l) => `
     <div class="row tap" data-lane-name="${esc(l.name)}">
-      ${spriteIcon(l.role === 'rev' ? 'rev' : 'impl', '>')}
+      ${spriteIcon(['rev', 'verify', 'architect', 'design'].includes(l.role) ? 'rev' : 'impl', '>')}
       <div class="rm">
         <span class="rt"><b>${esc(l.name)}</b> ${l.repo && l.issue ? `${esc(l.repo)}#${l.issue}` : ''}</span>
-        <span class="rs">${esc(l.role || 'lane')} · ${esc(l.cwd || '')}</span>
+        <span class="rs">${stageBadge(laneStage(l))} ${esc(l.role || 'lane')} · ${esc(l.cwd || '')}</span>
       </div>
       <span class="tag ${l.state === 'working' || l.state === 'running' ? 'working' : ''}">${esc(l.state)}</span>
     </div>`;
@@ -1029,13 +1206,16 @@ function openFleetsSheet() {
 function openEventSheet(ev) {
   const s = eventSummary(ev);
   const body = ev.data?.body ? `<div class="body-md">${esc(ev.data.body)}</div>` : '';
+  // A still-open ask gets its full interactive card (gallery, approval verbs) in the sheet.
+  const ask = classifyEvent(ev) === 'asks' && ev.data?.id ? findAsk(ev.data.id) : null;
   openSheet(`${s.title}`, `
     <p class="m">${esc(ev.repo)}${ev.issue != null ? `#${ev.issue}` : ''} · ${new Date(ev.ts * 1000).toLocaleString()} · actor: ${esc(ev.actor)}</p>
+    ${ask ? '<div data-ask-sheet></div>' : ''}
     ${ev.data?.title ? `<p><b>${esc(ev.data.title)}</b></p>` : ''}
     ${body}
     <p class="sh">payload</p>
     <pre>${esc(JSON.stringify(ev.data, null, 2))}</pre>
-  `);
+  `, (root) => { if (ask) renderAskCards(root.querySelector('[data-ask-sheet]'), [ask]); });
 }
 
 async function openLaneTail(name) {
@@ -1144,7 +1324,11 @@ $('#rf').addEventListener('click', () => refresh(false));
 $('#sysb').addEventListener('click', openSettingsSheet);
 $('#sheet-close').addEventListener('click', closeSheet);
 $('#sheet').addEventListener('click', (e) => { if (e.target === $('#sheet')) closeSheet(); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
+document.addEventListener('keydown', (e) => {
+  if (lightbox && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return stepLightbox(e.key === 'ArrowLeft' ? -1 : 1);
+  if (e.key === 'Escape' && !closeLightbox()) closeSheet();
+});
+document.addEventListener('click', onGalleryClick, true);
 
 document.querySelectorAll('#nav a').forEach((a) => {
   a.addEventListener('click', (e) => {

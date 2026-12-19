@@ -33,6 +33,25 @@
   .row-act button{height:28px;padding:0 10px;font-size:var(--fs-meta)}
   .btn-resume{border-color:color-mix(in srgb,var(--g) 55%,var(--edge));color:var(--g)}
   .btn-pause{border-color:color-mix(in srgb,var(--a) 55%,var(--edge));color:var(--a)}
+  /* design / architect approval cards + stage badges */
+  .lbl.stage.s-g{color:var(--g);border-color:color-mix(in srgb,var(--g) 45%,transparent)}
+  .lbl.stage.s-p{color:var(--p);border-color:color-mix(in srgb,var(--p) 45%,transparent)}
+  .lbl.stage.s-c{color:var(--c);border-color:color-mix(in srgb,var(--c) 45%,transparent)}
+  .lbl.stage.s-l{color:var(--l);border-color:color-mix(in srgb,var(--l) 45%,transparent)}
+  .lbl.stage.s-a{color:var(--a);border-color:color-mix(in srgb,var(--a) 45%,transparent)}
+  .ask-imgs{margin:var(--s2) 0;padding-bottom:var(--s1)}
+  .ask-imgs img{display:block;max-width:70vw;object-fit:cover;border:1px solid var(--edge)}
+  @media (min-width:700px){.ask-imgs img{height:calc(var(--hit) * 4)}}
+  .ask-oq{margin:0 0 var(--s2);padding-left:3ch}
+  .ask-oq li{margin:var(--s1) 0}
+  .ask-spec{margin:var(--s2) 0}
+  .ask-spec>summary{cursor:pointer;color:var(--link);font-size:var(--fs-meta)}
+  button.pick.ok{color:var(--g);border-color:color-mix(in srgb,var(--g) 55%,var(--edge))}
+  #iv>img{cursor:zoom-in}
+  #iv.zoom{display:block;overflow:auto;touch-action:auto}
+  #iv.zoom>img{width:auto;max-width:none;max-height:none;cursor:zoom-out}
+  #iv>.bar{gap:var(--s2) var(--s3)}
+  #iv>.bar>.m{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 </style>
 </head>
 <body>
@@ -63,6 +82,6 @@
     <div id="sheet-body" class="sb"></div>
   </div>
 </div>
-<script type="module" src="/app.js?v=8"></script>
+<script type="module" src="/app.js?v=9"></script>
 </body>
 </html>
