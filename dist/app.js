@@ -421,33 +421,92 @@ function anvilUiUrl(kind, repo, n, { url = '', provider = '', slug = '', base = 
 }
 
 /**
- * Heavy-build slots from /api/v1/status: `heavy: {active, max}` or flat `heavy_active` / `max_heavy`; with no
- * active count, the in-flight lanes of repos marked `heavy`. Null when drover reports none of it.
+ * Heavy-build slots from /api/v1/status: `heavy: {active, max, holders}` or flat `heavy_active` / `max_heavy` /
+ * `heavy_slots`; with no active count, the in-flight lanes of repos marked `heavy`. `holders` are the
+ * `{repo, issue, lane}` holding a slot: reported ones, else the active lanes (`lanes`, default the status's
+ * `active_lanes`) of heavy repos. Null when drover reports none of it.
  */
-function heavySlots(status) {
+function heavySlots(status, lanes = status?.active_lanes) {
   const h = status?.heavy && typeof status.heavy === 'object' ? status.heavy : {};
   const heavyRepos = (status?.repos || []).filter((r) => r.heavy === true);
+  const heavyNames = new Set(heavyRepos.map((r) => r.name));
   let active = h.active ?? status?.heavy_active;
   const max = h.max ?? status?.max_heavy;
+  const told = [h.holders, h.slots, status?.heavy_slots].find(Array.isArray);
+  const holder = (x) => {
+    const o = x && typeof x === 'object' ? x : { repo: x };
+    const issue = Number(o.issue ?? o.number);
+    return { repo: String(o.repo ?? '').trim(), issue: Number.isFinite(issue) && issue > 0 ? issue : null, lane: String(o.lane ?? o.name ?? '').trim() };
+  };
+  const holders = told ? told.map(holder).filter((x) => x.repo || x.lane)
+    : [...new Map((Array.isArray(lanes) ? lanes : [])
+      .filter((l) => heavyNames.has(l?.repo) && l.issue && !['dead', 'done', 'exited'].includes(l.state))
+      .map((l) => [`${l.repo}#${l.issue}`, holder(l)])).values()];
+  if (active == null && told) active = holders.length;
   if (active == null && heavyRepos.length) active = heavyRepos.reduce((s, r) => s + (Number(r.in_flight) || 0), 0);
   if (active == null && max == null) return null;
   const a = Number(active) || 0;
   const m = max == null || max === '' ? null : Number(max);
-  return { active: a, max: Number.isFinite(m) ? m : null, full: Number.isFinite(m) && a >= m, repos: heavyRepos.map((r) => r.name) };
+  return { active: a, max: Number.isFinite(m) ? m : null, full: Number.isFinite(m) && a >= m, repos: heavyRepos.map((r) => r.name), holders };
 }
 
-/** Shed accounts from /api/v1/status (`accounts` or `shed_accounts`), each `{name, state, tone}`. */
+/** A usage percentage 0-100, else null. */
+function pctOf(v) {
+  const n = typeof v === 'string' ? Number(v.replace('%', '')) : v;
+  return typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null;
+}
+
+/**
+ * Shed accounts from /api/v1/status (`accounts` or `shed_accounts`): bare names, flat `{name, state, lanes}`, or
+ * Shed's own records (`{provider, name, flow: {state}, usage: {windows: [{id: '7d', used_pct}]}, preferred}`).
+ * `name` is `provider/name` when the provider is known; `used7d` the 7-day window's percent; `active` the account
+ * lanes run on now (`active`, else `preferred`).
+ */
 function shedAccounts(status) {
   const list = Array.isArray(status?.accounts) ? status.accounts : Array.isArray(status?.shed_accounts) ? status.shed_accounts : [];
   return list.map((a) => {
     const o = a && typeof a === 'object' ? a : { name: a };
-    const name = String(o.name ?? o.id ?? '').trim();
-    const state = String(o.state ?? o.status ?? '').trim();
-    const tone = /error|fail|expired|invalid|down|revoked|logged.?out/i.test(state) ? 'bad'
-      : /limit|cool|throttl|exhaust|wait|paused/i.test(state) ? 'warn'
+    const base = String(o.name ?? o.id ?? '').trim();
+    const provider = String(o.provider ?? o.agent ?? '').trim();
+    const name = base && provider && !base.includes('/') ? `${provider}/${base}` : base;
+    const flow = o.flow && typeof o.flow === 'object' ? o.flow.state : o.flow;
+    const state = String(o.state ?? o.status ?? flow ?? '').trim();
+    const signedOut = o.signed_in === false || /signed.?out|logged.?out/i.test(state);
+    const rateLimited = o.rate_limited === true || /limit|throttl|exhaust/i.test(state);
+    const tone = signedOut || /error|fail|expired|invalid|down|revoked/i.test(state) ? 'bad'
+      : rateLimited || /cool|wait|paused/i.test(state) ? 'warn'
       : state ? 'ok' : '';
-    return { name, state, tone, lanes: o.lanes ?? o.active_lanes ?? null };
+    const windows = Array.isArray(o.usage?.windows) ? o.usage.windows : [];
+    const w7 = windows.find((w) => String(w?.id ?? '').toLowerCase() === '7d');
+    const used7d = pctOf(w7?.used_pct ?? o.used_7d ?? o.usage_7d ?? o.used_pct);
+    const active = o.active === true || o.current === true || (o.active == null && o.current == null && o.preferred === true);
+    return { name, state, tone, lanes: o.lanes ?? o.active_lanes ?? null, used7d, active, rateLimited, signedOut };
   }).filter((a) => a.name);
+}
+
+/**
+ * Host and backup health from /api/v1/status: `host` (a name, or `{name, ...facts}`) and `backup` (a state, or
+ * `{state|status|ok, last_at|at, error}`, at the top level or under `host`). Null when neither is reported.
+ */
+function hostHealth(status) {
+  const h = status?.host;
+  const hostObj = h && typeof h === 'object' ? h : {};
+  const name = String(typeof h === 'string' ? h : hostObj.name ?? hostObj.hostname ?? '').trim();
+  const facts = Object.entries(hostObj)
+    .filter(([k, v]) => !['name', 'hostname', 'backup'].includes(k) && (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'))
+    .map(([k, v]) => [k.replace(/_/g, ' '), String(v)]);
+  const b = status?.backup ?? hostObj.backup;
+  let backup = null;
+  if (b != null && b !== '') {
+    const o = typeof b === 'object' ? b : { state: b };
+    const state = String(o.state ?? o.status ?? (o.ok === true ? 'ok' : o.ok === false ? 'failing' : '')).trim();
+    const at = Number(o.last_at ?? o.last_sync ?? o.at ?? o.ts) || null;
+    const error = String(o.error ?? '').trim();
+    const tone = error || /fail|error|stale|down|off|missing/i.test(state) ? 'bad' : /ok|fresh|stream|healthy|up/i.test(state) ? 'ok' : '';
+    backup = { state, at, error, tone };
+  }
+  if (!name && !facts.length && !backup) return null;
+  return { name, facts, backup };
 }
 
 /** The slug of an issue's first `epic:<slug>` label, else '' (visual grouping only). */
@@ -1304,18 +1363,72 @@ function gatesHtml(ev) {
     </div>`;
 }
 
-/** Host / heavy-slot / Shed-account bar from /api/v1/status; empty when drover reports none of it. */
-function hostBarHtml(status) {
-  const host = typeof status?.host === 'string' ? status.host : status?.host?.name;
+const holderLabel = (x) => (x.repo ? `${x.repo}${x.issue ? `#${x.issue}` : ''}` : x.lane);
+/** The account the strip leads with: the active one, else one running lanes, else the first. */
+const leadAccount = (accts) => accts.find((a) => a.active) || accts.find((a) => Number(a.lanes) > 0) || accts[0];
+
+/** One-line host / heavy-slot / Shed-account strip from /api/v1/status; taps open the barn / host sheet. Empty when drover reports none of it. */
+function hostStripHtml(status) {
+  const hh = hostHealth(status);
   const heavy = heavySlots(status);
   const accts = shedAccounts(status);
-  if (!host && !heavy && !accts.length) return '';
-  const tone = (t) => (t === 'ok' ? 'queued' : t === 'warn' || t === 'bad' ? 'paused' : '');
-  return `<div class="hostbar" data-hostbar>
-    ${host ? `<span class="lbl" data-host>host ${esc(host)}</span>` : ''}
-    ${heavy ? `<span class="lbl ${heavy.full ? 'paused' : ''}" data-heavy title="${esc(heavy.repos.join(', '))}">heavy ${heavy.active}${heavy.max != null ? `/${heavy.max}` : ''}</span>` : ''}
-    ${accts.map((a) => `<span class="lbl ${tone(a.tone)}" data-account="${esc(a.name)}">● ${esc(a.name)}${a.state ? ` · ${esc(a.state)}` : ''}${a.lanes != null ? ` · ${esc(a.lanes)} lanes` : ''}</span>`).join('')}
-  </div>`;
+  if (!hh && !heavy && !accts.length) return '';
+  const parts = [];
+  if (hh?.name) parts.push(`<span data-strip-host>${esc(hh.name)}</span>`);
+  if (hh?.backup?.tone === 'bad') parts.push(`<span class="r" data-strip-backup>backup ${esc(hh.backup.state || 'error')}</span>`);
+  if (heavy) {
+    const who = heavy.holders.map(holderLabel).filter(Boolean);
+    parts.push(`<span class="${heavy.full ? 'a' : ''}" data-strip-heavy>heavy ${heavy.active}${heavy.max != null ? `/${heavy.max}` : ''}${who.length ? ` (${esc(who.join(', '))})` : ''}</span>`);
+  }
+  const lead = leadAccount(accts);
+  if (lead) {
+    const flag = lead.signedOut ? ' signed out' : lead.rateLimited ? ' limited' : '';
+    parts.push(`<span data-strip-account="${esc(lead.name)}">${esc(lead.name)}${lead.used7d != null ? ` ${lead.used7d}%` : ''}${flag} <i class="dot ${esc(lead.tone)}">●</i></span>`);
+    if (accts.length > 1) parts.push(`<span class="m" data-strip-more>+${accts.length - 1} account${accts.length > 2 ? 's' : ''}</span>`);
+  }
+  return `<button type="button" class="hoststrip" data-hoststrip aria-haspopup="dialog" aria-label="barn / host details"><span>${parts.join('<span class="m"> · </span>')}</span></button>`;
+}
+
+/** The barn / host sheet: host and backup health, heavy-slot occupancy, every Shed account with its 7d usage. */
+function hostSheetHtml(status) {
+  const hh = hostHealth(status);
+  const heavy = heavySlots(status);
+  const accts = shedAccounts(status);
+  const out = [];
+  if (hh) {
+    const bk = hh.backup;
+    out.push(`<p class="sh">host</p><div class="list" data-sheet-host>
+      ${hh.name || hh.facts.length ? `<div class="row"><div class="rm"><span class="rt"><b>${esc(hh.name || 'host')}</b></span>
+        ${hh.facts.length ? `<span class="rs wrap">${hh.facts.map(([k, v]) => `${esc(k)} ${esc(v)}`).join(' · ')}</span>` : ''}</div></div>` : ''}
+      ${bk ? `<div class="row" data-backup="${esc(bk.tone || 'unknown')}"><div class="rm"><span class="rt"><b>backup</b></span>
+        <span class="rs wrap">${esc([bk.state, bk.at ? `${relAge(bk.at)} ago` : '', bk.error].filter(Boolean).join(' · ') || 'reported')}</span></div>
+        ${bk.state ? `<span class="tag ${bk.tone === 'ok' ? 'ok' : bk.tone === 'bad' ? 'warn' : ''}">${esc(bk.state)}</span>` : ''}</div>` : ''}
+    </div>`);
+  }
+  if (heavy) {
+    const n = heavy.max ?? Math.max(heavy.active, heavy.holders.length);
+    const rows = Array.from({ length: n }, (_, i) => {
+      const x = heavy.holders[i];
+      const what = x ? `${esc(holderLabel(x))}${x.lane && x.repo ? ` <span class="m">· ${esc(x.lane)}</span>` : ''}` : i < heavy.active ? '<span class="m">in use</span>' : '<span class="m">free</span>';
+      return `<div class="row" data-heavy-slot="${i + 1}"><div class="rm"><span class="rt">slot ${i + 1} · ${what}</span></div>
+        <span class="tag ${x || i < heavy.active ? 'working' : ''}">${x || i < heavy.active ? 'held' : 'free'}</span></div>`;
+    }).join('');
+    out.push(`<p class="sh ${heavy.full ? 'a' : ''}">heavy slots ${heavy.active}${heavy.max != null ? `/${heavy.max}` : ''}</p>
+      <div class="list" data-sheet-heavy>${rows || '<p class="m">no slots</p>'}</div>`);
+  }
+  if (accts.length) {
+    out.push(`<p class="sh">shed accounts (${accts.length})</p><div class="list" data-sheet-accounts>${accts.map((a) => `
+      <div class="row" data-acct="${esc(a.name)}"><div class="rm">
+        <span class="rt"><b>${esc(a.name)}</b>${a.active ? ' <span class="lbl ok" data-acct-active>● active</span>' : ''}${a.rateLimited ? ' <span class="lbl paused" data-acct-limited>rate-limited</span>' : ''}${a.signedOut ? ' <span class="lbl bad" data-acct-out>signed out</span>' : ''}</span>
+        <span class="rs">${a.used7d != null ? `<progress class="u7 ${a.used7d >= 90 ? 'hi' : ''}" max="100" value="${a.used7d}"></progress> ${a.used7d}% 7d` : '7d usage n/a'}${a.state ? ` · ${esc(a.state)}` : ''}${a.lanes != null ? ` · ${esc(a.lanes)} lanes` : ''}</span>
+      </div></div>`).join('')}</div>`);
+  }
+  return out.join('') || '<p class="m">drover reports no host, heavy-slot or account data</p>';
+}
+
+/** Taps on any host strip open the barn / host sheet. */
+function bindHostStrip() {
+  document.querySelectorAll('[data-hoststrip]').forEach((b) => b.addEventListener('click', () => openHostSheet()));
 }
 
 /** Per-repo cap (effective vs configured), heavy flag and auto-recovery state. */
@@ -1550,7 +1663,7 @@ function renderQueue() {
       <button id="btn-drive" type="button"><span>drive now</span></button>
     </div>
 
-    ${hostBarHtml(state.status)}
+    ${hostStripHtml(state.status)}
 
     <div class="chips">
       <button type="button" class="${state.queueFilter === 'all' && !state.repoFilter ? 'on' : ''}" data-qf="all"><span>all ${state.issues.length}</span></button>
@@ -1591,6 +1704,7 @@ function renderQueue() {
 
   $('#btn-fleets').addEventListener('click', openFleetsSheet);
   $('#btn-drive').addEventListener('click', () => triggerDrive(state.repoFilter || null));
+  bindHostStrip();
   $('#btn-new-issue').addEventListener('click', openNewIssueSheet);
   $('#btn-clear-repo')?.addEventListener('click', () => { state.repoFilter = ''; state.issueLimit = 80; renderQueue(); });
   $('#btn-more-issues')?.addEventListener('click', () => { state.issueLimit += 100; renderQueue(); });
@@ -2048,7 +2162,7 @@ function renderLanes() {
       <span class="tw"><b>lanes</b> <span class="m">· shed</span></span>
       <button id="btn-drive-lanes" type="button"><span>drive now</span></button>
     </div>
-    ${hostBarHtml(state.status)}
+    ${hostStripHtml(state.status)}
 
     ${activeN ? '' : '<p class="m" style="padding:8px 0">no active lanes running in shed</p>'}
     ${LANE_GROUPS.map(([key, label, tone]) => {
@@ -2068,6 +2182,7 @@ function renderLanes() {
   `;
 
   $('#btn-drive-lanes').addEventListener('click', () => triggerDrive(null));
+  bindHostStrip();
   $('#btn-toggle-repos').addEventListener('click', () => {
     state.reposExpanded = !state.reposExpanded;
     localStorage.setItem('drover.repos-expanded', state.reposExpanded ? '1' : '0');
@@ -2280,6 +2395,10 @@ function openFleetsSheet() {
       });
     });
   });
+}
+
+function openHostSheet() {
+  openSheet('barn / host', hostSheetHtml(state.status));
 }
 
 function openEventSheet(ev) {
