@@ -1,0 +1,53 @@
+name: release
+# #6: after ci ends green on a push to main or staging, package dist/ as drover-ui-dist.tar.gz with SHA256SUMS and
+# publish a GitHub release: build-<sha7> on main (kept), build-staging-<sha7> on staging (a prerelease, pruned after
+# 14 days). Same tags and layout as drover's own release.yml, so a drover-ui build rolls out beside a drover build.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main, staging]
+
+permissions:
+  contents: read
+
+env:
+  SHA: ${{ github.event.workflow_run.head_sha }}
+  BRANCH: ${{ github.event.workflow_run.head_branch }}
+
+jobs:
+  publish:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+      - name: package
+        run: |
+          # dist/ unpacks as dist/, ready for `drover serve --ui-dir <dir>/dist`; fixed owner and mtime keep it
+          # reproducible for one commit.
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git log -1 --format=%ct)" \
+            -cf - dist | gzip -n > drover-ui-dist.tar.gz
+          sha256sum drover-ui-dist.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - name: publish
+        run: |
+          s=$(printf %.7s "$SHA")
+          if [ "$BRANCH" = main ]; then tag="build-$s" pre=""; else tag="build-$BRANCH-$s" pre=1; fi
+          gh release create "$tag" -R "$REPO" --target "$SHA" --title "$tag" --notes "drover-ui $BRANCH @ $SHA" \
+            ${pre:+"--prerelease"} drover-ui-dist.tar.gz SHA256SUMS
+      - name: prune staging prereleases over 14 days old
+        if: env.BRANCH == 'staging'
+        run: |
+          cut=$(date -u -d '14 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          gh release list -R "$REPO" --limit 1000 --json tagName,isPrerelease,createdAt \
+            --jq ".[] | select(.isPrerelease and (.tagName | startswith(\"build-staging-\")) and .createdAt < \"$cut\") | .tagName" |
+            while read -r t; do
+              gh release delete "$t" -R "$REPO" --cleanup-tag -y || echo "::error::could not delete $t"
+            done || echo "::error::pruning failed"

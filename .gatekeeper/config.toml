@@ -10,9 +10,6 @@ platform = "macos"
 graphs = []
 ignore = ["README.md", "docs/**"]
 
-[off]
-"core/actionlint" = "no .github/workflows in local Anvil repo yet"
-
 [pin]
 version = "1.15.0"
 aarch64-apple-darwin = "206186c44e8645f6d61eb081f19c65ea4027fd099aed282ac05e5b2075ce2c44"
