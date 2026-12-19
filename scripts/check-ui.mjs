@@ -60,4 +60,24 @@ for (const pack of ["farm", "bush", "garden", "kitchen"]) {
   if (!svg.includes("<g ") || !svg.includes("</g>")) fail(`pack ${pack}/sprites.svg invalid`);
 }
 
+// 7. PWA app icon + manifest: authentic v1 horse, not a sprite-pack icon
+for (const [tag, href] of [
+  ["manifest", "/manifest.webmanifest"],
+  ["icon", "/icon-192.png"],
+  ["apple-touch-icon", "/icon-180.png"],
+]) {
+  if (!html.includes(`<link rel="${tag}" href="${href}">`)) fail(`index.html missing <link rel="${tag}" href="${href}">`);
+}
+if (/rel="(icon|apple-touch-icon)"[^>]*href="\/packs\//.test(html)) fail("index.html app icon must not point at a sprite pack");
+const manifest = JSON.parse(fs.readFileSync(path.join(root, "dist/manifest.webmanifest"), "utf8"));
+if (!Array.isArray(manifest.icons) || manifest.icons.length === 0) fail("manifest.webmanifest has no icons");
+for (const ic of manifest.icons) {
+  const fp = path.join(root, "dist", ic.src);
+  if (!fs.existsSync(fp)) fail(`manifest icon missing: dist/${ic.src}`);
+  const buf = fs.readFileSync(fp);
+  if (buf.readUInt32BE(0) !== 0x89504e47) fail(`manifest icon ${ic.src} is not a PNG`);
+  const [w, h] = ic.sizes.split("x").map(Number);
+  if (buf.readUInt32BE(16) !== w || buf.readUInt32BE(20) !== h) fail(`manifest icon ${ic.src} is not ${ic.sizes}`);
+}
+
 console.log(`drover-ui checks OK (${schemeFiles.length} schemes, 4 sprite packs, syntax + hygiene clean)`);
