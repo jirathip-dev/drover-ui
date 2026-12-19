@@ -5,16 +5,14 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#161616">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<link rel="icon" href="/packs/bush/icon-192.png">
-<link rel="apple-touch-icon" href="/packs/bush/icon-180.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-180.png">
 <title>drover</title>
 <style id="sch">:root{color-scheme:dark;--bg:#161616;--card:#1f1f1f;--edge:#3a3a3a;--line:#2a2a2a;--scrim:#00000099;--fg:#ececec;--mute:#a3a3a3;--l:#ececec;--link:#8ab4f8;--g:#769672;--a:#c5a370;--r:#bb776e;--p:#a295bb;--c:#6da1a5;--fk-l:#ececec;--fk-p:#b8abce;--fk-c:#8ab9bc;--fk-g:#9bb996;--fk-a:#d1b184}</style>
 <link rel="stylesheet" href="/board.css">
 <style>
   /* Minor layout helpers layered cleanly on authentic board.css */
-  .ask-banner{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);padding:var(--s2) var(--s3);margin:var(--s2) 0;border:1px solid var(--a);border-radius:8px;background:color-mix(in srgb,var(--a) 8%,var(--card));cursor:pointer}
-  .ask-banner .ab-main{flex:1 1 320px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .ask-banner .ab-act{flex:none;max-width:100%}
   .filter-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);margin:var(--s2) 0}
   .filter-bar input{flex:1 1 220px;height:var(--ctl);box-sizing:border-box;font-size:var(--fs)}
   .lbl{border:1px solid var(--edge);border-radius:4px;padding:0 5px;font-size:10px;color:var(--mute);white-space:nowrap}
@@ -65,6 +63,6 @@
     <div id="sheet-body" class="sb"></div>
   </div>
 </div>
-<script type="module" src="/app.js?v=8"></script>
+<script type="module" src="/app.js?v=9"></script>
 </body>
 </html>
