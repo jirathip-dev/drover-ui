@@ -27,3 +27,16 @@ test("app.js renders active repo chips on queue tab", () => {
   assert.ok(appSrc.includes("data-active-repo"), "active repo chips missing");
   assert.ok(appSrc.includes("data-toggle-pause"), "pause/resume toggle missing");
 });
+
+test("index.html links the v1 horse app icon and manifest, not a sprite-pack icon", () => {
+  const html = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  assert.ok(html.includes('<link rel="manifest" href="/manifest.webmanifest">'), "manifest link missing");
+  assert.ok(html.includes('<link rel="icon" href="/icon-192.png">'), "icon link missing");
+  assert.ok(html.includes('<link rel="apple-touch-icon" href="/icon-180.png">'), "apple-touch-icon link missing");
+  assert.ok(!/href="\/packs\/[^"]*icon/.test(html), "app icon must not come from a sprite pack");
+  for (const f of ["icon-180.png", "icon-192.png", "icon-512.png", "manifest.webmanifest"]) {
+    assert.ok(fs.existsSync(path.join(process.cwd(), "dist", f)), `dist/${f} missing`);
+  }
+  const manifest = JSON.parse(fs.readFileSync(path.join(process.cwd(), "dist/manifest.webmanifest"), "utf8"));
+  assert.deepEqual(manifest.icons.map((i) => i.src).sort(), ["icon-180.png", "icon-192.png", "icon-512.png"]);
+});
