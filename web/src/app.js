@@ -52,6 +52,7 @@ const state = {
   eventCaps: { kind: null, before: null },
   epicGroup: localStorage.getItem('drover.epic-group') !== '0',
   dagMode: localStorage.getItem('drover.dag') || '',
+  dagFocus: '',
   epicCollapsed: (() => {
     try { return new Set(JSON.parse(localStorage.getItem('drover.epics-collapsed') || '[]')); } catch { return new Set(); }
   })(),
@@ -732,10 +733,19 @@ function blockedText(nums = []) {
   return nums.length ? `blocked by ${nums.map((n) => `#${n}`).join(', ')}` : '';
 }
 
+/** `blocked by` then one non-breaking `#N` chip per blocker, so a wrapped list never tears a pill border. */
+function blockedHtml(nums = []) {
+  const ns = nums.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  if (!ns.length) return '';
+  const chips = ns.map((n) => `<span class="lbl paused">#${n}</span>`).join('');
+  return `<span class="blk" data-blocked title="${blockedText(ns)}"><span class="blk-k">blocked by</span>${chips}</span>`;
+}
+
 /**
  * Dependency rail layout over rows in display order (`{repo, number, blocked}`). Each blocker shown gets one
- * track spanning it and its shown dependents (same repo); tracks are packed so overlapping spans never share
- * one. → `{edges: [{from, to, track}], tracks, nodes}` with row indices.
+ * track spanning it and its shown dependents (same repo). Tracks are reused greedily: a span takes the first
+ * track whose last span ended at or above its first row, so a chain (#1 → #2 → #3) runs down one column.
+ * → `{edges: [{from, to, track}], tracks, nodes}` with row indices.
  */
 function dagLayout(rows = []) {
   const at = new Map();
@@ -757,7 +767,7 @@ function dagLayout(rows = []) {
   const ends = [];
   const edges = [];
   for (const s of spans) {
-    let t = ends.findIndex((hi) => hi < s.lo);
+    let t = ends.findIndex((hi) => hi <= s.lo);
     if (t < 0) t = ends.length;
     ends[t] = s.hi;
     for (const to of s.d) edges.push({ from: s.b, to, track: t });
@@ -778,35 +788,55 @@ function dagShown(mode, repoFilter, layout) {
   return mode === '1' || (mode !== '0' && Boolean(repoFilter));
 }
 
-const DAG = { x0: 6.5, gap: 10, r: 5, pad: 6, dot: 3 };
+/** Rail geometry: wide hosts keep the roomy pitch; narrow ones (< DAG_NARROW px) tighten it and cap the columns. */
+const DAG = { x0: 6.5, gap: 10, r: 5, pad: 6, dot: 3, max: 12 };
+const DAG_NARROW = 560;
+const DAG_TIGHT = { ...DAG, x0: 5.5, gap: 9, r: 4, pad: 4, dot: 2.5, max: 5 };
+/** Muted chain colours, one per rail column (see `.dag .tN` in index.html). */
+const DAG_HUES = 4;
 
-function dagWidth(tracks) {
-  return tracks ? Math.ceil(DAG.x0 + tracks * DAG.gap + DAG.pad) : 0;
+/** Geometry for a host this wide. */
+function dagGeom(width) {
+  return Number.isFinite(width) && width > 0 && width < DAG_NARROW ? DAG_TIGHT : DAG;
+}
+
+/** Columns actually drawn: overflow folds into the last one. */
+const dagCols = (tracks, g = DAG) => Math.min(tracks, g.max);
+
+function dagWidth(tracks, g = DAG) {
+  return tracks ? Math.ceil(g.x0 + dagCols(tracks, g) * g.gap + g.pad) : 0;
 }
 
 const dagNum = (n) => String(Math.round(n * 10) / 10);
 
 /** One edge: out of the blocker's node, along its track, into the dependent's node, with rounded elbows. */
-function dagPath(e, ya, yb) {
-  const x0 = DAG.x0;
-  const xt = x0 + (e.track + 1) * DAG.gap;
+function dagPath(e, ya, yb, g = DAG) {
+  const x0 = g.x0;
+  const xt = x0 + (Math.min(e.track, g.max - 1) + 1) * g.gap;
   const s = yb >= ya ? 1 : -1;
-  const r = Math.min(DAG.r, Math.abs(yb - ya) / 2);
+  const r = Math.min(g.r, Math.abs(yb - ya) / 2);
   const f = dagNum;
   return `M${f(x0)} ${f(ya)}H${f(xt - r)}Q${f(xt)} ${f(ya)} ${f(xt)} ${f(ya + s * r)}V${f(yb - s * r)}Q${f(xt)} ${f(yb)} ${f(xt - r)} ${f(yb)}H${f(x0)}`;
 }
 
-/** The rail SVG for a layout, given each row's centre y; blocked rows get hollow nodes. */
-function dagSvg(layout, ys = [], height = 0) {
+/**
+ * The rail SVG for a layout, given each row's centre y; blocked rows get hollow nodes. Each column gets a muted
+ * chain colour (`tN`); edges past the column cap fold into the last column, dashed (`ov`).
+ */
+function dagSvg(layout, ys = [], height = 0, g = DAG) {
   if (!layout?.edges?.length) return '';
-  const w = dagWidth(layout.tracks);
+  const w = dagWidth(layout.tracks, g);
   const blocked = new Set(layout.edges.map((e) => e.to));
   const paths = layout.edges
     .filter((e) => Number.isFinite(ys[e.from]) && Number.isFinite(ys[e.to]))
-    .map((e) => `<path d="${dagPath(e, ys[e.from], ys[e.to])}" data-dag-from="${e.from}" data-dag-to="${e.to}"></path>`).join('');
+    .map((e) => {
+      const col = Math.min(e.track, g.max - 1);
+      const cls = `t${col % DAG_HUES}${e.track >= g.max ? ' ov' : ''}`;
+      return `<path d="${dagPath(e, ys[e.from], ys[e.to], g)}" class="${cls}" data-dag-from="${e.from}" data-dag-to="${e.to}"></path>`;
+    }).join('');
   const dots = layout.nodes
     .filter((i) => Number.isFinite(ys[i]))
-    .map((i) => `<circle cx="${dagNum(DAG.x0)}" cy="${dagNum(ys[i])}" r="${DAG.dot}" data-dag-node="${i}"${blocked.has(i) ? ' class="bk"' : ''}></circle>`).join('');
+    .map((i) => `<circle cx="${dagNum(g.x0)}" cy="${dagNum(ys[i])}" r="${g.dot}" data-dag-node="${i}"${blocked.has(i) ? ' class="bk"' : ''}></circle>`).join('');
   return `<svg class="dag" width="${w}" height="${Math.ceil(height)}" viewBox="0 0 ${w} ${Math.ceil(height)}" aria-hidden="true">${paths}${dots}</svg>`;
 }
 
@@ -1747,8 +1777,10 @@ function renderQueue() {
     openCountByRepo.set(it.repo, (openCountByRepo.get(it.repo) || 0) + 1);
   }
   const queueByKey = new Map();
+  const queueCountByRepo = new Map();
   for (const q of state.queue) {
     queueByKey.set(`${q.repo}#${q.issue}`, q);
+    if (q.stage !== 'merged') queueCountByRepo.set(q.repo, (queueCountByRepo.get(q.repo) || 0) + 1);
   }
   const repoByName = new Map(repos.map((r) => [r.name, r]));
 
@@ -1813,7 +1845,7 @@ function renderQueue() {
       ? `${stageBadge(it.stage || 'queued')} ${roundTag(it.q)} ${prInlineHtml(it.q)}`
       : (it.paused ? `<span class="lbl paused">paused</span>` : '');
     const waitTag = it.waiting ? `<span class="lbl paused">${esc(it.waiting)}</span>` : '';
-    const blockTag = it.blocked?.length ? `<span class="lbl paused" data-blocked>${esc(blockedText(it.blocked))}</span>` : '';
+    const blockTag = blockedHtml(it.blocked || []);
     const di = shownRows.push(it) - 1;
     return `
       <div class="row tap${cls ? ` ${cls}` : ''}" data-issue-repo="${esc(it.repo)}" data-issue-num="${it.number}" data-mo-key="${esc(queueKey(it.repo, it.number))}" data-dag-i="${di}">
@@ -1859,8 +1891,8 @@ function renderQueue() {
   const selectedRepoObj = state.repoFilter ? repoByName.get(state.repoFilter) : null;
   const activeRepoChips = activeRepos.map((r) => {
     const isOn = state.repoFilter === r.name && state.queueFilter !== 'paused';
-    const openN = openCountByRepo.get(r.name) || 0;
-    return `<button type="button" class="${isOn ? 'on' : ''}" data-active-repo="${esc(r.name)}"><span>● ${esc(r.name)} ${r.in_flight}/${r.configured_cap} · ${openN}</span></button>`;
+    const queueN = queueCountByRepo.get(r.name) || 0;
+    return `<button type="button" class="${isOn ? 'on' : ''}" data-active-repo="${esc(r.name)}"><span>● ${esc(r.name)} ${r.in_flight}/${r.configured_cap} · ${queueN}</span></button>`;
   }).join('');
 
   let bodySections = '';
@@ -2034,55 +2066,84 @@ function renderQueue() {
 
 let dagObserver = null;
 
-/** Draws the rail for state.dag against the rows' measured centres (rows vary in height). */
+/** Draws the rail for state.dag on the right of the rows, against their measured centres (rows vary in height). */
 function drawDag() {
   const host = $('[data-dag-host]');
   if (!host || typeof host.getBoundingClientRect !== 'function') return;
   host.querySelector('svg.dag')?.remove();
   const lay = state.dag;
   if (!lay) { host.style.removeProperty('--dag-w'); return; }
-  host.style.setProperty('--dag-w', `${dagWidth(lay.tracks)}px`);
+  const g = dagGeom(host.clientWidth);
+  host.style.setProperty('--dag-w', `${dagWidth(lay.tracks, g)}px`);
   const top = host.getBoundingClientRect().top;
   const ys = [];
   host.querySelectorAll('[data-dag-i]').forEach((el) => {
     const b = el.getBoundingClientRect();
     ys[Number(el.dataset.dagI)] = b.top - top + b.height / 2;
   });
-  host.insertAdjacentHTML('afterbegin', dagSvg(lay, ys, host.scrollHeight));
+  host.insertAdjacentHTML('afterbegin', dagSvg(lay, ys, host.scrollHeight, g));
+  if (state.dagFocus) dagFocus(host, dagRow(host, state.dagFocus));
 }
 
-/** Rail drawing, redraw on resize, and hover highlighting of a row's direct blockers and dependents. */
+/** The rail row with this queue key, if shown. */
+function dagRow(host, key) {
+  return [...host.querySelectorAll('[data-dag-i]')].find((el) => el.dataset.moKey === key) || null;
+}
+
+/** Clears rail focus: every row and edge back to its resting state. */
+function dagUnfocus(host) {
+  host.classList.remove('dag-hl');
+  host.querySelectorAll('.dag-me, .dag-up, .dag-down, .dag .hl').forEach((el) => el.classList.remove('dag-me', 'dag-up', 'dag-down', 'hl'));
+}
+
+/** Focuses one row: brightens only its direct blockers and dependents (rows and edges), dims the rest. */
+function dagFocus(host, row) {
+  dagUnfocus(host);
+  if (!row || !state.dag) return;
+  const i = Number(row.dataset.dagI);
+  const { up, down } = dagNeighbors(state.dag, i);
+  if (!up.length && !down.length) return;
+  host.classList.add('dag-hl');
+  row.classList.add('dag-me');
+  for (const [list, cls] of [[up, 'dag-up'], [down, 'dag-down']]) {
+    for (const j of list) host.querySelector(`[data-dag-i="${j}"]`)?.classList.add(cls);
+  }
+  host.querySelectorAll(`.dag [data-dag-from="${i}"], .dag [data-dag-to="${i}"], .dag [data-dag-node="${i}"]`).forEach((el) => el.classList.add('hl'));
+  for (const j of [...up, ...down]) host.querySelector(`.dag [data-dag-node="${j}"]`)?.classList.add('hl');
+}
+
+/**
+ * Rail drawing, redraw on resize, and focus: hovering a row highlights its direct blockers and dependents; a tap
+ * (touch has no hover) keeps that row focused until another row is tapped.
+ */
 function bindDag() {
   dagObserver?.disconnect();
   dagObserver = null;
   const host = $('[data-dag-host]');
   if (!host || typeof host.addEventListener !== 'function') return;
+  if (!state.dag) state.dagFocus = '';
   drawDag();
   if (!state.dag) return;
   if (typeof ResizeObserver === 'function') {
     dagObserver = new ResizeObserver(() => drawDag());
     dagObserver.observe(host);
   }
-  const clear = () => {
-    host.classList.remove('dag-hl');
-    host.querySelectorAll('.dag-me, .dag-up, .dag-down, .dag .hl').forEach((el) => el.classList.remove('dag-me', 'dag-up', 'dag-down', 'hl'));
-  };
+  const rowOf = (e) => (e.target instanceof Element ? e.target.closest('[data-dag-i]') : null);
   host.addEventListener('pointerover', (e) => {
-    const row = e.target instanceof Element ? e.target.closest('[data-dag-i]') : null;
-    if (!row || row.classList.contains('dag-me')) return;
-    clear();
-    const i = Number(row.dataset.dagI);
-    const { up, down } = dagNeighbors(state.dag, i);
-    if (!up.length && !down.length) return;
-    host.classList.add('dag-hl');
-    row.classList.add('dag-me');
-    for (const [list, cls] of [[up, 'dag-up'], [down, 'dag-down']]) {
-      for (const j of list) host.querySelector(`[data-dag-i="${j}"]`)?.classList.add(cls);
-    }
-    host.querySelectorAll(`.dag [data-dag-from="${i}"], .dag [data-dag-to="${i}"], .dag [data-dag-node="${i}"]`).forEach((el) => el.classList.add('hl'));
-    for (const j of [...up, ...down]) host.querySelector(`.dag [data-dag-node="${j}"]`)?.classList.add('hl');
+    if (e.pointerType === 'touch') return;
+    const row = rowOf(e);
+    if (row && !row.classList.contains('dag-me')) dagFocus(host, row);
   });
-  host.addEventListener('pointerleave', clear);
+  host.addEventListener('pointerdown', (e) => {
+    const row = rowOf(e);
+    state.dagFocus = row?.dataset.moKey || '';
+    dagFocus(host, row);
+  });
+  host.addEventListener('pointerleave', (e) => {
+    if (e.pointerType === 'touch') return;
+    const kept = state.dagFocus && dagRow(host, state.dagFocus);
+    if (kept) dagFocus(host, kept); else dagUnfocus(host);
+  });
 }
 
 function queueEntry(repo, issue) {
