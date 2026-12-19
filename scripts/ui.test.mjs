@@ -39,7 +39,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, epicOf, epicSegments, epicProgress };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, dagLayout, dagNeighbors, dagShown, dagWidth, dagPath, dagSvg, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive };",
     )
 );
 
@@ -118,9 +118,10 @@ test("app.js wires queue actions to drover REST endpoints and moments onto rows"
     "/park`",
     "/blockers`",
     "method: 'DELETE'",
-    'data-q-act="top"',
-    'data-q-act="blockers"',
-    'data-q-act="remove"',
+    "act('top')",
+    "act(parked ? 'unpark' : 'park')",
+    "act('blockers', { blockers: parseBlockers(blk.value, it.number) })",
+    "act('remove')",
     "data-mo-key=",
     "document.addEventListener('keydown', onShortcut)",
     "trackMoments();",
@@ -782,7 +783,7 @@ test("anvilUiUrl maps drover's anvil API URLs onto anvil-ui routes on :3443", ()
 
 test("heavySlots and shedAccounts read /api/v1/status and stay null/empty when absent", () => {
   assert.equal(pure.heavySlots({ repos: [{ name: "a" }] }), null);
-  assert.deepEqual({ ...pure.heavySlots({ heavy: { active: 2, max: 2 } }), repos: [] }, { active: 2, max: 2, full: true, repos: [] });
+  assert.deepEqual({ ...pure.heavySlots({ heavy: { active: 2, max: 2 } }), repos: [], holders: [] }, { active: 2, max: 2, full: true, repos: [], holders: [] });
   const h = pure.heavySlots({ max_heavy: 2, repos: [{ name: "a", heavy: true, in_flight: 1 }, { name: "b", in_flight: 3 }] });
   assert.deepEqual([h.active, h.max, h.full, [...h.repos]], [1, 2, false, ["a"]]);
   assert.deepEqual([pure.heavySlots({ heavy_active: 1 }).max], [null]);
@@ -797,7 +798,7 @@ function sheetSandbox(st = {}) {
   const b = boardSandbox(st);
   vm.runInContext(
     slice(appSrc, "function relAge(", "function dayBucket(") +
-      "globalThis.__g = { gatesHtml, hostBarHtml, repoCapsHtml, prInlineHtml, roundTag, askRoundTag };",
+      "globalThis.__g = { gatesHtml, hostStripHtml, hostSheetHtml, repoCapsHtml, prInlineHtml, roundTag, askRoundTag, stepperHtml, ciChipHtml };",
     b.ctx,
   );
   return { ...b, g: b.ctx.__g };
@@ -810,7 +811,7 @@ test("gate breakdown card shows counts, failed gate names, duration, cache hit a
   assert.match(html, /data-gates="fail"/);
   assert.match(html, /gatekeeper · checks fail · PR #9/);
   assert.match(html, /data-gate-stats>2\/4 passed · 2 failed · 1 skipped · 2\.5s · cache 20% · @abcdef1 · 1m ago</);
-  assert.match(html, /data-gate-failed><span class="lbl bad">core\/hygiene<\/span> <span class="lbl bad">local\/ui-checks<\/span>/);
+  assert.match(html, /data-gate-pills><span class="lbl bad" data-gate="fail">✗ core\/hygiene 0\.4s<\/span> <span class="lbl bad" data-gate="fail">✗ local\/ui-checks 2\.1s<\/span> <span class="lbl ok" data-gate="ok">core\/docs 0\.0s<\/span> <span class="lbl" data-gate="cached">core\/rules cached<\/span> <span class="lbl skip" data-gate="skip">core\/duplication skip<\/span>/);
   assert.match(html, /<details class="gk-log"><summary>log tail \(11 lines\)<\/summary><pre>gatekeeper 1\.15\.0/);
   assert.ok(html.includes("&lt;script&gt;") && !html.includes("<script>"), "tail escaped");
   assert.match(g.gatesHtml({ kind: "checks-pass", data: { tail: GK_PASS } }), /data-gates="pass"[\s\S]*3\/3 passed · 0 failed · 1 skipped/);
@@ -834,10 +835,13 @@ test("queue rows show round N/M, an anvil-ui PR link, head SHA, checks and verdi
   assert.match(row(4), /data-round="2\/3">round 2\/3</);
   assert.match(row(4), /<a class="lnk" href="https:\/\/localhost:3443\/a\/pulls\/9" target="_blank" rel="noopener" data-pr-link>PR #9<\/a>/);
   assert.match(row(4), /data-head-sha title="abcdef1234">@abcdef1</);
-  assert.match(row(4), /class="lbl ok" data-checks>checks pass</);
+  assert.match(row(4), /class="lbl ok" data-checks="pass">checks ✓</, "no gate lines in the tail: plain chip");
   assert.match(row(4), /data-verdict="fail"/);
   assert.match(row(5), /class="lbl paused" data-round="3\/3">round 3\/3</, "escalated row warns");
   assert.ok(!row(6).includes("data-round"), "queued rows have no round");
+  for (const n of [4, 5, 6]) {
+    assert.ok(!/row-act|data-q-act|<button/.test(row(n)), `queued row ${n} carries no inline action buttons`);
+  }
 });
 
 test("checks for an older head are not shown as the PR's status", () => {
@@ -857,26 +861,73 @@ test("ask cards carry the issue's round N/M", () => {
   assert.ok(!t.askCardHtml({ ...ASK, issue: null }).includes("data-round"));
 });
 
-test("host bar shows host, heavy slots and Shed accounts; repo rows show caps and auto-recovery", () => {
-  const { g, t, host } = sheetSandbox({
-    status: {
-      host: "mini",
-      heavy: { active: 2, max: 2 },
-      accounts: [{ name: "claude", state: "ok", lanes: 3 }, { name: "<c>", state: "rate-limited" }],
-      repos: [
-        { name: "a", provider: "anvil", integration: "staging", in_flight: 1, effective_cap: 1, configured_cap: 2, queued: 0, heavy: true, recovery_active: true },
-        { name: "b", provider: "anvil", integration: "main", in_flight: 0, effective_cap: 2, configured_cap: 2, queued: 0, auto_recovery: false },
-      ],
-      open_asks: [],
-    },
-  });
-  const bar = g.hostBarHtml(sheetSandbox().ctx.state.status);
-  assert.equal(bar, "", "nothing reported, no bar");
+test("heavySlots names each slot's holder: reported holders, else active lanes of heavy repos", () => {
+  const told = pure.heavySlots({ heavy: { max: 2, holders: [{ repo: "cooee", issue: 1, lane: "l1" }, "bare"] } });
+  assert.deepEqual([told.active, told.max, told.holders.map((x) => `${x.repo}#${x.issue}:${x.lane}`)], [2, 2, ["cooee#1:l1", "bare#null:"]]);
+  assert.deepEqual(pure.heavySlots({ heavy_slots: [{ repo: "x", number: 3 }], max_heavy: 1 }).holders.map((x) => x.issue), [3]);
+  const s = {
+    max_heavy: 2,
+    repos: [{ name: "cooee", heavy: true, in_flight: 1 }, { name: "ui", in_flight: 2 }],
+    active_lanes: [{ repo: "cooee", issue: 1, name: "c1", state: "running" }, { repo: "cooee", issue: 2, name: "c2", state: "dead" }, { repo: "cooee", issue: 1, name: "c1-rev", role: "rev", state: "running" }, { repo: "ui", issue: 4, name: "u4" }],
+  };
+  const h = pure.heavySlots(s);
+  assert.deepEqual([h.active, h.max, h.holders.map((x) => `${x.repo}#${x.issue}`)], [1, 2, ["cooee#1"]]);
+  assert.deepEqual(pure.heavySlots(s, []).holders, [], "explicit lanes win over the status's");
+});
+
+test("shedAccounts reads Shed records: provider/name, 7d usage, active, rate-limited and signed-out", () => {
+  const a = pure.shedAccounts({ accounts: [
+    { provider: "claude", name: "guyjrt", flow: { state: "signed_in" }, usage: { windows: [{ id: "5h", used_pct: 90 }, { id: "7d", used_pct: 43 }] }, preferred: true },
+    { provider: "claude", name: "work", flow: { state: "at_limit" }, usage: { windows: [{ id: "7d", used_pct: 100 }] } },
+    { provider: "codex", name: "default", flow: { state: "signed_out" } },
+    { name: "flat", state: "ok", used_7d: "120%", active: false, preferred: true },
+  ] });
+  assert.deepEqual(a.map((x) => [x.name, x.used7d, x.active, x.rateLimited, x.signedOut, x.tone]), [
+    ["claude/guyjrt", 43, true, false, false, "ok"],
+    ["claude/work", 100, false, true, false, "warn"],
+    ["codex/default", null, false, false, true, "bad"],
+    ["flat", 100, false, false, false, "ok"],
+  ]);
+});
+
+test("hostHealth reads host name, scalar host facts and backup state; null when absent", () => {
+  assert.equal(pure.hostHealth({}), null);
+  assert.deepEqual(pure.hostHealth({ host: "mini" }), { name: "mini", facts: [], backup: null });
+  const h = pure.hostHealth({ host: { name: "mini", load_avg: 1.5, disk_free: "40G", nested: {}, backup: { ok: false, last_at: 100, error: "r2 403" } } });
+  assert.deepEqual([h.name, h.facts, h.backup], ["mini", [["load avg", "1.5"], ["disk free", "40G"]], { state: "failing", at: 100, error: "r2 403", tone: "bad" }]);
+  assert.equal(pure.hostHealth({ backup: "streaming" }).backup.tone, "ok");
+  assert.equal(pure.hostHealth({ backup: { state: "stale" } }).backup.tone, "bad");
+});
+
+const FULL_STATUS = {
+  host: { name: "mini", uptime: "3d" },
+  backup: { state: "streaming", last_at: Math.floor(Date.now() / 1000) - 120 },
+  heavy: { max: 2, holders: [{ repo: "cooee", issue: 1, lane: "cooee-1" }] },
+  accounts: [
+    { provider: "claude", name: "guyjrt", flow: { state: "signed_in" }, usage: { windows: [{ id: "7d", used_pct: 43 }] }, preferred: true },
+    { provider: "claude", name: "<w>", flow: { state: "at_limit" }, usage: { windows: [{ id: "7d", used_pct: 95 }] } },
+    { provider: "codex", name: "default", flow: { state: "signed_out" } },
+  ],
+  repos: [
+    { name: "a", provider: "anvil", integration: "staging", in_flight: 1, effective_cap: 1, configured_cap: 2, queued: 0, heavy: true, recovery_active: true },
+    { name: "b", provider: "anvil", integration: "main", in_flight: 0, effective_cap: 2, configured_cap: 2, queued: 0, auto_recovery: false },
+  ],
+  open_asks: [],
+};
+
+test("lanes tab leads with a one-line host strip: heavy slots with holders, the active account and the rest", () => {
+  const { g, t, host } = sheetSandbox({ status: FULL_STATUS });
+  assert.equal(g.hostStripHtml({ repos: [], open_asks: [] }), "", "nothing reported, no strip");
   t.renderLanes();
-  assert.match(host.innerHTML, /data-host>host mini</);
-  assert.match(host.innerHTML, /class="lbl paused" data-heavy title="a">heavy 2\/2</);
-  assert.match(host.innerHTML, /class="lbl queued" data-account="claude">● claude · ok · 3 lanes</);
-  assert.match(host.innerHTML, /class="lbl paused" data-account="&lt;c&gt;">● &lt;c&gt; · rate-limited</);
+  const strip = host.innerHTML.split("data-hoststrip")[1].split("</button>")[0];
+  assert.ok(host.innerHTML.indexOf("data-hoststrip") < host.innerHTML.indexOf("data-lane-group") || !host.innerHTML.includes("data-lane-group"));
+  assert.ok(!strip.includes("\n"), "one line");
+  assert.match(strip, /data-strip-host>mini</);
+  assert.match(strip, /data-strip-heavy>heavy 1\/2 \(cooee#1\)</);
+  assert.match(strip, /data-strip-account="claude\/guyjrt">claude\/guyjrt 43% <i class="dot ok">●<\/i>/);
+  assert.match(strip, /data-strip-more>\+2 accounts</);
+  assert.ok(!strip.includes("data-strip-backup"), "healthy backup stays out of the strip");
+  assert.equal((host.innerHTML.match(/data-hoststrip/g) || []).length, 1);
   const repoRow = (n) => host.innerHTML.split(`data-repo-jump="${n}"`)[1].split("data-repo-jump=")[0];
   assert.match(repoRow("a"), /1\/1 in flight/);
   assert.match(repoRow("a"), /data-cap>cap 1\/2</);
@@ -885,7 +936,49 @@ test("host bar shows host, heavy slots and Shed accounts; repo rows show caps an
   assert.match(repoRow("b"), /data-recovery="off">auto-recovery off</);
   assert.ok(!repoRow("b").includes("data-cap"));
   t.renderQueue();
-  assert.match(host.innerHTML, /data-hostbar/, "queue tab shows the bar too");
+  assert.match(host.innerHTML, /data-hoststrip/, "queue tab shows the strip too");
+});
+
+test("host strip adapts to partial status: heavy only, one account, a failing backup, escaped names", () => {
+  const { g } = sheetSandbox();
+  const heavyOnly = g.hostStripHtml({ max_heavy: 2, heavy_active: 2 });
+  assert.match(heavyOnly, /class="a" data-strip-heavy>heavy 2\/2</, "full slots warn");
+  assert.ok(!heavyOnly.includes("data-strip-account") && !heavyOnly.includes("data-strip-host"));
+  const one = g.hostStripHtml({ accounts: [{ name: "<x>", state: "rate-limited" }] });
+  assert.match(one, /data-strip-account="&lt;x&gt;">&lt;x&gt; limited <i class="dot warn">●<\/i>/);
+  assert.ok(!one.includes("data-strip-more") && !one.includes("<x>"));
+  assert.match(g.hostStripHtml({ accounts: ["a", "b"] }), /\+1 account</);
+  assert.match(g.hostStripHtml({ backup: { state: "<failed>" } }), /class="r" data-strip-backup>backup &lt;failed&gt;</);
+});
+
+test("barn / host sheet lists host + backup, every heavy slot and every account with a 7d bar and badges", () => {
+  const { g } = sheetSandbox();
+  const html = g.hostSheetHtml(FULL_STATUS);
+  assert.match(html, /data-sheet-host[\s\S]*<b>mini<\/b>[\s\S]*uptime 3d/);
+  assert.match(html, /data-backup="ok"[\s\S]*streaming · 2m ago/);
+  assert.match(html, /heavy slots 1\/2/);
+  assert.match(html, /data-heavy-slot="1"[\s\S]*slot 1 · cooee#1 <span class="m">· cooee-1<\/span>[\s\S]*held/);
+  assert.match(html, /data-heavy-slot="2"[\s\S]*slot 2 · <span class="m">free<\/span>/);
+  assert.match(html, /shed accounts \(3\)/);
+  const acct = (n) => html.split(`data-acct="${n}"`)[1].split("data-acct=")[0];
+  assert.match(acct("claude/guyjrt"), /data-acct-active>● active</);
+  assert.match(acct("claude/guyjrt"), /<progress class="u7 " max="100" value="43"><\/progress> 43% 7d/);
+  assert.match(acct("claude/&lt;w&gt;"), /data-acct-limited>rate-limited</);
+  assert.match(acct("claude/&lt;w&gt;"), /class="u7 hi" max="100" value="95"/);
+  assert.match(acct("codex/default"), /data-acct-out>signed out</);
+  assert.match(acct("codex/default"), /7d usage n\/a/);
+  assert.ok(!html.includes("<w>"), "account names escaped");
+  assert.match(g.hostSheetHtml({}), /drover reports no host/);
+  assert.match(g.hostSheetHtml({ heavy_active: 1 }), /slot 1 · <span class="m">in use<\/span>/, "count without holders");
+});
+
+test("the host strip opens the barn / host sheet on both tabs", () => {
+  assert.ok(appSrc.includes("document.querySelectorAll('[data-hoststrip]').forEach((b) => b.addEventListener('click', () => openHostSheet()))"));
+  assert.ok(appSrc.includes("openSheet('barn / host', hostSheetHtml(state.status))"));
+  const lanes = slice(appSrc, "function renderLanes(", "function openSheet(");
+  const queue = slice(appSrc, "function renderQueue(", "function classifyEvent(");
+  assert.ok(lanes.includes("bindHostStrip();") && queue.includes("bindHostStrip();"));
+  assert.ok(!appSrc.includes("hostBarHtml"), "old multi-chip bar removed");
 });
 
 test("issue and event sheets wire the gate breakdown and anvil-ui issue link; row links skip the sheet", () => {
@@ -992,7 +1085,7 @@ test("[queue] epic slugs are escaped in headers", () => {
 // ---- #5: Web Push alerts opt-in (drover#10) ----
 const push = await import(new URL("../dist/push.js", import.meta.url).href);
 
-function pushRig({ subscribed = false, enabled = true, perm = "granted", grant = "granted", failOn = null } = {}) {
+function pushRig({ subscribed = false, enabled = true, perm = "granted", grant = "granted", failOn = null, keyFails = false, firstVisit = false } = {}) {
   const log = [];
   const key = Buffer.from(Uint8Array.from({ length: 65 }, (_, i) => i + 190)).toString("base64url");
   let sub = null;
@@ -1010,14 +1103,28 @@ function pushRig({ subscribed = false, enabled = true, perm = "granted", grant =
   const nav = {
     userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
     serviceWorker: {
-      register: async (u) => { log.push(["register", u]); registered = true; return { pushManager }; },
+      register: async (u) => {
+        log.push(["register", u]);
+        registered = true;
+        if (!firstVisit) return { active: {}, pushManager };
+        // First visit: the worker is still installing; subscribe() would reject until it activates.
+        const ls = [];
+        const sw = { state: "installing", addEventListener: (t, f) => ls.push(f), removeEventListener() {} };
+        const reg = { active: null, installing: sw, pushManager };
+        pushManager.subscribe = async (o) => {
+          if (!reg.active) throw new Error("no active service worker");
+          log.push(["subscribe", o.userVisibleOnly, [...o.applicationServerKey]]); sub = mkSub("https://push.example/new"); return sub;
+        };
+        setTimeout(() => { sw.state = "activated"; reg.active = sw; log.push(["activated"]); ls.forEach((f) => f()); }, 5);
+        return reg;
+      },
       getRegistration: async () => (registered ? { pushManager } : undefined),
     },
   };
   const api = async (p, o = {}) => {
     log.push(["api", o.method || "GET", p, o.body ? JSON.parse(o.body) : undefined]);
     if (failOn && o.method === failOn) throw new Error("boom");
-    if (p.endsWith("/vapid-key")) return { key, enabled };
+    if (p.endsWith("/vapid-key")) { if (keyFails) throw new Error("key lookup down"); return { key, enabled }; }
     if (o.method === "POST") return { subscribed: true, enabled };
     return { removed: true };
   };
@@ -1097,7 +1204,7 @@ test("settings alerts row re-reads push status after a failed flip", () => {
 test("index.html cache-busts app.js past the pre-push version", () => {
   const html = fs.readFileSync(new URL("../dist/index.html", import.meta.url), "utf8");
   const v = Number((html.match(/\/app\.js\?v=(\d+)/) || [])[1]);
-  assert.ok(v >= 13, `app.js?v=${v}: bump it when app.js changes`);
+  assert.ok(v >= 18, `app.js?v=${v}: bump it when app.js changes`);
 });
 
 test("push status reads getSubscription and the server's enabled flag", async () => {
@@ -1119,4 +1226,744 @@ test("settings sheet shows the alerts row only when push is supported", () => {
   assert.ok(sheet.includes("pushSupported(window) ?"), "row not gated on PushManager");
   assert.ok(sheet.includes('<p class="sh">alerts</p>') && sheet.includes('class="row tap" data-push-toggle'), "alerts row missing");
   assert.ok(appSrc.includes("from '/push.js"), "push.js import missing");
+});
+
+// ---- #22: Scene pages active repos only by default; rich lane transcript rendering ----
+const sceneSrc22 = fs.readFileSync(path.join(process.cwd(), "dist/scene.js"), "utf8");
+function sceneSandbox(store = {}) {
+  const ctx = {
+    localStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } },
+    String, Number, Object,
+  };
+  vm.createContext(ctx);
+  const code = slice(sceneSrc22, "// Which repos the switcher", "let on = false;") +
+    slice(sceneSrc22, "function orderedRepos(", "function lookStyle(") +
+    "globalThis.__t = { orderedRepos, repoModePill, activeIndex, mode: () => repoMode };";
+  vm.runInContext(code, ctx);
+  return ctx.__t;
+}
+const REPOS = [
+  { name: "a", paused: true, in_flight: 0, queued: 3 },
+  { name: "b", paused: false, in_flight: 1, queued: 0 },
+  { name: "c", paused: true, in_flight: 0, queued: 0 },
+  { name: "d", paused: false, in_flight: 0, queued: 2 },
+];
+
+test("scene: active mode is the default and pages only unpaused repos", () => {
+  const t = sceneSandbox();
+  assert.equal(t.mode(), "active");
+  assert.deepEqual([...t.orderedRepos({ repos: REPOS }).map((r) => r.name)], ["b", "d"]);
+  assert.deepEqual([...t.orderedRepos({ repos: REPOS }, "all").map((r) => r.name)], ["b", "d", "a", "c"]);
+});
+
+test("scene: zero active repos falls back to every repo", () => {
+  const t = sceneSandbox();
+  const paused = REPOS.map((r) => ({ ...r, paused: true, in_flight: 0 }));
+  assert.equal(t.orderedRepos({ repos: paused }).length, 4);
+  assert.equal(t.repoModePill({ repos: paused }), null, "nothing to toggle when none active");
+});
+
+test("scene: a paused repo with lanes in flight or open asks stays in active mode, and the pill counts it", () => {
+  const t = sceneSandbox();
+  const repos = [...REPOS, { name: "e", paused: true, in_flight: 2, queued: 0 }];
+  const asks = [{ id: 1, repo: "c" }];
+  const names = [...t.orderedRepos({ repos, asks }).map((r) => r.name)];
+  assert.deepEqual(names, ["b", "d", "e", "c"], "unpaused first, then most in flight; a (paused, idle, no asks) hidden");
+  assert.equal(t.repoModePill({ repos, asks }, "active").label, `active ${names.length}`, "pill count matches what the scene pages");
+});
+
+test("scene: [active N] / [all M] pill, hidden when every repo is active; mode persists", () => {
+  const t = sceneSandbox();
+  assert.deepEqual({ ...t.repoModePill({ repos: REPOS }, "active") }, { mode: "active", label: "active 2", next: "all" });
+  assert.deepEqual({ ...t.repoModePill({ repos: REPOS }, "all") }, { mode: "all", label: "all 4", next: "active" });
+  assert.equal(t.repoModePill({ repos: REPOS.map((r) => ({ ...r, paused: false })) }), null);
+  assert.equal(sceneSandbox({ "drover.scene-repos": "all" }).mode(), "all");
+  assert.ok(sceneSrc22.includes('class="hrm"'), "pill missing from scene chrome");
+  assert.ok(sceneSrc22.includes("localStorage.setItem('drover.scene-repos', repoMode)"), "pill click must persist the mode");
+});
+
+function laneLog() {
+  const ctx = {};
+  vm.createContext(ctx);
+  vm.runInContext(slice(appSrc, "function esc(", "// --- pure:begin") + "globalThis.__f = laneLogHtml;", ctx);
+  return ctx.__f;
+}
+
+test("lane log: leading > prompt collapses behind ▸ prompt (N lines); later quotes stay inline", () => {
+  const html = laneLog()("> line one\n>\n> line two\n\nworking on it\n> HEADS-UP: merge");
+  assert.match(html, /^<div class="lane-log"><details class="lt-prompt"><summary><span class="lt-tw">▸<\/span> prompt \(2 lines\)<\/summary>/);
+  assert.ok(!/<details[^>]* open/.test(html), "prompt starts collapsed");
+  assert.ok(html.includes("<p>working on it</p>"), "live activity sits outside the collapsed prompt");
+  assert.ok(html.includes("<blockquote>HEADS-UP: merge</blockquote>"));
+  assert.ok(!laneLog()("no prompt here").includes("lt-prompt"));
+});
+
+test("lane log: headings, bullets, numbered lists, bold and inline code", () => {
+  const html = laneLog()("## Plan\n- first **bold**\n- use `x()`\n1. step\nplain");
+  assert.ok(html.includes('<p class="lt-h h2">Plan</p>'));
+  assert.ok(html.includes("<ul><li>first <b>bold</b></li><li>use <code>x()</code></li></ul><ol><li>step</li></ol><p>plain</p>"));
+});
+
+test("lane log: fenced code keeps its language and highlights keywords, strings, numbers, comments", () => {
+  const html = laneLog()("```sh\nif true; then echo \"hi\" 42 # note\nfi\n```\nafter");
+  assert.ok(html.includes('<pre class="lt-code" data-lang="sh"><code>'));
+  assert.ok(html.includes('<span class="tk-k">if</span>'));
+  assert.ok(html.includes('<span class="tk-s">&quot;hi&quot;</span>'));
+  assert.ok(html.includes('<span class="tk-n">42</span>'));
+  assert.ok(html.includes('<span class="tk-c"># note</span>'));
+  assert.ok(html.endsWith("<p>after</p></div>"));
+  assert.ok(laneLog()("```\nhttps://x.y/z\n```").includes("https://x.y/z"), "a URL is not a comment");
+  assert.ok(laneLog()("```js\nlet a\n").includes('<span class="tk-k">let</span>'), "an unclosed fence (cut tail) still renders");
+});
+
+test("lane log: [tool] rows get completed/failed/pending chips; multi-line titles fold the rest", () => {
+  const html = laneLog()("[tool] cargo test (completed)\n[tool] rm x (failed)\n[tool] wait (pending)\n[tool] cat <<EOF\nbody\nEOF (completed)\n[tool] no status");
+  assert.ok(html.includes('<div class="lt-tool"><span class="lt-tt">cargo test</span><i class="lt-st g">completed</i></div>'));
+  assert.ok(html.includes('<span class="lt-tt">rm x</span><i class="lt-st r">failed</i>'));
+  assert.ok(html.includes('<span class="lt-tt">wait</span><i class="lt-st a">pending</i>'));
+  assert.ok(html.includes('<span class="lt-tt">cat &lt;&lt;EOF</span><i class="lt-st g">completed</i><details><summary>+2 lines</summary><pre>body\nEOF</pre></details>'));
+  assert.ok(html.includes('<span class="lt-tt">no status</span></div>'));
+});
+
+test("lane log: a status-less [tool] row does not swallow later prose ending in a status", () => {
+  const html = laneLog()("[tool] npm test\nThe build broke here (failed)\nmore text");
+  assert.ok(html.includes('<div class="lt-tool"><span class="lt-tt">npm test</span></div>'), "unfinished row stays one line, no chip");
+  assert.ok(html.includes("<p>The build broke here (failed)</p><p>more text</p>"), "prose after it renders as prose");
+  const cont = laneLog()("[tool] echo \"a\nb\" (completed)\nafter");
+  assert.ok(cont.includes('<span class="lt-tt">echo &quot;a</span><i class="lt-st g">completed</i>'), "open quote still joins lines");
+  assert.ok(cont.endsWith("<p>after</p></div>"));
+});
+
+test("lane log: every untrusted string is escaped (no XSS through markdown, code, tools or fence lang)", () => {
+  const evil = '<img src=x onerror=alert(1)>';
+  const html = laneLog()(`> ${evil}\n## ${evil}\n- **${evil}**\n\`${evil}\`\n\`\`\`"><script>\n${evil}\n\`\`\`\n[tool] ${evil} (failed)\n${evil}`);
+  assert.ok(!/<img|<script|onerror=alert\(1\)>/.test(html.replace(/&lt;img src=x onerror=alert\(1\)&gt;/g, "")), html);
+  assert.ok(!html.includes('data-lang="\\"'), "fence lang cannot break out of the attribute");
+  assert.equal(laneLog()(""), '<div class="lane-log"><p class="m">(empty log)</p></div>');
+});
+
+test("lane sheet renders the tail through laneLogHtml, styled in board.css", () => {
+  assert.ok(appSrc.includes("$('#sheet-body').innerHTML = laneLogHtml(res.tail);"));
+  const css = fs.readFileSync(path.join(process.cwd(), "dist/board.css"), "utf8");
+  for (const sel of [".lt-prompt", ".lt-tool", ".lt-st.g", ".lt-st.r", ".lt-st.a", ".lt-code", ".tk-k", ".hs .hrm"]) {
+    assert.ok(css.includes(sel), `board.css missing ${sel}`);
+  }
+});
+
+// ---- #20: one blocked-by pill + dependency DAG rail ----
+test("blockedInfo merges blocked_by with a 'blocked by' waiting note into one deduped list", () => {
+  assert.deepEqual({ ...pure.blockedInfo("blocked by #3", [3, 5], 9) }, { blocked: [3, 5], waiting: "" });
+  assert.deepEqual({ ...pure.blockedInfo("blocked by #7, #2", [], 9) }, { blocked: [2, 7], waiting: "" });
+  assert.deepEqual({ ...pure.blockedInfo("Blocked by #4 until 2026-12-20", null, 9) }, { blocked: [4], waiting: "" }, "only #N counts from the note");
+  assert.deepEqual({ ...pure.blockedInfo("heavy slot", [3], 9) }, { blocked: [3], waiting: "heavy slot" }, "other notes stay");
+  assert.deepEqual({ ...pure.blockedInfo(undefined, undefined, 9) }, { blocked: [], waiting: "" });
+  assert.deepEqual({ ...pure.blockedInfo("blocked by #9", [9], 9) }, { blocked: [], waiting: "" }, "never itself");
+  assert.equal(pure.blockedText([3, 5]), "blocked by #3, #5");
+  assert.equal(pure.blockedText([]), "");
+});
+
+const R = (number, blocked = [], repo = "a") => ({ repo, number, blocked });
+
+test("dagLayout: one track per blocker spanning its dependents; overlapping spans get separate tracks", () => {
+  // 0:#1  1:#2(<-1)  2:#3(<-1)  3:#4(<-2)
+  const lay = pure.dagLayout([R(1), R(2, [1]), R(3, [1]), R(4, [2])]);
+  assert.equal(lay.tracks, 2);
+  assert.deepEqual(lay.edges.map((e) => ({ ...e })), [
+    { from: 0, to: 1, track: 0 },
+    { from: 0, to: 2, track: 0 },
+    { from: 1, to: 3, track: 1 },
+  ]);
+  assert.deepEqual([...lay.nodes], [0, 1, 2, 3]);
+  // disjoint spans reuse track 0
+  const seq = pure.dagLayout([R(1), R(2, [1]), R(3), R(4, [3])]);
+  assert.equal(seq.tracks, 1);
+  assert.deepEqual(seq.edges.map((e) => e.track), [0, 0]);
+});
+
+test("dagLayout: blockers below dependents, other repos, hidden rows and self-links draw no wrong edges", () => {
+  const up = pure.dagLayout([R(5, [6]), R(6)]);
+  assert.deepEqual(up.edges.map((e) => ({ ...e })), [{ from: 1, to: 0, track: 0 }]);
+  const none = pure.dagLayout([R(1), R(2, [1], "b"), R(3, [99]), R(4, [4])]);
+  assert.deepEqual([...none.edges], []);
+  assert.equal(none.tracks, 0);
+  assert.deepEqual(pure.dagLayout([]).edges.length, 0);
+});
+
+test("dagNeighbors gives direct blockers and dependents only", () => {
+  const lay = pure.dagLayout([R(1), R(2, [1]), R(3, [2])]);
+  assert.deepEqual({ ...pure.dagNeighbors(lay, 1) }, { up: [0], down: [2] });
+  assert.deepEqual({ ...pure.dagNeighbors(lay, 0) }, { up: [], down: [1] });
+  assert.deepEqual({ ...pure.dagNeighbors(null, 0) }, { up: [], down: [] });
+});
+
+test("dagShown: auto-on for a filtered repo with edges; the toggle forces on or off", () => {
+  const lay = pure.dagLayout([R(1), R(2, [1])]);
+  assert.equal(pure.dagShown("", "a", lay), true);
+  assert.equal(pure.dagShown("", "", lay), false);
+  assert.equal(pure.dagShown("1", "", lay), true);
+  assert.equal(pure.dagShown("0", "a", lay), false);
+  assert.equal(pure.dagShown("1", "a", pure.dagLayout([R(1)])), false, "no edges, no rail");
+});
+
+test("dagPath draws node → elbow → track → elbow → node, in either direction", () => {
+  assert.equal(pure.dagPath({ track: 0 }, 10, 50), "M6.5 10H11.5Q16.5 10 16.5 15V45Q16.5 50 11.5 50H6.5");
+  assert.equal(pure.dagPath({ track: 1 }, 50, 10), "M6.5 50H21.5Q26.5 50 26.5 45V15Q26.5 10 21.5 10H6.5");
+  assert.equal(pure.dagPath({ track: 0 }, 10, 14), "M6.5 10H14.5Q16.5 10 16.5 12V12Q16.5 14 14.5 14H6.5", "tight rows shrink the elbow");
+  assert.equal(pure.dagWidth(0), 0);
+  assert.equal(pure.dagWidth(2), 33);
+});
+
+test("dagSvg renders one path per edge and hollow nodes for blocked rows", () => {
+  const lay = pure.dagLayout([R(1), R(2, [1]), R(3, [1])]);
+  const svg = pure.dagSvg(lay, [20, 60, 100], 120);
+  assert.match(svg, /^<svg class="dag" width="23" height="120" viewBox="0 0 23 120" aria-hidden="true">/);
+  assert.equal((svg.match(/<path /g) || []).length, 2);
+  assert.match(svg, /data-dag-from="0" data-dag-to="2"/);
+  assert.match(svg, /<circle cx="6.5" cy="20" r="3" data-dag-node="0"><\/circle>/);
+  assert.match(svg, /data-dag-node="1" class="bk"/);
+  assert.equal(pure.dagSvg(pure.dagLayout([R(1)]), [1], 10), "");
+  assert.equal((pure.dagSvg(lay, [20, 60], 120).match(/<path /g) || []).length, 1, "unmeasured rows are skipped");
+});
+
+const DAG_Q = [
+  { repo: "a", issue: 1, stage: "impl" },
+  { repo: "a", issue: 2, stage: "queued", position: 1, waiting: "blocked by #1", blocked_by: [1] },
+  { repo: "a", issue: 3, stage: "queued", position: 2, waiting: "blocked by #1, #2", blocked_by: [2, 1] },
+];
+
+test("[queue] a blocked row shows one 'blocked by #N, #M' pill, not a waiting note beside it", () => {
+  const { t, host } = boardSandbox({ queue: DAG_Q });
+  t.renderQueue();
+  const row = (n) => host.innerHTML.split(`data-issue-num="${n}"`)[1].split("data-issue-num=")[0];
+  assert.equal((row(3).match(/blocked by/g) || []).length, 1);
+  assert.match(row(3), /<span class="lbl paused" data-blocked>blocked by #1, #2<\/span>/);
+  assert.equal((row(2).match(/blocked by/g) || []).length, 1);
+  assert.ok(!row(1).includes("blocked by"));
+});
+
+test("[queue] graph chip and rail: auto-on with a repo filter, off unfiltered, toggle overrides", () => {
+  const on = boardSandbox({ queue: DAG_Q, repoFilter: "a", dagMode: "" });
+  on.t.renderQueue();
+  assert.match(on.host.innerHTML, /<button type="button" class="on" data-dag-toggle><span>graph<\/span><\/button>/);
+  assert.match(on.host.innerHTML, /<div class="dag-host dag-on" data-dag-host>/);
+  assert.match(on.host.innerHTML, /data-issue-num="1"[^>]*data-dag-i="0"/);
+  assert.equal(on.ctx.state.dag.edges.length, 3);
+
+  const off = boardSandbox({ queue: DAG_Q, dagMode: "" });
+  off.t.renderQueue();
+  assert.match(off.host.innerHTML, /<button type="button" class="" data-dag-toggle>/);
+  assert.match(off.host.innerHTML, /<div class="dag-host" data-dag-host>/);
+  assert.equal(off.ctx.state.dag, null);
+
+  const forced = boardSandbox({ queue: DAG_Q, dagMode: "1" });
+  forced.t.renderQueue();
+  assert.match(forced.host.innerHTML, /dag-host dag-on/);
+
+  const plain = boardSandbox({ queue: Q, repoFilter: "a" });
+  plain.t.renderQueue();
+  assert.ok(!plain.host.innerHTML.includes("data-dag-toggle"), "no blockers, no chip");
+});
+
+const steps = (q, o) => pure.workflowSteps(q, o).map((s) => `${s.label}:${s.status}`).join(" ");
+
+test("workflow stepper: core stages always, arch/design/verify only when configured or used", () => {
+  assert.equal(steps({ stage: "impl" }), "impl:active checks:todo review:todo merged:todo");
+  assert.equal(steps({ stage: "queued" }), "impl:todo checks:todo review:todo merged:todo");
+  assert.equal(
+    steps({ stage: "review", pr_number: 3, workflow: { done: [] } }, { roles: ["impl", "rev", "architect", "design", "verify"] }),
+    "arch:skip design:skip impl:done checks:done review:active verify:todo merged:todo",
+    "configured pre-impl stages this issue skipped show as skipped, not done",
+  );
+  assert.equal(
+    steps({ stage: "review", pr_number: 3 }, { roles: ["architect", "design"] }),
+    "arch:done design:done impl:done checks:done review:active merged:todo",
+    "workflow.done not reported: passed stages are not claimed skipped",
+  );
+  assert.equal(
+    steps({ stage: "impl", workflow: { done: ["design"], notes: { design: "use tabs" } } }),
+    "design:done impl:active checks:todo review:todo merged:todo",
+    "present in workflow, not configured: still shown",
+  );
+  assert.equal(steps({ stage: "architect" }), "arch:active impl:todo checks:todo review:todo merged:todo");
+  assert.equal(steps({ stage: "verify", workflow: { verify: null } }, { roles: [] }), "impl:done checks:done review:done verify:active merged:todo");
+  assert.equal(steps({ stage: "ready-to-merge" }), "impl:done checks:done review:done merged:active");
+  assert.equal(steps({ stage: "merged" }), "impl:done checks:done review:done merged:done");
+  assert.equal(steps({ stage: "parked", workflow: { done: ["architect"] } }), "arch:done impl:todo checks:todo review:todo merged:todo");
+});
+
+test("workflow stepper: a fix round marks the stage that sent it back red", () => {
+  assert.equal(steps({ stage: "fix", last_verdict: "FAIL: x" }, { checks: "fail" }), "impl:active checks:fail review:todo merged:todo");
+  assert.equal(steps({ stage: "fix", last_verdict: "FAIL: x" }, { checks: "pass" }), "impl:active checks:todo review:fail merged:todo");
+  assert.equal(
+    steps({ stage: "fix", workflow: { verify: { sha: "a", pass: false } } }, { checks: "pass" }),
+    "impl:active checks:todo review:todo verify:fail merged:todo",
+  );
+  assert.equal(steps({ stage: "fix" }), "impl:active checks:todo review:todo merged:todo");
+});
+
+test("workflow stepper: waiting-ask sits on the pending pre-impl stage, else impl / review", () => {
+  const roles = ["design", "architect"];
+  assert.equal(steps({ stage: "waiting-ask" }, { roles }), "arch:active design:todo impl:todo checks:todo review:todo merged:todo");
+  assert.equal(steps({ stage: "waiting-ask", workflow: { done: ["architect"] } }, { roles }), "arch:done design:active impl:todo checks:todo review:todo merged:todo");
+  assert.equal(steps({ stage: "waiting-ask", pr_number: 4 }), "impl:done checks:done review:active merged:todo");
+  assert.equal(steps({ stage: "waiting-ask" }), "impl:active checks:todo review:todo merged:todo");
+});
+
+test("stepper html: arch/design notes are buttons revealing an escaped summary; others plain", () => {
+  const { g } = sheetSandbox();
+  const html = g.stepperHtml(pure.workflowSteps({ stage: "impl", workflow: { done: ["design", "architect"], notes: { design: "<b>tabs</b>", architect: " " } } }));
+  assert.match(html, /<div class="wf" data-stepper><span class="wf-s wf-done" data-step="architect" data-step-status="done">✓ arch<\/span>/, "blank note: no button");
+  assert.match(html, /<button type="button" class="wf-s wf-done" data-step="design" data-step-status="done" aria-expanded="false"><span>✓ design<\/span><\/button>/);
+  assert.match(html, /<span class="wf-s wf-active" data-step="impl" data-step-status="active">impl<\/span>/);
+  assert.match(html, /<div class="wf-note body-md" data-step-note="design" hidden>&lt;b&gt;tabs&lt;\/b&gt;<\/div>/);
+  assert.equal(g.stepperHtml([]), "");
+  const btnCss = (fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8").match(/button\.wf-s\{([^}]*)\}/) || [])[1];
+  assert.ok(btnCss != null && !/border|padding/.test(btnCss), "button.wf-s must keep the .wf-s / .wf-done / .wf-fail border");
+  for (const s of ["${stepperHtml(steps, loop)}", "loopInfo(q, state.status)", "bindStepper(root);", "workflowSteps(q, { roles: repoCfg?.roles || [], checks: ckNow })"]) {
+    assert.ok(appSrc.includes(s), `issue sheet missing ${s}`);
+  }
+});
+
+test("gatePills: failed first, then timed, cached, skipped; summary-only failures still get a pill", () => {
+  assert.deepEqual(pure.gatePills(pure.parseGates(GK_FAIL)).map((p) => `${p.kind}:${p.id}`), [
+    "fail:core/hygiene", "fail:local/ui-checks", "ok:core/docs", "cached:core/rules", "skip:core/duplication",
+  ]);
+  assert.deepEqual(pure.gatePills(pure.parseGates("1 failed: core/x · setup 0.1s")).map((p) => `${p.kind}:${p.id}`), ["fail:core/x"]);
+  assert.deepEqual(pure.gatePills(pure.parseGates("")), []);
+  const retried = pure.parseGates("FAIL  rust/test  3.0s / 60s\nok    rust/test  2.0s / 60s\nok    core/docs  0.1s / 5s");
+  assert.deepEqual(pure.gatePills(retried).map((p) => `${p.kind}:${p.id}`), ["ok:rust/test", "ok:core/docs"], "retried gate: one pill, last result");
+});
+
+test("checksChip: `N/N ✓` on pass, `✗ <gate>` (+more) on fail, plain chip without gate output", () => {
+  assert.deepEqual({ ...pure.checksChip({ kind: "checks-pass", data: { tail: GK_PASS } }), title: "" }, { pass: true, text: "3/3 ✓", title: "" });
+  const f = pure.checksChip({ kind: "checks-fail", data: { tail: GK_FAIL } });
+  assert.deepEqual([f.pass, f.text, f.title], [false, "✗ core/hygiene +1", "core/hygiene, local/ui-checks"]);
+  assert.equal(pure.checksChip({ kind: "checks-fail", data: { tail: "FAIL  rust/clippy  3.0s / 60s" } }).text, "✗ rust/clippy");
+  assert.equal(pure.checksChip({ kind: "checks-fail", data: {} }).text, "checks ✗");
+  assert.equal(pure.checksChip(null), null);
+});
+
+test("queue rows show the per-gate checks chip for the current head", () => {
+  const { t, host } = sheetSandbox({
+    status: { repos: [{ name: "a" }], open_asks: [] },
+    queue: [{ repo: "a", issue: 4, stage: "fix", pr_number: 9, head_sha: "h1" }, { repo: "a", issue: 5, stage: "review", pr_number: 10 }],
+    events: [
+      { seq: 1, kind: "checks-fail", repo: "a", issue: 4, data: { head_sha: "h1", tail: "FAIL  rust/clippy  3.0s / 60s\n1 failed: rust/clippy" } },
+      { seq: 2, kind: "checks-pass", repo: "a", issue: 5, data: { tail: GK_PASS } },
+    ],
+  });
+  t.renderQueue();
+  const row = (n) => host.innerHTML.split(`data-issue-num="${n}"`)[1].split("data-issue-num=")[0];
+  assert.match(row(4), /<span class="lbl bad" data-checks="fail" title="rust\/clippy">✗ rust\/clippy<\/span>/);
+  assert.match(row(5), /<span class="lbl ok" data-checks="pass" title="4 gates passed · setup 0\.5s">3\/3 ✓<\/span>/);
+  assert.ok(!host.innerHTML.includes("data-stepper"), "rows keep the single stage badge");
+});
+
+test("ciStatus reads the entry's ci field or ci / nightly events; chip links only http(s) runs", () => {
+  assert.equal(pure.ciStatus({ repo: "a", issue: 1 }, []), null);
+  const own = pure.ciStatus({ repo: "a", issue: 1, ci: { name: "build", conclusion: "failure", url: "https://gh/run/1" } }, []);
+  assert.deepEqual([own.tone, own.name, own.url], ["fail", "build", "https://gh/run/1"]);
+  assert.equal(pure.ciStatus({ repo: "a", issue: 1, ci_status: "in_progress" }, []).tone, "pending");
+  const evs = [
+    { seq: 1, kind: "ci", repo: "a", issue: 1, data: { status: "success", name: "ci" } },
+    { seq: 2, kind: "job-nightly", repo: "a", issue: null, data: { ok: false, tail: "x" } },
+    { seq: 3, kind: "ci", repo: "b", issue: 1, data: { status: "failure" } },
+    { seq: 4, kind: "checks-fail", repo: "a", issue: 1 },
+  ];
+  assert.equal(pure.ciStatus({ repo: "a", issue: 1 }, evs).tone, "pass", "row: own issue only");
+  const wide = pure.ciStatus({ repo: "a", issue: 1 }, evs, "a", 1, true);
+  assert.deepEqual([wide.tone, wide.name], ["pass", "ci"], "sheet: the issue's own CI wins over a newer nightly");
+  assert.equal(pure.ciStatus({ repo: "a", issue: 2 }, [{ seq: 1, kind: "job-nightly", repo: "a", data: { error: "boom" } }], "a", 2, true).tone, "fail");
+
+  const prFail = [
+    { seq: 1, kind: "ci", repo: "a", issue: 1, data: { conclusion: "failure" } },
+    { seq: 2, kind: "job-nightly", repo: "a", issue: null, data: { ok: true } },
+  ];
+  assert.equal(pure.ciStatus({ repo: "a", issue: 1 }, prFail, "a", 1, true).tone, "fail", "a newer nightly pass never hides a failed PR run");
+  const repoCi = [
+    { seq: 1, kind: "ci", repo: "a", issue: null, data: { conclusion: "failure" } },
+    { seq: 2, kind: "github-actions", repo: "a", data: { conclusion: "failure" } },
+  ];
+  assert.equal(pure.ciStatus({ repo: "a", issue: 1 }, repoCi, "a", 1, true), null, "repo-wide: only job-nightly counts");
+  const fallback = pure.ciStatus({ repo: "a", issue: 1 }, [...repoCi, { seq: 0, kind: "job-nightly", repo: "a", data: { ok: true } }], "a", 1, true);
+  assert.deepEqual([fallback.tone, fallback.name], ["pass", "nightly"]);
+
+  const tone = (v) => pure.ciStatus({ repo: "a", issue: 1, ci: v }, [])?.tone;
+  for (const v of ["startup_failure", "stale", "failure", "cancelled", "timed_out"]) assert.equal(tone(v), "fail", v);
+  for (const v of ["queued", "in_progress", "pending", "waiting"]) assert.equal(tone(v), "pending", v);
+  for (const v of ["neutral", "skipped", "completed", "weird"]) assert.equal(tone(v), "neutral", v);
+  assert.equal(tone({ status: "completed", conclusion: null }), "neutral", "completed without conclusion is not pending");
+
+  const { g } = sheetSandbox();
+  assert.equal(g.ciChipHtml({ tone: "pass", name: "ci", state: "success", url: "https://gh/r/1" }),
+    '<a class="lbl ok" data-ci="pass" title="ci: success" href="https://gh/r/1" target="_blank" rel="noopener">ci ✓</a>');
+  assert.equal(g.ciChipHtml({ tone: "fail", name: "<n>", state: "x", url: "javascript:alert(1)" }),
+    '<span class="lbl bad" data-ci="fail" title="&lt;n&gt;: x">&lt;n&gt; ✗</span>');
+  assert.equal(g.ciChipHtml(null), "");
+  assert.equal(g.ciChipHtml({ tone: "neutral", name: "ci", state: "skipped", url: "" }), '<span class="lbl skip" data-ci="neutral" title="ci: skipped">ci –</span>');
+  assert.equal(g.prInlineHtml({ repo: "a", issue: 1, ci: "failure" }), '<span class="lbl bad" data-ci="fail" title="ci: failure">ci ✗</span>', "no PR: CI chip still shows");
+  assert.equal(g.prInlineHtml({ repo: "a", issue: 1, ci: "failure" }, { ci: false }), "");
+  assert.match(g.prInlineHtml({ repo: "a", issue: 1, pr_number: 2, ci: "success" }), /data-ci="pass"/);
+  assert.ok(!g.prInlineHtml({ repo: "a", issue: 1, pr_number: 2, ci: "success" }, { ci: false }).includes("data-ci"));
+});
+
+const evn = (seq, kind = "merged", ts = seq) => ({ seq, ts, kind, repo: "r" });
+
+test("logbook: page URLs carry repo, server-side kind list, before_seq and limit", () => {
+  assert.equal(pure.eventsUrl(), `/api/v1/events?limit=${pure.EVENT_PAGE}`);
+  assert.equal(
+    pure.eventsUrl({ repo: "drover ui", kinds: pure.EVENT_KINDS.asks, before: 42 }),
+    "/api/v1/events?repo=drover%20ui&kind=ask-opened,ask-answered,needs-decision&before_seq=42&limit=100",
+  );
+  assert.equal(pure.eventsUrl({ kinds: pure.EVENT_KINDS.merges, limit: 350 }), "/api/v1/events?kind=merged&limit=350");
+  assert.deepEqual(pure.EVENT_KINDS.verdicts, ["verdict"]);
+  assert.equal(pure.EVENT_KINDS.all, undefined, "[all] stays unfiltered");
+  assert.equal(pure.EVENT_KINDS.lanes, undefined, "[lanes] kinds are open-ended: client-side only");
+  for (const k of [...pure.EVENT_KINDS.merges, ...pure.EVENT_KINDS.verdicts, ...pure.EVENT_KINDS.asks]) {
+    assert.ok(pure.EVENT_KINDS.important.includes(k), `[important] covers ${k}`);
+  }
+});
+
+test("logbook: a page shows whether drover honoured before_seq and kind", () => {
+  const page = [evn(9), evn(8, "verdict")];
+  assert.deepEqual(pure.pageHonours(page, { before: 10, kinds: ["merged", "verdict"] }), { before: true, kind: true });
+  assert.deepEqual(pure.pageHonours(page, { before: 9 }), { before: false, kind: true }, "seq 9 at before_seq=9: ignored");
+  assert.deepEqual(pure.pageHonours(page, { kinds: ["merged"] }), { before: true, kind: false }, "a verdict in a merged page");
+  assert.deepEqual(pure.pageHonours([], { before: 1, kinds: ["merged"] }), { before: true, kind: true });
+});
+
+test("logbook: older pages merge below loaded events, deduped and newest first", () => {
+  assert.equal(pure.oldestSeq([]), null);
+  assert.equal(pure.oldestSeq([evn(7), evn(3), evn(5)]), 3);
+  const merged = pure.mergeEvents([evn(10), evn(9)], [evn(9), evn(4), evn(2)]);
+  assert.deepEqual(merged.map((e) => e.seq), [10, 9, 4, 2]);
+});
+
+test("logbook: live refreshes prepend new events and keep scrolled-back history", () => {
+  const log = [evn(100), evn(99), evn(20), evn(10)];
+  const fresh = [evn(102), evn(101), evn(100)];
+  assert.deepEqual(pure.foldLive(log, fresh).map((e) => e.seq), [102, 101, 100, 99, 20, 10]);
+  assert.deepEqual(pure.foldLive([], fresh).map((e) => e.seq), [102, 101, 100], "nothing loaded yet: the live window");
+  // A full window that starts above everything loaded leaves an unknown gap: restart from the live window.
+  const full = Array.from({ length: pure.BOARD_EVENTS }, (_, i) => evn(1000 - i));
+  assert.deepEqual(pure.foldLive(log, full).map((e) => e.seq), full.map((e) => e.seq));
+  assert.equal(pure.foldLive(log, full.slice(0, 5)).length, log.length + 5, "a short window is complete: no gap");
+});
+
+test("logbook: renders from the paged log with an auto-loading [load older events] pager", () => {
+  const body = appSrc.slice(appSrc.indexOf("function renderEvents("), appSrc.indexOf("const LIVE_LANE_STATES"));
+  assert.ok(body.includes("log.events.filter("), "rows come from the paged logbook, not the live window");
+  assert.ok(body.includes('id="ev-more"') && body.includes("load older events"), "pager button missing");
+  assert.ok(body.includes("watchOlder("), "scroll-to-bottom auto-load missing");
+  assert.ok(appSrc.includes("new IntersectionObserver("), "auto-load needs an IntersectionObserver");
+  assert.ok(appSrc.includes("foldLive(state.log.events, state.events)"), "SSE refresh must fold into the logbook");
+});
+
+// Runs the real logbook()/loadOlderEvents() against a fake drover. `honours` picks which params it applies.
+function logbookHarness(all, honours) {
+  const src = (from, to) => appSrc.slice(appSrc.indexOf(from), appSrc.indexOf(to));
+  const calls = [];
+  const ctx = {
+    ...pure,
+    state: { tab: "events", eventFilter: "merges", repoFilter: "", events: all.slice(0, 5), log: { key: "" }, eventCaps: { kind: null, before: null } },
+    $: () => null,
+    renderEvents: () => {},
+    showToast: (m) => { throw new Error(`unexpected toast: ${m}`); },
+    api: async (url) => {
+      calls.push(url);
+      const u = new URL(url, "http://x");
+      let evs = all;
+      const kinds = u.searchParams.get("kind");
+      const before = u.searchParams.get("before_seq");
+      if (honours.kind && kinds) evs = evs.filter((e) => kinds.split(",").includes(e.kind));
+      if (honours.before && before) evs = evs.filter((e) => e.seq < Number(before));
+      return evs.slice(0, Math.min(500, Number(u.searchParams.get("limit"))));
+    },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(src("function logbook(", "let olderObs") + "\nthis.logbook = logbook; this.loadOlderEvents = loadOlderEvents;", ctx);
+  return { ctx, calls };
+}
+// 400 events, newest first; every 10th is a merge.
+const history = Array.from({ length: 400 }, (_, i) => evn(400 - i, (400 - i) % 10 ? "lane-ended" : "merged"));
+const mergeSeqs = (evs) => evs.filter((e) => e.kind === "merged").map((e) => e.seq);
+
+test("logbook: drover honouring kind + before_seq pages merges with server-side filtering", async () => {
+  const { ctx, calls } = logbookHarness(history, { kind: true, before: true });
+  await ctx.loadOlderEvents();
+  assert.equal(calls[0], "/api/v1/events?kind=merged&before_seq=396&limit=100");
+  assert.deepEqual(ctx.state.eventCaps, { kind: true, before: true });
+  assert.ok(ctx.state.log.done, "fewer than a page of merges left: start of log");
+  assert.deepEqual(mergeSeqs(ctx.logbook().events), mergeSeqs(history), "every merge loaded once, newest first");
+  await ctx.loadOlderEvents();
+  assert.equal(calls.length, 1, "done: no more requests");
+});
+
+test("logbook: drover ignoring kind + before_seq falls back to client filtering and a growing window", async () => {
+  const { ctx, calls } = logbookHarness(history, { kind: false, before: false });
+  await ctx.loadOlderEvents();
+  assert.deepEqual(ctx.state.eventCaps, { kind: false, before: false });
+  assert.equal(calls[1], "/api/v1/events?limit=350", "retried as a wider window without kind=");
+  await ctx.loadOlderEvents();
+  assert.equal(calls[2], "/api/v1/events?limit=450");
+  assert.ok(ctx.state.log.done, "server returned less than asked: start of log");
+  assert.deepEqual(mergeSeqs(ctx.logbook().events), mergeSeqs(history));
+});
+
+test("logbook: switching tab or repo restarts the log from the live window", async () => {
+  const { ctx } = logbookHarness(history, { kind: true, before: true });
+  await ctx.loadOlderEvents();
+  assert.ok(ctx.logbook().events.length > 5);
+  ctx.state.eventFilter = "verdicts";
+  assert.equal(ctx.logbook().events.length, 5);
+  assert.equal(ctx.logbook().done, false);
+});
+
+// ---- PR #24 round 3: review fixes ----
+test("push on (first visit): waits for the new worker to activate before subscribing", async () => {
+  const { deps, log } = pushRig({ firstVisit: true });
+  assert.deepEqual(await push.enablePush(deps), { on: true, enabled: true });
+  const at = (k) => log.findIndex((l) => l[0] === k);
+  assert.ok(at("activated") >= 0 && at("activated") < at("subscribe"), "subscribed before the worker was active");
+});
+
+test("push: a worker that goes redundant rejects instead of hanging", async () => {
+  const ls = [];
+  const sw = { state: "installing", addEventListener: (t, f) => ls.push(f), removeEventListener() {} };
+  const p = push.activated({ active: null, installing: sw });
+  sw.state = "redundant"; ls.forEach((f) => f());
+  await assert.rejects(p, /failed to install/);
+});
+
+test("push status: a failed key lookup still reads the browser subscription, so the row can switch off", async () => {
+  const { deps, log } = pushRig({ subscribed: true, keyFails: true });
+  assert.deepEqual(await push.pushStatus(deps), { on: true, enabled: false });
+  assert.deepEqual(await push.disablePush(deps), { on: false });
+  assert.deepEqual(log.at(-1), ["unsubscribe", "https://push.example/dev1"]);
+});
+
+test("backup tone matches whole words: unhealthy / broken / not ok are bad, never green", () => {
+  const tone = (state) => pure.hostHealth({ backup: { state } }).backup.tone;
+  for (const v of ["unhealthy", "broken", "not ok", "failed", "offline", "degraded", "error: r2"]) assert.equal(tone(v), "bad", v);
+  for (const v of ["ok", "healthy", "streaming", "fresh", "up to date", "OK"]) assert.equal(tone(v), "ok", v);
+  for (const v of ["token", "booked", "syncing"]) assert.equal(tone(v), "", v);
+});
+
+test("scene: ?scene=1 (manifest Scene shortcut) opens the scene; ?scene=0 closes it; else the stored choice", () => {
+  assert.equal(pure.sceneOpenAt("?scene=1", "0"), true);
+  assert.equal(pure.sceneOpenAt("?scene=0", "1"), false);
+  assert.equal(pure.sceneOpenAt("", "1"), true);
+  assert.equal(pure.sceneOpenAt("?x=1", null), false);
+  const m = JSON.parse(fs.readFileSync(path.join(process.cwd(), "dist/manifest.webmanifest"), "utf8"));
+  assert.ok(m.shortcuts.some((sc) => new URL(sc.url, "https://x/").searchParams.get("scene") === "1"));
+  assert.ok(appSrc.includes("sceneOpen: sceneOpenAt(location.search,"), "state does not read ?scene=");
+});
+
+// Scene interaction handlers, run against stub elements so arrows / taps / swipes can be driven.
+function sceneInput({ modal = false } = {}) {
+  const on = {};
+  const el = (name) => ({ addEventListener: (t, f) => { on[`${name}:${t}`] = f; }, classList: { add() {}, remove() {}, contains: () => false }, scrollTop: 0 });
+  const calls = [];
+  class Element { closest() { return null; } }
+  const ctx = {
+    S: el("S"), P: el("P"), HQ: {}, H: { classList: { contains: () => false } },
+    document: { addEventListener: (t, f) => { on[`doc:${t}`] = f; }, querySelector: (q) => (modal && q === '[aria-modal="true"]' ? {} : null) },
+    getSelection: () => null, localStorage: { setItem() {} },
+    Element, Math, Number, Infinity,
+    latestCtx: { repos: [] },
+    orderedRepos: () => [{ name: "a" }, { name: "b" }], activeIndex: () => 0,
+    go: (k) => calls.push(["go", k]), drawScene() {},
+  };
+  vm.createContext(ctx);
+  vm.runInContext("var on = true, repoMode = 'active', builtKey = '';" + slice(sceneSrc22, "let swipe = null;", "document.addEventListener('visibilitychange'"), ctx);
+  const tap = (timeStamp) => {
+    const target = new Element();
+    target.closest = (sel) => (sel === "[data-scene-lane]" ? { dataset: { sceneLane: "L" } } : null);
+    let stopped = false;
+    ctx.latestCtx.onLane = (n) => calls.push(["lane", n]);
+    on["S:click"]({ target, timeStamp, stopPropagation: () => { stopped = true; } });
+    return stopped;
+  };
+  return { on, calls, tap, Element };
+}
+
+test("scene: arrow keys page repos, but not while the mockup lightbox (aria-modal) is open", () => {
+  for (const modal of [false, true]) {
+    const t = sceneInput({ modal });
+    let prevented = false;
+    t.on["doc:keydown"]({ key: "ArrowRight", target: null, preventDefault: () => { prevented = true; } });
+    assert.deepEqual(t.calls, modal ? [] : [["go", 1]], `modal=${modal}`);
+    assert.equal(prevented, !modal);
+  }
+  assert.ok(appSrc.includes("el.setAttribute('aria-modal', 'true');"), "lightbox must stay marked aria-modal for the scene to see it");
+});
+
+test("scene: a swipe swallows only its own click; a later tap still opens the lane", () => {
+  const t = sceneInput();
+  t.on["P:pointerdown"]({ button: 0, clientX: 200, pointerId: 1 });
+  t.on["P:pointerup"]({ clientX: 100, pointerId: 1, timeStamp: 1000 });
+  assert.deepEqual(t.calls, [["go", 1]]);
+  // No click followed the swipe (pointer released off the scene). A tap much later must not be eaten.
+  assert.equal(t.tap(5000), false);
+  assert.deepEqual(t.calls.at(-1), ["lane", "L"]);
+  // The click the swipe itself fires is swallowed.
+  t.on["P:pointerdown"]({ button: 0, clientX: 200, pointerId: 2 });
+  t.on["P:pointerup"]({ clientX: 100, pointerId: 2, timeStamp: 6000 });
+  assert.equal(t.tap(6010), true);
+});
+
+test("scene: each update draws once; opening draws once; an unchanged open/close is a no-op", () => {
+  let draws = 0;
+  const ctx = { S: {}, HQ: {}, drawScene: () => draws++, updateLamp() {} };
+  vm.createContext(ctx);
+  const code = slice(sceneSrc22, "export function updateScene(", "\n}\n\nexport function setSceneOpen") + "\n}\n" +
+    sceneSrc22.slice(sceneSrc22.indexOf("export function setSceneOpen("));
+  vm.runInContext("var on = false, latestCtx = null, builtKey = '';" + code.replace(/export function/g, "function") + "globalThis.__s = { updateScene, setSceneOpen };", ctx);
+  const { updateScene, setSceneOpen } = ctx.__s;
+  // app.js renderScene(): updateScene(...) then setSceneOpen(state.sceneOpen)
+  const render = (open) => { updateScene({ theme: null }); setSceneOpen(open); };
+  render(true);
+  assert.equal(draws, 1, "opening");
+  render(true);
+  assert.equal(draws, 2, "an update while open must draw once, not twice");
+  render(false);
+  assert.equal(draws, 3, "the closing update draws once while still open");
+  render(false);
+  assert.equal(draws, 3, "updates while closed never draw");
+});
+
+test("scene backdrop: a failed fetch is retried later; a 404 is cached as no backdrop", async () => {
+  const run = async (respond) => {
+    const timers = [];
+    let fetches = 0;
+    const ctx = { on: false, latestCtx: null, drawScene() {}, Promise, Error, setTimeout: (f) => timers.push(f), fetch: null };
+    vm.createContext(ctx);
+    vm.runInContext(slice(sceneSrc22, "const rawBackdrops", "function hashStr(") + "globalThis.__g = getBackdrop;", ctx);
+    const f = async () => { fetches++; return respond(fetches); };
+    ctx.__g("bush", f);
+    await new Promise((r) => setTimeout(r, 5));
+    timers.forEach((t) => t());
+    const svg = ctx.__g("bush", f);
+    await new Promise((r) => setTimeout(r, 5));
+    return { fetches, svg, after: ctx.__g("bush", f) };
+  };
+  const flaky = await run((n) => (n === 1 ? Promise.reject(new Error("offline")) : { ok: true, text: async () => "<svg viewBox=\"0 0 1 1\"></svg>" }));
+  assert.equal(flaky.fetches, 2, "network failure must allow a retry");
+  assert.match(flaky.after, /^<svg/);
+  const five = await run((n) => (n === 1 ? { ok: false, status: 503 } : { ok: true, text: async () => "<svg></svg>" }));
+  assert.equal(five.fetches, 2, "a 5xx must allow a retry");
+  const missing = await run(() => ({ ok: false, status: 404 }));
+  assert.equal(missing.fetches, 1, "a pack with no scene.svg is not refetched");
+});
+
+test("issue numbers rendered into scene and lane HTML go through esc()", () => {
+  assert.ok(sceneSrc22.includes('data-scene-issue="${esc(qi.issue)}"') && sceneSrc22.includes("<span>#${esc(qi.issue)}"));
+  assert.ok(!/\$\{qi\.issue\}/.test(sceneSrc22), "raw qi.issue in scene HTML");
+  assert.ok(appSrc.includes("`${esc(l.repo)}#${esc(l.issue)}`") && !appSrc.includes("`${esc(l.repo)}#${l.issue}`"));
+});
+
+test("loopInfo: checks ↔ review loop count from round or failed heads, against max_rounds", () => {
+  const st = { repos: [{ name: "a", max_rounds: 8 }] };
+  assert.equal(pure.loopInfo(null, st), null);
+  assert.equal(pure.loopInfo({ repo: "a", stage: "review", round: 1 }, st), null, "first round: no loop");
+  assert.equal(pure.loopInfo({ repo: "a", stage: "impl" }, st), null);
+  assert.deepEqual({ ...pure.loopInfo({ repo: "a", stage: "fix", round: 5 }, st) }, { n: 5, max: 8, out: false }, "repo max_rounds, not /3");
+  assert.deepEqual({ ...pure.loopInfo({ repo: "b", stage: "review", round: 3 }, st) }, { n: 3, max: 3, out: true }, "drover default without max_rounds");
+  assert.deepEqual({ ...pure.loopInfo({ repo: "a", stage: "review", round: 1, failed_heads: ["x", "y"] }, st) }, { n: 3, max: 8, out: false }, "failed heads count as rounds");
+  assert.equal(pure.loopInfo({ repo: "a", stage: "merged", round: 4 }, st).n, 4, "merged entries keep their loop count");
+});
+
+test("stepper html: loop pill sits on checks, before the arrow to review", () => {
+  const { g } = sheetSandbox();
+  const st = pure.workflowSteps({ stage: "fix", last_verdict: "FAIL: x" }, { checks: "pass" });
+  const html = g.stepperHtml(st, { n: 5, max: 8, out: false });
+  assert.match(html, /data-step="checking" data-step-status="todo">checks<\/span><span class="wf-loop" data-loop="5\/8" title="checks ↔ review: round 5 of 8">↻ ×5\/8<\/span><i class="wf-a" aria-hidden="true">→<\/i><span class="wf-s wf-fail" data-step="review"/);
+  assert.match(g.stepperHtml(st, { n: 3, max: 3, out: true }), /class="wf-loop wf-loop-out" data-loop="3\/3"/, "spent rounds warn");
+  assert.ok(!g.stepperHtml(st).includes("wf-loop"), "no loop, no pill");
+  const css = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  assert.match(css, /\.wf-loop\{[^}]*white-space:nowrap/, "pill never splits; .wf wraps on narrow widths");
+  assert.match(css, /\.wf\{[^}]*flex-wrap:wrap/);
+});
+
+function issueSheetSandbox(st) {
+  const s = sheetSandbox(st);
+  vm.runInContext(slice(appSrc, "function openIssueSheet(", "async function loadIssueGates("), s.ctx);
+  const calls = [];
+  let sheet = null;
+  const els = new Map();
+  const el = (id) => {
+    if (!els.has(id)) {
+      const m = sheet.html.match(new RegExp(`<[a-z]+ [^>]*id="${id}"[^>]*>`));
+      if (!m) return null;
+      const on = {};
+      const cls = new Set();
+      els.set(id, {
+        hidden: / hidden/.test(m[0]), value: (m[0].match(/value="([^"]*)"/) || [])[1] || "", focused: false, attrs: {},
+        classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c) },
+        addEventListener: (k, f) => { on[k] = f; }, click: () => on.click?.(), setAttribute(k, v) { this.attrs[k] = v; },
+        focus() { this.focused = true; }, offsetWidth: 1,
+      });
+    }
+    return els.get(id);
+  };
+  const root = { querySelector: (sel) => (sel.startsWith("#") ? el(sel.slice(1)) : null), querySelectorAll: () => [] };
+  Object.assign(s.ctx, {
+    openSheet: (title, html, bind) => { sheet = { title, html }; bind(root); },
+    queueAction: async (...a) => { calls.push(a); return true; },
+    closeSheet() {}, loadIssueGates() {}, renderQueue() {}, api: async () => ({}), showToast() {}, refresh() {},
+  });
+  return { open: (it, f) => { els.clear(); s.ctx.openIssueSheet(it, f); return sheet; }, el, calls, ctx: s.ctx };
+}
+
+test("issue sheet: queued issues get top, park, block, remove and filter; block opens the blocked-by editor", async () => {
+  const sb = issueSheetSandbox({
+    status: { repos: [{ name: "a", max_rounds: 6 }], open_asks: [] },
+    queue: [{ repo: "a", issue: 1, stage: "queued", position: 1 }, { repo: "a", issue: 2, stage: "review", position: 2, round: 4, pr_number: 7 }],
+    events: [],
+  });
+  const it = { repo: "a", number: 2, title: "t" };
+  const { html } = sb.open(it);
+  const bar = html.split('<div class="bar">')[1].split("</div>")[0];
+  assert.deepEqual([...bar.matchAll(/id="(iss-[\w-]+)"/g)].map((m) => m[1]), ["iss-top", "iss-park", "iss-block", "iss-unqueue", "iss-filter-repo"]);
+  assert.match(bar, /<span>move to top<\/span>[\s\S]*<span>park<\/span>[\s\S]*<span>block<\/span>[\s\S]*<span>remove from queue<\/span>[\s\S]*<span>filter a<\/span>/);
+  assert.match(html, /<div class="fd blk" id="iss-blk" hidden>[\s\S]*id="iss-blockers"[\s\S]*id="iss-blockers-save"/, "no blockers: editor collapsed");
+  assert.match(html, /data-loop="4\/6"[^>]*>↻ ×4\/6</, "stepper shows the loop against repo max_rounds");
+
+  sb.el("iss-block").click();
+  assert.equal(sb.el("iss-blk").hidden, false, "block expands the editor");
+  assert.ok(sb.el("iss-blk").classList.contains("hl"), "and highlights it");
+  assert.ok(sb.el("iss-blockers").focused, "and focuses the input");
+  assert.equal(sb.el("iss-block").attrs["aria-expanded"], "true");
+
+  sb.el("iss-blockers").value = "#9, 3 2";
+  sb.el("iss-blockers-save").click();
+  sb.el("iss-top").click();
+  sb.el("iss-park").click();
+  sb.el("iss-unqueue").click();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(JSON.parse(JSON.stringify(sb.calls)), [
+    ["blockers", "a", 2, { blockers: [3, 9] }],
+    ["top", "a", 2, null],
+    ["park", "a", 2, null],
+    ["remove", "a", 2, null],
+  ]);
+  sb.el("iss-filter-repo").click();
+  assert.equal(sb.ctx.state.repoFilter, "a");
+
+  const first = sb.open({ repo: "a", number: 1, title: "t" });
+  assert.ok(!first.html.includes('id="iss-top"'), "already first in repo: no move to top");
+  assert.ok(!first.html.includes("wf-loop"), "first round: no loop pill");
+  sb.ctx.state.queue[0].stage = "parked";
+  sb.ctx.state.queue[0].blocked_by = [5];
+  const parked = sb.open({ repo: "a", number: 1, title: "t" });
+  assert.match(parked.html, /id="iss-park" type="button"><span>unpark<\/span>/);
+  assert.match(parked.html, /<div class="fd blk" id="iss-blk">/, "existing blockers: editor open");
+  assert.match(parked.html, /value="5"/);
+
+  const backlog = sb.open({ repo: "a", number: 3, title: "t" });
+  assert.ok(backlog.html.includes('id="iss-enqueue"') && !/iss-(block|park|top|unqueue)"/.test(backlog.html), "unqueued: enqueue only");
+
+  const css = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  assert.match(css, /\.fd\.blk input\{min-width:0\}/, "input can shrink so [set] never clips");
+  assert.match(css, /\.fd\.blk>button\{flex:none\}/);
 });

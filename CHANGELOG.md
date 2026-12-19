@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- A README in the style of the sibling tools, a horse logo (`assets/logo/drover.svg`), focused docs under `docs/`,
+  and the `MIT OR Apache-2.0` licence files, `CONTRIBUTING.md`, `SECURITY.md` and this changelog.
+- The issue sheet's stage stepper shows a `↻ ×N/M` pill on checks once an issue loops checks ↔ review, against the
+  repo's `max_rounds` (#31).
+
+### Changed
+
+- Queue rows no longer carry inline `top` / `park` / `block` / `remove` buttons; tap a row for the issue sheet, whose
+  action bar now has `block`, which opens and highlights the `blocked by` editor (#31).
+
+## [0.1.0]
+
+The first standalone board, split out of drover and talking to it only through `/api/v1/*` and `/api/v1/stream`.
+
+### Added
+
+- The terminal board: `queue`, `events` and `lanes` tabs, issue and lane sheets, and owner ask cards with mockup
+  images.
+- Theme packs `farm`, `bush`, `garden` and `kitchen` (plus `terminal`) and 16 colour schemes.
+- Scene mode: a full-screen animated view of every repo's lanes.
+- Keyboard shortcuts, a PWA manifest and icons, and opt-in Web Push alerts.
+- Queue tools: pause and resume, move to top, epic grouping and a dependency graph rail.
+- Workflow stage stepper, per-gate gatekeeper and CI chips, and a host, heavy-slot and account strip.
+- Auto-reload when a newer build is served.
+- Releases: `drover-ui-dist.tar.gz` and `SHA256SUMS` on GitHub after a green `ci` on `main` and `staging`.

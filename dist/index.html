@@ -17,6 +17,19 @@
   .filter-bar input{flex:1 1 220px;height:var(--ctl);box-sizing:border-box;font-size:var(--fs)}
   .lbl{border:1px solid var(--edge);border-radius:4px;padding:0 5px;font-size:10px;color:var(--mute);white-space:nowrap}
   .lbl.paused{color:var(--a);border-color:color-mix(in srgb,var(--a) 45%,transparent)}
+  .lbl[data-blocked]{white-space:normal}
+  .dag-host{position:relative}
+  .dag-host.dag-on{padding-left:var(--dag-w,0)}
+  .dag{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
+  .dag path{fill:none;stroke:var(--mute);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;opacity:.7}
+  .dag circle{fill:var(--mute);stroke:var(--mute);stroke-width:1.5}
+  .dag circle.bk{fill:var(--bg);stroke:var(--a)}
+  .dag-hl .dag path,.dag-hl .dag circle{opacity:.25}
+  .dag-hl .dag .hl{opacity:1}
+  .dag-hl .dag path.hl{stroke:var(--fg)}
+  .row.dag-me{background:color-mix(in srgb,var(--fg) 6%,transparent)}
+  .row.dag-up{background:color-mix(in srgb,var(--a) 14%,transparent)}
+  .row.dag-down{background:color-mix(in srgb,var(--c) 14%,transparent)}
   .lbl.queued{color:var(--g);border-color:color-mix(in srgb,var(--g) 45%,transparent)}
   .sh-toggle{display:flex;align-items:center;justify-content:space-between;width:100%;padding:6px 0;margin:var(--s2) 0 0;background:none;border:0;color:var(--mute);font:inherit;font-size:var(--fs-meta);cursor:pointer;text-align:left}
   .sh-toggle:hover{color:var(--fg)}
@@ -57,11 +70,40 @@
   .lbl.bad{color:var(--r);border-color:color-mix(in srgb,var(--r) 45%,transparent)}
   a.lnk{color:var(--link);font-size:var(--fs-meta)}
   .lnks{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2)}
-  .hostbar{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s2);margin:var(--s2) 0}
+  .hoststrip{display:flex;width:100%;justify-content:flex-start;margin:var(--s2) 0;padding:0 2ch 0 1ch;color:var(--fg);font-size:var(--fs-meta);text-transform:none}
+  .hoststrip>span{flex:1;text-align:left}
+  .hoststrip .r{color:var(--r)}.hoststrip .a,.sh.a{color:var(--a)}
+  .dot{font-style:normal;color:var(--mute)}.dot.ok{color:var(--g)}.dot.warn{color:var(--a)}.dot.bad{color:var(--r)}
+  progress.u7{width:8ch;height:6px;vertical-align:middle;appearance:none;-webkit-appearance:none;border:1px solid var(--edge);border-radius:3px;background:var(--card);overflow:hidden}
+  progress.u7::-webkit-progress-bar{background:var(--card)}
+  progress.u7::-webkit-progress-value{background:var(--g)}
+  progress.u7::-moz-progress-bar{background:var(--g)}
+  progress.u7.hi::-webkit-progress-value{background:var(--r)}
+  progress.u7.hi::-moz-progress-bar{background:var(--r)}
   .rs.wrap{white-space:normal;line-height:1.7}
   .gk{margin:var(--s2) 0}
   .gk-f{display:flex;flex-wrap:wrap;gap:var(--s1)}
   .gk-log>summary{cursor:pointer;color:var(--link);font-size:var(--fs-meta)}
+  /* workflow stage bar + per-gate pills + CI chip */
+  .lbl.skip{opacity:.6;border-style:dashed}
+  a.lbl{text-decoration:none}
+  .wf{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1);margin:0 0 var(--s2);font-size:var(--fs-meta)}
+  .wf-a{font-style:normal;color:var(--mute)}
+  .wf-s{border:1px solid var(--edge);border-radius:4px;padding:0 5px;color:var(--mute);white-space:nowrap}
+  button.wf-s{height:auto;font-size:inherit;line-height:inherit;text-transform:none}
+  button.wf-s::before{content:none}button.wf-s::after{content:""}
+  .wf-todo{opacity:.55}.wf-skip{opacity:.45;border-style:dashed}
+  .wf-done{color:var(--g);border-color:color-mix(in srgb,var(--g) 45%,transparent)}
+  .wf-fail{color:var(--r);border-color:var(--r);background:color-mix(in srgb,var(--r) 15%,transparent)}
+  .wf-active{color:var(--bg);background:var(--a);border-color:var(--a);font-weight:700;animation:wfp 1.6s ease-in-out infinite}
+  @keyframes wfp{50%{opacity:.6}}
+  .wf-note{margin:0 0 var(--s2);padding:var(--s2);border-left:2px solid var(--edge)}
+  .wf-loop{border:1px solid var(--a);border-radius:999px;padding:0 5px;color:var(--a);background:color-mix(in srgb,var(--a) 12%,transparent);white-space:nowrap;font-weight:700}
+  .wf-loop-out{color:var(--r);border-color:var(--r);background:color-mix(in srgb,var(--r) 15%,transparent)}
+  .fd.blk input{min-width:0}
+  .fd.blk>button{flex:none}
+  .fd.blk.hl{animation:blkhl 1.2s ease-out}
+  @keyframes blkhl{from{background:color-mix(in srgb,var(--a) 28%,transparent);box-shadow:inset 2px 0 0 var(--a)}to{background:transparent;box-shadow:inset 2px 0 0 transparent}}
 </style>
 </head>
 <body>
@@ -92,6 +134,6 @@
     <div id="sheet-body" class="sb"></div>
   </div>
 </div>
-<script type="module" src="/app.js?v=17"></script>
+<script type="module" src="/app.js?v=20"></script>
 </body>
 </html>

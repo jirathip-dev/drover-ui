@@ -1,7 +1,7 @@
 // Drover UI — authentic terminal theme + full-screen animated v1 Scene (zero Blocks, no Threads tab)
-import { updateScene, setSceneOpen } from '/scene.js?v=8';
+import { updateScene, setSceneOpen } from '/scene.js?v=10';
 import { createBuildWatcher, probeFingerprint } from '/build.js?v=2';
-import { pushSupported, pushStatus, enablePush, disablePush, pushLabel } from '/push.js?v=1';
+import { pushSupported, pushStatus, enablePush, disablePush, pushLabel } from '/push.js?v=2';
 const $ = (s) => document.querySelector(s);
 const H = document.documentElement;
 
@@ -30,7 +30,7 @@ const state = {
   tab: (location.hash.replace(/^#/, '') || localStorage.getItem('drover.tab') || 'queue'),
   scheme: localStorage.getItem('drover.scheme') || 'clean-dark',
   pack: localStorage.getItem('drover.pack') || 'farm',
-  sceneOpen: localStorage.getItem('drover.scene') === '1',
+  sceneOpen: sceneOpenAt(location.search, localStorage.getItem('drover.scene')),
   reposExpanded: localStorage.getItem('drover.repos-expanded') === '1',
   themeJson: null,
   status: null,
@@ -46,7 +46,12 @@ const state = {
   search: '',
   issueLimit: 80,
   eventFilter: 'all',
+  // Logbook history beyond the live window: `key` is the filter+repo it was paged for, `limit` the fallback window.
+  log: { key: '', events: [], done: false, busy: false, limit: 0 },
+  // What this drover honours on /api/v1/events (null until a page shows it).
+  eventCaps: { kind: null, before: null },
   epicGroup: localStorage.getItem('drover.epic-group') !== '0',
+  dagMode: localStorage.getItem('drover.dag') || '',
   epicCollapsed: (() => {
     try { return new Set(JSON.parse(localStorage.getItem('drover.epics-collapsed') || '[]')); } catch { return new Set(); }
   })(),
@@ -63,6 +68,145 @@ function esc(s) {
 function trunc(s, n) {
   const t = String(s ?? '');
   return t.length > n ? t.slice(0, n - 1) + '…' : t;
+}
+
+// ---- Lane transcript rendering: every untrusted string goes through esc() before any markup is added ----
+const TOOL_STATUS = { completed: 'g', failed: 'r', pending: 'a', in_progress: 'a' };
+const TOOL_END = /\((completed|failed|pending|in_progress)\)\s*$/;
+const TOOL_SPAN = 24;
+const CODE_KW = new Set(('if else elif for while do done then fi case esac in return function fn let const var mut pub use ' +
+  'impl struct enum match import export from def class async await try catch except finally raise throw new ' +
+  'true false null None True False nil self this type interface echo cd exit').split(' '));
+const CODE_TOKEN = /(\/\/[^\n]*|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][\w]*\b)/g;
+
+/** One code line → escaped HTML with spans for comments, strings, numbers and keywords. */
+function codeLineHtml(line, lang = '') {
+  const hashComments = !/^(js|javascript|ts|typescript|rust|rs|go|c|cpp|java|css|json)$/.test(lang);
+  let out = '';
+  let at = 0;
+  for (const m of String(line).matchAll(CODE_TOKEN)) {
+    const tok = m[0];
+    let cls = '';
+    const edge = m.index === 0 || /\s/.test(line[m.index - 1]);
+    if (tok.startsWith('//')) cls = edge && !(lang && hashComments) ? 'tk-c' : '';
+    else if (tok[0] === '#') cls = edge && hashComments ? 'tk-c' : '';
+    else if (/^["'`]/.test(tok)) cls = 'tk-s';
+    else if (/^\d/.test(tok)) cls = 'tk-n';
+    else if (CODE_KW.has(tok)) cls = 'tk-k';
+    if (!cls && (tok.startsWith('//') || tok[0] === '#')) continue; // not a comment here: leave it as plain text
+    out += esc(line.slice(at, m.index)) + (cls ? `<span class="${cls}">${esc(tok)}</span>` : esc(tok));
+    at = m.index + tok.length;
+    if (cls === 'tk-c') break;
+  }
+  return out + esc(String(line).slice(at));
+}
+
+/** Inline markdown on one line: `code` and **bold**, escaping everything first. */
+function inlineMd(text) {
+  return String(text).split(/(`[^`\n]+`)/).map((part, i) =>
+    i % 2 ? `<code>${esc(part.slice(1, -1))}</code>` : esc(part).replace(/\*\*([^*]+?)\*\*/g, '<b>$1</b>')
+  ).join('');
+}
+
+/** True when a tool title's first line leaves something open (heredoc, trailing `\\`, odd quote, unclosed bracket). */
+function toolTitleContinues(line) {
+  if (/<<-?\s*['"]?\w+/.test(line) || /\\$/.test(line)) return true;
+  const n = (re) => (line.match(re) || []).length;
+  return n(/'/g) % 2 === 1 || n(/"/g) % 2 === 1 || n(/\(/g) > n(/\)/g) || n(/\{/g) > n(/\}/g) || n(/\[/g) > n(/\]/g);
+}
+
+/**
+ * `[tool] <title> (status)`, possibly with a multi-line title: { title, status, end } or null.
+ * The look-ahead only runs when the first line leaves something open, so a status-less row never swallows later prose.
+ */
+function toolCall(lines, i) {
+  if (!/^\[tool\] /.test(lines[i])) return null;
+  const span = TOOL_END.test(lines[i]) || !toolTitleContinues(lines[i].slice(7)) ? 1 : TOOL_SPAN;
+  for (let j = i; j < Math.min(lines.length, i + span); j++) {
+    if (j > i && /^\[tool\] /.test(lines[j])) break;
+    const m = TOOL_END.exec(lines[j]);
+    if (m) {
+      const title = lines.slice(i, j + 1).join('\n').slice(7).replace(TOOL_END, '').replace(/\s+$/, '');
+      return { title, status: m[1], end: j };
+    }
+  }
+  return { title: lines[i].slice(7), status: '', end: i };
+}
+
+function toolRowHtml(t) {
+  const [first, ...rest] = t.title.split('\n');
+  const chip = t.status ? `<i class="lt-st ${TOOL_STATUS[t.status]}">${esc(t.status.replace('_', ' '))}</i>` : '';
+  const more = rest.length ? `<details><summary>+${rest.length} lines</summary><pre>${esc(rest.join('\n'))}</pre></details>` : '';
+  return `<div class="lt-tool"><span class="lt-tt">${esc(first)}</span>${chip}${more}</div>`;
+}
+
+/**
+ * Lane log tail → HTML: a leading `> ` prompt block collapsed behind `▸ prompt (N lines)`, markdown headings,
+ * bullets, **bold**, `code`, fenced code with light highlighting, and `[tool] … (status)` rows with chips.
+ */
+function laneLogHtml(text) {
+  const lines = String(text ?? '').replace(/\r\n?/g, '\n').replace(/\s+$/, '').split('\n');
+  if (lines.length === 1 && !lines[0]) return '<div class="lane-log"><p class="m">(empty log)</p></div>';
+  const out = [];
+  let i = 0;
+  // Leading prompt: quote lines (and blank lines between them) from the top
+  let end = 0;
+  for (let j = 0; j < lines.length; j++) {
+    if (/^>/.test(lines[j])) end = j + 1;
+    else if (lines[j].trim()) break;
+  }
+  if (end) {
+    const body = lines.slice(0, end).map((l) => l.replace(/^> ?/, ''));
+    const n = body.filter((l) => l.trim()).length;
+    out.push(`<details class="lt-prompt"><summary><span class="lt-tw">▸</span> prompt (${n} line${n === 1 ? '' : 's'})</summary>` +
+      `<div class="lt-q">${body.map((l) => `<p>${inlineMd(l) || '&nbsp;'}</p>`).join('')}</div></details>`);
+    i = end;
+  }
+  let list = null;
+  const flush = () => { if (list) { out.push(`<${list.tag}>${list.items.join('')}</${list.tag}>`); list = null; } };
+  while (i < lines.length) {
+    const line = lines[i];
+    const fence = /^\s*```\s*([\w+.-]*)/.exec(line);
+    if (fence) {
+      flush();
+      const lang = fence[1].toLowerCase();
+      const code = [];
+      i++;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) code.push(lines[i++]);
+      i++;
+      out.push(`<pre class="lt-code"${lang ? ` data-lang="${esc(lang)}"` : ''}><code>${code.map((l) => codeLineHtml(l, lang)).join('\n')}</code></pre>`);
+      continue;
+    }
+    const tool = toolCall(lines, i);
+    if (tool) {
+      flush();
+      out.push(toolRowHtml(tool));
+      i = tool.end + 1;
+      continue;
+    }
+    const h = /^(#{1,6})\s+(.*)$/.exec(line);
+    const li = /^\s*(?:([-*+])|(\d+)[.)])\s+(.*)$/.exec(line);
+    if (h) {
+      flush();
+      out.push(`<p class="lt-h h${h[1].length}">${inlineMd(h[2])}</p>`);
+    } else if (li) {
+      const tag = li[1] ? 'ul' : 'ol';
+      if (!list || list.tag !== tag) { flush(); list = { tag, items: [] }; }
+      list.items.push(`<li>${inlineMd(li[3])}</li>`);
+    } else if (/^>/.test(line)) {
+      flush();
+      out.push(`<blockquote>${inlineMd(line.replace(/^> ?/, ''))}</blockquote>`);
+    } else if (!line.trim()) {
+      flush();
+      out.push('<p class="lt-gap"></p>');
+    } else {
+      flush();
+      out.push(`<p>${inlineMd(line)}</p>`);
+    }
+    i++;
+  }
+  flush();
+  return `<div class="lane-log">${out.join('')}</div>`;
 }
 
 // --- pure:begin (DOM-free helpers; scripts/ui.test.mjs imports this block directly)
@@ -144,6 +288,12 @@ function keyAction(e) {
   return null;
 }
 
+/** Whether the board boots into the Scene: `?scene=1` / `?scene=0` (the manifest's Scene shortcut) beat the stored choice. */
+function sceneOpenAt(search, stored) {
+  const v = new URLSearchParams(search || '').get('scene');
+  return v === '1' || v === '0' ? v === '1' : stored === '1';
+}
+
 /** The repo's queued issue numbers in queue order. */
 function repoOrder(queue, repo) {
   return queue
@@ -184,6 +334,21 @@ function maxRoundsFor(q, status) {
 function roundInfo(q, status) {
   if (!q || !IN_PROGRESS_STAGES.includes(q.stage || 'queued')) return null;
   const n = Math.max(0, Math.floor(Number(q.round) || 0));
+  const max = maxRoundsFor(q, status);
+  return { n, max, out: n >= max };
+}
+
+/**
+ * `{n, max, out}` for the stage stepper's checks ↔ review loop once an entry has gone round more than once
+ * (`round > 1`, or failed heads that sent it back), else null. Unlike roundInfo it holds for any stage, so a
+ * merged or parked entry still shows how many rounds it took.
+ */
+function loopInfo(q, status) {
+  if (!q) return null;
+  const round = Math.max(0, Math.floor(Number(q.round) || 0));
+  const failed = Array.isArray(q.failed_heads) ? q.failed_heads.length : 0;
+  const n = Math.max(round, failed ? failed + 1 : 0);
+  if (n < 2) return null;
   const max = maxRoundsFor(q, status);
   return { n, max, out: n >= max };
 }
@@ -259,6 +424,139 @@ function latestChecks(events = [], repo, issue) {
   return best;
 }
 
+/**
+ * Per-gate pills from a parsed tail, one per gate id: failed gates first, then timed, cached and skipped ones.
+ * A failure the summary names but the tail cut still gets a pill.
+ */
+function gatePills(g) {
+  // A retried gate appears once per attempt; its last line is the result.
+  const gates = [...new Map((g?.gates || []).map((x) => [x.id, x])).values()];
+  const seen = new Set(gates.map((x) => x.id));
+  const failed = [
+    ...gates.filter((x) => x.status === 'fail'),
+    ...(g?.failedNames || []).filter((n) => !seen.has(n)).map((id) => ({ id, status: 'fail', cached: false, secs: null })),
+  ].map((x) => ({ id: x.id, kind: 'fail', secs: x.secs }));
+  const pass = gates.filter((x) => x.status === 'pass');
+  return [
+    ...failed,
+    ...pass.filter((x) => !x.cached).map((x) => ({ id: x.id, kind: 'ok', secs: x.secs })),
+    ...pass.filter((x) => x.cached).map((x) => ({ id: x.id, kind: 'cached', secs: x.secs })),
+    ...gates.filter((x) => x.status === 'skip').map((x) => ({ id: x.id, kind: 'skip', secs: null })),
+  ];
+}
+
+/** Compact row chip for a checks event: `33/33 ✓`, `✗ rust/clippy +1`, else plain `checks ✓` / `checks ✗`. */
+function checksChip(ev) {
+  if (!ev) return null;
+  const pass = ev.kind === 'checks-pass';
+  const g = parseGates(ev.data?.tail);
+  if (!pass && g.failedNames.length) {
+    const more = g.failedNames.length - 1;
+    return { pass, text: `✗ ${g.failedNames[0]}${more ? ` +${more}` : ''}`, title: g.failedNames.join(', ') };
+  }
+  if (pass && g.total) return { pass, text: `${g.passed}/${g.total - g.skipped} ✓`, title: g.summary };
+  return { pass, text: `checks ${pass ? '✓' : '✗'}`, title: '' };
+}
+
+const CI_EVENT = /^(ci|ci-.+|github-actions|actions|job-nightly)$/;
+
+/**
+ * GitHub Actions status / conclusion → chip tone. Only states that mean "still running" are pending; neutral,
+ * skipped, a completed run with no conclusion and unknown values are neutral, so a failure never looks pending.
+ */
+function ciTone(v) {
+  const s = String(v ?? '').toLowerCase();
+  if (!s) return '';
+  if (/^(success|pass(ed)?|ok|green|true)$/.test(s)) return 'pass';
+  if (/^(fail(ed|ure)?|error|startup_failure|stale|cancel(l)?ed|timed?_?out|red|false|action_required)$/.test(s)) return 'fail';
+  if (/^(queued|pending|waiting|requested|in_progress|running|expected)$/.test(s)) return 'pending';
+  return 'neutral';
+}
+
+/**
+ * CI / nightly status for an issue: the queue entry's `ci` (string or `{state|status|conclusion, url, name}`),
+ * else the newest `ci*` / `github-actions` / `job-nightly` event for the issue. With `repoWide`, an issue with no
+ * CI event of its own falls back to the repo's newest issue-less `job-nightly`. Null when drover reports none.
+ */
+function ciStatus(q, events = [], repo = q?.repo, issue = q?.issue, repoWide = false) {
+  const own = q?.ci ?? q?.ci_status;
+  if (own != null && own !== '') {
+    const o = typeof own === 'object' ? own : { state: own };
+    const tone = ciTone(o.conclusion ?? o.state ?? o.status);
+    if (tone) return { tone, name: String(o.name || 'ci'), url: String(o.url || o.html_url || ''), state: String(o.conclusion ?? o.state ?? o.status) };
+  }
+  let best = null;
+  let nightly = null;
+  for (const ev of events) {
+    if (!CI_EVENT.test(String(ev.kind || '')) || ev.repo !== repo) continue;
+    const newer = (cur) => !cur || Number(ev.seq) > Number(cur.seq);
+    if (ev.issue != null && Number(ev.issue) === Number(issue)) { if (newer(best)) best = ev; }
+    else if (repoWide && ev.issue == null && ev.kind === 'job-nightly' && newer(nightly)) nightly = ev;
+  }
+  best = best || nightly;
+  if (!best) return null;
+  const d = best.data || {};
+  const v = d.conclusion ?? d.state ?? d.status ?? d.ok ?? (d.error ? 'error' : '');
+  const tone = ciTone(v);
+  if (!tone) return null;
+  const name = best.kind === 'job-nightly' ? 'nightly' : String(d.name || d.workflow || 'ci');
+  return { tone, name, url: String(d.url || d.html_url || ''), state: String(v), ts: best.ts };
+}
+
+// The issue-sheet stage bar; `arch`, `design` and `verify` show only when configured or already used.
+const WORKFLOW_STEPS = [
+  { id: 'architect', label: 'arch', optional: true },
+  { id: 'design', label: 'design', optional: true },
+  { id: 'impl', label: 'impl' },
+  { id: 'checking', label: 'checks' },
+  { id: 'review', label: 'review' },
+  { id: 'verify', label: 'verify', optional: true },
+  { id: 'merged', label: 'merged' },
+];
+const PRE_IMPL = ['architect', 'design'];
+
+/**
+ * Stage bar for a queue entry: `[{id, label, status, note}]`, status one of done / active / fail / skip / todo.
+ * `roles` are the repo's workflow roles when drover reports them; `checks` is the latest checks event's
+ * result for the entry's head ('pass' / 'fail' / ''). A fix round marks the stage that sent it back red. A passed
+ * arch / design stage shows as skipped only when `workflow.done` is reported and leaves it out.
+ */
+function workflowSteps(q, { roles = [], checks = '' } = {}) {
+  const stage = String(q?.stage || 'queued');
+  const wf = q?.workflow && typeof q.workflow === 'object' ? q.workflow : {};
+  const reported = Array.isArray(wf.done);
+  const done = new Set(reported ? wf.done.map(String) : []);
+  const notes = wf.notes && typeof wf.notes === 'object' ? wf.notes : {};
+  const verify = wf.verify && typeof wf.verify === 'object' ? wf.verify : null;
+  const on = new Set((roles || []).map(String));
+  const shown = WORKFLOW_STEPS.filter((s) => !s.optional || on.has(s.id) || done.has(s.id) || notes[s.id] || stage === s.id
+    || (s.id === 'verify' && verify));
+  const idx = (id) => shown.findIndex((s) => s.id === id);
+  const hasPr = posInt(q?.pr_number) > 0;
+  let active = -1;
+  let fail = -1;
+  if (stage === 'merged') active = shown.length;
+  else if (stage === 'ready-to-merge') active = idx('merged');
+  else if (stage === 'fix') {
+    active = idx('impl');
+    const verdictFail = String(q?.last_verdict || '').startsWith('FAIL');
+    fail = checks === 'fail' ? idx('checking')
+      : verify && verify.pass === false && idx('verify') >= 0 ? idx('verify')
+      : verdictFail ? idx('review') : -1;
+  } else if (stage === 'waiting-ask') {
+    const pending = shown.find((s) => PRE_IMPL.includes(s.id) && !done.has(s.id));
+    active = !hasPr && pending ? idx(pending.id) : idx(hasPr ? 'review' : 'impl');
+  } else if (idx(stage) >= 0) active = idx(stage);
+  return shown.map((s, i) => {
+    let status = 'todo';
+    if (i === fail) status = 'fail';
+    else if (i === active) status = 'active';
+    else if (i < active) status = reported && PRE_IMPL.includes(s.id) && !done.has(s.id) ? 'skip' : 'done';
+    else if (PRE_IMPL.includes(s.id) && done.has(s.id)) status = 'done';
+    return { id: s.id, label: s.label, status, note: PRE_IMPL.includes(s.id) ? String(notes[s.id] || '').trim() : '' };
+  });
+}
+
 const ANVIL_UI_PORT = 3443;
 const LOOPBACK = /^(localhost|127(\.\d+){3}|0\.0\.0\.0|\[?::1\]?)$/i;
 
@@ -287,33 +585,95 @@ function anvilUiUrl(kind, repo, n, { url = '', provider = '', slug = '', base = 
 }
 
 /**
- * Heavy-build slots from /api/v1/status: `heavy: {active, max}` or flat `heavy_active` / `max_heavy`; with no
- * active count, the in-flight lanes of repos marked `heavy`. Null when drover reports none of it.
+ * Heavy-build slots from /api/v1/status: `heavy: {active, max, holders}` or flat `heavy_active` / `max_heavy` /
+ * `heavy_slots`; with no active count, the in-flight lanes of repos marked `heavy`. `holders` are the
+ * `{repo, issue, lane}` holding a slot: reported ones, else the active lanes (`lanes`, default the status's
+ * `active_lanes`) of heavy repos. Null when drover reports none of it.
  */
-function heavySlots(status) {
+function heavySlots(status, lanes = status?.active_lanes) {
   const h = status?.heavy && typeof status.heavy === 'object' ? status.heavy : {};
   const heavyRepos = (status?.repos || []).filter((r) => r.heavy === true);
+  const heavyNames = new Set(heavyRepos.map((r) => r.name));
   let active = h.active ?? status?.heavy_active;
   const max = h.max ?? status?.max_heavy;
+  const told = [h.holders, h.slots, status?.heavy_slots].find(Array.isArray);
+  const holder = (x) => {
+    const o = x && typeof x === 'object' ? x : { repo: x };
+    const issue = Number(o.issue ?? o.number);
+    return { repo: String(o.repo ?? '').trim(), issue: Number.isFinite(issue) && issue > 0 ? issue : null, lane: String(o.lane ?? o.name ?? '').trim() };
+  };
+  const holders = told ? told.map(holder).filter((x) => x.repo || x.lane)
+    : [...new Map((Array.isArray(lanes) ? lanes : [])
+      .filter((l) => heavyNames.has(l?.repo) && l.issue && !['dead', 'done', 'exited'].includes(l.state))
+      .map((l) => [`${l.repo}#${l.issue}`, holder(l)])).values()];
+  if (active == null && told) active = holders.length;
   if (active == null && heavyRepos.length) active = heavyRepos.reduce((s, r) => s + (Number(r.in_flight) || 0), 0);
   if (active == null && max == null) return null;
   const a = Number(active) || 0;
   const m = max == null || max === '' ? null : Number(max);
-  return { active: a, max: Number.isFinite(m) ? m : null, full: Number.isFinite(m) && a >= m, repos: heavyRepos.map((r) => r.name) };
+  return { active: a, max: Number.isFinite(m) ? m : null, full: Number.isFinite(m) && a >= m, repos: heavyRepos.map((r) => r.name), holders };
 }
 
-/** Shed accounts from /api/v1/status (`accounts` or `shed_accounts`), each `{name, state, tone}`. */
+/** A usage percentage 0-100, else null. */
+function pctOf(v) {
+  const n = typeof v === 'string' ? Number(v.replace('%', '')) : v;
+  return typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null;
+}
+
+/**
+ * Shed accounts from /api/v1/status (`accounts` or `shed_accounts`): bare names, flat `{name, state, lanes}`, or
+ * Shed's own records (`{provider, name, flow: {state}, usage: {windows: [{id: '7d', used_pct}]}, preferred}`).
+ * `name` is `provider/name` when the provider is known; `used7d` the 7-day window's percent; `active` the account
+ * lanes run on now (`active`, else `preferred`).
+ */
 function shedAccounts(status) {
   const list = Array.isArray(status?.accounts) ? status.accounts : Array.isArray(status?.shed_accounts) ? status.shed_accounts : [];
   return list.map((a) => {
     const o = a && typeof a === 'object' ? a : { name: a };
-    const name = String(o.name ?? o.id ?? '').trim();
-    const state = String(o.state ?? o.status ?? '').trim();
-    const tone = /error|fail|expired|invalid|down|revoked|logged.?out/i.test(state) ? 'bad'
-      : /limit|cool|throttl|exhaust|wait|paused/i.test(state) ? 'warn'
+    const base = String(o.name ?? o.id ?? '').trim();
+    const provider = String(o.provider ?? o.agent ?? '').trim();
+    const name = base && provider && !base.includes('/') ? `${provider}/${base}` : base;
+    const flow = o.flow && typeof o.flow === 'object' ? o.flow.state : o.flow;
+    const state = String(o.state ?? o.status ?? flow ?? '').trim();
+    const signedOut = o.signed_in === false || /signed.?out|logged.?out/i.test(state);
+    const rateLimited = o.rate_limited === true || /limit|throttl|exhaust/i.test(state);
+    const tone = signedOut || /error|fail|expired|invalid|down|revoked/i.test(state) ? 'bad'
+      : rateLimited || /cool|wait|paused/i.test(state) ? 'warn'
       : state ? 'ok' : '';
-    return { name, state, tone, lanes: o.lanes ?? o.active_lanes ?? null };
+    const windows = Array.isArray(o.usage?.windows) ? o.usage.windows : [];
+    const w7 = windows.find((w) => String(w?.id ?? '').toLowerCase() === '7d');
+    const used7d = pctOf(w7?.used_pct ?? o.used_7d ?? o.usage_7d ?? o.used_pct);
+    const active = o.active === true || o.current === true || (o.active == null && o.current == null && o.preferred === true);
+    return { name, state, tone, lanes: o.lanes ?? o.active_lanes ?? null, used7d, active, rateLimited, signedOut };
   }).filter((a) => a.name);
+}
+
+/**
+ * Host and backup health from /api/v1/status: `host` (a name, or `{name, ...facts}`) and `backup` (a state, or
+ * `{state|status|ok, last_at|at, error}`, at the top level or under `host`). Null when neither is reported.
+ */
+const BACKUP_BAD = /\b(?:fail\w*|err\w*|stale|down|off(?:line)?|missing|broken|unhealthy|degraded|not)\b/i;
+const BACKUP_OK = /\b(?:ok|fresh|stream\w*|healthy|up)\b/i;
+function hostHealth(status) {
+  const h = status?.host;
+  const hostObj = h && typeof h === 'object' ? h : {};
+  const name = String(typeof h === 'string' ? h : hostObj.name ?? hostObj.hostname ?? '').trim();
+  const facts = Object.entries(hostObj)
+    .filter(([k, v]) => !['name', 'hostname', 'backup'].includes(k) && (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'))
+    .map(([k, v]) => [k.replace(/_/g, ' '), String(v)]);
+  const b = status?.backup ?? hostObj.backup;
+  let backup = null;
+  if (b != null && b !== '') {
+    const o = typeof b === 'object' ? b : { state: b };
+    const state = String(o.state ?? o.status ?? (o.ok === true ? 'ok' : o.ok === false ? 'failing' : '')).trim();
+    const at = Number(o.last_at ?? o.last_sync ?? o.at ?? o.ts) || null;
+    const error = String(o.error ?? '').trim();
+    // Whole words only: `unhealthy` or `broken` must not read as `healthy` / `ok`; bad words win over good ones.
+    const tone = error || BACKUP_BAD.test(state) ? 'bad' : BACKUP_OK.test(state) ? 'ok' : '';
+    backup = { state, at, error, tone };
+  }
+  if (!name && !facts.length && !backup) return null;
+  return { name, facts, backup };
 }
 
 /** The slug of an issue's first `epic:<slug>` label, else '' (visual grouping only). */
@@ -355,6 +715,159 @@ function epicProgress(issues = [], queue = []) {
     out.set(slug, p);
   }
   return out;
+}
+/**
+ * One clean blocker list per row: `blocked_by` plus any `#N` in a `blocked by …` waiting note (drover reports the
+ * same blockers both ways), deduped and sorted. A blocked-by note is then dropped; any other note is kept.
+ */
+function blockedInfo(waiting, blockedBy = [], self = null) {
+  const w = String(waiting ?? '').trim();
+  const fromWait = /^blocked\b/i.test(w);
+  const noted = fromWait ? (w.match(/#\d+/g) || []).join(' ') : '';
+  return { blocked: parseBlockers(`${(blockedBy || []).join(' ')} ${noted}`, self), waiting: fromWait ? '' : w };
+}
+
+/** `blocked by #3, #5`, or '' with no blockers. */
+function blockedText(nums = []) {
+  return nums.length ? `blocked by ${nums.map((n) => `#${n}`).join(', ')}` : '';
+}
+
+/**
+ * Dependency rail layout over rows in display order (`{repo, number, blocked}`). Each blocker shown gets one
+ * track spanning it and its shown dependents (same repo); tracks are packed so overlapping spans never share
+ * one. → `{edges: [{from, to, track}], tracks, nodes}` with row indices.
+ */
+function dagLayout(rows = []) {
+  const at = new Map();
+  rows.forEach((r, i) => { const k = queueKey(r.repo, r.number); if (!at.has(k)) at.set(k, i); });
+  const deps = new Map();
+  rows.forEach((r, i) => {
+    if (at.get(queueKey(r.repo, r.number)) !== i) return;
+    for (const n of r.blocked || []) {
+      const b = at.get(queueKey(r.repo, n));
+      if (b == null || b === i) continue;
+      if (!deps.has(b)) deps.set(b, new Set());
+      deps.get(b).add(i);
+    }
+  });
+  const spans = [...deps].map(([b, set]) => {
+    const d = [...set].sort((x, y) => x - y);
+    return { b, d, lo: Math.min(b, d[0]), hi: Math.max(b, d[d.length - 1]) };
+  }).sort((x, y) => (x.lo - y.lo) || (x.hi - y.hi) || (x.b - y.b));
+  const ends = [];
+  const edges = [];
+  for (const s of spans) {
+    let t = ends.findIndex((hi) => hi < s.lo);
+    if (t < 0) t = ends.length;
+    ends[t] = s.hi;
+    for (const to of s.d) edges.push({ from: s.b, to, track: t });
+  }
+  const nodes = [...new Set(edges.flatMap((e) => [e.from, e.to]))].sort((a, b) => a - b);
+  return { edges, tracks: ends.length, nodes };
+}
+
+/** Row i's direct blockers (`up`) and dependents (`down`) in a dagLayout. */
+function dagNeighbors(layout, i) {
+  const edges = layout?.edges || [];
+  return { up: edges.filter((e) => e.to === i).map((e) => e.from), down: edges.filter((e) => e.from === i).map((e) => e.to) };
+}
+
+/** The rail shows when there are edges and it is switched on, or left on auto with one repo filtered. */
+function dagShown(mode, repoFilter, layout) {
+  if (!layout?.edges?.length) return false;
+  return mode === '1' || (mode !== '0' && Boolean(repoFilter));
+}
+
+const DAG = { x0: 6.5, gap: 10, r: 5, pad: 6, dot: 3 };
+
+function dagWidth(tracks) {
+  return tracks ? Math.ceil(DAG.x0 + tracks * DAG.gap + DAG.pad) : 0;
+}
+
+const dagNum = (n) => String(Math.round(n * 10) / 10);
+
+/** One edge: out of the blocker's node, along its track, into the dependent's node, with rounded elbows. */
+function dagPath(e, ya, yb) {
+  const x0 = DAG.x0;
+  const xt = x0 + (e.track + 1) * DAG.gap;
+  const s = yb >= ya ? 1 : -1;
+  const r = Math.min(DAG.r, Math.abs(yb - ya) / 2);
+  const f = dagNum;
+  return `M${f(x0)} ${f(ya)}H${f(xt - r)}Q${f(xt)} ${f(ya)} ${f(xt)} ${f(ya + s * r)}V${f(yb - s * r)}Q${f(xt)} ${f(yb)} ${f(xt - r)} ${f(yb)}H${f(x0)}`;
+}
+
+/** The rail SVG for a layout, given each row's centre y; blocked rows get hollow nodes. */
+function dagSvg(layout, ys = [], height = 0) {
+  if (!layout?.edges?.length) return '';
+  const w = dagWidth(layout.tracks);
+  const blocked = new Set(layout.edges.map((e) => e.to));
+  const paths = layout.edges
+    .filter((e) => Number.isFinite(ys[e.from]) && Number.isFinite(ys[e.to]))
+    .map((e) => `<path d="${dagPath(e, ys[e.from], ys[e.to])}" data-dag-from="${e.from}" data-dag-to="${e.to}"></path>`).join('');
+  const dots = layout.nodes
+    .filter((i) => Number.isFinite(ys[i]))
+    .map((i) => `<circle cx="${dagNum(DAG.x0)}" cy="${dagNum(ys[i])}" r="${DAG.dot}" data-dag-node="${i}"${blocked.has(i) ? ' class="bk"' : ''}></circle>`).join('');
+  return `<svg class="dag" width="${w}" height="${Math.ceil(height)}" viewBox="0 0 ${w} ${Math.ceil(height)}" aria-hidden="true">${paths}${dots}</svg>`;
+}
+
+// Logbook paging. The board's live window is the newest BOARD_EVENTS events; the logbook extends it downwards a page
+// at a time with `before_seq`, asking drover for just the tab's kinds. Drover versions that ignore either param are
+// detected from the page itself and handled client-side (filtering in renderEvents, a growing `limit` for paging).
+const BOARD_EVENTS = 250;
+const EVENT_PAGE = 100;
+const EVENT_LIMIT_MAX = 500;
+/** Server-side `kind=` list per logbook tab; null tabs (all, lanes: open-ended kind names) filter only client-side. */
+const EVENT_KINDS = {
+  merges: ['merged'],
+  verdicts: ['verdict'],
+  asks: ['ask-opened', 'ask-answered', 'needs-decision'],
+  important: ['merged', 'verdict', 'ask-opened', 'ask-answered', 'needs-decision'],
+};
+
+/** `GET /api/v1/events` URL for one logbook page. */
+function eventsUrl({ repo = '', kinds = null, before = null, limit = EVENT_PAGE } = {}) {
+  const q = [];
+  if (repo) q.push(`repo=${encodeURIComponent(repo)}`);
+  if (kinds?.length) q.push(`kind=${kinds.map(encodeURIComponent).join(',')}`);
+  if (before != null) q.push(`before_seq=${before}`);
+  q.push(`limit=${limit}`);
+  return `/api/v1/events?${q.join('&')}`;
+}
+
+/** Lowest seq loaded, or null for none. */
+function oldestSeq(events = []) {
+  let m = null;
+  for (const ev of events) {
+    const s = Number(ev.seq);
+    if (Number.isFinite(s) && (m == null || s < m)) m = s;
+  }
+  return m;
+}
+
+/** What a page shows the server honoured: `before` false when it holds a seq at/after before_seq, `kind` likewise. */
+function pageHonours(page = [], { before = null, kinds = null } = {}) {
+  return {
+    before: before == null || page.every((ev) => Number(ev.seq) < before),
+    kind: !kinds?.length || page.every((ev) => kinds.includes(String(ev.kind || ''))),
+  };
+}
+
+/** Union of two event lists by seq (later copies win), newest first. */
+function mergeEvents(a = [], b = []) {
+  const by = new Map();
+  for (const ev of [...a, ...b]) by.set(Number(ev.seq), ev);
+  return [...by.values()].sort((x, y) => (Number(y.ts) || 0) - (Number(x.ts) || 0) || Number(y.seq) - Number(x.seq));
+}
+
+/**
+ * Fold a fresh live window into the logbook without dropping scrolled-back history. The log stays gap-free: when
+ * the window is full and starts above everything loaded, the events in between are unknown, so the log restarts.
+ */
+function foldLive(log = [], fresh = [], windowSize = BOARD_EVENTS) {
+  if (!log.length) return fresh.slice();
+  const newest = log.reduce((m, ev) => Math.max(m, Number(ev.seq) || 0), 0);
+  const gap = fresh.length >= windowSize && (oldestSeq(fresh) ?? 0) > newest + 1;
+  return gap ? fresh.slice() : mergeEvents(log, fresh);
 }
 // --- pure:end
 
@@ -569,7 +1082,7 @@ async function refresh(silent = false) {
       api('/api/v1/stats'),
       api('/api/v1/issues?open=true'),
       api('/api/v1/queue'),
-      api('/api/v1/events?limit=250'),
+      api(`/api/v1/events?limit=${BOARD_EVENTS}`),
       api('/api/v1/lanes'),
     ]);
     builds.seen('ui_build', status?.ui_build);
@@ -578,6 +1091,11 @@ async function refresh(silent = false) {
     state.issues = Array.isArray(issues) ? issues : [];
     state.queue = Array.isArray(queue) ? queue : [];
     state.events = Array.isArray(events) ? events : [];
+    if (state.log.key) {
+      const was = oldestSeq(state.log.events);
+      state.log.events = foldLive(state.log.events, state.events);
+      if (oldestSeq(state.log.events) !== was) Object.assign(state.log, { done: false, limit: 0 });
+    }
     state.lanes = Array.isArray(lanes) ? lanes : [];
     state.lastUpdate = Date.now();
     renderAll();
@@ -981,10 +1499,13 @@ function verdictBadge(v) {
   return '';
 }
 
-/** Inline PR status: anvil-ui PR link, head SHA, latest checks result and review verdict. */
-function prInlineHtml(q) {
+/**
+ * Inline PR status: anvil-ui PR link, head SHA, latest checks chip, review verdict and (unless `ci: false`) CI chip.
+ * Without a PR only the CI chip shows.
+ */
+function prInlineHtml(q, { ci = true } = {}) {
   const n = posInt(q?.pr_number);
-  if (!n) return '';
+  if (!n) return ci && q ? ciChipHtml(ciStatus(q, state.events || [])) : '';
   const href = anvilLink('pulls', q.repo, n, q.pr_url);
   const pr = href
     ? `<a class="lnk" href="${esc(href)}" target="_blank" rel="noopener" data-pr-link>PR #${n}</a>`
@@ -992,10 +1513,64 @@ function prInlineHtml(q) {
   const sha = q.head_sha ? `<span class="lbl" data-head-sha title="${esc(q.head_sha)}">@${esc(String(q.head_sha).slice(0, 7))}</span>` : '';
   const ck = latestChecks(state.events || [], q.repo, q.issue ?? q.number);
   const ckSha = String(ck?.data?.head_sha || '');
-  const checks = ck && (!q.head_sha || !ckSha || ckSha === q.head_sha)
-    ? `<span class="lbl ${ck.kind === 'checks-pass' ? 'ok' : 'bad'}" data-checks>checks ${ck.kind === 'checks-pass' ? 'pass' : 'fail'}</span>`
+  const chip = ck && (!q.head_sha || !ckSha || ckSha === q.head_sha) ? checksChip(ck) : null;
+  const checks = chip
+    ? `<span class="lbl ${chip.pass ? 'ok' : 'bad'}" data-checks="${chip.pass ? 'pass' : 'fail'}"${chip.title ? ` title="${esc(chip.title)}"` : ''}>${esc(chip.text)}</span>`
     : '';
-  return `${pr} ${sha} ${checks} ${verdictBadge(q.last_verdict)}`.replace(/\s+$/, '');
+  return `${pr} ${sha} ${checks} ${verdictBadge(q.last_verdict)} ${ci ? ciChipHtml(ciStatus(q, state.events || [])) : ''}`.replace(/\s+$/, '');
+}
+
+const CI_TONE_CLASS = { pass: 'ok', fail: 'bad', pending: 'paused', neutral: 'skip' };
+const CI_MARK = { pass: '✓', fail: '✗', pending: '…', neutral: '–' };
+/** Compact GitHub Actions / nightly chip; a link when the run has a URL. */
+function ciChipHtml(ci) {
+  if (!ci) return '';
+  const text = `${esc(ci.name)} ${CI_MARK[ci.tone]}`;
+  const attrs = `class="lbl ${CI_TONE_CLASS[ci.tone]}" data-ci="${ci.tone}" title="${esc(`${ci.name}: ${ci.state}`)}"`;
+  return /^https?:\/\//i.test(ci.url)
+    ? `<a ${attrs} href="${esc(ci.url)}" target="_blank" rel="noopener">${text}</a>`
+    : `<span ${attrs}>${text}</span>`;
+}
+
+/**
+ * The issue sheet's stage bar; arch / design buttons with saved notes reveal them below. `loop` (loopInfo) adds a
+ * `↻ ×N/M` pill after checks for the checks ↔ review rounds.
+ */
+function stepperHtml(steps, loop = null) {
+  if (!steps?.length) return '';
+  const MARK = { done: '✓ ', fail: '✗ ', skip: '– ' };
+  const items = steps.map((s, i) => {
+    const inner = `${MARK[s.status] || ''}${esc(s.label)}`;
+    const cls = `wf-s wf-${s.status}`;
+    const step = s.note
+      ? `<button type="button" class="${cls}" data-step="${esc(s.id)}" data-step-status="${s.status}" aria-expanded="false"><span>${inner}</span></button>`
+      : `<span class="${cls}" data-step="${esc(s.id)}" data-step-status="${s.status}">${inner}</span>`;
+    const pill = loop && s.id === 'checking'
+      ? `<span class="wf-loop${loop.out ? ' wf-loop-out' : ''}" data-loop="${loop.n}/${loop.max}" title="checks ↔ review: round ${loop.n} of ${loop.max}">↻ ×${loop.n}/${loop.max}</span>`
+      : '';
+    return `${i ? '<i class="wf-a" aria-hidden="true">→</i>' : ''}${step}${pill}`;
+  }).join('');
+  const notes = steps.filter((s) => s.note)
+    .map((s) => `<div class="wf-note body-md" data-step-note="${esc(s.id)}" hidden>${esc(s.note)}</div>`).join('');
+  return `<div class="wf" data-stepper>${items}</div>${notes}`;
+}
+
+function bindStepper(root) {
+  root.querySelectorAll('button[data-step]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const note = root.querySelector(`[data-step-note="${b.dataset.step}"]`);
+      if (!note) return;
+      note.hidden = !note.hidden;
+      b.setAttribute('aria-expanded', String(!note.hidden));
+    });
+  });
+}
+
+const PILL_CLASS = { fail: 'bad', ok: 'ok', cached: '', skip: 'skip' };
+function gatePillHtml(p) {
+  const tail = p.kind === 'cached' ? ' cached' : p.kind === 'skip' ? ' skip' : p.secs != null ? ` ${fmtSecs(p.secs)}` : '';
+  const cls = PILL_CLASS[p.kind];
+  return `<span class="lbl${cls ? ` ${cls}` : ''}" data-gate="${p.kind}">${p.kind === 'fail' ? '✗ ' : ''}${esc(p.id)}${tail}</span>`;
 }
 
 /** Gatekeeper breakdown card for one checks-pass / checks-fail event, with an expandable log tail. */
@@ -1004,6 +1579,7 @@ function gatesHtml(ev) {
   const pass = ev.kind === 'checks-pass';
   const tail = String(ev.data?.tail || '').replace(/\s+$/, '');
   const g = parseGates(tail);
+  const pills = gatePills(g);
   const bits = [];
   if (g.total) {
     bits.push(`${g.passed}/${g.total - g.skipped} passed`, `${g.failed} failed`);
@@ -1020,23 +1596,77 @@ function gatesHtml(ev) {
     <div class="gk" data-gates="${pass ? 'pass' : 'fail'}">
       <p class="sh ${pass ? 'g' : 'r'}">gatekeeper · checks ${pass ? 'pass' : 'fail'}${pr ? ` · PR #${pr}` : ''}</p>
       <p class="m" data-gate-stats>${esc(bits.join(' · '))}</p>
-      ${g.failedNames.length ? `<p class="gk-f" data-gate-failed>${g.failedNames.map((n) => `<span class="lbl bad">${esc(n)}</span>`).join(' ')}</p>` : ''}
+      ${pills.length ? `<p class="gk-f" data-gate-pills>${pills.map(gatePillHtml).join(' ')}</p>` : ''}
       ${tail ? `<details class="gk-log"><summary>log tail (${lines} lines)</summary><pre>${esc(tail)}</pre></details>` : ''}
     </div>`;
 }
 
-/** Host / heavy-slot / Shed-account bar from /api/v1/status; empty when drover reports none of it. */
-function hostBarHtml(status) {
-  const host = typeof status?.host === 'string' ? status.host : status?.host?.name;
+const holderLabel = (x) => (x.repo ? `${x.repo}${x.issue ? `#${x.issue}` : ''}` : x.lane);
+/** The account the strip leads with: the active one, else one running lanes, else the first. */
+const leadAccount = (accts) => accts.find((a) => a.active) || accts.find((a) => Number(a.lanes) > 0) || accts[0];
+
+/** One-line host / heavy-slot / Shed-account strip from /api/v1/status; taps open the barn / host sheet. Empty when drover reports none of it. */
+function hostStripHtml(status) {
+  const hh = hostHealth(status);
   const heavy = heavySlots(status);
   const accts = shedAccounts(status);
-  if (!host && !heavy && !accts.length) return '';
-  const tone = (t) => (t === 'ok' ? 'queued' : t === 'warn' || t === 'bad' ? 'paused' : '');
-  return `<div class="hostbar" data-hostbar>
-    ${host ? `<span class="lbl" data-host>host ${esc(host)}</span>` : ''}
-    ${heavy ? `<span class="lbl ${heavy.full ? 'paused' : ''}" data-heavy title="${esc(heavy.repos.join(', '))}">heavy ${heavy.active}${heavy.max != null ? `/${heavy.max}` : ''}</span>` : ''}
-    ${accts.map((a) => `<span class="lbl ${tone(a.tone)}" data-account="${esc(a.name)}">● ${esc(a.name)}${a.state ? ` · ${esc(a.state)}` : ''}${a.lanes != null ? ` · ${esc(a.lanes)} lanes` : ''}</span>`).join('')}
-  </div>`;
+  if (!hh && !heavy && !accts.length) return '';
+  const parts = [];
+  if (hh?.name) parts.push(`<span data-strip-host>${esc(hh.name)}</span>`);
+  if (hh?.backup?.tone === 'bad') parts.push(`<span class="r" data-strip-backup>backup ${esc(hh.backup.state || 'error')}</span>`);
+  if (heavy) {
+    const who = heavy.holders.map(holderLabel).filter(Boolean);
+    parts.push(`<span class="${heavy.full ? 'a' : ''}" data-strip-heavy>heavy ${heavy.active}${heavy.max != null ? `/${heavy.max}` : ''}${who.length ? ` (${esc(who.join(', '))})` : ''}</span>`);
+  }
+  const lead = leadAccount(accts);
+  if (lead) {
+    const flag = lead.signedOut ? ' signed out' : lead.rateLimited ? ' limited' : '';
+    parts.push(`<span data-strip-account="${esc(lead.name)}">${esc(lead.name)}${lead.used7d != null ? ` ${lead.used7d}%` : ''}${flag} <i class="dot ${esc(lead.tone)}">●</i></span>`);
+    if (accts.length > 1) parts.push(`<span class="m" data-strip-more>+${accts.length - 1} account${accts.length > 2 ? 's' : ''}</span>`);
+  }
+  return `<button type="button" class="hoststrip" data-hoststrip aria-haspopup="dialog" aria-label="barn / host details"><span>${parts.join('<span class="m"> · </span>')}</span></button>`;
+}
+
+/** The barn / host sheet: host and backup health, heavy-slot occupancy, every Shed account with its 7d usage. */
+function hostSheetHtml(status) {
+  const hh = hostHealth(status);
+  const heavy = heavySlots(status);
+  const accts = shedAccounts(status);
+  const out = [];
+  if (hh) {
+    const bk = hh.backup;
+    out.push(`<p class="sh">host</p><div class="list" data-sheet-host>
+      ${hh.name || hh.facts.length ? `<div class="row"><div class="rm"><span class="rt"><b>${esc(hh.name || 'host')}</b></span>
+        ${hh.facts.length ? `<span class="rs wrap">${hh.facts.map(([k, v]) => `${esc(k)} ${esc(v)}`).join(' · ')}</span>` : ''}</div></div>` : ''}
+      ${bk ? `<div class="row" data-backup="${esc(bk.tone || 'unknown')}"><div class="rm"><span class="rt"><b>backup</b></span>
+        <span class="rs wrap">${esc([bk.state, bk.at ? `${relAge(bk.at)} ago` : '', bk.error].filter(Boolean).join(' · ') || 'reported')}</span></div>
+        ${bk.state ? `<span class="tag ${bk.tone === 'ok' ? 'ok' : bk.tone === 'bad' ? 'warn' : ''}">${esc(bk.state)}</span>` : ''}</div>` : ''}
+    </div>`);
+  }
+  if (heavy) {
+    const n = heavy.max ?? Math.max(heavy.active, heavy.holders.length);
+    const rows = Array.from({ length: n }, (_, i) => {
+      const x = heavy.holders[i];
+      const what = x ? `${esc(holderLabel(x))}${x.lane && x.repo ? ` <span class="m">· ${esc(x.lane)}</span>` : ''}` : i < heavy.active ? '<span class="m">in use</span>' : '<span class="m">free</span>';
+      return `<div class="row" data-heavy-slot="${i + 1}"><div class="rm"><span class="rt">slot ${i + 1} · ${what}</span></div>
+        <span class="tag ${x || i < heavy.active ? 'working' : ''}">${x || i < heavy.active ? 'held' : 'free'}</span></div>`;
+    }).join('');
+    out.push(`<p class="sh ${heavy.full ? 'a' : ''}">heavy slots ${heavy.active}${heavy.max != null ? `/${heavy.max}` : ''}</p>
+      <div class="list" data-sheet-heavy>${rows || '<p class="m">no slots</p>'}</div>`);
+  }
+  if (accts.length) {
+    out.push(`<p class="sh">shed accounts (${accts.length})</p><div class="list" data-sheet-accounts>${accts.map((a) => `
+      <div class="row" data-acct="${esc(a.name)}"><div class="rm">
+        <span class="rt"><b>${esc(a.name)}</b>${a.active ? ' <span class="lbl ok" data-acct-active>● active</span>' : ''}${a.rateLimited ? ' <span class="lbl paused" data-acct-limited>rate-limited</span>' : ''}${a.signedOut ? ' <span class="lbl bad" data-acct-out>signed out</span>' : ''}</span>
+        <span class="rs">${a.used7d != null ? `<progress class="u7 ${a.used7d >= 90 ? 'hi' : ''}" max="100" value="${a.used7d}"></progress> ${a.used7d}% 7d` : '7d usage n/a'}${a.state ? ` · ${esc(a.state)}` : ''}${a.lanes != null ? ` · ${esc(a.lanes)} lanes` : ''}</span>
+      </div></div>`).join('')}</div>`);
+  }
+  return out.join('') || '<p class="m">drover reports no host, heavy-slot or account data</p>';
+}
+
+/** Taps on any host strip open the barn / host sheet. */
+function bindHostStrip() {
+  document.querySelectorAll('[data-hoststrip]').forEach((b) => b.addEventListener('click', () => openHostSheet()));
 }
 
 /** Per-repo cap (effective vs configured), heavy flag and auto-recovery state. */
@@ -1152,13 +1782,12 @@ function renderQueue() {
         last_verdict: q.last_verdict,
         round: q.round,
         q,
-        waiting: q.waiting || '',
-        blocked_by: q.blocked_by || [],
+        ...blockedInfo(q.waiting, q.blocked_by, q.issue),
         position: q.position,
         rank: ranks.get(`${q.repo}#${q.issue}`) || 0,
       };
     })
-    .filter((it) => matchesSearch(it.repo, it.number, it.title, it.labels, `${it.stage} ${it.waiting}`));
+    .filter((it) => matchesSearch(it.repo, it.number, it.title, it.labels, `${it.stage} ${it.waiting} ${blockedText(it.blocked)}`));
 
   const inProgressItems = enrichedQueue.filter((i) => IN_PROGRESS_STAGES.includes(i.stage));
   const queuedOnlyItems = enrichedQueue.filter((i) => !IN_PROGRESS_STAGES.includes(i.stage)).sort((a, b) => a.rank - b.rank);
@@ -1173,6 +1802,7 @@ function renderQueue() {
   const epics = epicProgress([...state.issues, ...(state.closedIssues || [])], state.queue);
   const grouping = state.epicGroup && epics.size > 0;
 
+  const shownRows = [];
   const issueRowHtml = (it, cls = '') => {
     const spKey = it.stage === 'impl' || it.stage === 'fix' ? 'impl'
       : ['review', 'verify', 'architect', 'design'].includes(it.stage) ? 'rev'
@@ -1183,16 +1813,17 @@ function renderQueue() {
       ? `${stageBadge(it.stage || 'queued')} ${roundTag(it.q)} ${prInlineHtml(it.q)}`
       : (it.paused ? `<span class="lbl paused">paused</span>` : '');
     const waitTag = it.waiting ? `<span class="lbl paused">${esc(it.waiting)}</span>` : '';
-    const blockTag = it.blocked_by?.length ? `<span class="lbl paused">blocked by ${esc(it.blocked_by.map((n) => `#${n}`).join(' '))}</span>` : '';
+    const blockTag = it.blocked?.length ? `<span class="lbl paused" data-blocked>${esc(blockedText(it.blocked))}</span>` : '';
+    const di = shownRows.push(it) - 1;
     return `
-      <div class="row tap${cls ? ` ${cls}` : ''}" data-issue-repo="${esc(it.repo)}" data-issue-num="${it.number}" data-mo-key="${esc(queueKey(it.repo, it.number))}">
+      <div class="row tap${cls ? ` ${cls}` : ''}" data-issue-repo="${esc(it.repo)}" data-issue-num="${it.number}" data-mo-key="${esc(queueKey(it.repo, it.number))}" data-dag-i="${di}">
         ${it.rank ? `<span class="qn" title="queue position">${it.rank}</span>` : ''}
         ${spriteIcon(spKey, it.queued ? '>' : '#')}
         <div class="rm">
           <span class="rt"><b>${esc(it.repo)}#${it.number}</b> ${esc(it.title)}</span>
           <span class="rs wrap">${stageTag} ${waitTag} ${blockTag} ${labels}</span>
         </div>
-        ${it.queued ? queueActionsHtml(it) : '<span class="rv">open</span>'}
+        ${it.queued ? '' : '<span class="rv">open</span>'}
       </div>`;
   };
 
@@ -1259,6 +1890,10 @@ function renderQueue() {
         : ''}`;
   }
 
+  const dag = state.queueFilter === 'paused' ? dagLayout([]) : dagLayout(shownRows);
+  const dagOn = dagShown(state.dagMode, state.repoFilter, dag);
+  state.dag = dagOn ? dag : null;
+
   $('#main').innerHTML = `
     <div class="tabh">
       <span class="tw"><b>the paddock</b> <span class="m">· queue</span></span>
@@ -1266,7 +1901,7 @@ function renderQueue() {
       <button id="btn-drive" type="button"><span>drive now</span></button>
     </div>
 
-    ${hostBarHtml(state.status)}
+    ${hostStripHtml(state.status)}
 
     <div class="chips">
       <button type="button" class="${state.queueFilter === 'all' && !state.repoFilter ? 'on' : ''}" data-qf="all"><span>all ${state.issues.length}</span></button>
@@ -1274,6 +1909,7 @@ function renderQueue() {
       ${activeRepoChips}
       <button type="button" class="${state.queueFilter === 'paused' ? 'on' : ''}" data-qf="paused"><span>paused ${pausedReposCount}</span></button>
       ${epics.size && state.queueFilter !== 'paused' ? `<button type="button" class="${state.epicGroup ? 'on' : ''}" data-epic-toggle><span>epics</span></button>` : ''}
+      ${dag.edges.length ? `<button type="button" class="${dagOn ? 'on' : ''}" data-dag-toggle><span>graph</span></button>` : ''}
       ${state.repoFilter && selectedRepoObj?.paused ? `<button type="button" class="on" id="btn-clear-repo"><span>repo:${esc(state.repoFilter)} ×</span></button>` : ''}
       ${selectedRepoObj ? `<button type="button" class="${selectedRepoObj.paused ? 'btn-resume' : 'btn-pause'}" data-toggle-pause="${esc(selectedRepoObj.name)}" data-next-paused="${selectedRepoObj.paused ? 'false' : 'true'}"><span>${selectedRepoObj.paused ? `resume ${esc(selectedRepoObj.name)}` : `pause ${esc(selectedRepoObj.name)}`}</span></button>` : ''}
     </div>
@@ -1301,11 +1937,12 @@ function renderQueue() {
       <button id="btn-new-issue" type="button"><span>+ new issue</span></button>
     </div>
 
-    ${bodySections}
+    <div class="dag-host${dagOn ? ' dag-on' : ''}" data-dag-host>${bodySections}</div>
   `;
 
   $('#btn-fleets').addEventListener('click', openFleetsSheet);
   $('#btn-drive').addEventListener('click', () => triggerDrive(state.repoFilter || null));
+  bindHostStrip();
   $('#btn-new-issue').addEventListener('click', openNewIssueSheet);
   $('#btn-clear-repo')?.addEventListener('click', () => { state.repoFilter = ''; state.issueLimit = 80; renderQueue(); });
   $('#btn-more-issues')?.addEventListener('click', () => { state.issueLimit += 100; renderQueue(); });
@@ -1341,6 +1978,14 @@ function renderQueue() {
     b.addEventListener('click', () => {
       state.epicGroup = !state.epicGroup;
       localStorage.setItem('drover.epic-group', state.epicGroup ? '1' : '0');
+      renderQueue();
+    });
+  });
+
+  document.querySelectorAll('[data-dag-toggle]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.dagMode = dagOn ? '0' : '1';
+      localStorage.setItem('drover.dag', state.dagMode);
       renderQueue();
     });
   });
@@ -1383,8 +2028,61 @@ function renderQueue() {
     });
   });
 
-  bindQueueActions($('#main'));
+  bindDag();
   applyMoments();
+}
+
+let dagObserver = null;
+
+/** Draws the rail for state.dag against the rows' measured centres (rows vary in height). */
+function drawDag() {
+  const host = $('[data-dag-host]');
+  if (!host || typeof host.getBoundingClientRect !== 'function') return;
+  host.querySelector('svg.dag')?.remove();
+  const lay = state.dag;
+  if (!lay) { host.style.removeProperty('--dag-w'); return; }
+  host.style.setProperty('--dag-w', `${dagWidth(lay.tracks)}px`);
+  const top = host.getBoundingClientRect().top;
+  const ys = [];
+  host.querySelectorAll('[data-dag-i]').forEach((el) => {
+    const b = el.getBoundingClientRect();
+    ys[Number(el.dataset.dagI)] = b.top - top + b.height / 2;
+  });
+  host.insertAdjacentHTML('afterbegin', dagSvg(lay, ys, host.scrollHeight));
+}
+
+/** Rail drawing, redraw on resize, and hover highlighting of a row's direct blockers and dependents. */
+function bindDag() {
+  dagObserver?.disconnect();
+  dagObserver = null;
+  const host = $('[data-dag-host]');
+  if (!host || typeof host.addEventListener !== 'function') return;
+  drawDag();
+  if (!state.dag) return;
+  if (typeof ResizeObserver === 'function') {
+    dagObserver = new ResizeObserver(() => drawDag());
+    dagObserver.observe(host);
+  }
+  const clear = () => {
+    host.classList.remove('dag-hl');
+    host.querySelectorAll('.dag-me, .dag-up, .dag-down, .dag .hl').forEach((el) => el.classList.remove('dag-me', 'dag-up', 'dag-down', 'hl'));
+  };
+  host.addEventListener('pointerover', (e) => {
+    const row = e.target instanceof Element ? e.target.closest('[data-dag-i]') : null;
+    if (!row || row.classList.contains('dag-me')) return;
+    clear();
+    const i = Number(row.dataset.dagI);
+    const { up, down } = dagNeighbors(state.dag, i);
+    if (!up.length && !down.length) return;
+    host.classList.add('dag-hl');
+    row.classList.add('dag-me');
+    for (const [list, cls] of [[up, 'dag-up'], [down, 'dag-down']]) {
+      for (const j of list) host.querySelector(`[data-dag-i="${j}"]`)?.classList.add(cls);
+    }
+    host.querySelectorAll(`.dag [data-dag-from="${i}"], .dag [data-dag-to="${i}"], .dag [data-dag-node="${i}"]`).forEach((el) => el.classList.add('hl'));
+    for (const j of [...up, ...down]) host.querySelector(`.dag [data-dag-node="${j}"]`)?.classList.add('hl');
+  });
+  host.addEventListener('pointerleave', clear);
 }
 
 function queueEntry(repo, issue) {
@@ -1393,18 +2091,6 @@ function queueEntry(repo, issue) {
 
 function isFirstInRepo(repo, issue) {
   return repoOrder(state.queue, repo)[0] === Number(issue);
-}
-
-function queueActionsHtml(it) {
-  const a = `data-q-repo="${esc(it.repo)}" data-q-num="${Number(it.number)}"`;
-  const parked = it.stage === 'parked';
-  return `
-    <span class="row-act">
-      ${isFirstInRepo(it.repo, it.number) ? '' : `<button type="button" data-q-act="top" ${a}><span>top</span></button>`}
-      <button type="button" data-q-act="${parked ? 'unpark' : 'park'}" ${a}><span>${parked ? 'unpark' : 'park'}</span></button>
-      <button type="button" data-q-act="blockers" ${a}><span>block</span></button>
-      <button type="button" class="bad" data-q-act="remove" ${a}><span>remove</span></button>
-    </span>`;
 }
 
 /** Runs one queue action against drover's REST API, then refreshes. Resolves true on success. */
@@ -1434,22 +2120,6 @@ async function queueAction(act, repo, issue, extra = {}) {
     showToast(`${act} failed: ${e.message}`, 'r');
     return false;
   }
-}
-
-function bindQueueActions(root) {
-  root.querySelectorAll('[data-q-act]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const repo = btn.dataset.qRepo;
-      const num = Number(btn.dataset.qNum);
-      if (btn.dataset.qAct === 'blockers') {
-        const it = state.issues.find((x) => x.repo === repo && x.number === num) || { repo, number: num, title: queueEntry(repo, num)?.title || '' };
-        openIssueSheet(it, true);
-        return;
-      }
-      queueAction(btn.dataset.qAct, repo, num);
-    });
-  });
 }
 
 function classifyEvent(ev) {
@@ -1562,9 +2232,78 @@ function eventSummary(ev) {
   };
 }
 
+/** The logbook for the current filter + repo, restarted from the live window when either changes. */
+function logbook() {
+  const key = `${state.eventFilter}|${state.repoFilter}`;
+  if (state.log.key !== key) state.log = { key, events: state.events.slice(), done: false, busy: false, limit: 0 };
+  return state.log;
+}
+
+/** One page further back: `before_seq` + `kind` when drover honours them, else a wider newest-first window. */
+async function loadOlderEvents() {
+  const log = logbook();
+  if (log.busy || log.done) return;
+  log.busy = true;
+  log.stalled = false;
+  const label = $('#ev-more span');
+  if (label) label.textContent = 'loading…';
+  const repo = state.repoFilter;
+  const caps = state.eventCaps;
+  const kindsFor = () => (caps.kind === false ? null : EVENT_KINDS[state.eventFilter] || null);
+  const learn = (page, opts) => {
+    const h = pageHonours(page, opts);
+    if (opts.kinds && (!h.kind || page.length)) caps.kind = h.kind;
+    if (opts.before != null && (!h.before || page.length)) caps.before = h.before;
+    return h;
+  };
+  let kinds = kindsFor();
+  try {
+    if (caps.before !== false) {
+      const before = oldestSeq(log.events);
+      const page = before == null ? [] : await api(eventsUrl({ repo, kinds, before }));
+      const list = Array.isArray(page) ? page : [];
+      if (learn(list, { before, kinds }).before) {
+        log.events = mergeEvents(log.events, list);
+        if (list.length < EVENT_PAGE) log.done = true;
+      }
+      kinds = kindsFor();
+    }
+    if (caps.before === false && !log.done) {
+      const limit = Math.min(EVENT_LIMIT_MAX, (log.limit || BOARD_EVENTS) + EVENT_PAGE);
+      const page = await api(eventsUrl({ repo, kinds, limit }));
+      const list = Array.isArray(page) ? page : [];
+      learn(list, { kinds });
+      const had = log.events.length;
+      log.events = mergeEvents(log.events, list);
+      log.limit = limit;
+      if (log.events.length === had || list.length < limit || limit >= EVENT_LIMIT_MAX) log.done = true;
+    }
+  } catch (e) {
+    // A drover that rejects `kind=` outright gets client-side filtering from here on.
+    if (kinds) caps.kind = false;
+    else {
+      log.stalled = true; // the button retries; scrolling doesn't, so a dead server isn't hammered
+      showToast(`older events failed: ${e.message}`, 'r');
+    }
+  } finally {
+    log.busy = false;
+    if (state.tab === 'events' && state.log === log) renderEvents();
+  }
+}
+
+let olderObs = null;
+function watchOlder(btn) {
+  olderObs?.disconnect();
+  olderObs = null;
+  if (!btn || typeof IntersectionObserver !== 'function') return;
+  olderObs = new IntersectionObserver((ents) => { if (ents.some((x) => x.isIntersecting)) loadOlderEvents(); }, { rootMargin: '0px 0px 400px 0px' });
+  olderObs.observe(btn);
+}
+
 function renderEvents() {
   const filters = ['all', 'merges', 'verdicts', 'lanes', 'asks', 'important'];
-  const filtered = state.events.filter((ev) => {
+  const log = logbook();
+  const filtered = log.events.filter((ev) => {
     if (state.repoFilter && ev.repo !== state.repoFilter) return false;
     if (state.eventFilter === 'all') return true;
     if (state.eventFilter === 'important') return isImportant(ev);
@@ -1604,9 +2343,14 @@ function renderEvents() {
     <div class="chips">
       ${filters.map((f) => `<button type="button" class="${state.eventFilter === f ? 'on' : ''}" data-ef="${f}"><span>${f}</span></button>`).join('')}
     </div>
-    ${sectionsHtml || '<p class="m" style="padding:12px 0">no events match this filter</p>'}
+    ${sectionsHtml || (log.done ? '<p class="m" style="padding:12px 0">no events match this filter</p>' : '')}
+    ${log.done
+      ? (sectionsHtml ? '<p class="m" style="padding:12px 0">· start of log ·</p>' : '')
+      : `<div class="pager"><button id="ev-more" type="button"><span>${log.busy ? 'loading…' : 'load older events'}</span></button></div>`}
   `;
 
+  $('#ev-more')?.addEventListener('click', loadOlderEvents);
+  watchOlder(log.done || log.stalled ? null : $('#ev-more'));
   $('#ev-clear-repo')?.addEventListener('click', () => { state.repoFilter = ''; renderEvents(); });
   document.querySelectorAll('[data-ef]').forEach((b) => {
     b.addEventListener('click', () => { state.eventFilter = b.dataset.ef; renderEvents(); });
@@ -1614,7 +2358,7 @@ function renderEvents() {
   document.querySelectorAll('[data-ev-seq]').forEach((row) => {
     row.addEventListener('click', () => {
       const seq = Number(row.dataset.evSeq);
-      const ev = state.events.find((x) => x.seq === seq);
+      const ev = log.events.find((x) => x.seq === seq);
       if (ev) openEventSheet(ev);
     });
   });
@@ -1671,7 +2415,7 @@ function renderLanes() {
     <div class="row tap" data-lane-name="${esc(l.name)}" data-mo-key="${esc(`lane:${l.name}`)}${l.repo && l.issue ? ` ${esc(queueKey(l.repo, l.issue))}` : ''}">
       ${spriteIcon(['rev', 'verify', 'architect', 'design'].includes(l.role) ? 'rev' : 'impl', '>')}
       <div class="rm">
-        <span class="rt"><b>${esc(l.name)}</b> ${l.repo && l.issue ? `${esc(l.repo)}#${l.issue}` : ''}</span>
+        <span class="rt"><b>${esc(l.name)}</b> ${l.repo && l.issue ? `${esc(l.repo)}#${esc(l.issue)}` : ''}</span>
         <span class="rs">${stageBadge(laneStage(l))} ${esc(l.role || 'lane')} · ${esc(l.cwd || '')}</span>
       </div>
       <span class="tag ${l.state === 'working' || l.state === 'running' ? 'working' : ''}">${esc(l.state)}</span>
@@ -1701,7 +2445,7 @@ function renderLanes() {
       <span class="tw"><b>lanes</b> <span class="m">· shed</span></span>
       <button id="btn-drive-lanes" type="button"><span>drive now</span></button>
     </div>
-    ${hostBarHtml(state.status)}
+    ${hostStripHtml(state.status)}
 
     ${activeN ? '' : '<p class="m" style="padding:8px 0">no active lanes running in shed</p>'}
     ${LANE_GROUPS.map(([key, label, tone]) => {
@@ -1721,6 +2465,7 @@ function renderLanes() {
   `;
 
   $('#btn-drive-lanes').addEventListener('click', () => triggerDrive(null));
+  bindHostStrip();
   $('#btn-toggle-repos').addEventListener('click', () => {
     state.reposExpanded = !state.reposExpanded;
     localStorage.setItem('drover.repos-expanded', state.reposExpanded ? '1' : '0');
@@ -1766,9 +2511,17 @@ function openIssueSheet(it, focusBlockers = false) {
   const waiting = q?.waiting || it.waiting;
   const pr = q?.pr_number || it.pr_number;
   const issueHref = anvilLink('issues', it.repo, it.number, q?.issue_url || it.url);
-  const prLine = prInlineHtml(q || { repo: it.repo, issue: it.number, pr_number: pr });
+  const prLine = prInlineHtml(q || { repo: it.repo, issue: it.number, pr_number: pr }, { ci: false });
   const checks = latestChecks(state.events, it.repo, it.number);
+  const repoCfg = (state.status?.repos || []).find((r) => r.name === it.repo);
+  const ckSha = String(checks?.data?.head_sha || '');
+  const ckNow = checks && (!q?.head_sha || !ckSha || ckSha === q.head_sha) ? (checks.kind === 'checks-pass' ? 'pass' : 'fail') : '';
+  const steps = queued ? workflowSteps(q, { roles: repoCfg?.roles || [], checks: ckNow }) : [];
+  const loop = queued ? loopInfo(q, state.status) : null;
+  const blkOpen = focusBlockers || blockedBy.length > 0;
+  const ci = ciChipHtml(ciStatus(q || { repo: it.repo, issue: it.number }, state.events || [], it.repo, it.number, true));
   openSheet(`${it.repo}#${it.number}`, `
+    ${stepperHtml(steps, loop)}
     <p><b>${esc(it.title)}</b></p>
     <p class="m">
       state: ${esc(it.state || 'open')} · repo: ${esc(it.repo)} ${it.paused ? '(paused)' : '(active)'}
@@ -1777,20 +2530,21 @@ function openIssueSheet(it, focusBlockers = false) {
     </p>
     <p class="lnks">
       ${issueHref ? `<a class="lnk" href="${esc(issueHref)}" target="_blank" rel="noopener" data-issue-link>issue #${Number(it.number)}</a>` : ''}
-      ${prLine} ${roundTag(q)}
+      ${prLine} ${roundTag(q)} ${ci}
     </p>
     ${labels ? `<p>${labels}</p>` : ''}
     <div class="bar">
       ${queued
         ? `${isFirstInRepo(it.repo, it.number) ? '' : '<button id="iss-top" type="button"><span>move to top</span></button>'}
            <button id="iss-park" type="button"><span>${parked ? 'unpark' : 'park'}</span></button>
+           <button id="iss-block" type="button" aria-controls="iss-blk" aria-expanded="${blkOpen}"><span>block</span></button>
            <button id="iss-unqueue" type="button" class="bad"><span>remove from queue</span></button>`
         : `<button id="iss-enqueue" type="button"><span>enqueue</span></button>`
       }
       <button id="iss-filter-repo" type="button"><span>filter ${esc(it.repo)}</span></button>
     </div>
     ${queued ? `
-    <div class="fd">
+    <div class="fd blk" id="iss-blk"${blkOpen ? '' : ' hidden'}>
       <span class="fk">blocked by</span>
       <input id="iss-blockers" type="text" inputmode="numeric" value="${esc(blockedBy.join(', '))}" placeholder="issue numbers, e.g. 12, 14">
       <button id="iss-blockers-save" type="button"><span>set</span></button>
@@ -1800,6 +2554,7 @@ function openIssueSheet(it, focusBlockers = false) {
   `, (root) => {
     // Older checks may have scrolled out of the board's event window: look them up for this repo.
     if (!checks && pr) loadIssueGates(root.querySelector('[data-gates-host]'), it.repo, it.number);
+    bindStepper(root);
     const act = async (name, extra) => {
       if (await queueAction(name, it.repo, it.number, extra)) closeSheet();
     };
@@ -1821,7 +2576,19 @@ function openIssueSheet(it, focusBlockers = false) {
     const saveBlockers = () => act('blockers', { blockers: parseBlockers(blk.value, it.number) });
     root.querySelector('#iss-blockers-save')?.addEventListener('click', saveBlockers);
     blk?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveBlockers(); } });
-    if (focusBlockers) blk?.focus();
+    const blkRow = root.querySelector('#iss-blk');
+    const openBlockers = () => {
+      if (!blkRow) return;
+      blkRow.hidden = false;
+      root.querySelector('#iss-block')?.setAttribute('aria-expanded', 'true');
+      blkRow.classList.remove('hl');
+      void blkRow.offsetWidth; // restart the highlight on a repeat tap
+      blkRow.classList.add('hl');
+      blk?.focus();
+      blkRow.scrollIntoView?.({ block: 'nearest' });
+    };
+    root.querySelector('#iss-block')?.addEventListener('click', openBlockers);
+    if (focusBlockers) openBlockers();
     root.querySelector('#iss-filter-repo')?.addEventListener('click', () => {
       state.repoFilter = it.repo;
       closeSheet();
@@ -1928,6 +2695,10 @@ function openFleetsSheet() {
   });
 }
 
+function openHostSheet() {
+  openSheet('barn / host', hostSheetHtml(state.status));
+}
+
 function openEventSheet(ev) {
   const s = eventSummary(ev);
   const body = ev.data?.body ? `<div class="body-md">${esc(ev.data.body)}</div>` : '';
@@ -1948,7 +2719,7 @@ async function openLaneTail(name) {
   openSheet(`lane · ${name}`, '<p class="m">loading log tail…</p>');
   try {
     const res = await api(`/api/v1/lanes/${encodeURIComponent(name)}/tail?lines=140`);
-    $('#sheet-body').innerHTML = `<pre>${esc(res.tail || '(empty log)')}</pre>`;
+    $('#sheet-body').innerHTML = laneLogHtml(res.tail);
   } catch (e) {
     $('#sheet-body').innerHTML = `<p class="msg r">${esc(e.message)}</p>`;
   }
@@ -2157,6 +2928,13 @@ window.addEventListener('hashchange', () => {
 setInterval(syncHeader, 30000);
 if (probeSecs > 0) setInterval(probeBuild, probeSecs * 1000);
 document.addEventListener('visibilitychange', probeBuild);
+
+if (new URLSearchParams(location.search).has('scene')) {
+  localStorage.setItem('drover.scene', state.sceneOpen ? '1' : '0');
+  const u = new URL(location.href);
+  u.searchParams.delete('scene');
+  history.replaceState(null, '', u.pathname + u.search + u.hash);
+}
 
 await applyScheme(state.scheme);
 await applyPack(state.pack);
