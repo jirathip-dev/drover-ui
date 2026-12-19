@@ -46,8 +46,6 @@ const state = {
   eventFilter: 'all',
 };
 
-if (!['queue', 'events', 'lanes'].includes(state.tab)) state.tab = 'queue';
-
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -58,6 +56,109 @@ function trunc(s, n) {
   const t = String(s ?? '');
   return t.length > n ? t.slice(0, n - 1) + '…' : t;
 }
+
+// --- pure:begin (DOM-free helpers; scripts/ui.test.mjs imports this block directly)
+const TABS = ['queue', 'events', 'lanes'];
+const MOMENT_MS = 2400;
+const MOMENT_WORD = { merged: 'merged', fail: 'fail', 'needs-you': 'needs' };
+
+function queueKey(repo, issue) {
+  return `${repo}#${issue}`;
+}
+
+/** The moment a queue entry is in now: merged, a FAIL verdict, waiting on the owner, else none. */
+function queueMoment(q) {
+  if (!q) return '';
+  if (q.stage === 'merged') return 'merged';
+  if (q.stage === 'waiting-ask') return 'needs-you';
+  if (/^FAIL/.test(String(q.last_verdict || ''))) return 'fail';
+  return '';
+}
+
+/** The moment a lane is in now: a failed or dead lane, else none. */
+function laneMoment(l) {
+  return /fail|dead|error|crash/i.test(String(l?.state || '')) ? 'fail' : '';
+}
+
+/** Row key → moment for every queue row, lane row and open ask right now. */
+function momentSnapshot(queue = [], lanes = [], asks = []) {
+  const now = new Map();
+  for (const q of queue) now.set(queueKey(q.repo, q.issue), queueMoment(q));
+  for (const a of asks) {
+    if (a.issue == null) continue;
+    const k = queueKey(a.repo, a.issue);
+    if (!now.get(k)) now.set(k, 'needs-you');
+  }
+  for (const l of lanes) now.set(`lane:${l.name}`, laneMoment(l));
+  return now;
+}
+
+/** Rows that arrived at a moment since `was` (none on the first snapshot, none for a moment already shown). */
+function diffMoments(was, now) {
+  if (!was) return [];
+  const out = [];
+  now.forEach((k, key) => { if (k && was.get(key) !== k) out.push({ key, k }); });
+  return out;
+}
+
+/** Moments carried by events newer than `sinceSeq`: merges hop, FAIL verdicts shake, new asks pulse. */
+function eventMoments(events = [], sinceSeq = null) {
+  if (sinceSeq == null) return [];
+  const out = [];
+  for (const ev of events) {
+    if (!(Number(ev.seq) > sinceSeq) || ev.issue == null) continue;
+    const kind = String(ev.kind || '');
+    const k = kind === 'merged' ? 'merged'
+      : kind === 'verdict' && String(ev.data?.body || '').startsWith('FAIL') ? 'fail'
+      : kind === 'ask-opened' || kind === 'needs-decision' ? 'needs-you'
+      : '';
+    if (k) out.push({ key: queueKey(ev.repo, ev.issue), k });
+  }
+  return out;
+}
+
+/** One entry per row key (last wins), so a row never plays two moments at once. */
+function uniqueMoments(list) {
+  return [...new Map(list.map((m) => [m.key, m])).values()];
+}
+
+/** The shortcut a keypress means: `1`-`3` tabs, `s` scene, `/` filter, `Esc` close; nothing while typing or with a modifier. */
+function keyAction(e) {
+  if (!e || e.altKey || e.ctrlKey || e.metaKey) return null;
+  if (e.typing) return e.key === 'Escape' ? { type: 'blur' } : null;
+  if (e.key === 'Escape') return { type: 'escape' };
+  if (/^[1-9]$/.test(e.key)) {
+    const tab = TABS[Number(e.key) - 1];
+    return tab ? { type: 'tab', tab } : null;
+  }
+  if (e.key === 's' || e.key === 'S') return { type: 'scene' };
+  if (e.key === '/') return { type: 'filter' };
+  return null;
+}
+
+/** The repo's queued issue numbers in queue order. */
+function repoOrder(queue, repo) {
+  return queue
+    .filter((q) => q.repo === repo)
+    .sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || a.issue - b.issue)
+    .map((q) => Number(q.issue));
+}
+
+/** The repo's queue order with `issue` moved to the front. */
+function toTopOrder(queue, repo, issue) {
+  return [Number(issue), ...repoOrder(queue, repo).filter((n) => n !== Number(issue))];
+}
+
+/** Blocker issue numbers from free text (`12, #14 15`), deduped and sorted; never the issue itself. */
+function parseBlockers(text, self = null) {
+  const nums = String(text ?? '').match(/\d+/g) || [];
+  return [...new Set(nums.map(Number))]
+    .filter((n) => n > 0 && n !== Number(self))
+    .sort((a, b) => a - b);
+}
+// --- pure:end
+
+if (!TABS.includes(state.tab)) state.tab = 'queue';
 
 function relAge(tsSec) {
   if (!tsSec) return '';
@@ -171,6 +272,72 @@ function spriteIcon(key, fallbackAscii = '·', idx = 0) {
   return `<span class="rsg"><svg class="rsp" viewBox="${esc(vb)}" style="${esc(st)}"><use href="#${esc(id)}"></use></svg></span>`;
 }
 
+// v1 theme.ts moments: 2.4 s on a row that just arrived at one (merged hops, FAIL shakes, needs-you pulses);
+// a rebuilt row resumes it via --mo-d; with no visible row the #mo mark plays instead. Terminal pack shows none.
+const PLAYING = new Map();
+let momentWas = null;
+let momentSeq = null;
+
+function rowsFor(key) {
+  return [...document.querySelectorAll('#main [data-mo-key]')]
+    .filter((r) => r.dataset.moKey.split(' ').includes(key));
+}
+
+function paintMoment(r, k, t0) {
+  if (r.dataset.mo === k) return;
+  r.dataset.mo = k;
+  r.style.setProperty('--mo-d', `${t0 - Date.now()}ms`);
+  const w = state.themeJson?.words?.[MOMENT_WORD[k]];
+  if (!r.querySelector('.mot') && typeof w === 'string') {
+    r.insertAdjacentHTML('beforeend', `<i class="mot">${esc(w)}${k === 'merged' ? '!' : ''}</i>`);
+  }
+}
+
+function applyMoments() {
+  PLAYING.forEach((m, key) => rowsFor(key).forEach((r) => paintMoment(r, m.k, m.t0)));
+}
+
+function momentOverlay(k) {
+  const m = state.themeJson?.moments?.[k];
+  const id = m?.sprite;
+  if (!id || !document.getElementById(id)) return;
+  let o = $('#mo');
+  if (!o) {
+    o = document.createElement('i');
+    o.id = 'mo';
+    document.body.append(o);
+  }
+  o.className = `mo-${String(m.anim || 'hop')}`;
+  o.innerHTML = `<svg viewBox="${esc(spriteBox(id))}" aria-hidden="true"><use href="#${esc(id)}"></use></svg>`;
+  o.hidden = false;
+  clearTimeout(Number(o.dataset.t));
+  o.dataset.t = String(setTimeout(() => { o.hidden = true; }, MOMENT_MS));
+}
+
+function playMoments(list) {
+  if (state.pack === 'terminal') return;
+  for (const { key, k } of uniqueMoments(list)) {
+    const rows = rowsFor(key).filter((r) => r.offsetParent);
+    if (!rows.length) { momentOverlay(k); continue; }
+    const t0 = Date.now();
+    PLAYING.set(key, { k, t0 });
+    setTimeout(() => {
+      if (PLAYING.get(key)?.t0 !== t0) return;
+      PLAYING.delete(key);
+      rowsFor(key).forEach((r) => { delete r.dataset.mo; r.querySelector('.mot')?.remove(); });
+    }, MOMENT_MS);
+  }
+  applyMoments();
+}
+
+function trackMoments() {
+  const now = momentSnapshot(state.queue, state.lanes, state.status?.open_asks || []);
+  const found = [...diffMoments(momentWas, now), ...eventMoments(state.events, momentSeq)];
+  momentWas = now;
+  momentSeq = state.events.reduce((m, ev) => Math.max(m, Number(ev.seq) || 0), momentSeq ?? 0);
+  playMoments(found);
+}
+
 let loading = false;
 async function refresh(silent = false) {
   if (loading) return;
@@ -193,6 +360,7 @@ async function refresh(silent = false) {
     state.lanes = Array.isArray(lanes) ? lanes : [];
     state.lastUpdate = Date.now();
     renderAll();
+    trackMoments();
   } catch (e) {
     showToast(`refresh failed: ${e.message}`, 'r');
   } finally {
@@ -382,14 +550,15 @@ function renderQueue() {
       ? `<span class="lbl queued">${esc(it.stage || 'queued')}${it.pr_number ? ` · PR #${it.pr_number}` : ''}</span>`
       : (it.paused ? `<span class="lbl paused">paused</span>` : '');
     const waitTag = it.waiting ? `<span class="lbl paused">${esc(it.waiting)}</span>` : '';
+    const blockTag = it.blocked_by?.length ? `<span class="lbl paused">blocked by ${esc(it.blocked_by.map((n) => `#${n}`).join(' '))}</span>` : '';
     return `
-      <div class="row tap" data-issue-repo="${esc(it.repo)}" data-issue-num="${it.number}">
+      <div class="row tap" data-issue-repo="${esc(it.repo)}" data-issue-num="${it.number}" data-mo-key="${esc(queueKey(it.repo, it.number))}">
         ${spriteIcon(spKey, it.queued ? '>' : '#')}
         <div class="rm">
           <span class="rt"><b>${esc(it.repo)}#${it.number}</b> ${esc(it.title)}</span>
-          <span class="rs">${stageTag} ${waitTag} ${labels}</span>
+          <span class="rs">${stageTag} ${waitTag} ${blockTag} ${labels}</span>
         </div>
-        <span class="rv">${it.queued ? esc(it.stage || 'queued') : 'open'}</span>
+        ${it.queued ? queueActionsHtml(it) : '<span class="rv">open</span>'}
       </div>`;
   };
 
@@ -541,6 +710,74 @@ function renderQueue() {
       const num = Number(row.dataset.issueNum);
       const it = issueByKey.get(`${repo}#${num}`) || enrichedQueue.find((x) => x.repo === repo && x.number === num);
       if (it) openIssueSheet(it);
+    });
+  });
+
+  bindQueueActions($('#main'));
+  applyMoments();
+}
+
+function queueEntry(repo, issue) {
+  return state.queue.find((q) => q.repo === repo && Number(q.issue) === Number(issue)) || null;
+}
+
+function isFirstInRepo(repo, issue) {
+  return repoOrder(state.queue, repo)[0] === Number(issue);
+}
+
+function queueActionsHtml(it) {
+  const a = `data-q-repo="${esc(it.repo)}" data-q-num="${Number(it.number)}"`;
+  const parked = it.stage === 'parked';
+  return `
+    <span class="row-act">
+      ${isFirstInRepo(it.repo, it.number) ? '' : `<button type="button" data-q-act="top" ${a}><span>top</span></button>`}
+      <button type="button" data-q-act="${parked ? 'unpark' : 'park'}" ${a}><span>${parked ? 'unpark' : 'park'}</span></button>
+      <button type="button" data-q-act="blockers" ${a}><span>block</span></button>
+      <button type="button" class="bad" data-q-act="remove" ${a}><span>remove</span></button>
+    </span>`;
+}
+
+/** Runs one queue action against drover's REST API, then refreshes. Resolves true on success. */
+async function queueAction(act, repo, issue, extra = {}) {
+  const base = `/api/v1/queue/${encodeURIComponent(repo)}`;
+  const ref = `${repo}#${issue}`;
+  try {
+    if (act === 'top') {
+      await api(`${base}/reorder`, { method: 'POST', body: JSON.stringify({ order: toTopOrder(state.queue, repo, issue), actor: 'ui' }) });
+      showToast(`moved ${ref} to top`, 'g');
+    } else if (act === 'park' || act === 'unpark') {
+      await api(`${base}/${Number(issue)}/park`, { method: 'POST', body: JSON.stringify({ parked: act === 'park', actor: 'ui' }) });
+      showToast(`${act}ed ${ref}`, 'g');
+    } else if (act === 'blockers') {
+      const blockers = extra.blockers || [];
+      await api(`${base}/${Number(issue)}/blockers`, { method: 'POST', body: JSON.stringify({ blockers, actor: 'ui' }) });
+      showToast(blockers.length ? `${ref} blocked by ${blockers.map((n) => `#${n}`).join(' ')}` : `cleared blockers on ${ref}`, 'g');
+    } else if (act === 'remove') {
+      await api(`${base}/${Number(issue)}`, { method: 'DELETE' });
+      showToast(`removed ${ref}`, 'g');
+    } else {
+      return false;
+    }
+    refresh(true);
+    return true;
+  } catch (e) {
+    showToast(`${act} failed: ${e.message}`, 'r');
+    return false;
+  }
+}
+
+function bindQueueActions(root) {
+  root.querySelectorAll('[data-q-act]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const repo = btn.dataset.qRepo;
+      const num = Number(btn.dataset.qNum);
+      if (btn.dataset.qAct === 'blockers') {
+        const it = state.issues.find((x) => x.repo === repo && x.number === num) || { repo, number: num, title: queueEntry(repo, num)?.title || '' };
+        openIssueSheet(it, true);
+        return;
+      }
+      queueAction(btn.dataset.qAct, repo, num);
     });
   });
 }
@@ -711,7 +948,7 @@ function renderLanes() {
   const otherLanes = state.lanes.filter((l) => !liveLanes.includes(l));
 
   const laneRow = (l) => `
-    <div class="row tap" data-lane-name="${esc(l.name)}">
+    <div class="row tap" data-lane-name="${esc(l.name)}" data-mo-key="${esc(`lane:${l.name}`)}${l.repo && l.issue ? ` ${esc(queueKey(l.repo, l.issue))}` : ''}">
       ${spriteIcon(l.role === 'rev' ? 'rev' : 'impl', '>')}
       <div class="rm">
         <span class="rt"><b>${esc(l.name)}</b> ${l.repo && l.issue ? `${esc(l.repo)}#${l.issue}` : ''}</span>
@@ -771,6 +1008,7 @@ function renderLanes() {
   document.querySelectorAll('[data-lane-name]').forEach((row) => {
     row.addEventListener('click', () => openLaneTail(row.dataset.laneName));
   });
+  applyMoments();
   document.querySelectorAll('[data-repo-jump]').forEach((row) => {
     row.addEventListener('click', () => {
       state.repoFilter = row.dataset.repoJump;
@@ -834,26 +1072,44 @@ function openAskSheet(ask) {
   });
 }
 
-function openIssueSheet(it) {
+function openIssueSheet(it, focusBlockers = false) {
+  const q = queueEntry(it.repo, it.number);
+  const queued = Boolean(q);
+  const stage = q?.stage || it.stage || 'queued';
+  const parked = stage === 'parked';
+  const blockedBy = q?.blocked_by || [];
   const labels = (it.labels || []).map((l) => `<span class="lbl">${esc(l)}</span>`).join(' ');
+  const waiting = q?.waiting || it.waiting;
+  const pr = q?.pr_number || it.pr_number;
   openSheet(`${it.repo}#${it.number}`, `
     <p><b>${esc(it.title)}</b></p>
     <p class="m">
-      state: ${esc(it.state)} · repo: ${esc(it.repo)} ${it.paused ? '(paused)' : '(active)'}
-      ${it.queued ? ` · stage: ${esc(it.stage || 'queued')}` : ''}
-      ${it.waiting ? ` · ${esc(it.waiting)}` : ''}
-      ${it.pr_number ? ` · PR #${it.pr_number}` : ''}
+      state: ${esc(it.state || 'open')} · repo: ${esc(it.repo)} ${it.paused ? '(paused)' : '(active)'}
+      ${queued ? ` · stage: ${esc(stage)}` : ''}
+      ${waiting ? ` · ${esc(waiting)}` : ''}
+      ${pr ? ` · PR #${Number(pr)}` : ''}
     </p>
     ${labels ? `<p>${labels}</p>` : ''}
     <div class="bar">
-      ${it.queued
-        ? `<button id="iss-unqueue" type="button" class="bad"><span>remove from queue</span></button>`
+      ${queued
+        ? `${isFirstInRepo(it.repo, it.number) ? '' : '<button id="iss-top" type="button"><span>move to top</span></button>'}
+           <button id="iss-park" type="button"><span>${parked ? 'unpark' : 'park'}</span></button>
+           <button id="iss-unqueue" type="button" class="bad"><span>remove from queue</span></button>`
         : `<button id="iss-enqueue" type="button"><span>enqueue</span></button>`
       }
       <button id="iss-filter-repo" type="button"><span>filter ${esc(it.repo)}</span></button>
     </div>
+    ${queued ? `
+    <div class="fd">
+      <span class="fk">blocked by</span>
+      <input id="iss-blockers" type="text" inputmode="numeric" value="${esc(blockedBy.join(', '))}" placeholder="issue numbers, e.g. 12, 14">
+      <button id="iss-blockers-save" type="button"><span>set</span></button>
+    </div>` : ''}
     <div class="body-md">${esc(it.body || '(no description)')}</div>
   `, (root) => {
+    const act = async (name, extra) => {
+      if (await queueAction(name, it.repo, it.number, extra)) closeSheet();
+    };
     root.querySelector('#iss-enqueue')?.addEventListener('click', async () => {
       try {
         await api('/api/v1/queue', {
@@ -865,14 +1121,14 @@ function openIssueSheet(it) {
         refresh(true);
       } catch (e) { showToast(e.message, 'r'); }
     });
-    root.querySelector('#iss-unqueue')?.addEventListener('click', async () => {
-      try {
-        await api(`/api/v1/queue/${encodeURIComponent(it.repo)}/${it.number}`, { method: 'DELETE' });
-        closeSheet();
-        showToast(`removed ${it.repo}#${it.number}`, 'g');
-        refresh(true);
-      } catch (e) { showToast(e.message, 'r'); }
-    });
+    root.querySelector('#iss-top')?.addEventListener('click', () => act('top'));
+    root.querySelector('#iss-park')?.addEventListener('click', () => act(parked ? 'unpark' : 'park'));
+    root.querySelector('#iss-unqueue')?.addEventListener('click', () => act('remove'));
+    const blk = root.querySelector('#iss-blockers');
+    const saveBlockers = () => act('blockers', { blockers: parseBlockers(blk.value, it.number) });
+    root.querySelector('#iss-blockers-save')?.addEventListener('click', saveBlockers);
+    blk?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveBlockers(); } });
+    if (focusBlockers) blk?.focus();
     root.querySelector('#iss-filter-repo')?.addEventListener('click', () => {
       state.repoFilter = it.repo;
       closeSheet();
@@ -1079,31 +1335,72 @@ function connectSse() {
   es.onerror = () => { state.live = 'wait'; syncHeader(); };
 }
 
-$('#scb').addEventListener('click', () => {
-  state.sceneOpen = !state.sceneOpen;
+function setScene(open) {
+  state.sceneOpen = Boolean(open);
   localStorage.setItem('drover.scene', state.sceneOpen ? '1' : '0');
   syncHeader();
   renderScene();
-});
+}
+
+function setTab(tab) {
+  if (!TABS.includes(tab)) return;
+  state.tab = tab;
+  location.hash = tab;
+  localStorage.setItem('drover.tab', tab);
+  renderAll();
+}
+
+function isTyping(el) {
+  return el instanceof Element && Boolean(el.closest('input, textarea, select, [contenteditable]'));
+}
+
+// v1 keyboard: 1-3 tabs, s scene, / filter, Esc closes the sheet then the scene; never while typing.
+function onShortcut(e) {
+  const a = keyAction({ key: e.key, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, typing: isTyping(e.target) });
+  if (!a) return;
+  const sheetOpen = !$('#sheet').hidden;
+  if (a.type === 'blur') {
+    // Esc leaves the field; preventDefault stops a search box's native clear, which skips `input` and desyncs the filter.
+    e.preventDefault();
+    e.target.blur();
+    return;
+  }
+  if (a.type === 'escape') {
+    if (sheetOpen) closeSheet();
+    else if (state.sceneOpen) setScene(false);
+    else return;
+  } else if (sheetOpen) {
+    return;
+  } else if (a.type === 'tab') {
+    if (state.sceneOpen) setScene(false);
+    setTab(a.tab);
+  } else if (a.type === 'scene') {
+    setScene(!state.sceneOpen);
+  } else if (a.type === 'filter') {
+    if (state.sceneOpen) setScene(false);
+    if (state.tab !== 'queue') setTab('queue');
+    $('#issue-search')?.focus();
+  }
+  e.preventDefault();
+}
+
+$('#scb').addEventListener('click', () => setScene(!state.sceneOpen));
 $('#rf').addEventListener('click', () => refresh(false));
 $('#sysb').addEventListener('click', openSettingsSheet);
 $('#sheet-close').addEventListener('click', closeSheet);
 $('#sheet').addEventListener('click', (e) => { if (e.target === $('#sheet')) closeSheet(); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
+document.addEventListener('keydown', onShortcut);
 
 document.querySelectorAll('#nav a').forEach((a) => {
   a.addEventListener('click', (e) => {
     e.preventDefault();
-    state.tab = a.dataset.tab;
-    location.hash = state.tab;
-    localStorage.setItem('drover.tab', state.tab);
-    renderAll();
+    setTab(a.dataset.tab);
   });
 });
 
 window.addEventListener('hashchange', () => {
   const h = location.hash.replace(/^#/, '');
-  if (['queue', 'events', 'lanes'].includes(h) && h !== state.tab) {
+  if (TABS.includes(h) && h !== state.tab) {
     state.tab = h;
     renderAll();
   }
