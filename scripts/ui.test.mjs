@@ -39,7 +39,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, epicOf, epicSegments, epicProgress };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, hostHealth, epicOf, epicSegments, epicProgress };",
     )
 );
 
@@ -782,7 +782,7 @@ test("anvilUiUrl maps drover's anvil API URLs onto anvil-ui routes on :3443", ()
 
 test("heavySlots and shedAccounts read /api/v1/status and stay null/empty when absent", () => {
   assert.equal(pure.heavySlots({ repos: [{ name: "a" }] }), null);
-  assert.deepEqual({ ...pure.heavySlots({ heavy: { active: 2, max: 2 } }), repos: [] }, { active: 2, max: 2, full: true, repos: [] });
+  assert.deepEqual({ ...pure.heavySlots({ heavy: { active: 2, max: 2 } }), repos: [], holders: [] }, { active: 2, max: 2, full: true, repos: [], holders: [] });
   const h = pure.heavySlots({ max_heavy: 2, repos: [{ name: "a", heavy: true, in_flight: 1 }, { name: "b", in_flight: 3 }] });
   assert.deepEqual([h.active, h.max, h.full, [...h.repos]], [1, 2, false, ["a"]]);
   assert.deepEqual([pure.heavySlots({ heavy_active: 1 }).max], [null]);
@@ -797,7 +797,7 @@ function sheetSandbox(st = {}) {
   const b = boardSandbox(st);
   vm.runInContext(
     slice(appSrc, "function relAge(", "function dayBucket(") +
-      "globalThis.__g = { gatesHtml, hostBarHtml, repoCapsHtml, prInlineHtml, roundTag, askRoundTag };",
+      "globalThis.__g = { gatesHtml, hostStripHtml, hostSheetHtml, repoCapsHtml, prInlineHtml, roundTag, askRoundTag };",
     b.ctx,
   );
   return { ...b, g: b.ctx.__g };
@@ -857,26 +857,73 @@ test("ask cards carry the issue's round N/M", () => {
   assert.ok(!t.askCardHtml({ ...ASK, issue: null }).includes("data-round"));
 });
 
-test("host bar shows host, heavy slots and Shed accounts; repo rows show caps and auto-recovery", () => {
-  const { g, t, host } = sheetSandbox({
-    status: {
-      host: "mini",
-      heavy: { active: 2, max: 2 },
-      accounts: [{ name: "claude", state: "ok", lanes: 3 }, { name: "<c>", state: "rate-limited" }],
-      repos: [
-        { name: "a", provider: "anvil", integration: "staging", in_flight: 1, effective_cap: 1, configured_cap: 2, queued: 0, heavy: true, recovery_active: true },
-        { name: "b", provider: "anvil", integration: "main", in_flight: 0, effective_cap: 2, configured_cap: 2, queued: 0, auto_recovery: false },
-      ],
-      open_asks: [],
-    },
-  });
-  const bar = g.hostBarHtml(sheetSandbox().ctx.state.status);
-  assert.equal(bar, "", "nothing reported, no bar");
+test("heavySlots names each slot's holder: reported holders, else active lanes of heavy repos", () => {
+  const told = pure.heavySlots({ heavy: { max: 2, holders: [{ repo: "cooee", issue: 1, lane: "l1" }, "bare"] } });
+  assert.deepEqual([told.active, told.max, told.holders.map((x) => `${x.repo}#${x.issue}:${x.lane}`)], [2, 2, ["cooee#1:l1", "bare#null:"]]);
+  assert.deepEqual(pure.heavySlots({ heavy_slots: [{ repo: "x", number: 3 }], max_heavy: 1 }).holders.map((x) => x.issue), [3]);
+  const s = {
+    max_heavy: 2,
+    repos: [{ name: "cooee", heavy: true, in_flight: 1 }, { name: "ui", in_flight: 2 }],
+    active_lanes: [{ repo: "cooee", issue: 1, name: "c1", state: "running" }, { repo: "cooee", issue: 2, name: "c2", state: "dead" }, { repo: "cooee", issue: 1, name: "c1-rev", role: "rev", state: "running" }, { repo: "ui", issue: 4, name: "u4" }],
+  };
+  const h = pure.heavySlots(s);
+  assert.deepEqual([h.active, h.max, h.holders.map((x) => `${x.repo}#${x.issue}`)], [1, 2, ["cooee#1"]]);
+  assert.deepEqual(pure.heavySlots(s, []).holders, [], "explicit lanes win over the status's");
+});
+
+test("shedAccounts reads Shed records: provider/name, 7d usage, active, rate-limited and signed-out", () => {
+  const a = pure.shedAccounts({ accounts: [
+    { provider: "claude", name: "guyjrt", flow: { state: "signed_in" }, usage: { windows: [{ id: "5h", used_pct: 90 }, { id: "7d", used_pct: 43 }] }, preferred: true },
+    { provider: "claude", name: "work", flow: { state: "at_limit" }, usage: { windows: [{ id: "7d", used_pct: 100 }] } },
+    { provider: "codex", name: "default", flow: { state: "signed_out" } },
+    { name: "flat", state: "ok", used_7d: "120%", active: false, preferred: true },
+  ] });
+  assert.deepEqual(a.map((x) => [x.name, x.used7d, x.active, x.rateLimited, x.signedOut, x.tone]), [
+    ["claude/guyjrt", 43, true, false, false, "ok"],
+    ["claude/work", 100, false, true, false, "warn"],
+    ["codex/default", null, false, false, true, "bad"],
+    ["flat", 100, false, false, false, "ok"],
+  ]);
+});
+
+test("hostHealth reads host name, scalar host facts and backup state; null when absent", () => {
+  assert.equal(pure.hostHealth({}), null);
+  assert.deepEqual(pure.hostHealth({ host: "mini" }), { name: "mini", facts: [], backup: null });
+  const h = pure.hostHealth({ host: { name: "mini", load_avg: 1.5, disk_free: "40G", nested: {}, backup: { ok: false, last_at: 100, error: "r2 403" } } });
+  assert.deepEqual([h.name, h.facts, h.backup], ["mini", [["load avg", "1.5"], ["disk free", "40G"]], { state: "failing", at: 100, error: "r2 403", tone: "bad" }]);
+  assert.equal(pure.hostHealth({ backup: "streaming" }).backup.tone, "ok");
+  assert.equal(pure.hostHealth({ backup: { state: "stale" } }).backup.tone, "bad");
+});
+
+const FULL_STATUS = {
+  host: { name: "mini", uptime: "3d" },
+  backup: { state: "streaming", last_at: Math.floor(Date.now() / 1000) - 120 },
+  heavy: { max: 2, holders: [{ repo: "cooee", issue: 1, lane: "cooee-1" }] },
+  accounts: [
+    { provider: "claude", name: "guyjrt", flow: { state: "signed_in" }, usage: { windows: [{ id: "7d", used_pct: 43 }] }, preferred: true },
+    { provider: "claude", name: "<w>", flow: { state: "at_limit" }, usage: { windows: [{ id: "7d", used_pct: 95 }] } },
+    { provider: "codex", name: "default", flow: { state: "signed_out" } },
+  ],
+  repos: [
+    { name: "a", provider: "anvil", integration: "staging", in_flight: 1, effective_cap: 1, configured_cap: 2, queued: 0, heavy: true, recovery_active: true },
+    { name: "b", provider: "anvil", integration: "main", in_flight: 0, effective_cap: 2, configured_cap: 2, queued: 0, auto_recovery: false },
+  ],
+  open_asks: [],
+};
+
+test("lanes tab leads with a one-line host strip: heavy slots with holders, the active account and the rest", () => {
+  const { g, t, host } = sheetSandbox({ status: FULL_STATUS });
+  assert.equal(g.hostStripHtml({ repos: [], open_asks: [] }), "", "nothing reported, no strip");
   t.renderLanes();
-  assert.match(host.innerHTML, /data-host>host mini</);
-  assert.match(host.innerHTML, /class="lbl paused" data-heavy title="a">heavy 2\/2</);
-  assert.match(host.innerHTML, /class="lbl queued" data-account="claude">● claude · ok · 3 lanes</);
-  assert.match(host.innerHTML, /class="lbl paused" data-account="&lt;c&gt;">● &lt;c&gt; · rate-limited</);
+  const strip = host.innerHTML.split("data-hoststrip")[1].split("</button>")[0];
+  assert.ok(host.innerHTML.indexOf("data-hoststrip") < host.innerHTML.indexOf("data-lane-group") || !host.innerHTML.includes("data-lane-group"));
+  assert.ok(!strip.includes("\n"), "one line");
+  assert.match(strip, /data-strip-host>mini</);
+  assert.match(strip, /data-strip-heavy>heavy 1\/2 \(cooee#1\)</);
+  assert.match(strip, /data-strip-account="claude\/guyjrt">claude\/guyjrt 43% <i class="dot ok">●<\/i>/);
+  assert.match(strip, /data-strip-more>\+2 accounts</);
+  assert.ok(!strip.includes("data-strip-backup"), "healthy backup stays out of the strip");
+  assert.equal((host.innerHTML.match(/data-hoststrip/g) || []).length, 1);
   const repoRow = (n) => host.innerHTML.split(`data-repo-jump="${n}"`)[1].split("data-repo-jump=")[0];
   assert.match(repoRow("a"), /1\/1 in flight/);
   assert.match(repoRow("a"), /data-cap>cap 1\/2</);
@@ -885,7 +932,49 @@ test("host bar shows host, heavy slots and Shed accounts; repo rows show caps an
   assert.match(repoRow("b"), /data-recovery="off">auto-recovery off</);
   assert.ok(!repoRow("b").includes("data-cap"));
   t.renderQueue();
-  assert.match(host.innerHTML, /data-hostbar/, "queue tab shows the bar too");
+  assert.match(host.innerHTML, /data-hoststrip/, "queue tab shows the strip too");
+});
+
+test("host strip adapts to partial status: heavy only, one account, a failing backup, escaped names", () => {
+  const { g } = sheetSandbox();
+  const heavyOnly = g.hostStripHtml({ max_heavy: 2, heavy_active: 2 });
+  assert.match(heavyOnly, /class="a" data-strip-heavy>heavy 2\/2</, "full slots warn");
+  assert.ok(!heavyOnly.includes("data-strip-account") && !heavyOnly.includes("data-strip-host"));
+  const one = g.hostStripHtml({ accounts: [{ name: "<x>", state: "rate-limited" }] });
+  assert.match(one, /data-strip-account="&lt;x&gt;">&lt;x&gt; limited <i class="dot warn">●<\/i>/);
+  assert.ok(!one.includes("data-strip-more") && !one.includes("<x>"));
+  assert.match(g.hostStripHtml({ accounts: ["a", "b"] }), /\+1 account</);
+  assert.match(g.hostStripHtml({ backup: { state: "<failed>" } }), /class="r" data-strip-backup>backup &lt;failed&gt;</);
+});
+
+test("barn / host sheet lists host + backup, every heavy slot and every account with a 7d bar and badges", () => {
+  const { g } = sheetSandbox();
+  const html = g.hostSheetHtml(FULL_STATUS);
+  assert.match(html, /data-sheet-host[\s\S]*<b>mini<\/b>[\s\S]*uptime 3d/);
+  assert.match(html, /data-backup="ok"[\s\S]*streaming · 2m ago/);
+  assert.match(html, /heavy slots 1\/2/);
+  assert.match(html, /data-heavy-slot="1"[\s\S]*slot 1 · cooee#1 <span class="m">· cooee-1<\/span>[\s\S]*held/);
+  assert.match(html, /data-heavy-slot="2"[\s\S]*slot 2 · <span class="m">free<\/span>/);
+  assert.match(html, /shed accounts \(3\)/);
+  const acct = (n) => html.split(`data-acct="${n}"`)[1].split("data-acct=")[0];
+  assert.match(acct("claude/guyjrt"), /data-acct-active>● active</);
+  assert.match(acct("claude/guyjrt"), /<progress class="u7 " max="100" value="43"><\/progress> 43% 7d/);
+  assert.match(acct("claude/&lt;w&gt;"), /data-acct-limited>rate-limited</);
+  assert.match(acct("claude/&lt;w&gt;"), /class="u7 hi" max="100" value="95"/);
+  assert.match(acct("codex/default"), /data-acct-out>signed out</);
+  assert.match(acct("codex/default"), /7d usage n\/a/);
+  assert.ok(!html.includes("<w>"), "account names escaped");
+  assert.match(g.hostSheetHtml({}), /drover reports no host/);
+  assert.match(g.hostSheetHtml({ heavy_active: 1 }), /slot 1 · <span class="m">in use<\/span>/, "count without holders");
+});
+
+test("the host strip opens the barn / host sheet on both tabs", () => {
+  assert.ok(appSrc.includes("document.querySelectorAll('[data-hoststrip]').forEach((b) => b.addEventListener('click', () => openHostSheet()))"));
+  assert.ok(appSrc.includes("openSheet('barn / host', hostSheetHtml(state.status))"));
+  const lanes = slice(appSrc, "function renderLanes(", "function openSheet(");
+  const queue = slice(appSrc, "function renderQueue(", "function classifyEvent(");
+  assert.ok(lanes.includes("bindHostStrip();") && queue.includes("bindHostStrip();"));
+  assert.ok(!appSrc.includes("hostBarHtml"), "old multi-chip bar removed");
 });
 
 test("issue and event sheets wire the gate breakdown and anvil-ui issue link; row links skip the sheet", () => {
