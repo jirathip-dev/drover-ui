@@ -39,7 +39,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, epicOf, epicSegments, epicProgress };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, epicOf, epicSegments, epicProgress, gatePills, checksChip, ciStatus, workflowSteps };",
     )
 );
 
@@ -797,7 +797,7 @@ function sheetSandbox(st = {}) {
   const b = boardSandbox(st);
   vm.runInContext(
     slice(appSrc, "function relAge(", "function dayBucket(") +
-      "globalThis.__g = { gatesHtml, hostBarHtml, repoCapsHtml, prInlineHtml, roundTag, askRoundTag };",
+      "globalThis.__g = { gatesHtml, hostBarHtml, repoCapsHtml, prInlineHtml, roundTag, askRoundTag, stepperHtml, ciChipHtml };",
     b.ctx,
   );
   return { ...b, g: b.ctx.__g };
@@ -810,7 +810,7 @@ test("gate breakdown card shows counts, failed gate names, duration, cache hit a
   assert.match(html, /data-gates="fail"/);
   assert.match(html, /gatekeeper · checks fail · PR #9/);
   assert.match(html, /data-gate-stats>2\/4 passed · 2 failed · 1 skipped · 2\.5s · cache 20% · @abcdef1 · 1m ago</);
-  assert.match(html, /data-gate-failed><span class="lbl bad">core\/hygiene<\/span> <span class="lbl bad">local\/ui-checks<\/span>/);
+  assert.match(html, /data-gate-pills><span class="lbl bad" data-gate="fail">✗ core\/hygiene 0\.4s<\/span> <span class="lbl bad" data-gate="fail">✗ local\/ui-checks 2\.1s<\/span> <span class="lbl ok" data-gate="ok">core\/docs 0\.0s<\/span> <span class="lbl" data-gate="cached">core\/rules cached<\/span> <span class="lbl skip" data-gate="skip">core\/duplication skip<\/span>/);
   assert.match(html, /<details class="gk-log"><summary>log tail \(11 lines\)<\/summary><pre>gatekeeper 1\.15\.0/);
   assert.ok(html.includes("&lt;script&gt;") && !html.includes("<script>"), "tail escaped");
   assert.match(g.gatesHtml({ kind: "checks-pass", data: { tail: GK_PASS } }), /data-gates="pass"[\s\S]*3\/3 passed · 0 failed · 1 skipped/);
@@ -834,7 +834,7 @@ test("queue rows show round N/M, an anvil-ui PR link, head SHA, checks and verdi
   assert.match(row(4), /data-round="2\/3">round 2\/3</);
   assert.match(row(4), /<a class="lnk" href="https:\/\/localhost:3443\/a\/pulls\/9" target="_blank" rel="noopener" data-pr-link>PR #9<\/a>/);
   assert.match(row(4), /data-head-sha title="abcdef1234">@abcdef1</);
-  assert.match(row(4), /class="lbl ok" data-checks>checks pass</);
+  assert.match(row(4), /class="lbl ok" data-checks="pass">checks ✓</, "no gate lines in the tail: plain chip");
   assert.match(row(4), /data-verdict="fail"/);
   assert.match(row(5), /class="lbl paused" data-round="3\/3">round 3\/3</, "escalated row warns");
   assert.ok(!row(6).includes("data-round"), "queued rows have no round");
@@ -1097,7 +1097,7 @@ test("settings alerts row re-reads push status after a failed flip", () => {
 test("index.html cache-busts app.js past the pre-push version", () => {
   const html = fs.readFileSync(new URL("../dist/index.html", import.meta.url), "utf8");
   const v = Number((html.match(/\/app\.js\?v=(\d+)/) || [])[1]);
-  assert.ok(v >= 13, `app.js?v=${v}: bump it when app.js changes`);
+  assert.ok(v >= 18, `app.js?v=${v}: bump it when app.js changes`);
 });
 
 test("push status reads getSubscription and the server's enabled flag", async () => {
@@ -1119,4 +1119,147 @@ test("settings sheet shows the alerts row only when push is supported", () => {
   assert.ok(sheet.includes("pushSupported(window) ?"), "row not gated on PushManager");
   assert.ok(sheet.includes('<p class="sh">alerts</p>') && sheet.includes('class="row tap" data-push-toggle'), "alerts row missing");
   assert.ok(appSrc.includes("from '/push.js"), "push.js import missing");
+});
+
+const steps = (q, o) => pure.workflowSteps(q, o).map((s) => `${s.label}:${s.status}`).join(" ");
+
+test("workflow stepper: core stages always, arch/design/verify only when configured or used", () => {
+  assert.equal(steps({ stage: "impl" }), "impl:active checks:todo review:todo merged:todo");
+  assert.equal(steps({ stage: "queued" }), "impl:todo checks:todo review:todo merged:todo");
+  assert.equal(
+    steps({ stage: "review", pr_number: 3, workflow: { done: [] } }, { roles: ["impl", "rev", "architect", "design", "verify"] }),
+    "arch:skip design:skip impl:done checks:done review:active verify:todo merged:todo",
+    "configured pre-impl stages this issue skipped show as skipped, not done",
+  );
+  assert.equal(
+    steps({ stage: "review", pr_number: 3 }, { roles: ["architect", "design"] }),
+    "arch:done design:done impl:done checks:done review:active merged:todo",
+    "workflow.done not reported: passed stages are not claimed skipped",
+  );
+  assert.equal(
+    steps({ stage: "impl", workflow: { done: ["design"], notes: { design: "use tabs" } } }),
+    "design:done impl:active checks:todo review:todo merged:todo",
+    "present in workflow, not configured: still shown",
+  );
+  assert.equal(steps({ stage: "architect" }), "arch:active impl:todo checks:todo review:todo merged:todo");
+  assert.equal(steps({ stage: "verify", workflow: { verify: null } }, { roles: [] }), "impl:done checks:done review:done verify:active merged:todo");
+  assert.equal(steps({ stage: "ready-to-merge" }), "impl:done checks:done review:done merged:active");
+  assert.equal(steps({ stage: "merged" }), "impl:done checks:done review:done merged:done");
+  assert.equal(steps({ stage: "parked", workflow: { done: ["architect"] } }), "arch:done impl:todo checks:todo review:todo merged:todo");
+});
+
+test("workflow stepper: a fix round marks the stage that sent it back red", () => {
+  assert.equal(steps({ stage: "fix", last_verdict: "FAIL: x" }, { checks: "fail" }), "impl:active checks:fail review:todo merged:todo");
+  assert.equal(steps({ stage: "fix", last_verdict: "FAIL: x" }, { checks: "pass" }), "impl:active checks:todo review:fail merged:todo");
+  assert.equal(
+    steps({ stage: "fix", workflow: { verify: { sha: "a", pass: false } } }, { checks: "pass" }),
+    "impl:active checks:todo review:todo verify:fail merged:todo",
+  );
+  assert.equal(steps({ stage: "fix" }), "impl:active checks:todo review:todo merged:todo");
+});
+
+test("workflow stepper: waiting-ask sits on the pending pre-impl stage, else impl / review", () => {
+  const roles = ["design", "architect"];
+  assert.equal(steps({ stage: "waiting-ask" }, { roles }), "arch:active design:todo impl:todo checks:todo review:todo merged:todo");
+  assert.equal(steps({ stage: "waiting-ask", workflow: { done: ["architect"] } }, { roles }), "arch:done design:active impl:todo checks:todo review:todo merged:todo");
+  assert.equal(steps({ stage: "waiting-ask", pr_number: 4 }), "impl:done checks:done review:active merged:todo");
+  assert.equal(steps({ stage: "waiting-ask" }), "impl:active checks:todo review:todo merged:todo");
+});
+
+test("stepper html: arch/design notes are buttons revealing an escaped summary; others plain", () => {
+  const { g } = sheetSandbox();
+  const html = g.stepperHtml(pure.workflowSteps({ stage: "impl", workflow: { done: ["design", "architect"], notes: { design: "<b>tabs</b>", architect: " " } } }));
+  assert.match(html, /<div class="wf" data-stepper><span class="wf-s wf-done" data-step="architect" data-step-status="done">✓ arch<\/span>/, "blank note: no button");
+  assert.match(html, /<button type="button" class="wf-s wf-done" data-step="design" data-step-status="done" aria-expanded="false"><span>✓ design<\/span><\/button>/);
+  assert.match(html, /<span class="wf-s wf-active" data-step="impl" data-step-status="active">impl<\/span>/);
+  assert.match(html, /<div class="wf-note body-md" data-step-note="design" hidden>&lt;b&gt;tabs&lt;\/b&gt;<\/div>/);
+  assert.equal(g.stepperHtml([]), "");
+  const btnCss = (fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8").match(/button\.wf-s\{([^}]*)\}/) || [])[1];
+  assert.ok(btnCss != null && !/border|padding/.test(btnCss), "button.wf-s must keep the .wf-s / .wf-done / .wf-fail border");
+  for (const s of ["${stepperHtml(steps)}", "bindStepper(root);", "workflowSteps(q, { roles: repoCfg?.roles || [], checks: ckNow })"]) {
+    assert.ok(appSrc.includes(s), `issue sheet missing ${s}`);
+  }
+});
+
+test("gatePills: failed first, then timed, cached, skipped; summary-only failures still get a pill", () => {
+  assert.deepEqual(pure.gatePills(pure.parseGates(GK_FAIL)).map((p) => `${p.kind}:${p.id}`), [
+    "fail:core/hygiene", "fail:local/ui-checks", "ok:core/docs", "cached:core/rules", "skip:core/duplication",
+  ]);
+  assert.deepEqual(pure.gatePills(pure.parseGates("1 failed: core/x · setup 0.1s")).map((p) => `${p.kind}:${p.id}`), ["fail:core/x"]);
+  assert.deepEqual(pure.gatePills(pure.parseGates("")), []);
+  const retried = pure.parseGates("FAIL  rust/test  3.0s / 60s\nok    rust/test  2.0s / 60s\nok    core/docs  0.1s / 5s");
+  assert.deepEqual(pure.gatePills(retried).map((p) => `${p.kind}:${p.id}`), ["ok:rust/test", "ok:core/docs"], "retried gate: one pill, last result");
+});
+
+test("checksChip: `N/N ✓` on pass, `✗ <gate>` (+more) on fail, plain chip without gate output", () => {
+  assert.deepEqual({ ...pure.checksChip({ kind: "checks-pass", data: { tail: GK_PASS } }), title: "" }, { pass: true, text: "3/3 ✓", title: "" });
+  const f = pure.checksChip({ kind: "checks-fail", data: { tail: GK_FAIL } });
+  assert.deepEqual([f.pass, f.text, f.title], [false, "✗ core/hygiene +1", "core/hygiene, local/ui-checks"]);
+  assert.equal(pure.checksChip({ kind: "checks-fail", data: { tail: "FAIL  rust/clippy  3.0s / 60s" } }).text, "✗ rust/clippy");
+  assert.equal(pure.checksChip({ kind: "checks-fail", data: {} }).text, "checks ✗");
+  assert.equal(pure.checksChip(null), null);
+});
+
+test("queue rows show the per-gate checks chip for the current head", () => {
+  const { t, host } = sheetSandbox({
+    status: { repos: [{ name: "a" }], open_asks: [] },
+    queue: [{ repo: "a", issue: 4, stage: "fix", pr_number: 9, head_sha: "h1" }, { repo: "a", issue: 5, stage: "review", pr_number: 10 }],
+    events: [
+      { seq: 1, kind: "checks-fail", repo: "a", issue: 4, data: { head_sha: "h1", tail: "FAIL  rust/clippy  3.0s / 60s\n1 failed: rust/clippy" } },
+      { seq: 2, kind: "checks-pass", repo: "a", issue: 5, data: { tail: GK_PASS } },
+    ],
+  });
+  t.renderQueue();
+  const row = (n) => host.innerHTML.split(`data-issue-num="${n}"`)[1].split("data-issue-num=")[0];
+  assert.match(row(4), /<span class="lbl bad" data-checks="fail" title="rust\/clippy">✗ rust\/clippy<\/span>/);
+  assert.match(row(5), /<span class="lbl ok" data-checks="pass" title="4 gates passed · setup 0\.5s">3\/3 ✓<\/span>/);
+  assert.ok(!host.innerHTML.includes("data-stepper"), "rows keep the single stage badge");
+});
+
+test("ciStatus reads the entry's ci field or ci / nightly events; chip links only http(s) runs", () => {
+  assert.equal(pure.ciStatus({ repo: "a", issue: 1 }, []), null);
+  const own = pure.ciStatus({ repo: "a", issue: 1, ci: { name: "build", conclusion: "failure", url: "https://gh/run/1" } }, []);
+  assert.deepEqual([own.tone, own.name, own.url], ["fail", "build", "https://gh/run/1"]);
+  assert.equal(pure.ciStatus({ repo: "a", issue: 1, ci_status: "in_progress" }, []).tone, "pending");
+  const evs = [
+    { seq: 1, kind: "ci", repo: "a", issue: 1, data: { status: "success", name: "ci" } },
+    { seq: 2, kind: "job-nightly", repo: "a", issue: null, data: { ok: false, tail: "x" } },
+    { seq: 3, kind: "ci", repo: "b", issue: 1, data: { status: "failure" } },
+    { seq: 4, kind: "checks-fail", repo: "a", issue: 1 },
+  ];
+  assert.equal(pure.ciStatus({ repo: "a", issue: 1 }, evs).tone, "pass", "row: own issue only");
+  const wide = pure.ciStatus({ repo: "a", issue: 1 }, evs, "a", 1, true);
+  assert.deepEqual([wide.tone, wide.name], ["pass", "ci"], "sheet: the issue's own CI wins over a newer nightly");
+  assert.equal(pure.ciStatus({ repo: "a", issue: 2 }, [{ seq: 1, kind: "job-nightly", repo: "a", data: { error: "boom" } }], "a", 2, true).tone, "fail");
+
+  const prFail = [
+    { seq: 1, kind: "ci", repo: "a", issue: 1, data: { conclusion: "failure" } },
+    { seq: 2, kind: "job-nightly", repo: "a", issue: null, data: { ok: true } },
+  ];
+  assert.equal(pure.ciStatus({ repo: "a", issue: 1 }, prFail, "a", 1, true).tone, "fail", "a newer nightly pass never hides a failed PR run");
+  const repoCi = [
+    { seq: 1, kind: "ci", repo: "a", issue: null, data: { conclusion: "failure" } },
+    { seq: 2, kind: "github-actions", repo: "a", data: { conclusion: "failure" } },
+  ];
+  assert.equal(pure.ciStatus({ repo: "a", issue: 1 }, repoCi, "a", 1, true), null, "repo-wide: only job-nightly counts");
+  const fallback = pure.ciStatus({ repo: "a", issue: 1 }, [...repoCi, { seq: 0, kind: "job-nightly", repo: "a", data: { ok: true } }], "a", 1, true);
+  assert.deepEqual([fallback.tone, fallback.name], ["pass", "nightly"]);
+
+  const tone = (v) => pure.ciStatus({ repo: "a", issue: 1, ci: v }, [])?.tone;
+  for (const v of ["startup_failure", "stale", "failure", "cancelled", "timed_out"]) assert.equal(tone(v), "fail", v);
+  for (const v of ["queued", "in_progress", "pending", "waiting"]) assert.equal(tone(v), "pending", v);
+  for (const v of ["neutral", "skipped", "completed", "weird"]) assert.equal(tone(v), "neutral", v);
+  assert.equal(tone({ status: "completed", conclusion: null }), "neutral", "completed without conclusion is not pending");
+
+  const { g } = sheetSandbox();
+  assert.equal(g.ciChipHtml({ tone: "pass", name: "ci", state: "success", url: "https://gh/r/1" }),
+    '<a class="lbl ok" data-ci="pass" title="ci: success" href="https://gh/r/1" target="_blank" rel="noopener">ci ✓</a>');
+  assert.equal(g.ciChipHtml({ tone: "fail", name: "<n>", state: "x", url: "javascript:alert(1)" }),
+    '<span class="lbl bad" data-ci="fail" title="&lt;n&gt;: x">&lt;n&gt; ✗</span>');
+  assert.equal(g.ciChipHtml(null), "");
+  assert.equal(g.ciChipHtml({ tone: "neutral", name: "ci", state: "skipped", url: "" }), '<span class="lbl skip" data-ci="neutral" title="ci: skipped">ci –</span>');
+  assert.equal(g.prInlineHtml({ repo: "a", issue: 1, ci: "failure" }), '<span class="lbl bad" data-ci="fail" title="ci: failure">ci ✗</span>', "no PR: CI chip still shows");
+  assert.equal(g.prInlineHtml({ repo: "a", issue: 1, ci: "failure" }, { ci: false }), "");
+  assert.match(g.prInlineHtml({ repo: "a", issue: 1, pr_number: 2, ci: "success" }), /data-ci="pass"/);
+  assert.ok(!g.prInlineHtml({ repo: "a", issue: 1, pr_number: 2, ci: "success" }, { ci: false }).includes("data-ci"));
 });
