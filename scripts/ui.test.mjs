@@ -39,7 +39,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, dagLayout, dagNeighbors, dagShown, dagWidth, dagPath, dagSvg, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, blockedHtml, dagLayout, dagNeighbors, dagShown, dagGeom, dagWidth, dagPath, dagSvg, DAG, DAG_TIGHT, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive };",
     )
 );
 
@@ -1380,6 +1380,64 @@ test("dagLayout: one track per blocker spanning its dependents; overlapping span
   assert.deepEqual(seq.edges.map((e) => e.track), [0, 0]);
 });
 
+test("dagLayout (#34): a chain reuses one column; a 15-issue chain stays at one track", () => {
+  // #1 -> #2 -> #3: the span ending on #2 frees its column for the span starting at #2
+  const chain = pure.dagLayout([R(1), R(2, [1]), R(3, [2])]);
+  assert.equal(chain.tracks, 1);
+  assert.deepEqual(chain.edges.map((e) => e.track), [0, 0]);
+  const long = pure.dagLayout(Array.from({ length: 15 }, (_, i) => R(i + 1, i ? [i] : [])));
+  assert.equal(long.tracks, 1);
+  assert.equal(long.edges.length, 14);
+});
+
+test("dag geometry (#34): narrow hosts tighten the pitch and cap the rail at <= 64px", () => {
+  assert.equal(pure.dagGeom(390), pure.DAG_TIGHT);
+  assert.equal(pure.dagGeom(559), pure.DAG_TIGHT);
+  assert.equal(pure.dagGeom(560), pure.DAG);
+  assert.equal(pure.dagGeom(0), pure.DAG, "unmeasured host keeps the default");
+  for (const t of [1, 5, 11, 40]) assert.ok(pure.dagWidth(t, pure.DAG_TIGHT) <= 64, `${t} tracks fit 64px`);
+  assert.equal(pure.dagWidth(40, pure.DAG_TIGHT), pure.dagWidth(pure.DAG_TIGHT.max, pure.DAG_TIGHT), "overflow columns fold");
+  // a wide 15-issue multi-blocker DAG (every issue blocked by all earlier ones) at 390px
+  const rows = Array.from({ length: 15 }, (_, i) => R(i + 1, Array.from({ length: i }, (_, j) => j + 1)));
+  const lay = pure.dagLayout(rows);
+  assert.ok(lay.tracks > pure.DAG_TIGHT.max);
+  const g = pure.dagGeom(390);
+  const svg = pure.dagSvg(lay, rows.map((_, i) => 20 + i * 40), 620, g);
+  const w = Number(svg.match(/width="(\d+)"/)[1]);
+  assert.ok(w <= 64, `rail ${w}px`);
+  const xs = [...svg.matchAll(/d="M[\d.]+ [\d.]+H[\d.]+Q([\d.]+)/g)].map((m) => Number(m[1]));
+  assert.ok(Math.max(...xs) <= w, "no edge drawn past the rail");
+  assert.match(svg, /class="t\d ov"/, "folded edges are dashed");
+});
+
+test("dagSvg (#34): each column gets a muted chain colour", () => {
+  const lay = pure.dagLayout([R(1), R(2, [1]), R(3, [1]), R(4, [2]), R(5, [3]), R(6, [4]), R(7, [5])]);
+  const svg = pure.dagSvg(lay, [10, 30, 50, 70, 90, 110, 130], 140);
+  const cls = new Set([...svg.matchAll(/<path [^>]*class="(t\d)/g)].map((m) => m[1]));
+  assert.ok(cls.size >= 2, "parallel chains are distinct");
+  for (const e of lay.edges) assert.match(svg, new RegExp(`class="t${e.track % 4}" data-dag-from="${e.from}" data-dag-to="${e.to}"`));
+});
+
+test("blockedHtml (#34): one non-breaking chip per blocker inside a wrapping flex group", () => {
+  assert.equal(
+    pure.blockedHtml([214, 216, 238]),
+    '<span class="blk" data-blocked title="blocked by #214, #216, #238"><span class="blk-k">blocked by</span><span class="lbl paused">#214</span><span class="lbl paused">#216</span><span class="lbl paused">#238</span></span>',
+  );
+  assert.equal(pure.blockedHtml([]), "");
+  assert.equal(pure.blockedHtml(["<x>"]), "", "non-numbers never reach the markup");
+  const html = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  assert.match(html, /\.blk\{display:inline-flex;flex-wrap:wrap;[^}]*gap:/);
+  assert.match(html, /\.lbl\{[^}]*white-space:nowrap/);
+  assert.ok(!html.includes(".lbl[data-blocked]{white-space:normal}"), "no wrapping inside one bordered pill");
+});
+
+test("rail (#34) sits on the right of the rows", () => {
+  const html = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  assert.match(html, /\.dag-host\.dag-on\{padding-right:var\(--dag-w,0\)\}/);
+  assert.match(html, /\.dag\{position:absolute;right:0;/);
+  for (const t of ["t0", "t1", "t2", "t3"]) assert.ok(html.includes(`.dag path.${t}{stroke:`), `colour ${t}`);
+});
+
 test("dagLayout: blockers below dependents, other repos, hidden rows and self-links draw no wrong edges", () => {
   const up = pure.dagLayout([R(5, [6]), R(6)]);
   assert.deepEqual(up.edges.map((e) => ({ ...e })), [{ from: 1, to: 0, track: 0 }]);
@@ -1435,9 +1493,10 @@ test("[queue] a blocked row shows one 'blocked by #N, #M' pill, not a waiting no
   const { t, host } = boardSandbox({ queue: DAG_Q });
   t.renderQueue();
   const row = (n) => host.innerHTML.split(`data-issue-num="${n}"`)[1].split("data-issue-num=")[0];
-  assert.equal((row(3).match(/blocked by/g) || []).length, 1);
-  assert.match(row(3), /<span class="lbl paused" data-blocked>blocked by #1, #2<\/span>/);
-  assert.equal((row(2).match(/blocked by/g) || []).length, 1);
+  assert.equal((row(3).match(/data-blocked/g) || []).length, 1);
+  assert.match(row(3), /<span class="blk" data-blocked title="blocked by #1, #2"><span class="blk-k">blocked by<\/span><span class="lbl paused">#1<\/span><span class="lbl paused">#2<\/span><\/span>/);
+  assert.equal((row(2).match(/data-blocked/g) || []).length, 1);
+  assert.ok(!/<span class="lbl paused">blocked by/.test(row(3)), "no separate waiting note");
   assert.ok(!row(1).includes("blocked by"));
 });
 
@@ -1966,4 +2025,71 @@ test("issue sheet: queued issues get top, park, block, remove and filter; block 
   const css = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
   assert.match(css, /\.fd\.blk input\{min-width:0\}/, "input can shrink so [set] never clips");
   assert.match(css, /\.fd\.blk>button\{flex:none\}/);
+});
+
+// ---- #34: rail focus on hover and tap ----
+function dagDom(rows) {
+  const cls = () => { const s = new Set(); return { s, add: (...c) => c.forEach((x) => s.add(x)), remove: (...c) => c.forEach((x) => s.delete(x)), contains: (c) => s.has(c) }; };
+  const el = (attrs) => ({ ...attrs, classList: cls(), closest(sel) { return sel === "[data-dag-i]" && this.dataset?.dagI != null ? this : null; } });
+  const rowEls = rows.map((key, i) => el({ dataset: { dagI: String(i), moKey: key }, getBoundingClientRect: () => ({ top: i * 40, height: 40 }) }));
+  let svgEls = [];
+  const on = {};
+  const host = {
+    classList: cls(), clientWidth: 390, scrollHeight: rows.length * 40, style: { setProperty() {}, removeProperty() {} },
+    getBoundingClientRect: () => ({ top: 0 }),
+    addEventListener: (t, f) => { on[t] = f; },
+    insertAdjacentHTML: (_, html) => {
+      svgEls = [...html.matchAll(/<(path|circle) ([^>]*)>/g)].map((m) => {
+        const a = Object.fromEntries([...m[2].matchAll(/([\w-]+)="([^"]*)"/g)].map((x) => [x[1], x[2]]));
+        return el({ attrs: a });
+      });
+    },
+    querySelector(sel) {
+      let m = sel.match(/^\[data-dag-i="(\d+)"\]$/);
+      if (m) return rowEls[Number(m[1])];
+      m = sel.match(/^\.dag \[data-dag-node="(\d+)"\]$/);
+      if (m) return svgEls.find((e) => e.attrs["data-dag-node"] === m[1]) || null;
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel === "[data-dag-i]") return rowEls;
+      if (sel.startsWith(".dag-me")) return [...rowEls, ...svgEls].filter((e) => ["dag-me", "dag-up", "dag-down", "hl"].some((c) => e.classList.contains(c)));
+      const want = [...sel.matchAll(/\[(data-dag-[a-z]+)="(\d+)"\]/g)].map((x) => [x[1], x[2]]);
+      return svgEls.filter((e) => want.some(([k, v]) => e.attrs[k] === v));
+    },
+  };
+  return { host, rowEls, svg: () => svgEls, on };
+}
+
+test("rail focus (#34): hover brightens only direct blockers/dependents; a tap keeps focus after the finger lifts", () => {
+  // 0:#1  1:#2(<-1)  2:#3(<-2)  3:#4 unrelated chain  4:#5(<-4)
+  const keys = ["a#1", "a#2", "a#3", "a#4", "a#5"];
+  const dom = dagDom(keys);
+  const ctx = { $: () => dom.host, Element: Object, Number, Math, String, Set, Map, Array, Object, Infinity };
+  vm.createContext(ctx);
+  vm.runInContext(slice(appSrc, "// --- pure:begin", "// --- pure:end") + slice(appSrc, "let dagObserver", "function queueEntry(") +
+    "globalThis.__d = { bindDag, setState: (s) => { state = s; } }; var state;", ctx);
+  ctx.__d.setState({ dag: ctx.dagLayout([R(1), R(2, [1]), R(3, [2]), R(4), R(5, [4])]), dagFocus: "" });
+  ctx.__d.bindDag();
+  const lit = () => dom.svg().filter((e) => e.classList.contains("hl")).map((e) => e.attrs["data-dag-node"] ?? `${e.attrs["data-dag-from"]}>${e.attrs["data-dag-to"]}`).sort();
+  const rowCls = () => dom.rowEls.map((r) => ["dag-me", "dag-up", "dag-down"].find((c) => r.classList.contains(c)) || "-").join(" ");
+
+  dom.on.pointerover({ pointerType: "mouse", target: dom.rowEls[1] });
+  assert.ok(dom.host.classList.contains("dag-hl"));
+  assert.equal(rowCls(), "dag-up dag-me dag-down - -");
+  assert.deepEqual(lit(), ["0", "0>1", "1", "1>2", "2"], "unrelated chain #4 -> #5 stays dim");
+  dom.on.pointerleave({ pointerType: "mouse" });
+  assert.ok(!dom.host.classList.contains("dag-hl"));
+  assert.deepEqual(lit(), []);
+
+  dom.on.pointerover({ pointerType: "touch", target: dom.rowEls[4] });
+  assert.deepEqual(lit(), [], "touch ignores hover");
+  dom.on.pointerdown({ pointerType: "touch", target: dom.rowEls[4] });
+  dom.on.pointerleave({ pointerType: "touch" });
+  assert.equal(rowCls(), "- - - dag-up dag-me");
+  assert.deepEqual(lit(), ["3", "3>4", "4"]);
+  assert.equal(ctx.state.dagFocus, "a#5");
+
+  ctx.__d.bindDag();
+  assert.equal(rowCls(), "- - - dag-up dag-me", "a redraw keeps the tapped row focused");
 });
