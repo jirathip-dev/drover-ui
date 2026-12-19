@@ -28,6 +28,217 @@ test("app.js renders active repo chips on queue tab", () => {
   assert.ok(appSrc.includes("data-toggle-pause"), "pause/resume toggle missing");
 });
 
+// The DOM-free helpers between the pure:begin/pure:end markers are imported as their own module.
+const pureSrc = (() => {
+  const a = appSrc.indexOf("// --- pure:begin");
+  const b = appSrc.indexOf("// --- pure:end");
+  assert.ok(a >= 0 && b > a, "pure helper block markers missing");
+  return appSrc.slice(a, b);
+})();
+const pure = await import(
+  "data:text/javascript," +
+    encodeURIComponent(
+      pureSrc +
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers };",
+    )
+);
+
+test("moments: queue stages and lane states map to v1 merged/fail/needs-you", () => {
+  assert.equal(pure.MOMENT_MS, 2400);
+  assert.equal(pure.queueMoment({ stage: "merged" }), "merged");
+  assert.equal(pure.queueMoment({ stage: "waiting-ask" }), "needs-you");
+  assert.equal(pure.queueMoment({ stage: "fix", last_verdict: "FAIL: tests" }), "fail");
+  assert.equal(pure.queueMoment({ stage: "review", last_verdict: "PASS" }), "");
+  assert.equal(pure.laneMoment({ state: "dead" }), "fail");
+  assert.equal(pure.laneMoment({ state: "running" }), "");
+});
+
+test("moments: only rows newly transitioned since the last snapshot play, never on first load", () => {
+  const q1 = [{ repo: "r", issue: 1, stage: "impl" }, { repo: "r", issue: 2, stage: "waiting-ask" }];
+  const was = pure.momentSnapshot(q1, [], []);
+  assert.deepEqual(pure.diffMoments(null, was), [], "first snapshot plays nothing");
+  const q2 = [{ repo: "r", issue: 1, stage: "fix", last_verdict: "FAIL x" }, { repo: "r", issue: 2, stage: "waiting-ask" }];
+  const now = pure.momentSnapshot(q2, [{ name: "l1", state: "dead" }], [{ repo: "r", issue: 3 }]);
+  assert.deepEqual(pure.diffMoments(was, now), [
+    { key: "r#1", k: "fail" },
+    { key: "r#3", k: "needs-you" },
+    { key: "lane:l1", k: "fail" },
+  ]);
+});
+
+test("moments: new merged / FAIL verdict / ask events since the last seq play", () => {
+  const evs = [
+    { seq: 5, kind: "merged", repo: "r", issue: 1 },
+    { seq: 6, kind: "merged", repo: "r", issue: 2 },
+    { seq: 7, kind: "verdict", repo: "r", issue: 3, data: { body: "FAIL: lint" } },
+    { seq: 8, kind: "verdict", repo: "r", issue: 4, data: { body: "PASS" } },
+    { seq: 9, kind: "ask-opened", repo: "r", issue: 5 },
+  ];
+  assert.deepEqual(pure.eventMoments(evs, null), [], "no seq yet: first load plays nothing");
+  assert.deepEqual(pure.eventMoments(evs, 5), [
+    { key: "r#2", k: "merged" },
+    { key: "r#3", k: "fail" },
+    { key: "r#5", k: "needs-you" },
+  ]);
+  assert.deepEqual(pure.uniqueMoments([{ key: "a", k: "fail" }, { key: "a", k: "merged" }]), [{ key: "a", k: "merged" }]);
+});
+
+test("keyboard: 1-3 tabs, s scene, / filter, Esc close; ignored while typing or with modifiers", () => {
+  assert.deepEqual(pure.keyAction({ key: "1" }), { type: "tab", tab: "queue" });
+  assert.deepEqual(pure.keyAction({ key: "2" }), { type: "tab", tab: "events" });
+  assert.deepEqual(pure.keyAction({ key: "3" }), { type: "tab", tab: "lanes" });
+  assert.equal(pure.keyAction({ key: "4" }), null, "no fourth tab (threads stays removed)");
+  assert.deepEqual(pure.keyAction({ key: "s" }), { type: "scene" });
+  assert.deepEqual(pure.keyAction({ key: "/" }), { type: "filter" });
+  assert.deepEqual(pure.keyAction({ key: "Escape" }), { type: "escape" });
+  for (const key of ["1", "s", "/"]) assert.equal(pure.keyAction({ key, typing: true }), null, `typing ${key}`);
+  assert.deepEqual(pure.keyAction({ key: "Escape", typing: true }), { type: "blur" });
+  assert.equal(pure.keyAction({ key: "1", metaKey: true }), null);
+  assert.equal(pure.keyAction({ key: "s", ctrlKey: true }), null);
+});
+
+test("queue: move-to-top order and blocker parsing", () => {
+  const q = [
+    { repo: "a", issue: 3, position: 30 },
+    { repo: "b", issue: 9, position: 10 },
+    { repo: "a", issue: 1, position: 10 },
+    { repo: "a", issue: 2, position: 20 },
+  ];
+  assert.deepEqual(pure.repoOrder(q, "a"), [1, 2, 3]);
+  assert.deepEqual(pure.toTopOrder(q, "a", 3), [3, 1, 2]);
+  assert.deepEqual(pure.toTopOrder(q, "a", 1), [1, 2, 3]);
+  assert.deepEqual(pure.parseBlockers("14, #12 12  x3", 3), [12, 14]);
+  assert.deepEqual(pure.parseBlockers("", 3), []);
+  assert.deepEqual(pure.parseBlockers("7 8", 7), [8], "never blocks on itself");
+});
+
+test("app.js wires queue actions to drover REST endpoints and moments onto rows", () => {
+  for (const s of [
+    "/reorder`",
+    "/park`",
+    "/blockers`",
+    "method: 'DELETE'",
+    'data-q-act="top"',
+    'data-q-act="blockers"',
+    'data-q-act="remove"',
+    "data-mo-key=",
+    "document.addEventListener('keydown', onShortcut)",
+    "trackMoments();",
+  ]) {
+    assert.ok(appSrc.includes(s), `missing ${s}`);
+  }
+  const css = fs.readFileSync(path.join(process.cwd(), "dist/board.css"), "utf8");
+  for (const s of ["[data-mo=fail]", "[data-mo=needs-you]", "mo-hop", "#mo{"]) assert.ok(css.includes(s), `board.css missing ${s}`);
+});
+
+// UI build auto-reload (#6): drive dist/build.js with fake effects.
+const { createBuildWatcher, fnv1a, probeFingerprint, PROBE_PATHS } = await import(
+  new URL("../dist/build.js", import.meta.url).href
+);
+
+function rig({ typing = false } = {}) {
+  const store = new Map();
+  const r = { reloads: 0, defers: [], focusOut: [], typing };
+  r.w = createBuildWatcher({
+    reload: () => { r.reloads++; },
+    isTyping: () => r.typing,
+    onDefer: (b) => r.defers.push(b),
+    onFocusOut: (fn) => r.focusOut.push(fn),
+    storage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, v) },
+  });
+  r.store = store;
+  return r;
+}
+
+test("build watcher takes the first id as baseline and reloads once on a newer one", () => {
+  const r = rig();
+  assert.equal(r.w.seen("ui_build", "aaa"), false);
+  assert.equal(r.w.seen("ui_build", "aaa"), false);
+  assert.equal(r.reloads, 0);
+  assert.equal(r.w.seen("ui_build", "bbb"), true);
+  assert.equal(r.w.seen("ui_build", "ccc"), true);
+  assert.equal(r.reloads, 1, "only one reload per page");
+});
+
+test("build watcher ignores missing ids and keeps sources apart", () => {
+  const r = rig();
+  for (const b of [null, undefined, "", 7]) assert.equal(r.w.seen("x-build", b), false);
+  assert.equal(r.w.has("x-build"), false);
+  r.w.seen("x-build", "h1");
+  assert.equal(r.w.seen("probe", "other"), false, "a new source sets its own baseline");
+  assert.equal(r.reloads, 0);
+});
+
+test("build watcher defers while typing and reloads on the next focusout", () => {
+  const r = rig({ typing: true });
+  r.w.seen("probe", "a");
+  r.w.seen("probe", "b");
+  assert.equal(r.reloads, 0);
+  assert.deepEqual(r.defers, ["b"]);
+  assert.equal(r.focusOut.length, 1);
+  r.focusOut.shift()(); // still typing: waits again
+  assert.equal(r.reloads, 0);
+  r.typing = false;
+  r.focusOut.shift()();
+  assert.equal(r.reloads, 1);
+  assert.deepEqual(r.defers, ["b"], "the prompt shows once");
+});
+
+test("build watcher caps reloads per build id so a flapping server cannot loop", () => {
+  const r = rig();
+  r.store.set("drover.reloads:b", "3");
+  r.w.seen("ui_build", "a");
+  r.w.seen("ui_build", "b");
+  assert.equal(r.reloads, 0);
+});
+
+test("probe fingerprint prefers etag, hashes bodies otherwise, and fails closed", async () => {
+  const files = { "/": "<html>", "/app.js": "x", "/scene.js": "y", "/board.css": "z", "/build.js": "w" };
+  const fake = (etag, ok = true) => async (p) => ({
+    ok,
+    headers: { get: (h) => (h === "etag" && etag ? `"${etag}${p}"` : null) },
+    text: async () => files[p],
+  });
+  const hashed = await probeFingerprint(fake(null));
+  assert.equal(hashed.split(".").length, PROBE_PATHS.length);
+  assert.ok(hashed.startsWith(`h${fnv1a("<html>")}`));
+  files["/scene.js"] = "y2";
+  assert.notEqual(await probeFingerprint(fake(null)), hashed, "a changed file changes the fingerprint");
+  assert.ok((await probeFingerprint(fake("t1"))).startsWith('e"t1/"'));
+  assert.equal(await probeFingerprint(fake(null, false)), null);
+});
+
+test("fnv1a matches the reference vectors", () => {
+  assert.equal(fnv1a(""), "811c9dc5");
+  assert.equal(fnv1a("a"), "e40c292c");
+  assert.equal(fnv1a("foobar"), "bf9cf968");
+});
+
+test("app.js wires every build signal and the module is served where it imports from", () => {
+  assert.ok(appSrc.includes("from '/build.js"), "build.js import missing");
+  assert.ok(appSrc.includes("builds.seen('x-build', r.headers.get('x-build'))"), "x-build header unchecked");
+  assert.ok(appSrc.includes("builds.seen('ui_build', status?.ui_build)"), "status.ui_build unchecked");
+  assert.ok(appSrc.includes("addEventListener('visibilitychange', probeBuild)"), "resume probe missing");
+  assert.ok(fs.existsSync(path.join(process.cwd(), "dist/build.js")), "dist/build.js missing");
+});
+
+// `drover serve --ui-dir dist` serves dist/ at the site root, so /x.js must be dist/x.js. A path that misses
+// 404s: a module import blanks the board, a probe path never fingerprints, so auto-reload never fires.
+test("every root module import and probe path names a file served from dist/", () => {
+  const dist = path.join(process.cwd(), "dist");
+  const served = (p) => {
+    const file = p.split("?")[0].replace(/^\//, "");
+    return file === "" ? "index.html" : file;
+  };
+  const urls = [...PROBE_PATHS];
+  for (const f of fs.readdirSync(dist).filter((f) => f.endsWith(".js"))) {
+    const src = fs.readFileSync(path.join(dist, f), "utf8");
+    for (const m of src.matchAll(/\bfrom\s+'(\/[^']+)'/g)) urls.push(m[1]);
+  }
+  assert.ok(urls.length > PROBE_PATHS.length, "no root imports found");
+  for (const u of urls) assert.ok(fs.existsSync(path.join(dist, served(u))), `${u} is not served from dist/`);
+});
+
 test("index.html links the v1 horse app icon and manifest, not a sprite-pack icon", () => {
   const html = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
   assert.ok(html.includes('<link rel="manifest" href="/manifest.webmanifest">'), "manifest link missing");
@@ -169,7 +380,7 @@ test("Scene .hn renders the shared interactive ask cards instead of a tap-to-she
 
 // ---- #12: queue position numbers + lanes grouped by workflow state ----
 function boardSandbox(over = {}) {
-  const host = { dataset: {}, innerHTML: "", addEventListener() {}, focus() {}, setSelectionRange() {} };
+  const host = { dataset: {}, innerHTML: "", addEventListener() {}, focus() {}, setSelectionRange() {}, querySelectorAll: () => [] };
   const ctx = {
     localStorage: { getItem: () => null, setItem() {} },
     document: { querySelectorAll: () => [], getElementById: () => null },
@@ -186,7 +397,9 @@ function boardSandbox(over = {}) {
   };
   vm.createContext(ctx);
   const code = slice(appSrc, "function esc(", "function trunc(") +
+    slice(appSrc, "// --- pure:begin", "// --- pure:end") +
     slice(appSrc, "function spriteBox(", "let loading") +
+    slice(appSrc, "const STAGE_TONES", "function renderScene(") +
     slice(appSrc, "function sparkSvg(", "function classifyEvent(") +
     slice(appSrc, "const LIVE_LANE_STATES", "function openSheet(") +
     "globalThis.__t = { queueRanks, laneGroup, groupLanes, renderQueue, renderLanes };";
@@ -266,4 +479,221 @@ test("[lanes] renders grouped sections with counts in fixed order and hides empt
   assert.match(empty.host.innerHTML, /no active lanes running in shed/);
   assert.ok(!empty.host.innerHTML.includes('data-lane-group="working"'));
   assert.match(empty.host.innerHTML, /recent \/ done \(1\)/);
+});
+
+// ---- #11: design / architect approval cards, mockup gallery + lightbox, stage badges ----
+function approvalSandbox(asks = []) {
+  const s = askSandbox();
+  vm.runInContext(
+    "globalThis.__t2 = { askImages, askGalleryHtml, approvalChoice, approvalCardHtml, isApprovalAsk, lightboxHtml, stageBadge, renderAskCards };",
+    s.ctx,
+  );
+  s.ctx.state.status.open_asks = asks;
+  return { ...s, t2: s.ctx.__t2 };
+}
+
+const DESIGN = {
+  id: "d 1", repo: "drover-ui", issue: 11, kind: "design",
+  question: "Approve the <ask> card design?",
+  summary: "Gallery on top, verbs below.",
+  questions: ["Keep <later>?", "", "Lightbox swipe?"],
+  spec: "# Spec\n<script>x</script>",
+  images: ["mock 1.png", { name: "a/b.png", alt: "<phone>" }, { url: "https://evil/x.png" }, ""],
+  options: ["Approve and continue", "Request revisions", "Park issue", "Split <it>"],
+  created_at: Math.floor(Date.now() / 1000) - 60,
+};
+
+test("ask images map to /api/v1/asks/{id}/images/{name} and drop entries without a name", () => {
+  const { t2 } = approvalSandbox();
+  assert.deepEqual(JSON.parse(JSON.stringify(t2.askImages(DESIGN))), [
+    { name: "mock 1.png", alt: "mock 1.png", src: "/api/v1/asks/d%201/images/mock%201.png" },
+    { name: "a/b.png", alt: "<phone>", src: "/api/v1/asks/d%201/images/a%2Fb.png" },
+  ]);
+  assert.equal(t2.askGalleryHtml({ ...DESIGN, images: undefined }), "");
+});
+
+test("any ask with images renders a clickable thumbnail gallery", () => {
+  const { t } = approvalSandbox();
+  const html = t.askCardHtml({ ...ASK, images: ["s.png"] });
+  assert.match(html, /<div class="imgs ask-imgs" data-ask-gallery><a href="\/api\/v1\/asks\/a1\/images\/s.png" data-ask-img="0"[^>]*><img src="\/api\/v1\/asks\/a1\/images\/s.png" alt="s.png" loading="lazy"><\/a><\/div>/);
+  assert.ok(!t.askCardHtml(ASK).includes("data-ask-gallery"), "no gallery without images");
+});
+
+test("design and architect asks render the approval card with summary, questions, spec and the three verbs", () => {
+  const { t, t2 } = approvalSandbox();
+  for (const kind of ["design", "architect", "Architect"]) assert.ok(t2.isApprovalAsk({ kind }), kind);
+  assert.ok(!t2.isApprovalAsk({ kind: "decision" }));
+  const html = t.askCardHtml(DESIGN);
+  assert.match(html, /class="card warn k-ask k-approve" data-ask-card="d 1"/);
+  assert.match(html, /<span class="tag needs">design<\/span>/);
+  assert.match(html, /<div class="txt ask-sum">Gallery on top, verbs below.<\/div>/);
+  assert.match(html, /data-ask-img="1"/);
+  assert.ok(!html.includes("evil"), "off-origin image url must be ignored");
+  assert.match(html, /open questions \(2\)<\/p><ol class="ask-oq"><li>Keep &lt;later&gt;\?<\/li><li>Lightbox swipe\?<\/li><\/ol>/);
+  assert.match(html, /<details class="ask-spec"><summary>spec preview<\/summary><div class="body-md"># Spec\n&lt;script&gt;x&lt;\/script&gt;<\/div><\/details>/);
+  assert.match(html, /data-ask-verb="approve"><span>Approve and continue<\/span>/);
+  assert.match(html, /<form class="other" data-ask-reply data-ask-revise>[\s\S]*<span>Request revisions<\/span>/);
+  assert.match(html, /data-ask-verb="park"><span>Park issue<\/span>/);
+  assert.match(html, /data-ask-opt="4"><span>4\. Split &lt;it&gt;<\/span>/, "non-verb options stay as picks");
+  assert.ok(!/data-ask-opt="[123]"/.test(html), "verb options are not duplicated as picks");
+  assert.match(html, /data-ask-later/);
+  assert.ok(!/<ask>|<later>|<script>|<phone>|<it>/.test(html), "raw API html leaked into approval card");
+});
+
+test("approval card omits empty summary, questions and spec sections", () => {
+  const { t } = approvalSandbox();
+  const html = t.askCardHtml({ id: "x", repo: "r", kind: "architect", question: "ADR?", options: [] });
+  for (const s of ["ask-sum", "ask-oq", "ask-spec", "data-ask-gallery"]) assert.ok(!html.includes(s), s);
+  assert.match(html, /data-ask-verb="approve"/);
+});
+
+test("approval verbs answer with drover's option number, else the label; revisions need feedback", () => {
+  const { t2 } = approvalSandbox();
+  assert.equal(t2.approvalChoice(DESIGN, "approve"), "1");
+  assert.equal(t2.approvalChoice(DESIGN, "park"), "3");
+  assert.equal(t2.approvalChoice(DESIGN, "revise", "  bigger thumbs "), "Request revisions: bigger thumbs");
+  assert.equal(t2.approvalChoice(DESIGN, "revise", "   "), "");
+  const bare = { options: [] };
+  assert.equal(t2.approvalChoice(bare, "approve"), "Approve and continue");
+  assert.equal(t2.approvalChoice(bare, "park"), "Park issue");
+  assert.equal(t2.approvalChoice(bare, "revise", "x"), "Request revisions: x");
+  assert.equal(t2.approvalChoice({ options: ["Revise spec", "Approve"] }, "approve"), "2");
+  assert.equal(t2.approvalChoice(bare, "nope"), "");
+});
+
+test("tapping approval verbs and submitting revisions POSTs the ask answer", async () => {
+  const { t2, ctx, calls, toasts } = approvalSandbox([DESIGN]);
+  const on = {};
+  const host = { dataset: {}, innerHTML: "", addEventListener: (k, f) => { on[k] = f; }, querySelectorAll: () => [] };
+  t2.renderAskCards(host, [DESIGN]);
+  const card = { dataset: { askCard: "d 1" }, classList: { add() {}, remove() {} } };
+  const verb = (v) => {
+    const el = Object.assign(new ctx.Element(), { dataset: { askVerb: v } });
+    el.closest = (sel) => (sel === "[data-ask-card]" ? card : sel === "[data-ask-verb]" ? el : null);
+    return el;
+  };
+  on.click({ target: verb("approve") });
+  on.click({ target: verb("park") });
+  const form = {
+    hasAttribute: (a) => a === "data-ask-revise",
+    elements: { other: { value: "  " } },
+    closest: (sel) => (sel === "[data-ask-card]" ? card : sel === "[data-ask-reply]" ? form : null),
+  };
+  on.submit({ target: form, preventDefault() {} });
+  form.elements.other.value = "tighter spacing";
+  on.submit({ target: form, preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(calls, [
+    ["/api/v1/asks/d%201/answer", { choice: "1", actor: "owner" }],
+    ["/api/v1/asks/d%201/answer", { choice: "3", actor: "owner" }],
+    ["/api/v1/asks/d%201/answer", { choice: "Request revisions: tighter spacing", actor: "owner" }],
+  ]);
+  assert.deepEqual(toasts[0], ["say what to revise first", "a"]);
+});
+
+test("lightbox shows the image full-screen with prev/next, zoom, open and close", () => {
+  const { t2 } = approvalSandbox();
+  const imgs = [{ src: "/api/v1/asks/a/images/1.png", alt: "one" }, { src: "/x/2.png", alt: "<two>" }];
+  const html = t2.lightboxHtml(imgs, 1);
+  assert.match(html, /<img src="\/x\/2.png" alt="&lt;two&gt;" class="" data-iv-zoom>/);
+  assert.match(html, /data-iv-step="-1"/);
+  assert.match(html, /data-iv-step="1"/);
+  assert.match(html, /2\/2 · &lt;two&gt;/);
+  assert.match(html, /<a href="\/x\/2.png" target="_blank" rel="noopener">open<\/a>/);
+  assert.match(html, /data-iv-close/);
+  assert.match(t2.lightboxHtml(imgs, 0, true), /class="zoom" data-iv-zoom>[\s\S]*<span>fit<\/span>/);
+  assert.ok(!t2.lightboxHtml([imgs[0]], 0).includes("data-iv-step"), "single image has no prev/next");
+  assert.ok(appSrc.includes("document.addEventListener('click', onGalleryClick, true)"), "gallery taps open the lightbox everywhere");
+});
+
+test("stage badges colour architect / design / verify on queue and lane rows", () => {
+  const { t2 } = approvalSandbox();
+  assert.equal(t2.stageBadge("architect"), '<span class="lbl stage s-p" data-stage="architect">architect</span>');
+  assert.equal(t2.stageBadge("design"), '<span class="lbl stage s-c" data-stage="design">design</span>');
+  assert.equal(t2.stageBadge("verify", " · PR #4"), '<span class="lbl stage s-l" data-stage="verify">verify · PR #4</span>');
+  assert.equal(t2.stageBadge("impl"), '<span class="lbl stage s-g" data-stage="impl">impl</span>');
+  assert.equal(t2.stageBadge("<x>"), '<span class="lbl stage s-g" data-stage="&lt;x&gt;">&lt;x&gt;</span>');
+  assert.equal(t2.stageBadge(""), "");
+});
+
+function rowsSandbox(st) {
+  const main = { innerHTML: "", addEventListener() {}, focus() {}, setSelectionRange() {}, querySelectorAll: () => [] };
+  const ctx = {
+    state: { pack: "terminal", search: "", repoFilter: "", queueFilter: "all", issueLimit: 80, reposExpanded: false, issues: [], ...st },
+    $: () => main,
+    document: { querySelectorAll: () => [] },
+    bindPauseButtons() {}, openFleetsSheet() {}, triggerDrive() {}, openNewIssueSheet() {}, openIssueSheet() {},
+    Map, Set, Number, String, Math, Array, Object,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    slice(appSrc, "function esc(", "function trunc(") +
+      slice(appSrc, "// --- pure:begin", "// --- pure:end") +
+      slice(appSrc, "function spriteIcon(", "let loading") +
+      slice(appSrc, "const STAGE_TONES", "function renderScene(") +
+      slice(appSrc, "function sparkSvg(", "function classifyEvent(") +
+      slice(appSrc, "const LIVE_LANE_STATES", "function openSheet(") +
+      "globalThis.__r = { renderQueue, renderLanes };",
+    ctx,
+  );
+  return { r: ctx.__r, main };
+}
+
+test("queue rows show architect / design / verify stages in progress with badges", () => {
+  const { r, main } = rowsSandbox({
+    status: { repos: [] },
+    queue: ["architect", "design", "verify", "queued"].map((stage, i) => ({ repo: "drover-ui", issue: i + 1, stage, title: `t${i}` })),
+  });
+  r.renderQueue();
+  const inProg = main.innerHTML.split("in progress (3)")[1].split("queued (1)")[0];
+  for (const s of ["architect", "design", "verify"]) assert.ok(inProg.includes(`data-stage="${s}"`), s);
+  assert.match(main.innerHTML, /queued \(1\)[\s\S]*data-stage="queued"/);
+});
+
+test("lane rows show the issue's stage badge, falling back to an architect/design/verify role", () => {
+  const { r, main } = rowsSandbox({
+    status: { repos: [] },
+    queue: [{ repo: "drover-ui", issue: 11, stage: "design" }],
+    lanes: [
+      { name: "l1", repo: "drover-ui", issue: 11, role: "impl", state: "working", cwd: "/w" },
+      { name: "l2", repo: "drover-ui", issue: 12, role: "verify", state: "running", cwd: "/w" },
+      { name: "l3", repo: "drover-ui", issue: 13, role: "impl", state: "running", cwd: "/w" },
+    ],
+  });
+  r.renderLanes();
+  // lanes are grouped into sections now, so a row runs until the next row or section
+  const row = (n) => main.innerHTML.split(`data-lane-name="${n}"`)[1].split(/data-lane-name=|data-lane-group=/)[0];
+  assert.match(row("l1"), /data-stage="design"/);
+  assert.match(row("l2"), /data-stage="verify"/);
+  assert.ok(!row("l3").includes("data-stage"));
+});
+
+test("an ask-opened event sheet renders the open ask's full card", () => {
+  assert.ok(appSrc.includes("renderAskCards(root.querySelector('[data-ask-sheet]'), [ask])"));
+});
+
+test("an open lightbox owns arrows and Esc ahead of the board shortcuts", () => {
+  const calls = [];
+  const ctx = {
+    lightbox: { imgs: [1, 2] },
+    stepLightbox: (d) => calls.push(`step${d}`),
+    closeLightbox: () => (calls.push("close"), true),
+    keyAction: () => (calls.push("shortcut"), null),
+    isTyping: () => false,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(slice(appSrc, "function onShortcut(", "$('#scb')") + "globalThis.__k = onShortcut;", ctx);
+  const key = (k) => {
+    let prevented = false;
+    ctx.__k({ key: k, target: {}, preventDefault: () => { prevented = true; } });
+    return prevented;
+  };
+  assert.ok(key("ArrowRight"));
+  assert.ok(key("ArrowLeft"));
+  assert.ok(key("Escape"));
+  assert.ok(!key("q"), "other keys pass through untouched");
+  assert.deepEqual(calls, ["step1", "step-1", "close"]);
+  ctx.lightbox = null;
+  key("Escape");
+  assert.deepEqual(calls.at(-1), "shortcut", "with no lightbox, keys go to the board shortcuts");
 });

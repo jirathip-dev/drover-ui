@@ -1,5 +1,6 @@
 // Drover UI — authentic terminal theme + full-screen animated v1 Scene (zero Blocks, no Threads tab)
 import { updateScene, setSceneOpen } from '/scene.js?v=8';
+import { createBuildWatcher, probeFingerprint } from '/build.js?v=1';
 const $ = (s) => document.querySelector(s);
 const H = document.documentElement;
 
@@ -46,8 +47,6 @@ const state = {
   eventFilter: 'all',
 };
 
-if (!['queue', 'events', 'lanes'].includes(state.tab)) state.tab = 'queue';
-
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -58,6 +57,109 @@ function trunc(s, n) {
   const t = String(s ?? '');
   return t.length > n ? t.slice(0, n - 1) + '…' : t;
 }
+
+// --- pure:begin (DOM-free helpers; scripts/ui.test.mjs imports this block directly)
+const TABS = ['queue', 'events', 'lanes'];
+const MOMENT_MS = 2400;
+const MOMENT_WORD = { merged: 'merged', fail: 'fail', 'needs-you': 'needs' };
+
+function queueKey(repo, issue) {
+  return `${repo}#${issue}`;
+}
+
+/** The moment a queue entry is in now: merged, a FAIL verdict, waiting on the owner, else none. */
+function queueMoment(q) {
+  if (!q) return '';
+  if (q.stage === 'merged') return 'merged';
+  if (q.stage === 'waiting-ask') return 'needs-you';
+  if (/^FAIL/.test(String(q.last_verdict || ''))) return 'fail';
+  return '';
+}
+
+/** The moment a lane is in now: a failed or dead lane, else none. */
+function laneMoment(l) {
+  return /fail|dead|error|crash/i.test(String(l?.state || '')) ? 'fail' : '';
+}
+
+/** Row key → moment for every queue row, lane row and open ask right now. */
+function momentSnapshot(queue = [], lanes = [], asks = []) {
+  const now = new Map();
+  for (const q of queue) now.set(queueKey(q.repo, q.issue), queueMoment(q));
+  for (const a of asks) {
+    if (a.issue == null) continue;
+    const k = queueKey(a.repo, a.issue);
+    if (!now.get(k)) now.set(k, 'needs-you');
+  }
+  for (const l of lanes) now.set(`lane:${l.name}`, laneMoment(l));
+  return now;
+}
+
+/** Rows that arrived at a moment since `was` (none on the first snapshot, none for a moment already shown). */
+function diffMoments(was, now) {
+  if (!was) return [];
+  const out = [];
+  now.forEach((k, key) => { if (k && was.get(key) !== k) out.push({ key, k }); });
+  return out;
+}
+
+/** Moments carried by events newer than `sinceSeq`: merges hop, FAIL verdicts shake, new asks pulse. */
+function eventMoments(events = [], sinceSeq = null) {
+  if (sinceSeq == null) return [];
+  const out = [];
+  for (const ev of events) {
+    if (!(Number(ev.seq) > sinceSeq) || ev.issue == null) continue;
+    const kind = String(ev.kind || '');
+    const k = kind === 'merged' ? 'merged'
+      : kind === 'verdict' && String(ev.data?.body || '').startsWith('FAIL') ? 'fail'
+      : kind === 'ask-opened' || kind === 'needs-decision' ? 'needs-you'
+      : '';
+    if (k) out.push({ key: queueKey(ev.repo, ev.issue), k });
+  }
+  return out;
+}
+
+/** One entry per row key (last wins), so a row never plays two moments at once. */
+function uniqueMoments(list) {
+  return [...new Map(list.map((m) => [m.key, m])).values()];
+}
+
+/** The shortcut a keypress means: `1`-`3` tabs, `s` scene, `/` filter, `Esc` close; nothing while typing or with a modifier. */
+function keyAction(e) {
+  if (!e || e.altKey || e.ctrlKey || e.metaKey) return null;
+  if (e.typing) return e.key === 'Escape' ? { type: 'blur' } : null;
+  if (e.key === 'Escape') return { type: 'escape' };
+  if (/^[1-9]$/.test(e.key)) {
+    const tab = TABS[Number(e.key) - 1];
+    return tab ? { type: 'tab', tab } : null;
+  }
+  if (e.key === 's' || e.key === 'S') return { type: 'scene' };
+  if (e.key === '/') return { type: 'filter' };
+  return null;
+}
+
+/** The repo's queued issue numbers in queue order. */
+function repoOrder(queue, repo) {
+  return queue
+    .filter((q) => q.repo === repo)
+    .sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || a.issue - b.issue)
+    .map((q) => Number(q.issue));
+}
+
+/** The repo's queue order with `issue` moved to the front. */
+function toTopOrder(queue, repo, issue) {
+  return [Number(issue), ...repoOrder(queue, repo).filter((n) => n !== Number(issue))];
+}
+
+/** Blocker issue numbers from free text (`12, #14 15`), deduped and sorted; never the issue itself. */
+function parseBlockers(text, self = null) {
+  const nums = String(text ?? '').match(/\d+/g) || [];
+  return [...new Set(nums.map(Number))]
+    .filter((n) => n > 0 && n !== Number(self))
+    .sort((a, b) => a - b);
+}
+// --- pure:end
+
+if (!TABS.includes(state.tab)) state.tab = 'queue';
 
 function relAge(tsSec) {
   if (!tsSec) return '';
@@ -93,12 +195,32 @@ function showToast(msg, tone = 'g') {
   toastTimer = setTimeout(() => { el.hidden = true; }, 3500);
 }
 
+// A newer drover-ui build reloads the page (v1 `upgrade()`); typing defers it to the next focusout.
+const typing = () => !!document.activeElement?.matches('input, textarea, select, [contenteditable]');
+const builds = createBuildWatcher({
+  reload: () => location.reload(),
+  isTyping: typing,
+  onDefer: () => showToast('new UI build: reloads when you finish typing', 'a'),
+  onFocusOut: (fn) => document.addEventListener('focusout', () => setTimeout(fn), { once: true }),
+  storage: sessionStorage,
+});
+// Fallback when drover sends no build signal: fingerprint the served UI files on load, on return to the tab, and
+// every `drover.uiProbeSecs` seconds (default 300; 0 turns the timer off).
+const probeSecs = Number(localStorage.getItem('drover.uiProbeSecs') || 300);
+async function probeBuild() {
+  if (document.hidden || builds.has('x-build') || builds.has('ui_build')) return;
+  try {
+    builds.seen('probe', await probeFingerprint(fetch));
+  } catch {}
+}
+
 async function api(path, opts = {}) {
   const r = await fetch(path, {
     cache: 'no-store',
     headers: opts.body ? { 'content-type': 'application/json' } : undefined,
     ...opts,
   });
+  builds.seen('x-build', r.headers.get('x-build'));
   if (!r.ok) {
     let txt = `${r.status}`;
     try { const j = await r.json(); txt = j.error || txt; } catch {}
@@ -171,6 +293,72 @@ function spriteIcon(key, fallbackAscii = '·', idx = 0) {
   return `<span class="rsg"><svg class="rsp" viewBox="${esc(vb)}" style="${esc(st)}"><use href="#${esc(id)}"></use></svg></span>`;
 }
 
+// v1 theme.ts moments: 2.4 s on a row that just arrived at one (merged hops, FAIL shakes, needs-you pulses);
+// a rebuilt row resumes it via --mo-d; with no visible row the #mo mark plays instead. Terminal pack shows none.
+const PLAYING = new Map();
+let momentWas = null;
+let momentSeq = null;
+
+function rowsFor(key) {
+  return [...document.querySelectorAll('#main [data-mo-key]')]
+    .filter((r) => r.dataset.moKey.split(' ').includes(key));
+}
+
+function paintMoment(r, k, t0) {
+  if (r.dataset.mo === k) return;
+  r.dataset.mo = k;
+  r.style.setProperty('--mo-d', `${t0 - Date.now()}ms`);
+  const w = state.themeJson?.words?.[MOMENT_WORD[k]];
+  if (!r.querySelector('.mot') && typeof w === 'string') {
+    r.insertAdjacentHTML('beforeend', `<i class="mot">${esc(w)}${k === 'merged' ? '!' : ''}</i>`);
+  }
+}
+
+function applyMoments() {
+  PLAYING.forEach((m, key) => rowsFor(key).forEach((r) => paintMoment(r, m.k, m.t0)));
+}
+
+function momentOverlay(k) {
+  const m = state.themeJson?.moments?.[k];
+  const id = m?.sprite;
+  if (!id || !document.getElementById(id)) return;
+  let o = $('#mo');
+  if (!o) {
+    o = document.createElement('i');
+    o.id = 'mo';
+    document.body.append(o);
+  }
+  o.className = `mo-${String(m.anim || 'hop')}`;
+  o.innerHTML = `<svg viewBox="${esc(spriteBox(id))}" aria-hidden="true"><use href="#${esc(id)}"></use></svg>`;
+  o.hidden = false;
+  clearTimeout(Number(o.dataset.t));
+  o.dataset.t = String(setTimeout(() => { o.hidden = true; }, MOMENT_MS));
+}
+
+function playMoments(list) {
+  if (state.pack === 'terminal') return;
+  for (const { key, k } of uniqueMoments(list)) {
+    const rows = rowsFor(key).filter((r) => r.offsetParent);
+    if (!rows.length) { momentOverlay(k); continue; }
+    const t0 = Date.now();
+    PLAYING.set(key, { k, t0 });
+    setTimeout(() => {
+      if (PLAYING.get(key)?.t0 !== t0) return;
+      PLAYING.delete(key);
+      rowsFor(key).forEach((r) => { delete r.dataset.mo; r.querySelector('.mot')?.remove(); });
+    }, MOMENT_MS);
+  }
+  applyMoments();
+}
+
+function trackMoments() {
+  const now = momentSnapshot(state.queue, state.lanes, state.status?.open_asks || []);
+  const found = [...diffMoments(momentWas, now), ...eventMoments(state.events, momentSeq)];
+  momentWas = now;
+  momentSeq = state.events.reduce((m, ev) => Math.max(m, Number(ev.seq) || 0), momentSeq ?? 0);
+  playMoments(found);
+}
+
 let loading = false;
 async function refresh(silent = false) {
   if (loading) return;
@@ -185,6 +373,7 @@ async function refresh(silent = false) {
       api('/api/v1/events?limit=250'),
       api('/api/v1/lanes'),
     ]);
+    builds.seen('ui_build', status?.ui_build);
     state.status = status;
     state.stats = stats;
     state.issues = Array.isArray(issues) ? issues : [];
@@ -193,6 +382,7 @@ async function refresh(silent = false) {
     state.lanes = Array.isArray(lanes) ? lanes : [];
     state.lastUpdate = Date.now();
     renderAll();
+    trackMoments();
   } catch (e) {
     showToast(`refresh failed: ${e.message}`, 'r');
   } finally {
@@ -249,7 +439,83 @@ function splitAsks(asks, now = Date.now()) {
   return { open, later };
 }
 
+// Design / architect mockups: `images` are names (or {name, alt}) served by drover at
+// /api/v1/asks/{id}/images/{name}; any other URL is ignored so an ask can't point off-origin.
+function askImages(a) {
+  return (Array.isArray(a.images) ? a.images : []).map((im) => {
+    const name = String((im && typeof im === 'object' ? im.name : im) ?? '').trim();
+    if (!name) return null;
+    const alt = String((im && typeof im === 'object' && (im.alt || im.caption)) || name);
+    return { name, alt, src: `/api/v1/asks/${encodeURIComponent(a.id)}/images/${encodeURIComponent(name)}` };
+  }).filter(Boolean);
+}
+
+function askGalleryHtml(a) {
+  const imgs = askImages(a);
+  if (!imgs.length) return '';
+  return `<div class="imgs ask-imgs" data-ask-gallery>${imgs.map((im, i) =>
+    `<a href="${esc(im.src)}" data-ask-img="${i}" title="${esc(im.alt)}"><img src="${esc(im.src)}" alt="${esc(im.alt)}" loading="lazy"></a>`
+  ).join('')}</div>`;
+}
+
+const APPROVAL_KINDS = ['design', 'architect'];
+function isApprovalAsk(a) {
+  return APPROVAL_KINDS.includes(String(a.kind || '').toLowerCase());
+}
+
+// The three approval verbs. When drover offered a matching option we answer with its number
+// (so drover records its own label); otherwise we send the label as free text.
+const APPROVAL_VERBS = [
+  { verb: 'approve', label: 'Approve and continue', re: /^approve/i },
+  { verb: 'revise', label: 'Request revisions', re: /^(request )?revis/i },
+  { verb: 'park', label: 'Park issue', re: /^park/i },
+];
+
+function approvalChoice(a, verb, feedback = '') {
+  const v = APPROVAL_VERBS.find((x) => x.verb === verb);
+  if (!v) return '';
+  const opts = a.options || [];
+  const idx = opts.findIndex((o) => v.re.test(String(o).trim()));
+  if (verb === 'revise') {
+    const f = String(feedback ?? '').trim();
+    return f ? `${idx >= 0 ? opts[idx] : v.label}: ${f}` : '';
+  }
+  return idx >= 0 ? String(idx + 1) : v.label;
+}
+
+function approvalCardHtml(a) {
+  const ref = a.issue != null ? `${a.repo}#${a.issue}` : a.repo;
+  const questions = (Array.isArray(a.questions) ? a.questions : Array.isArray(a.open_questions) ? a.open_questions : [])
+    .map((q) => String(q ?? '').trim()).filter(Boolean);
+  const summary = String(a.summary || '').trim();
+  const extra = (a.options || [])
+    .map((opt, idx) => ({ opt, idx }))
+    .filter(({ opt }) => !APPROVAL_VERBS.some((v) => v.re.test(String(opt).trim())))
+    .map(({ opt, idx }) => `<button type="button" class="pick" data-ask-opt="${idx + 1}"><span>${idx + 1}. ${esc(opt)}</span></button>`)
+    .join('');
+  return `
+    <div class="card warn k-ask k-approve" data-ask-card="${esc(a.id)}">
+      <div class="ch"><b>${esc(ref)}</b> <span class="tag needs">${esc(a.kind)}</span> <span class="m">${esc(relAge(a.created_at))}</span></div>
+      <div class="txt"><b>${esc(a.question)}</b></div>
+      ${summary ? `<div class="txt ask-sum">${esc(summary)}</div>` : ''}
+      ${askGalleryHtml(a)}
+      ${questions.length ? `<p class="sh">open questions (${questions.length})</p><ol class="ask-oq">${questions.map((q) => `<li>${esc(q)}</li>`).join('')}</ol>` : ''}
+      ${a.spec ? `<details class="ask-spec"><summary>spec preview</summary><div class="body-md">${esc(a.spec)}</div></details>` : ''}
+      <div class="choice">
+        <button type="button" class="pick ok" data-ask-verb="approve"><span>Approve and continue</span></button>
+        <form class="other" data-ask-reply data-ask-revise>
+          <input name="other" type="text" placeholder="what to change…" autocomplete="off" value="${esc(askDrafts.get(a.id) || '')}">
+          <button type="submit"><span>Request revisions</span></button>
+        </form>
+        <button type="button" class="pick" data-ask-verb="park"><span>Park issue</span></button>
+        ${extra}
+      </div>
+      <div class="bar"><button type="button" data-ask-later><span>later</span></button></div>
+    </div>`;
+}
+
 function askCardHtml(a) {
+  if (isApprovalAsk(a)) return approvalCardHtml(a);
   const ref = a.issue != null ? `${a.repo}#${a.issue}` : a.repo;
   const opts = (a.options || []).map((opt, idx) =>
     `<button type="button" class="pick" data-ask-opt="${idx + 1}"><span>${idx + 1}. ${esc(opt)}</span></button>`
@@ -258,6 +524,7 @@ function askCardHtml(a) {
     <div class="card warn k-ask" data-ask-card="${esc(a.id)}">
       <div class="ch"><b>${esc(ref)}</b> <span class="tag needs">${esc(a.kind || 'ask')}</span> <span class="m">${esc(relAge(a.created_at))}</span></div>
       <div class="txt">${esc(a.question)}</div>
+      ${askGalleryHtml(a)}
       <div class="choice">
         ${opts}
         <form class="other" data-ask-reply>
@@ -278,6 +545,7 @@ async function answerAsk(id, choice) {
       body: JSON.stringify({ choice: c, actor: 'owner' }),
     });
     askDrafts.delete(id);
+    if (document.querySelector?.('#sheet-body [data-ask-sheet]')) closeSheet();
     showToast('ask answered', 'g');
     refresh(true);
     return true;
@@ -323,15 +591,24 @@ function renderAskCards(host, asks, head = '') {
     if (!form) return;
     e.preventDefault();
     const card = form.closest('[data-ask-card]');
-    answerAsk(card.dataset.askCard, form.elements.other.value);
+    const id = card.dataset.askCard;
+    if (form.hasAttribute('data-ask-revise')) {
+      const choice = approvalChoice(findAsk(id) || { options: [] }, 'revise', form.elements.other.value);
+      if (!choice) return showToast('say what to revise first', 'a');
+      return answerAsk(id, choice);
+    }
+    answerAsk(id, form.elements.other.value);
   });
   host.addEventListener('click', (e) => {
     const t = e.target instanceof Element ? e.target : null;
     const card = t?.closest('[data-ask-card]');
     const opt = t?.closest('[data-ask-opt]');
-    if (card && opt) {
+    const verb = t?.closest('[data-ask-verb]');
+    if (card && (opt || verb)) {
+      const id = card.dataset.askCard;
+      const choice = opt ? opt.dataset.askOpt : approvalChoice(findAsk(id) || { options: [] }, verb.dataset.askVerb);
       card.classList.add('pending');
-      answerAsk(card.dataset.askCard, opt.dataset.askOpt).then((ok) => { if (!ok) card.classList.remove('pending'); });
+      answerAsk(id, choice).then((ok) => { if (!ok) card.classList.remove('pending'); });
       return;
     }
     if (card && t.closest('[data-ask-later]')) return snoozeAsk(card.dataset.askCard);
@@ -364,6 +641,91 @@ function renderAsksBanner() {
     (later.length ? `<button type="button" data-ask-unsnooze><span>later ${later.length} · show</span></button>` : '') +
     `</div>`;
   renderAskCards(host, open, head);
+}
+
+function findAsk(id) {
+  return (state.status?.open_asks || []).find((a) => a.id === id) || null;
+}
+
+// Full-screen lightbox over a card's mockup gallery (v1 #iv): prev/next, tap image to zoom
+// to natural size (scroll to pan), open original, Esc / backdrop / close to dismiss.
+let lightbox = null;
+
+function lightboxHtml(imgs, idx, zoom = false) {
+  const im = imgs[idx];
+  const many = imgs.length > 1;
+  return `
+    <img src="${esc(im.src)}" alt="${esc(im.alt)}" class="${zoom ? 'zoom' : ''}" data-iv-zoom>
+    <div class="bar">
+      ${many ? `<button type="button" data-iv-step="-1" aria-label="previous"><span>‹</span></button>` : ''}
+      <span class="m">${many ? `${idx + 1}/${imgs.length} · ` : ''}${esc(im.alt)}</span>
+      ${many ? `<button type="button" data-iv-step="1" aria-label="next"><span>›</span></button>` : ''}
+      <button type="button" data-iv-zoom><span>${zoom ? 'fit' : 'zoom'}</span></button>
+      <a href="${esc(im.src)}" target="_blank" rel="noopener">open</a>
+      <button type="button" data-iv-close><span>close</span></button>
+    </div>`;
+}
+
+function drawLightbox() {
+  const { el, imgs, idx, zoom } = lightbox;
+  el.classList.toggle('zoom', zoom);
+  el.innerHTML = lightboxHtml(imgs, idx, zoom);
+}
+
+function openLightbox(imgs, idx = 0) {
+  if (!imgs.length) return;
+  closeLightbox();
+  const el = document.createElement('div');
+  el.id = 'iv';
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-modal', 'true');
+  el.addEventListener('click', (e) => {
+    const t = e.target instanceof Element ? e.target : null;
+    if (!t || t === el || t.closest('[data-iv-close]')) return closeLightbox();
+    const step = t.closest('[data-iv-step]');
+    if (step) return stepLightbox(Number(step.dataset.ivStep));
+    if (t.closest('[data-iv-zoom]')) { lightbox.zoom = !lightbox.zoom; drawLightbox(); }
+  });
+  document.body.appendChild(el);
+  lightbox = { el, imgs, idx: Math.min(Math.max(0, idx), imgs.length - 1), zoom: false };
+  drawLightbox();
+}
+
+function stepLightbox(d) {
+  if (!lightbox) return;
+  const n = lightbox.imgs.length;
+  lightbox.idx = (lightbox.idx + d + n) % n;
+  lightbox.zoom = false;
+  drawLightbox();
+}
+
+function closeLightbox() {
+  if (!lightbox) return false;
+  lightbox.el.remove();
+  lightbox = null;
+  return true;
+}
+
+function onGalleryClick(e) {
+  const t = e.target instanceof Element ? e.target : null;
+  const a = t?.closest('[data-ask-img]');
+  if (!a) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const id = a.closest('[data-ask-card]')?.dataset.askCard;
+  const ask = id ? findAsk(id) : null;
+  const imgs = ask ? askImages(ask) : [...a.closest('[data-ask-gallery]').querySelectorAll('[data-ask-img]')]
+    .map((x) => ({ src: x.getAttribute('href'), alt: x.title }));
+  openLightbox(imgs, Number(a.dataset.askImg));
+}
+
+// Stage badges for queue and lane rows; architect / design / verify get their own colour.
+const STAGE_TONES = { architect: 'p', design: 'c', verify: 'l', review: 'l', 'waiting-ask': 'a' };
+function stageBadge(stage, extra = '') {
+  const s = String(stage || '').trim();
+  if (!s) return '';
+  const tone = STAGE_TONES[s] || 'g';
+  return `<span class="lbl stage s-${tone}" data-stage="${esc(s)}">${esc(s)}${extra}</span>`;
 }
 
 function renderScene() {
@@ -401,7 +763,7 @@ function sparkSvg(values) {
   </svg>`;
 }
 
-const IN_PROGRESS_STAGES = ['impl', 'checking', 'review', 'fix', 'ready-to-merge', 'waiting-ask'];
+const IN_PROGRESS_STAGES = ['architect', 'design', 'impl', 'checking', 'verify', 'review', 'fix', 'ready-to-merge', 'waiting-ask'];
 
 // 1-based scheduling rank of each waiting queue item ("repo#issue" -> n), in
 // `position` order; scoped to one repo when `repo` is set. Search never renumbers.
@@ -484,23 +846,24 @@ function renderQueue() {
 
   const issueRowHtml = (it) => {
     const spKey = it.stage === 'impl' || it.stage === 'fix' ? 'impl'
-      : it.stage === 'review' ? 'rev'
+      : ['review', 'verify', 'architect', 'design'].includes(it.stage) ? 'rev'
       : it.stage === 'waiting-ask' ? 'needs'
       : 'queued';
     const labels = (it.labels || []).slice(0, 3).map((l) => `<span class="lbl">${esc(l)}</span>`).join(' ');
     const stageTag = it.queued
-      ? `<span class="lbl queued">${esc(it.stage || 'queued')}${it.pr_number ? ` · PR #${it.pr_number}` : ''}</span>`
+      ? stageBadge(it.stage || 'queued', it.pr_number ? ` · PR #${it.pr_number}` : '')
       : (it.paused ? `<span class="lbl paused">paused</span>` : '');
     const waitTag = it.waiting ? `<span class="lbl paused">${esc(it.waiting)}</span>` : '';
+    const blockTag = it.blocked_by?.length ? `<span class="lbl paused">blocked by ${esc(it.blocked_by.map((n) => `#${n}`).join(' '))}</span>` : '';
     return `
-      <div class="row tap" data-issue-repo="${esc(it.repo)}" data-issue-num="${it.number}">
+      <div class="row tap" data-issue-repo="${esc(it.repo)}" data-issue-num="${it.number}" data-mo-key="${esc(queueKey(it.repo, it.number))}">
         ${it.rank ? `<span class="qn" title="queue position">${it.rank}</span>` : ''}
         ${spriteIcon(spKey, it.queued ? '>' : '#')}
         <div class="rm">
           <span class="rt"><b>${esc(it.repo)}#${it.number}</b> ${esc(it.title)}</span>
-          <span class="rs">${stageTag} ${waitTag} ${labels}</span>
+          <span class="rs">${stageTag} ${waitTag} ${blockTag} ${labels}</span>
         </div>
-        <span class="rv">${it.queued ? esc(it.stage || 'queued') : 'open'}</span>
+        ${it.queued ? queueActionsHtml(it) : '<span class="rv">open</span>'}
       </div>`;
   };
 
@@ -652,6 +1015,74 @@ function renderQueue() {
       const num = Number(row.dataset.issueNum);
       const it = issueByKey.get(`${repo}#${num}`) || enrichedQueue.find((x) => x.repo === repo && x.number === num);
       if (it) openIssueSheet(it);
+    });
+  });
+
+  bindQueueActions($('#main'));
+  applyMoments();
+}
+
+function queueEntry(repo, issue) {
+  return state.queue.find((q) => q.repo === repo && Number(q.issue) === Number(issue)) || null;
+}
+
+function isFirstInRepo(repo, issue) {
+  return repoOrder(state.queue, repo)[0] === Number(issue);
+}
+
+function queueActionsHtml(it) {
+  const a = `data-q-repo="${esc(it.repo)}" data-q-num="${Number(it.number)}"`;
+  const parked = it.stage === 'parked';
+  return `
+    <span class="row-act">
+      ${isFirstInRepo(it.repo, it.number) ? '' : `<button type="button" data-q-act="top" ${a}><span>top</span></button>`}
+      <button type="button" data-q-act="${parked ? 'unpark' : 'park'}" ${a}><span>${parked ? 'unpark' : 'park'}</span></button>
+      <button type="button" data-q-act="blockers" ${a}><span>block</span></button>
+      <button type="button" class="bad" data-q-act="remove" ${a}><span>remove</span></button>
+    </span>`;
+}
+
+/** Runs one queue action against drover's REST API, then refreshes. Resolves true on success. */
+async function queueAction(act, repo, issue, extra = {}) {
+  const base = `/api/v1/queue/${encodeURIComponent(repo)}`;
+  const ref = `${repo}#${issue}`;
+  try {
+    if (act === 'top') {
+      await api(`${base}/reorder`, { method: 'POST', body: JSON.stringify({ order: toTopOrder(state.queue, repo, issue), actor: 'ui' }) });
+      showToast(`moved ${ref} to top`, 'g');
+    } else if (act === 'park' || act === 'unpark') {
+      await api(`${base}/${Number(issue)}/park`, { method: 'POST', body: JSON.stringify({ parked: act === 'park', actor: 'ui' }) });
+      showToast(`${act}ed ${ref}`, 'g');
+    } else if (act === 'blockers') {
+      const blockers = extra.blockers || [];
+      await api(`${base}/${Number(issue)}/blockers`, { method: 'POST', body: JSON.stringify({ blockers, actor: 'ui' }) });
+      showToast(blockers.length ? `${ref} blocked by ${blockers.map((n) => `#${n}`).join(' ')}` : `cleared blockers on ${ref}`, 'g');
+    } else if (act === 'remove') {
+      await api(`${base}/${Number(issue)}`, { method: 'DELETE' });
+      showToast(`removed ${ref}`, 'g');
+    } else {
+      return false;
+    }
+    refresh(true);
+    return true;
+  } catch (e) {
+    showToast(`${act} failed: ${e.message}`, 'r');
+    return false;
+  }
+}
+
+function bindQueueActions(root) {
+  root.querySelectorAll('[data-q-act]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const repo = btn.dataset.qRepo;
+      const num = Number(btn.dataset.qNum);
+      if (btn.dataset.qAct === 'blockers') {
+        const it = state.issues.find((x) => x.repo === repo && x.number === num) || { repo, number: num, title: queueEntry(repo, num)?.title || '' };
+        openIssueSheet(it, true);
+        return;
+      }
+      queueAction(btn.dataset.qAct, repo, num);
     });
   });
 }
@@ -815,7 +1246,7 @@ function renderEvents() {
 const LIVE_LANE_STATES = ['starting', 'running', 'working', 'idle', 'asleep'];
 const NEEDS_LANE_STATES = ['blocked', 'needs', 'waiting-ask'];
 const GATE_ROLES = ['rev', 'review', 'verify', 'check', 'checking', 'gate'];
-const GATE_STAGES = ['checking', 'review', 'ready-to-merge'];
+const GATE_STAGES = ['checking', 'verify', 'review', 'ready-to-merge'];
 const LANE_GROUPS = [
   ['needs', 'needs you / blocked', 'r'],
   ['working', 'working', 'g'],
@@ -856,12 +1287,15 @@ function renderLanes() {
   const groups = groupLanes(state.lanes, state.queue, state.status?.open_asks || []);
   const activeN = groups.needs.length + groups.working.length + groups.gate.length;
 
+  const stageByKey = new Map(state.queue.map((q) => [`${q.repo}#${q.issue}`, q.stage]));
+  const laneStage = (l) => stageByKey.get(`${l.repo}#${l.issue}`)
+    || (['architect', 'design', 'verify'].includes(l.role) ? l.role : '');
   const laneRow = (l) => `
-    <div class="row tap" data-lane-name="${esc(l.name)}">
-      ${spriteIcon(l.role === 'rev' ? 'rev' : 'impl', '>')}
+    <div class="row tap" data-lane-name="${esc(l.name)}" data-mo-key="${esc(`lane:${l.name}`)}${l.repo && l.issue ? ` ${esc(queueKey(l.repo, l.issue))}` : ''}">
+      ${spriteIcon(['rev', 'verify', 'architect', 'design'].includes(l.role) ? 'rev' : 'impl', '>')}
       <div class="rm">
         <span class="rt"><b>${esc(l.name)}</b> ${l.repo && l.issue ? `${esc(l.repo)}#${l.issue}` : ''}</span>
-        <span class="rs">${esc(l.role || 'lane')}${l.stage ? ` · ${esc(l.stage)}` : ''} · ${esc(l.cwd || '')}</span>
+        <span class="rs">${stageBadge(laneStage(l))} ${esc(l.role || 'lane')} · ${esc(l.cwd || '')}</span>
       </div>
       <span class="tag ${l.state === 'working' || l.state === 'running' ? 'working' : ''}">${esc(l.state)}</span>
     </div>`;
@@ -918,6 +1352,7 @@ function renderLanes() {
   document.querySelectorAll('[data-lane-name]').forEach((row) => {
     row.addEventListener('click', () => openLaneTail(row.dataset.laneName));
   });
+  applyMoments();
   document.querySelectorAll('[data-repo-jump]').forEach((row) => {
     row.addEventListener('click', () => {
       state.repoFilter = row.dataset.repoJump;
@@ -943,26 +1378,44 @@ function closeSheet() {
   H.classList.remove('sheet');
 }
 
-function openIssueSheet(it) {
+function openIssueSheet(it, focusBlockers = false) {
+  const q = queueEntry(it.repo, it.number);
+  const queued = Boolean(q);
+  const stage = q?.stage || it.stage || 'queued';
+  const parked = stage === 'parked';
+  const blockedBy = q?.blocked_by || [];
   const labels = (it.labels || []).map((l) => `<span class="lbl">${esc(l)}</span>`).join(' ');
+  const waiting = q?.waiting || it.waiting;
+  const pr = q?.pr_number || it.pr_number;
   openSheet(`${it.repo}#${it.number}`, `
     <p><b>${esc(it.title)}</b></p>
     <p class="m">
-      state: ${esc(it.state)} · repo: ${esc(it.repo)} ${it.paused ? '(paused)' : '(active)'}
-      ${it.queued ? ` · stage: ${esc(it.stage || 'queued')}` : ''}
-      ${it.waiting ? ` · ${esc(it.waiting)}` : ''}
-      ${it.pr_number ? ` · PR #${it.pr_number}` : ''}
+      state: ${esc(it.state || 'open')} · repo: ${esc(it.repo)} ${it.paused ? '(paused)' : '(active)'}
+      ${queued ? ` · stage: ${esc(stage)}` : ''}
+      ${waiting ? ` · ${esc(waiting)}` : ''}
+      ${pr ? ` · PR #${Number(pr)}` : ''}
     </p>
     ${labels ? `<p>${labels}</p>` : ''}
     <div class="bar">
-      ${it.queued
-        ? `<button id="iss-unqueue" type="button" class="bad"><span>remove from queue</span></button>`
+      ${queued
+        ? `${isFirstInRepo(it.repo, it.number) ? '' : '<button id="iss-top" type="button"><span>move to top</span></button>'}
+           <button id="iss-park" type="button"><span>${parked ? 'unpark' : 'park'}</span></button>
+           <button id="iss-unqueue" type="button" class="bad"><span>remove from queue</span></button>`
         : `<button id="iss-enqueue" type="button"><span>enqueue</span></button>`
       }
       <button id="iss-filter-repo" type="button"><span>filter ${esc(it.repo)}</span></button>
     </div>
+    ${queued ? `
+    <div class="fd">
+      <span class="fk">blocked by</span>
+      <input id="iss-blockers" type="text" inputmode="numeric" value="${esc(blockedBy.join(', '))}" placeholder="issue numbers, e.g. 12, 14">
+      <button id="iss-blockers-save" type="button"><span>set</span></button>
+    </div>` : ''}
     <div class="body-md">${esc(it.body || '(no description)')}</div>
   `, (root) => {
+    const act = async (name, extra) => {
+      if (await queueAction(name, it.repo, it.number, extra)) closeSheet();
+    };
     root.querySelector('#iss-enqueue')?.addEventListener('click', async () => {
       try {
         await api('/api/v1/queue', {
@@ -974,14 +1427,14 @@ function openIssueSheet(it) {
         refresh(true);
       } catch (e) { showToast(e.message, 'r'); }
     });
-    root.querySelector('#iss-unqueue')?.addEventListener('click', async () => {
-      try {
-        await api(`/api/v1/queue/${encodeURIComponent(it.repo)}/${it.number}`, { method: 'DELETE' });
-        closeSheet();
-        showToast(`removed ${it.repo}#${it.number}`, 'g');
-        refresh(true);
-      } catch (e) { showToast(e.message, 'r'); }
-    });
+    root.querySelector('#iss-top')?.addEventListener('click', () => act('top'));
+    root.querySelector('#iss-park')?.addEventListener('click', () => act(parked ? 'unpark' : 'park'));
+    root.querySelector('#iss-unqueue')?.addEventListener('click', () => act('remove'));
+    const blk = root.querySelector('#iss-blockers');
+    const saveBlockers = () => act('blockers', { blockers: parseBlockers(blk.value, it.number) });
+    root.querySelector('#iss-blockers-save')?.addEventListener('click', saveBlockers);
+    blk?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveBlockers(); } });
+    if (focusBlockers) blk?.focus();
     root.querySelector('#iss-filter-repo')?.addEventListener('click', () => {
       state.repoFilter = it.repo;
       closeSheet();
@@ -1083,13 +1536,16 @@ function openFleetsSheet() {
 function openEventSheet(ev) {
   const s = eventSummary(ev);
   const body = ev.data?.body ? `<div class="body-md">${esc(ev.data.body)}</div>` : '';
+  // A still-open ask gets its full interactive card (gallery, approval verbs) in the sheet.
+  const ask = classifyEvent(ev) === 'asks' && ev.data?.id ? findAsk(ev.data.id) : null;
   openSheet(`${s.title}`, `
     <p class="m">${esc(ev.repo)}${ev.issue != null ? `#${ev.issue}` : ''} · ${new Date(ev.ts * 1000).toLocaleString()} · actor: ${esc(ev.actor)}</p>
+    ${ask ? '<div data-ask-sheet></div>' : ''}
     ${ev.data?.title ? `<p><b>${esc(ev.data.title)}</b></p>` : ''}
     ${body}
     <p class="sh">payload</p>
     <pre>${esc(JSON.stringify(ev.data, null, 2))}</pre>
-  `);
+  `, (root) => { if (ask) renderAskCards(root.querySelector('[data-ask-sheet]'), [ask]); });
 }
 
 async function openLaneTail(name) {
@@ -1188,39 +1644,92 @@ function connectSse() {
   es.onerror = () => { state.live = 'wait'; syncHeader(); };
 }
 
-$('#scb').addEventListener('click', () => {
-  state.sceneOpen = !state.sceneOpen;
+function setScene(open) {
+  state.sceneOpen = Boolean(open);
   localStorage.setItem('drover.scene', state.sceneOpen ? '1' : '0');
   syncHeader();
   renderScene();
-});
+}
+
+function setTab(tab) {
+  if (!TABS.includes(tab)) return;
+  state.tab = tab;
+  location.hash = tab;
+  localStorage.setItem('drover.tab', tab);
+  renderAll();
+}
+
+function isTyping(el) {
+  return el instanceof Element && Boolean(el.closest('input, textarea, select, [contenteditable]'));
+}
+
+// v1 keyboard: 1-3 tabs, s scene, / filter, Esc closes the sheet then the scene; never while typing.
+function onShortcut(e) {
+  // An open mockup lightbox owns the keyboard: arrows step, Esc closes it, other shortcuts wait.
+  if (lightbox) {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') stepLightbox(e.key === 'ArrowLeft' ? -1 : 1);
+    else if (e.key === 'Escape') closeLightbox();
+    else return;
+    e.preventDefault();
+    return;
+  }
+  const a = keyAction({ key: e.key, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, typing: isTyping(e.target) });
+  if (!a) return;
+  const sheetOpen = !$('#sheet').hidden;
+  if (a.type === 'blur') {
+    // Esc leaves the field; preventDefault stops a search box's native clear, which skips `input` and desyncs the filter.
+    e.preventDefault();
+    e.target.blur();
+    return;
+  }
+  if (a.type === 'escape') {
+    if (sheetOpen) closeSheet();
+    else if (state.sceneOpen) setScene(false);
+    else return;
+  } else if (sheetOpen) {
+    return;
+  } else if (a.type === 'tab') {
+    if (state.sceneOpen) setScene(false);
+    setTab(a.tab);
+  } else if (a.type === 'scene') {
+    setScene(!state.sceneOpen);
+  } else if (a.type === 'filter') {
+    if (state.sceneOpen) setScene(false);
+    if (state.tab !== 'queue') setTab('queue');
+    $('#issue-search')?.focus();
+  }
+  e.preventDefault();
+}
+
+$('#scb').addEventListener('click', () => setScene(!state.sceneOpen));
 $('#rf').addEventListener('click', () => refresh(false));
 $('#sysb').addEventListener('click', openSettingsSheet);
 $('#sheet-close').addEventListener('click', closeSheet);
 $('#sheet').addEventListener('click', (e) => { if (e.target === $('#sheet')) closeSheet(); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
+document.addEventListener('keydown', onShortcut);
+document.addEventListener('click', onGalleryClick, true);
 
 document.querySelectorAll('#nav a').forEach((a) => {
   a.addEventListener('click', (e) => {
     e.preventDefault();
-    state.tab = a.dataset.tab;
-    location.hash = state.tab;
-    localStorage.setItem('drover.tab', state.tab);
-    renderAll();
+    setTab(a.dataset.tab);
   });
 });
 
 window.addEventListener('hashchange', () => {
   const h = location.hash.replace(/^#/, '');
-  if (['queue', 'events', 'lanes'].includes(h) && h !== state.tab) {
+  if (TABS.includes(h) && h !== state.tab) {
     state.tab = h;
     renderAll();
   }
 });
 
 setInterval(syncHeader, 30000);
+if (probeSecs > 0) setInterval(probeBuild, probeSecs * 1000);
+document.addEventListener('visibilitychange', probeBuild);
 
 await applyScheme(state.scheme);
 await applyPack(state.pack);
 await refresh(false);
 connectSse();
+probeBuild();

@@ -8,27 +8,29 @@ const fail = (msg) => {
   process.exit(1);
 };
 
-// 1. JS syntax check on dist/app.js and web/src/app.js
-for (const rel of ["dist/app.js", "web/src/app.js", "dist/scene.js", "web/src/scene.js"]) {
+// 1. JS syntax check on every UI module, in dist/ and web/src/
+const MODULES = ["app.js", "scene.js", "build.js"];
+for (const rel of MODULES.flatMap((m) => [`dist/${m}`, `web/src/${m}`])) {
   const fp = path.join(root, rel);
   if (!fs.existsSync(fp)) fail(`missing ${rel}`);
   execFileSync(process.execPath, ["--check", fp], { stdio: "inherit" });
 }
 
-// 2. dist/app.js must stay in sync with web/src/app.js
-const distApp = fs.readFileSync(path.join(root, "dist/app.js"), "utf8");
-const srcApp = fs.readFileSync(path.join(root, "web/src/app.js"), "utf8");
-if (distApp !== srcApp) {
-  fail("dist/app.js and web/src/app.js have diverged");
+// 2. every dist/ module must stay byte-identical to its web/src/ source
+for (const m of MODULES) {
+  if (fs.readFileSync(path.join(root, "dist", m), "utf8") !== fs.readFileSync(path.join(root, "web/src", m), "utf8")) {
+    fail(`dist/${m} and web/src/${m} have diverged`);
+  }
 }
+const distJs = MODULES.map((m) => fs.readFileSync(path.join(root, "dist", m), "utf8")).join("\n");
 
 // 3. Static hygiene & security checks (no eval, no inline on*= handlers, no raw tokens)
 const html = fs.readFileSync(path.join(root, "dist/index.html"), "utf8");
 for (const [label, re, text] of [
-  ["eval() in app.js", /\beval\s*\(/, distApp],
-  ["new Function() in app.js", /\bnew\s+Function\s*\(/, distApp],
+  ["eval() in dist JS", /\beval\s*\(/, distJs],
+  ["new Function() in dist JS", /\bnew\s+Function\s*\(/, distJs],
   ["inline on*= handler in index.html", /\son(click|load|error|input|change)\s*=/i, html],
-  ["leaked token literal", /(ghp_|github_pat_|sk-ant-|sk-proj-)/, distApp + html],
+  ["leaked token literal", /(ghp_|github_pat_|sk-ant-|sk-proj-)/, distJs + html],
 ]) {
   if (re.test(text)) fail(`disallowed pattern: ${label}`);
 }
