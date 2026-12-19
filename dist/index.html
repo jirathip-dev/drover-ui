@@ -98,6 +98,12 @@
   .wf-active{color:var(--bg);background:var(--a);border-color:var(--a);font-weight:700;animation:wfp 1.6s ease-in-out infinite}
   @keyframes wfp{50%{opacity:.6}}
   .wf-note{margin:0 0 var(--s2);padding:var(--s2);border-left:2px solid var(--edge)}
+  .wf-loop{border:1px solid var(--a);border-radius:999px;padding:0 5px;color:var(--a);background:color-mix(in srgb,var(--a) 12%,transparent);white-space:nowrap;font-weight:700}
+  .wf-loop-out{color:var(--r);border-color:var(--r);background:color-mix(in srgb,var(--r) 15%,transparent)}
+  .fd.blk input{min-width:0}
+  .fd.blk>button{flex:none}
+  .fd.blk.hl{animation:blkhl 1.2s ease-out}
+  @keyframes blkhl{from{background:color-mix(in srgb,var(--a) 28%,transparent);box-shadow:inset 2px 0 0 var(--a)}to{background:transparent;box-shadow:inset 2px 0 0 transparent}}
 </style>
 </head>
 <body>

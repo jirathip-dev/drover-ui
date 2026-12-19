@@ -10,6 +10,13 @@ All notable changes to this project are documented here. The format follows
 
 - A README in the style of the sibling tools, a horse logo (`assets/logo/drover.svg`), focused docs under `docs/`,
   and the `MIT OR Apache-2.0` licence files, `CONTRIBUTING.md`, `SECURITY.md` and this changelog.
+- The issue sheet's stage stepper shows a `↻ ×N/M` pill on checks once an issue loops checks ↔ review, against the
+  repo's `max_rounds` (#31).
+
+### Changed
+
+- Queue rows no longer carry inline `top` / `park` / `block` / `remove` buttons; tap a row for the issue sheet, whose
+  action bar now has `block`, which opens and highlights the `blocked by` editor (#31).
 
 ## [0.1.0]
 
