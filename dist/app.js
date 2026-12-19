@@ -46,6 +46,10 @@ const state = {
   search: '',
   issueLimit: 80,
   eventFilter: 'all',
+  // Logbook history beyond the live window: `key` is the filter+repo it was paged for, `limit` the fallback window.
+  log: { key: '', events: [], done: false, busy: false, limit: 0 },
+  // What this drover honours on /api/v1/events (null until a page shows it).
+  eventCaps: { kind: null, before: null },
   epicGroup: localStorage.getItem('drover.epic-group') !== '0',
   dagMode: localStorage.getItem('drover.dag') || '',
   epicCollapsed: (() => {
@@ -642,6 +646,66 @@ function dagSvg(layout, ys = [], height = 0) {
     .map((i) => `<circle cx="${dagNum(DAG.x0)}" cy="${dagNum(ys[i])}" r="${DAG.dot}" data-dag-node="${i}"${blocked.has(i) ? ' class="bk"' : ''}></circle>`).join('');
   return `<svg class="dag" width="${w}" height="${Math.ceil(height)}" viewBox="0 0 ${w} ${Math.ceil(height)}" aria-hidden="true">${paths}${dots}</svg>`;
 }
+
+// Logbook paging. The board's live window is the newest BOARD_EVENTS events; the logbook extends it downwards a page
+// at a time with `before_seq`, asking drover for just the tab's kinds. Drover versions that ignore either param are
+// detected from the page itself and handled client-side (filtering in renderEvents, a growing `limit` for paging).
+const BOARD_EVENTS = 250;
+const EVENT_PAGE = 100;
+const EVENT_LIMIT_MAX = 500;
+/** Server-side `kind=` list per logbook tab; null tabs (all, lanes: open-ended kind names) filter only client-side. */
+const EVENT_KINDS = {
+  merges: ['merged'],
+  verdicts: ['verdict'],
+  asks: ['ask-opened', 'ask-answered', 'needs-decision'],
+  important: ['merged', 'verdict', 'ask-opened', 'ask-answered', 'needs-decision'],
+};
+
+/** `GET /api/v1/events` URL for one logbook page. */
+function eventsUrl({ repo = '', kinds = null, before = null, limit = EVENT_PAGE } = {}) {
+  const q = [];
+  if (repo) q.push(`repo=${encodeURIComponent(repo)}`);
+  if (kinds?.length) q.push(`kind=${kinds.map(encodeURIComponent).join(',')}`);
+  if (before != null) q.push(`before_seq=${before}`);
+  q.push(`limit=${limit}`);
+  return `/api/v1/events?${q.join('&')}`;
+}
+
+/** Lowest seq loaded, or null for none. */
+function oldestSeq(events = []) {
+  let m = null;
+  for (const ev of events) {
+    const s = Number(ev.seq);
+    if (Number.isFinite(s) && (m == null || s < m)) m = s;
+  }
+  return m;
+}
+
+/** What a page shows the server honoured: `before` false when it holds a seq at/after before_seq, `kind` likewise. */
+function pageHonours(page = [], { before = null, kinds = null } = {}) {
+  return {
+    before: before == null || page.every((ev) => Number(ev.seq) < before),
+    kind: !kinds?.length || page.every((ev) => kinds.includes(String(ev.kind || ''))),
+  };
+}
+
+/** Union of two event lists by seq (later copies win), newest first. */
+function mergeEvents(a = [], b = []) {
+  const by = new Map();
+  for (const ev of [...a, ...b]) by.set(Number(ev.seq), ev);
+  return [...by.values()].sort((x, y) => (Number(y.ts) || 0) - (Number(x.ts) || 0) || Number(y.seq) - Number(x.seq));
+}
+
+/**
+ * Fold a fresh live window into the logbook without dropping scrolled-back history. The log stays gap-free: when
+ * the window is full and starts above everything loaded, the events in between are unknown, so the log restarts.
+ */
+function foldLive(log = [], fresh = [], windowSize = BOARD_EVENTS) {
+  if (!log.length) return fresh.slice();
+  const newest = log.reduce((m, ev) => Math.max(m, Number(ev.seq) || 0), 0);
+  const gap = fresh.length >= windowSize && (oldestSeq(fresh) ?? 0) > newest + 1;
+  return gap ? fresh.slice() : mergeEvents(log, fresh);
+}
 // --- pure:end
 
 if (!TABS.includes(state.tab)) state.tab = 'queue';
@@ -855,7 +919,7 @@ async function refresh(silent = false) {
       api('/api/v1/stats'),
       api('/api/v1/issues?open=true'),
       api('/api/v1/queue'),
-      api('/api/v1/events?limit=250'),
+      api(`/api/v1/events?limit=${BOARD_EVENTS}`),
       api('/api/v1/lanes'),
     ]);
     builds.seen('ui_build', status?.ui_build);
@@ -864,6 +928,11 @@ async function refresh(silent = false) {
     state.issues = Array.isArray(issues) ? issues : [];
     state.queue = Array.isArray(queue) ? queue : [];
     state.events = Array.isArray(events) ? events : [];
+    if (state.log.key) {
+      const was = oldestSeq(state.log.events);
+      state.log.events = foldLive(state.log.events, state.events);
+      if (oldestSeq(state.log.events) !== was) Object.assign(state.log, { done: false, limit: 0 });
+    }
     state.lanes = Array.isArray(lanes) ? lanes : [];
     state.lastUpdate = Date.now();
     renderAll();
@@ -2023,9 +2092,78 @@ function eventSummary(ev) {
   };
 }
 
+/** The logbook for the current filter + repo, restarted from the live window when either changes. */
+function logbook() {
+  const key = `${state.eventFilter}|${state.repoFilter}`;
+  if (state.log.key !== key) state.log = { key, events: state.events.slice(), done: false, busy: false, limit: 0 };
+  return state.log;
+}
+
+/** One page further back: `before_seq` + `kind` when drover honours them, else a wider newest-first window. */
+async function loadOlderEvents() {
+  const log = logbook();
+  if (log.busy || log.done) return;
+  log.busy = true;
+  log.stalled = false;
+  const label = $('#ev-more span');
+  if (label) label.textContent = 'loading…';
+  const repo = state.repoFilter;
+  const caps = state.eventCaps;
+  const kindsFor = () => (caps.kind === false ? null : EVENT_KINDS[state.eventFilter] || null);
+  const learn = (page, opts) => {
+    const h = pageHonours(page, opts);
+    if (opts.kinds && (!h.kind || page.length)) caps.kind = h.kind;
+    if (opts.before != null && (!h.before || page.length)) caps.before = h.before;
+    return h;
+  };
+  let kinds = kindsFor();
+  try {
+    if (caps.before !== false) {
+      const before = oldestSeq(log.events);
+      const page = before == null ? [] : await api(eventsUrl({ repo, kinds, before }));
+      const list = Array.isArray(page) ? page : [];
+      if (learn(list, { before, kinds }).before) {
+        log.events = mergeEvents(log.events, list);
+        if (list.length < EVENT_PAGE) log.done = true;
+      }
+      kinds = kindsFor();
+    }
+    if (caps.before === false && !log.done) {
+      const limit = Math.min(EVENT_LIMIT_MAX, (log.limit || BOARD_EVENTS) + EVENT_PAGE);
+      const page = await api(eventsUrl({ repo, kinds, limit }));
+      const list = Array.isArray(page) ? page : [];
+      learn(list, { kinds });
+      const had = log.events.length;
+      log.events = mergeEvents(log.events, list);
+      log.limit = limit;
+      if (log.events.length === had || list.length < limit || limit >= EVENT_LIMIT_MAX) log.done = true;
+    }
+  } catch (e) {
+    // A drover that rejects `kind=` outright gets client-side filtering from here on.
+    if (kinds) caps.kind = false;
+    else {
+      log.stalled = true; // the button retries; scrolling doesn't, so a dead server isn't hammered
+      showToast(`older events failed: ${e.message}`, 'r');
+    }
+  } finally {
+    log.busy = false;
+    if (state.tab === 'events' && state.log === log) renderEvents();
+  }
+}
+
+let olderObs = null;
+function watchOlder(btn) {
+  olderObs?.disconnect();
+  olderObs = null;
+  if (!btn || typeof IntersectionObserver !== 'function') return;
+  olderObs = new IntersectionObserver((ents) => { if (ents.some((x) => x.isIntersecting)) loadOlderEvents(); }, { rootMargin: '0px 0px 400px 0px' });
+  olderObs.observe(btn);
+}
+
 function renderEvents() {
   const filters = ['all', 'merges', 'verdicts', 'lanes', 'asks', 'important'];
-  const filtered = state.events.filter((ev) => {
+  const log = logbook();
+  const filtered = log.events.filter((ev) => {
     if (state.repoFilter && ev.repo !== state.repoFilter) return false;
     if (state.eventFilter === 'all') return true;
     if (state.eventFilter === 'important') return isImportant(ev);
@@ -2065,9 +2203,14 @@ function renderEvents() {
     <div class="chips">
       ${filters.map((f) => `<button type="button" class="${state.eventFilter === f ? 'on' : ''}" data-ef="${f}"><span>${f}</span></button>`).join('')}
     </div>
-    ${sectionsHtml || '<p class="m" style="padding:12px 0">no events match this filter</p>'}
+    ${sectionsHtml || (log.done ? '<p class="m" style="padding:12px 0">no events match this filter</p>' : '')}
+    ${log.done
+      ? (sectionsHtml ? '<p class="m" style="padding:12px 0">· start of log ·</p>' : '')
+      : `<div class="pager"><button id="ev-more" type="button"><span>${log.busy ? 'loading…' : 'load older events'}</span></button></div>`}
   `;
 
+  $('#ev-more')?.addEventListener('click', loadOlderEvents);
+  watchOlder(log.done || log.stalled ? null : $('#ev-more'));
   $('#ev-clear-repo')?.addEventListener('click', () => { state.repoFilter = ''; renderEvents(); });
   document.querySelectorAll('[data-ef]').forEach((b) => {
     b.addEventListener('click', () => { state.eventFilter = b.dataset.ef; renderEvents(); });
@@ -2075,7 +2218,7 @@ function renderEvents() {
   document.querySelectorAll('[data-ev-seq]').forEach((row) => {
     row.addEventListener('click', () => {
       const seq = Number(row.dataset.evSeq);
-      const ev = state.events.find((x) => x.seq === seq);
+      const ev = log.events.find((x) => x.seq === seq);
       if (ev) openEventSheet(ev);
     });
   });
