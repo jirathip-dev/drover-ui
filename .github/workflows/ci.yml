@@ -1,0 +1,45 @@
+name: ci
+# #6: every push to main or staging and every PR runs the gatekeeper gates; a green push run triggers release.yml.
+on:
+  push:
+    branches: [main, staging]
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: gates
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          GATEKEEPER_HEAD: ${{ github.event.pull_request.head.sha }}
+          DROVER_PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
+        run: |
+          set -- check
+          if [ -n "$BASE" ]; then
+            printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+            set -- "$@" --base "$BASE" --pr-body "$RUNNER_TEMP/pr-body.md"
+          fi
+          ./.gatekeeper/run "$@"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gatekeeper-logs
+          path: target/gatekeeper/
+          if-no-files-found: ignore

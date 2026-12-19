@@ -1,5 +1,6 @@
 // Drover UI — authentic terminal theme + full-screen animated v1 Scene (zero Blocks, no Threads tab)
 import { updateScene, setSceneOpen } from '/scene.js?v=8';
+import { createBuildWatcher, probeFingerprint } from '/build.js?v=1';
 const $ = (s) => document.querySelector(s);
 const H = document.documentElement;
 
@@ -93,12 +94,32 @@ function showToast(msg, tone = 'g') {
   toastTimer = setTimeout(() => { el.hidden = true; }, 3500);
 }
 
+// A newer drover-ui build reloads the page (v1 `upgrade()`); typing defers it to the next focusout.
+const typing = () => !!document.activeElement?.matches('input, textarea, select, [contenteditable]');
+const builds = createBuildWatcher({
+  reload: () => location.reload(),
+  isTyping: typing,
+  onDefer: () => showToast('new UI build: reloads when you finish typing', 'a'),
+  onFocusOut: (fn) => document.addEventListener('focusout', () => setTimeout(fn), { once: true }),
+  storage: sessionStorage,
+});
+// Fallback when drover sends no build signal: fingerprint the served UI files on load, on return to the tab, and
+// every `drover.uiProbeSecs` seconds (default 300; 0 turns the timer off).
+const probeSecs = Number(localStorage.getItem('drover.uiProbeSecs') || 300);
+async function probeBuild() {
+  if (document.hidden || builds.has('x-build') || builds.has('ui_build')) return;
+  try {
+    builds.seen('probe', await probeFingerprint(fetch));
+  } catch {}
+}
+
 async function api(path, opts = {}) {
   const r = await fetch(path, {
     cache: 'no-store',
     headers: opts.body ? { 'content-type': 'application/json' } : undefined,
     ...opts,
   });
+  builds.seen('x-build', r.headers.get('x-build'));
   if (!r.ok) {
     let txt = `${r.status}`;
     try { const j = await r.json(); txt = j.error || txt; } catch {}
@@ -185,6 +206,7 @@ async function refresh(silent = false) {
       api('/api/v1/events?limit=250'),
       api('/api/v1/lanes'),
     ]);
+    builds.seen('ui_build', status?.ui_build);
     state.status = status;
     state.stats = stats;
     state.issues = Array.isArray(issues) ? issues : [];
@@ -1165,8 +1187,11 @@ window.addEventListener('hashchange', () => {
 });
 
 setInterval(syncHeader, 30000);
+if (probeSecs > 0) setInterval(probeBuild, probeSecs * 1000);
+document.addEventListener('visibilitychange', probeBuild);
 
 await applyScheme(state.scheme);
 await applyPack(state.pack);
 await refresh(false);
 connectSse();
+probeBuild();
