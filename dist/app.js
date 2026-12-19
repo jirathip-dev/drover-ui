@@ -1777,8 +1777,10 @@ function renderQueue() {
     openCountByRepo.set(it.repo, (openCountByRepo.get(it.repo) || 0) + 1);
   }
   const queueByKey = new Map();
+  const queueCountByRepo = new Map();
   for (const q of state.queue) {
     queueByKey.set(`${q.repo}#${q.issue}`, q);
+    if (q.stage !== 'merged') queueCountByRepo.set(q.repo, (queueCountByRepo.get(q.repo) || 0) + 1);
   }
   const repoByName = new Map(repos.map((r) => [r.name, r]));
 
@@ -1889,8 +1891,8 @@ function renderQueue() {
   const selectedRepoObj = state.repoFilter ? repoByName.get(state.repoFilter) : null;
   const activeRepoChips = activeRepos.map((r) => {
     const isOn = state.repoFilter === r.name && state.queueFilter !== 'paused';
-    const openN = openCountByRepo.get(r.name) || 0;
-    return `<button type="button" class="${isOn ? 'on' : ''}" data-active-repo="${esc(r.name)}"><span>● ${esc(r.name)} ${r.in_flight}/${r.configured_cap} · ${openN}</span></button>`;
+    const queueN = queueCountByRepo.get(r.name) || 0;
+    return `<button type="button" class="${isOn ? 'on' : ''}" data-active-repo="${esc(r.name)}"><span>● ${esc(r.name)} ${r.in_flight}/${r.configured_cap} · ${queueN}</span></button>`;
   }).join('');
 
   let bodySections = '';

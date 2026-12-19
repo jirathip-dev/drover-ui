@@ -1082,6 +1082,26 @@ test("[queue] epic slugs are escaped in headers", () => {
   assert.ok(host.innerHTML.includes("epic:&lt;x&gt;") && !host.innerHTML.includes("epic:<x>"));
 });
 
+// ---- #36: active-repo pill counts the repo's queue, not its open issues ----
+test("[queue] active-repo pill shows in_flight/cap · non-merged queue items, not open issues", () => {
+  const repos = [
+    { name: "a", paused: false, in_flight: 1, configured_cap: 4, queued: 2 },
+    { name: "b", paused: false, in_flight: 0, configured_cap: 2, queued: 0 },
+  ];
+  const issues = Array.from({ length: 9 }, (_, i) => ({ repo: "a", number: 100 + i, title: "x", state: "open", labels: [] }));
+  const queue = [
+    { repo: "a", issue: 100, stage: "queued", position: 1 },
+    { repo: "a", issue: 101, stage: "queued", position: 2 },
+    { repo: "a", issue: 102, stage: "implementing", position: 3 },
+    { repo: "a", issue: 103, stage: "merged", position: 4 },
+  ];
+  const { t, host } = boardSandbox({ status: { repos, open_asks: [] }, issues, queue });
+  t.renderQueue();
+  const h = host.innerHTML;
+  assert.ok(h.includes('data-active-repo="a"><span>● a 1/4 · 3</span>'), "3 non-merged queue items, not 9 open issues");
+  assert.ok(h.includes('data-active-repo="b"><span>● b 0/2 · 0</span>'), "repo with nothing queued shows 0");
+});
+
 // ---- #5: Web Push alerts opt-in (drover#10) ----
 const push = await import(new URL("../dist/push.js", import.meta.url).href);
 
