@@ -39,7 +39,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, epicOf, epicSegments, epicProgress, gatePills, checksChip, ciStatus, workflowSteps };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, dagLayout, dagNeighbors, dagShown, dagWidth, dagPath, dagSvg, gatePills, checksChip, ciStatus, workflowSteps };",
     )
 );
 
@@ -1119,6 +1119,120 @@ test("settings sheet shows the alerts row only when push is supported", () => {
   assert.ok(sheet.includes("pushSupported(window) ?"), "row not gated on PushManager");
   assert.ok(sheet.includes('<p class="sh">alerts</p>') && sheet.includes('class="row tap" data-push-toggle'), "alerts row missing");
   assert.ok(appSrc.includes("from '/push.js"), "push.js import missing");
+});
+
+// ---- #20: one blocked-by pill + dependency DAG rail ----
+test("blockedInfo merges blocked_by with a 'blocked by' waiting note into one deduped list", () => {
+  assert.deepEqual({ ...pure.blockedInfo("blocked by #3", [3, 5], 9) }, { blocked: [3, 5], waiting: "" });
+  assert.deepEqual({ ...pure.blockedInfo("blocked by #7, #2", [], 9) }, { blocked: [2, 7], waiting: "" });
+  assert.deepEqual({ ...pure.blockedInfo("Blocked by #4 until 2026-12-20", null, 9) }, { blocked: [4], waiting: "" }, "only #N counts from the note");
+  assert.deepEqual({ ...pure.blockedInfo("heavy slot", [3], 9) }, { blocked: [3], waiting: "heavy slot" }, "other notes stay");
+  assert.deepEqual({ ...pure.blockedInfo(undefined, undefined, 9) }, { blocked: [], waiting: "" });
+  assert.deepEqual({ ...pure.blockedInfo("blocked by #9", [9], 9) }, { blocked: [], waiting: "" }, "never itself");
+  assert.equal(pure.blockedText([3, 5]), "blocked by #3, #5");
+  assert.equal(pure.blockedText([]), "");
+});
+
+const R = (number, blocked = [], repo = "a") => ({ repo, number, blocked });
+
+test("dagLayout: one track per blocker spanning its dependents; overlapping spans get separate tracks", () => {
+  // 0:#1  1:#2(<-1)  2:#3(<-1)  3:#4(<-2)
+  const lay = pure.dagLayout([R(1), R(2, [1]), R(3, [1]), R(4, [2])]);
+  assert.equal(lay.tracks, 2);
+  assert.deepEqual(lay.edges.map((e) => ({ ...e })), [
+    { from: 0, to: 1, track: 0 },
+    { from: 0, to: 2, track: 0 },
+    { from: 1, to: 3, track: 1 },
+  ]);
+  assert.deepEqual([...lay.nodes], [0, 1, 2, 3]);
+  // disjoint spans reuse track 0
+  const seq = pure.dagLayout([R(1), R(2, [1]), R(3), R(4, [3])]);
+  assert.equal(seq.tracks, 1);
+  assert.deepEqual(seq.edges.map((e) => e.track), [0, 0]);
+});
+
+test("dagLayout: blockers below dependents, other repos, hidden rows and self-links draw no wrong edges", () => {
+  const up = pure.dagLayout([R(5, [6]), R(6)]);
+  assert.deepEqual(up.edges.map((e) => ({ ...e })), [{ from: 1, to: 0, track: 0 }]);
+  const none = pure.dagLayout([R(1), R(2, [1], "b"), R(3, [99]), R(4, [4])]);
+  assert.deepEqual([...none.edges], []);
+  assert.equal(none.tracks, 0);
+  assert.deepEqual(pure.dagLayout([]).edges.length, 0);
+});
+
+test("dagNeighbors gives direct blockers and dependents only", () => {
+  const lay = pure.dagLayout([R(1), R(2, [1]), R(3, [2])]);
+  assert.deepEqual({ ...pure.dagNeighbors(lay, 1) }, { up: [0], down: [2] });
+  assert.deepEqual({ ...pure.dagNeighbors(lay, 0) }, { up: [], down: [1] });
+  assert.deepEqual({ ...pure.dagNeighbors(null, 0) }, { up: [], down: [] });
+});
+
+test("dagShown: auto-on for a filtered repo with edges; the toggle forces on or off", () => {
+  const lay = pure.dagLayout([R(1), R(2, [1])]);
+  assert.equal(pure.dagShown("", "a", lay), true);
+  assert.equal(pure.dagShown("", "", lay), false);
+  assert.equal(pure.dagShown("1", "", lay), true);
+  assert.equal(pure.dagShown("0", "a", lay), false);
+  assert.equal(pure.dagShown("1", "a", pure.dagLayout([R(1)])), false, "no edges, no rail");
+});
+
+test("dagPath draws node → elbow → track → elbow → node, in either direction", () => {
+  assert.equal(pure.dagPath({ track: 0 }, 10, 50), "M6.5 10H11.5Q16.5 10 16.5 15V45Q16.5 50 11.5 50H6.5");
+  assert.equal(pure.dagPath({ track: 1 }, 50, 10), "M6.5 50H21.5Q26.5 50 26.5 45V15Q26.5 10 21.5 10H6.5");
+  assert.equal(pure.dagPath({ track: 0 }, 10, 14), "M6.5 10H14.5Q16.5 10 16.5 12V12Q16.5 14 14.5 14H6.5", "tight rows shrink the elbow");
+  assert.equal(pure.dagWidth(0), 0);
+  assert.equal(pure.dagWidth(2), 33);
+});
+
+test("dagSvg renders one path per edge and hollow nodes for blocked rows", () => {
+  const lay = pure.dagLayout([R(1), R(2, [1]), R(3, [1])]);
+  const svg = pure.dagSvg(lay, [20, 60, 100], 120);
+  assert.match(svg, /^<svg class="dag" width="23" height="120" viewBox="0 0 23 120" aria-hidden="true">/);
+  assert.equal((svg.match(/<path /g) || []).length, 2);
+  assert.match(svg, /data-dag-from="0" data-dag-to="2"/);
+  assert.match(svg, /<circle cx="6.5" cy="20" r="3" data-dag-node="0"><\/circle>/);
+  assert.match(svg, /data-dag-node="1" class="bk"/);
+  assert.equal(pure.dagSvg(pure.dagLayout([R(1)]), [1], 10), "");
+  assert.equal((pure.dagSvg(lay, [20, 60], 120).match(/<path /g) || []).length, 1, "unmeasured rows are skipped");
+});
+
+const DAG_Q = [
+  { repo: "a", issue: 1, stage: "impl" },
+  { repo: "a", issue: 2, stage: "queued", position: 1, waiting: "blocked by #1", blocked_by: [1] },
+  { repo: "a", issue: 3, stage: "queued", position: 2, waiting: "blocked by #1, #2", blocked_by: [2, 1] },
+];
+
+test("[queue] a blocked row shows one 'blocked by #N, #M' pill, not a waiting note beside it", () => {
+  const { t, host } = boardSandbox({ queue: DAG_Q });
+  t.renderQueue();
+  const row = (n) => host.innerHTML.split(`data-issue-num="${n}"`)[1].split("data-issue-num=")[0];
+  assert.equal((row(3).match(/blocked by/g) || []).length, 1);
+  assert.match(row(3), /<span class="lbl paused" data-blocked>blocked by #1, #2<\/span>/);
+  assert.equal((row(2).match(/blocked by/g) || []).length, 1);
+  assert.ok(!row(1).includes("blocked by"));
+});
+
+test("[queue] graph chip and rail: auto-on with a repo filter, off unfiltered, toggle overrides", () => {
+  const on = boardSandbox({ queue: DAG_Q, repoFilter: "a", dagMode: "" });
+  on.t.renderQueue();
+  assert.match(on.host.innerHTML, /<button type="button" class="on" data-dag-toggle><span>graph<\/span><\/button>/);
+  assert.match(on.host.innerHTML, /<div class="dag-host dag-on" data-dag-host>/);
+  assert.match(on.host.innerHTML, /data-issue-num="1"[^>]*data-dag-i="0"/);
+  assert.equal(on.ctx.state.dag.edges.length, 3);
+
+  const off = boardSandbox({ queue: DAG_Q, dagMode: "" });
+  off.t.renderQueue();
+  assert.match(off.host.innerHTML, /<button type="button" class="" data-dag-toggle>/);
+  assert.match(off.host.innerHTML, /<div class="dag-host" data-dag-host>/);
+  assert.equal(off.ctx.state.dag, null);
+
+  const forced = boardSandbox({ queue: DAG_Q, dagMode: "1" });
+  forced.t.renderQueue();
+  assert.match(forced.host.innerHTML, /dag-host dag-on/);
+
+  const plain = boardSandbox({ queue: Q, repoFilter: "a" });
+  plain.t.renderQueue();
+  assert.ok(!plain.host.innerHTML.includes("data-dag-toggle"), "no blockers, no chip");
 });
 
 const steps = (q, o) => pure.workflowSteps(q, o).map((s) => `${s.label}:${s.status}`).join(" ");
