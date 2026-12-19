@@ -767,6 +767,8 @@ test("anvilUiUrl maps drover's anvil API URLs onto anvil-ui routes on :3443", ()
   const api = "http://127.0.0.1:7781/api/v1/repos/drover-ui/pulls/14";
   assert.equal(pure.anvilUiUrl("pulls", "drover-ui", 14, { url: api, pageHost: "mini.tail.ts.net" }), "https://mini.tail.ts.net:3443/drover-ui/pulls/14");
   assert.equal(pure.anvilUiUrl("issues", "drover-ui", 10, { url: "http://forge.lan:7781/api/v1/repos/drover-ui/issues/10" }), "https://forge.lan:3443/drover-ui/issues/10");
+  // drover's web_url pointing at the forge's :3443 API (the live fleet config)
+  assert.equal(pure.anvilUiUrl("pulls", "drover-ui", 15, { url: "https://mini.tail.ts.net:3443/api/v1/repos/drover-ui/pulls/15" }), "https://mini.tail.ts.net:3443/drover-ui/pulls/15");
   assert.equal(pure.anvilUiUrl("pulls", "x", 2, { provider: "anvil", slug: "owner/drover", pageHost: "h" }), "https://h:3443/drover/pulls/2");
   assert.equal(pure.anvilUiUrl("pulls", "x", 2, { provider: "anvil" }), "https://localhost:3443/x/pulls/2");
   assert.equal(pure.anvilUiUrl("pulls", "r", 3, { url: api, base: "https://forge.example:3443/" }), "https://forge.example:3443/drover-ui/pulls/3", "drover.anvilUi base overrides the origin");
