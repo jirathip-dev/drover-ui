@@ -243,6 +243,25 @@ function renderAsksBanner() {
       </div>`;
   }).join('');
 
+  host.querySelectorAll('[data-quick-ask]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.quickAsk;
+      const ask = asks.find((x) => x.id === id);
+      const choice = ask?.options?.[0] || '1';
+      try {
+        await api(`/api/v1/asks/${encodeURIComponent(id)}/answer`, {
+          method: 'POST',
+          body: JSON.stringify({ choice, actor: 'owner' }),
+        });
+        showToast(`answered: ${choice}`, 'g');
+        refresh(true);
+      } catch (err) {
+        showToast(`failed: ${err.message}`, 'r');
+      }
+    });
+  });
+
   host.querySelectorAll('.ask-banner').forEach((el) => {
     el.addEventListener('click', () => {
       const ask = asks.find((x) => x.id === el.dataset.askId);
