@@ -765,6 +765,19 @@ function sparkSvg(values) {
 
 const IN_PROGRESS_STAGES = ['architect', 'design', 'impl', 'checking', 'verify', 'review', 'fix', 'ready-to-merge', 'waiting-ask'];
 
+// 1-based scheduling rank of each waiting queue item ("repo#issue" -> n), in
+// `position` order; scoped to one repo when `repo` is set. Search never renumbers.
+function queueRanks(queue, repo = '') {
+  const pos = (q) => (Number.isFinite(Number(q.position)) && q.position !== null && q.position !== '' ? Number(q.position) : Infinity);
+  const ranks = new Map();
+  queue
+    .map((q, i) => ({ q, i }))
+    .filter(({ q }) => !IN_PROGRESS_STAGES.includes(q.stage || 'queued') && (!repo || q.repo === repo))
+    .sort((a, b) => (pos(a.q) - pos(b.q)) || (a.i - b.i))
+    .forEach(({ q }, k) => ranks.set(`${q.repo}#${q.issue}`, k + 1));
+  return ranks;
+}
+
 function renderQueue() {
   const repos = state.status?.repos || [];
   const stats = state.stats || {
@@ -795,6 +808,7 @@ function renderQueue() {
     return hay.includes(qLower);
   };
 
+  const ranks = queueRanks(state.queue, state.repoFilter);
   // Enriched queue items straight from state.queue (preserving queue order)
   const enrichedQueue = state.queue
     .filter((q) => !state.repoFilter || q.repo === state.repoFilter)
@@ -815,12 +829,13 @@ function renderQueue() {
         waiting: q.waiting || '',
         blocked_by: q.blocked_by || [],
         position: q.position,
+        rank: ranks.get(`${q.repo}#${q.issue}`) || 0,
       };
     })
     .filter((it) => matchesSearch(it.repo, it.number, it.title, it.labels, `${it.stage} ${it.waiting}`));
 
   const inProgressItems = enrichedQueue.filter((i) => IN_PROGRESS_STAGES.includes(i.stage));
-  const queuedOnlyItems = enrichedQueue.filter((i) => !IN_PROGRESS_STAGES.includes(i.stage));
+  const queuedOnlyItems = enrichedQueue.filter((i) => !IN_PROGRESS_STAGES.includes(i.stage)).sort((a, b) => a.rank - b.rank);
 
   const backlogItems = state.issues.filter((it) => {
     if (it.queued || queueByKey.has(`${it.repo}#${it.number}`)) return false;
@@ -842,6 +857,7 @@ function renderQueue() {
     const blockTag = it.blocked_by?.length ? `<span class="lbl paused">blocked by ${esc(it.blocked_by.map((n) => `#${n}`).join(' '))}</span>` : '';
     return `
       <div class="row tap" data-issue-repo="${esc(it.repo)}" data-issue-num="${it.number}" data-mo-key="${esc(queueKey(it.repo, it.number))}">
+        ${it.rank ? `<span class="qn" title="queue position">${it.rank}</span>` : ''}
         ${spriteIcon(spKey, it.queued ? '>' : '#')}
         <div class="rm">
           <span class="rt"><b>${esc(it.repo)}#${it.number}</b> ${esc(it.title)}</span>
@@ -1227,14 +1243,49 @@ function renderEvents() {
   });
 }
 
+const LIVE_LANE_STATES = ['starting', 'running', 'working', 'idle', 'asleep'];
+const NEEDS_LANE_STATES = ['blocked', 'needs', 'waiting-ask'];
+const GATE_ROLES = ['rev', 'review', 'verify', 'check', 'checking', 'gate'];
+const GATE_STAGES = ['checking', 'verify', 'review', 'ready-to-merge'];
+const LANE_GROUPS = [
+  ['needs', 'needs you / blocked', 'r'],
+  ['working', 'working', 'g'],
+  ['gate', 'at the gate', ''],
+  ['recent', 'recent / done', ''],
+];
+
+// Which board section a lane belongs in, from its own state/role plus the
+// queue stage and open asks of the issue it works on.
+function laneGroup(lane, q, asked) {
+  const st = String(lane.state || '');
+  if (NEEDS_LANE_STATES.includes(st)) return 'needs';
+  if (!LIVE_LANE_STATES.includes(st)) return 'recent';
+  const stage = String(q?.stage || '');
+  if (asked || stage === 'waiting-ask' || String(q?.waiting || '').startsWith('blocked')) return 'needs';
+  if (GATE_ROLES.includes(String(lane.role || '')) || GATE_STAGES.includes(stage)) return 'gate';
+  return 'working';
+}
+
+function groupLanes(lanes, queue = [], asks = []) {
+  const qByKey = new Map(queue.map((q) => [`${q.repo}#${q.issue}`, q]));
+  const asked = new Set(asks.map((a) => `${a.repo}#${a.issue}`));
+  const groups = { needs: [], working: [], gate: [], recent: [] };
+  for (const l of lanes) {
+    const key = `${l.repo}#${l.issue}`;
+    const q = qByKey.get(key);
+    groups[laneGroup(l, q, asked.has(key))].push({ ...l, stage: q?.stage || '' });
+  }
+  return groups;
+}
+
 function renderLanes() {
   const repos = state.status?.repos || [];
   const countsByRepo = new Map();
   for (const it of state.issues) {
     countsByRepo.set(it.repo, (countsByRepo.get(it.repo) || 0) + 1);
   }
-  const liveLanes = state.lanes.filter((l) => ['starting', 'running', 'working', 'idle', 'asleep'].includes(l.state));
-  const otherLanes = state.lanes.filter((l) => !liveLanes.includes(l));
+  const groups = groupLanes(state.lanes, state.queue, state.status?.open_asks || []);
+  const activeN = groups.needs.length + groups.working.length + groups.gate.length;
 
   const stageByKey = new Map(state.queue.map((q) => [`${q.repo}#${q.issue}`, q.stage]));
   const laneStage = (l) => stageByKey.get(`${l.repo}#${l.issue}`)
@@ -1274,12 +1325,13 @@ function renderLanes() {
       <button id="btn-drive-lanes" type="button"><span>drive now</span></button>
     </div>
 
-    <p class="sh ${liveLanes.length ? 'g' : ''}">live lanes (${liveLanes.length})</p>
-    <div class="list">
-      ${liveLanes.length ? liveLanes.map(laneRow).join('') : '<p class="m" style="padding:8px 0">no active lanes running in shed</p>'}
-    </div>
-
-    ${otherLanes.length ? `<p class="sh">recent lanes (${otherLanes.length})</p><div class="list">${otherLanes.slice(0, 15).map(laneRow).join('')}</div>` : ''}
+    ${activeN ? '' : '<p class="m" style="padding:8px 0">no active lanes running in shed</p>'}
+    ${LANE_GROUPS.map(([key, label, tone]) => {
+      const ls = groups[key];
+      if (!ls.length) return '';
+      const shown = key === 'recent' ? ls.slice(0, 15) : ls;
+      return `<p class="sh ${tone}">${label} (${ls.length})</p><div class="list" data-lane-group="${key}">${shown.map(laneRow).join('')}</div>`;
+    }).join('')}
 
     ${activeRepos.length ? `<p class="sh g">active repos (${activeRepos.length})</p><div class="list">${activeRepos.map(repoRow).join('')}</div>` : ''}
 
