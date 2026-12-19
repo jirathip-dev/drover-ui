@@ -152,12 +152,26 @@ async function applyPack(pack) {
   renderAll();
 }
 
-function spriteIcon(key, fallbackAscii = '·') {
+function spriteBox(id) {
+  const el = id ? document.getElementById(id) : null;
+  return el?.getAttribute('data-box') || '0 0 132 100';
+}
+
+function lookStyle(idx = 0) {
+  const looks = state.themeJson?.looks;
+  if (!Array.isArray(looks) || !looks.length) return '';
+  const obj = looks[Math.abs(idx) % looks.length] || {};
+  return Object.entries(obj).map(([k, v]) => `${k}:${v}`).join(';');
+}
+
+function spriteIcon(key, fallbackAscii = '·', idx = 0) {
   if (state.pack === 'terminal') {
     return `<span class="rsg"><i class="rsa">${esc(fallbackAscii)}</i></span>`;
   }
-  const id = state.themeJson?.row_sprites?.[key] || state.themeJson?.row_sprites?.queued || 'r-merged';
-  return `<span class="rsg"><svg class="rsp" viewBox="0 0 16 16"><use href="#${esc(id)}"></use></svg></span>`;
+  const id = state.themeJson?.row_sprites?.[key] || state.themeJson?.row_sprites?.queued || 'row-merged';
+  const vb = spriteBox(id);
+  const st = lookStyle(idx);
+  return `<span class="rsg"><svg class="rsp" viewBox="${esc(vb)}" style="${esc(st)}"><use href="#${esc(id)}"></use></svg></span>`;
 }
 
 let loading = false;
@@ -256,10 +270,10 @@ function renderScene() {
     ? state.sceneSvg.replace('<svg ', '<svg class="rsn" ')
     : '<div style="height:140px;background:var(--card)"></div>';
   const laneChips = lanes.length
-    ? lanes.map((l) => {
+    ? lanes.map((l, i) => {
         const sp = state.themeJson?.actions?.[l.role || 'impl'] || 'a-bound';
         return `<span class="scene-lane-chip" data-lane="${esc(l.name)}">
-          <svg viewBox="0 0 16 16"><use href="#${esc(sp)}"></use></svg>
+          <svg viewBox="${esc(spriteBox(sp))}" style="${esc(lookStyle(i))}"><use href="#${esc(sp)}"></use></svg>
           <span>${esc(l.name)} · ${esc(l.state)}</span>
         </span>`;
       }).join('')
