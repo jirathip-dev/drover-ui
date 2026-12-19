@@ -260,11 +260,12 @@ function latestChecks(events = [], repo, issue) {
 }
 
 /**
- * Per-gate pills from a parsed tail: failed gates first, then timed, cached and skipped ones. A failure the
- * summary names but the tail cut still gets a pill.
+ * Per-gate pills from a parsed tail, one per gate id: failed gates first, then timed, cached and skipped ones.
+ * A failure the summary names but the tail cut still gets a pill.
  */
 function gatePills(g) {
-  const gates = g?.gates || [];
+  // A retried gate appears once per attempt; its last line is the result.
+  const gates = [...new Map((g?.gates || []).map((x) => [x.id, x])).values()];
   const seen = new Set(gates.map((x) => x.id));
   const failed = [
     ...gates.filter((x) => x.status === 'fail'),
@@ -294,17 +295,23 @@ function checksChip(ev) {
 
 const CI_EVENT = /^(ci|ci-.+|github-actions|actions|job-nightly)$/;
 
+/**
+ * GitHub Actions status / conclusion → chip tone. Only states that mean "still running" are pending; neutral,
+ * skipped, a completed run with no conclusion and unknown values are neutral, so a failure never looks pending.
+ */
 function ciTone(v) {
   const s = String(v ?? '').toLowerCase();
+  if (!s) return '';
   if (/^(success|pass(ed)?|ok|green|true)$/.test(s)) return 'pass';
-  if (/^(fail(ed|ure)?|error|cancel(l)?ed|timed?_?out|red|false|action_required)$/.test(s)) return 'fail';
-  return s ? 'pending' : '';
+  if (/^(fail(ed|ure)?|error|startup_failure|stale|cancel(l)?ed|timed?_?out|red|false|action_required)$/.test(s)) return 'fail';
+  if (/^(queued|pending|waiting|requested|in_progress|running|expected)$/.test(s)) return 'pending';
+  return 'neutral';
 }
 
 /**
  * CI / nightly status for an issue: the queue entry's `ci` (string or `{state|status|conclusion, url, name}`),
- * else the newest `ci*` / `github-actions` / `job-nightly` event for the issue or, with `repoWide`, its repo.
- * Null when drover reports none.
+ * else the newest `ci*` / `github-actions` / `job-nightly` event for the issue. With `repoWide`, an issue with no
+ * CI event of its own falls back to the repo's newest issue-less `job-nightly`. Null when drover reports none.
  */
 function ciStatus(q, events = [], repo = q?.repo, issue = q?.issue, repoWide = false) {
   const own = q?.ci ?? q?.ci_status;
@@ -314,12 +321,14 @@ function ciStatus(q, events = [], repo = q?.repo, issue = q?.issue, repoWide = f
     if (tone) return { tone, name: String(o.name || 'ci'), url: String(o.url || o.html_url || ''), state: String(o.conclusion ?? o.state ?? o.status) };
   }
   let best = null;
+  let nightly = null;
   for (const ev of events) {
     if (!CI_EVENT.test(String(ev.kind || '')) || ev.repo !== repo) continue;
-    const mine = ev.issue != null && Number(ev.issue) === Number(issue);
-    if (!mine && !(repoWide && ev.issue == null)) continue;
-    if (!best || Number(ev.seq) > Number(best.seq)) best = ev;
+    const newer = (cur) => !cur || Number(ev.seq) > Number(cur.seq);
+    if (ev.issue != null && Number(ev.issue) === Number(issue)) { if (newer(best)) best = ev; }
+    else if (repoWide && ev.issue == null && ev.kind === 'job-nightly' && newer(nightly)) nightly = ev;
   }
+  best = best || nightly;
   if (!best) return null;
   const d = best.data || {};
   const v = d.conclusion ?? d.state ?? d.status ?? d.ok ?? (d.error ? 'error' : '');
@@ -344,12 +353,14 @@ const PRE_IMPL = ['architect', 'design'];
 /**
  * Stage bar for a queue entry: `[{id, label, status, note}]`, status one of done / active / fail / skip / todo.
  * `roles` are the repo's workflow roles when drover reports them; `checks` is the latest checks event's
- * result for the entry's head ('pass' / 'fail' / ''). A fix round marks the stage that sent it back red.
+ * result for the entry's head ('pass' / 'fail' / ''). A fix round marks the stage that sent it back red. A passed
+ * arch / design stage shows as skipped only when `workflow.done` is reported and leaves it out.
  */
 function workflowSteps(q, { roles = [], checks = '' } = {}) {
   const stage = String(q?.stage || 'queued');
   const wf = q?.workflow && typeof q.workflow === 'object' ? q.workflow : {};
-  const done = new Set(Array.isArray(wf.done) ? wf.done.map(String) : []);
+  const reported = Array.isArray(wf.done);
+  const done = new Set(reported ? wf.done.map(String) : []);
   const notes = wf.notes && typeof wf.notes === 'object' ? wf.notes : {};
   const verify = wf.verify && typeof wf.verify === 'object' ? wf.verify : null;
   const on = new Set((roles || []).map(String));
@@ -375,7 +386,7 @@ function workflowSteps(q, { roles = [], checks = '' } = {}) {
     let status = 'todo';
     if (i === fail) status = 'fail';
     else if (i === active) status = 'active';
-    else if (i < active) status = PRE_IMPL.includes(s.id) && !done.has(s.id) ? 'skip' : 'done';
+    else if (i < active) status = reported && PRE_IMPL.includes(s.id) && !done.has(s.id) ? 'skip' : 'done';
     else if (PRE_IMPL.includes(s.id) && done.has(s.id)) status = 'done';
     return { id: s.id, label: s.label, status, note: PRE_IMPL.includes(s.id) ? String(notes[s.id] || '').trim() : '' };
   });
@@ -1103,10 +1114,13 @@ function verdictBadge(v) {
   return '';
 }
 
-/** Inline PR status: anvil-ui PR link, head SHA, latest checks chip, review verdict and (unless `ci: false`) CI chip. */
+/**
+ * Inline PR status: anvil-ui PR link, head SHA, latest checks chip, review verdict and (unless `ci: false`) CI chip.
+ * Without a PR only the CI chip shows.
+ */
 function prInlineHtml(q, { ci = true } = {}) {
   const n = posInt(q?.pr_number);
-  if (!n) return '';
+  if (!n) return ci && q ? ciChipHtml(ciStatus(q, state.events || [])) : '';
   const href = anvilLink('pulls', q.repo, n, q.pr_url);
   const pr = href
     ? `<a class="lnk" href="${esc(href)}" target="_blank" rel="noopener" data-pr-link>PR #${n}</a>`
@@ -1121,8 +1135,8 @@ function prInlineHtml(q, { ci = true } = {}) {
   return `${pr} ${sha} ${checks} ${verdictBadge(q.last_verdict)} ${ci ? ciChipHtml(ciStatus(q, state.events || [])) : ''}`.replace(/\s+$/, '');
 }
 
-const CI_TONE_CLASS = { pass: 'ok', fail: 'bad', pending: 'paused' };
-const CI_MARK = { pass: '✓', fail: '✗', pending: '…' };
+const CI_TONE_CLASS = { pass: 'ok', fail: 'bad', pending: 'paused', neutral: 'skip' };
+const CI_MARK = { pass: '✓', fail: '✗', pending: '…', neutral: '–' };
 /** Compact GitHub Actions / nightly chip; a link when the run has a URL. */
 function ciChipHtml(ci) {
   if (!ci) return '';

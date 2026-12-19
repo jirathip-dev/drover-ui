@@ -1097,7 +1097,7 @@ test("settings alerts row re-reads push status after a failed flip", () => {
 test("index.html cache-busts app.js past the pre-push version", () => {
   const html = fs.readFileSync(new URL("../dist/index.html", import.meta.url), "utf8");
   const v = Number((html.match(/\/app\.js\?v=(\d+)/) || [])[1]);
-  assert.ok(v >= 13, `app.js?v=${v}: bump it when app.js changes`);
+  assert.ok(v >= 18, `app.js?v=${v}: bump it when app.js changes`);
 });
 
 test("push status reads getSubscription and the server's enabled flag", async () => {
@@ -1127,9 +1127,14 @@ test("workflow stepper: core stages always, arch/design/verify only when configu
   assert.equal(steps({ stage: "impl" }), "impl:active checks:todo review:todo merged:todo");
   assert.equal(steps({ stage: "queued" }), "impl:todo checks:todo review:todo merged:todo");
   assert.equal(
-    steps({ stage: "review", pr_number: 3 }, { roles: ["impl", "rev", "architect", "design", "verify"] }),
+    steps({ stage: "review", pr_number: 3, workflow: { done: [] } }, { roles: ["impl", "rev", "architect", "design", "verify"] }),
     "arch:skip design:skip impl:done checks:done review:active verify:todo merged:todo",
     "configured pre-impl stages this issue skipped show as skipped, not done",
+  );
+  assert.equal(
+    steps({ stage: "review", pr_number: 3 }, { roles: ["architect", "design"] }),
+    "arch:done design:done impl:done checks:done review:active merged:todo",
+    "workflow.done not reported: passed stages are not claimed skipped",
   );
   assert.equal(
     steps({ stage: "impl", workflow: { done: ["design"], notes: { design: "use tabs" } } }),
@@ -1169,6 +1174,8 @@ test("stepper html: arch/design notes are buttons revealing an escaped summary; 
   assert.match(html, /<span class="wf-s wf-active" data-step="impl" data-step-status="active">impl<\/span>/);
   assert.match(html, /<div class="wf-note body-md" data-step-note="design" hidden>&lt;b&gt;tabs&lt;\/b&gt;<\/div>/);
   assert.equal(g.stepperHtml([]), "");
+  const btnCss = (fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8").match(/button\.wf-s\{([^}]*)\}/) || [])[1];
+  assert.ok(btnCss != null && !/border|padding/.test(btnCss), "button.wf-s must keep the .wf-s / .wf-done / .wf-fail border");
   for (const s of ["${stepperHtml(steps)}", "bindStepper(root);", "workflowSteps(q, { roles: repoCfg?.roles || [], checks: ckNow })"]) {
     assert.ok(appSrc.includes(s), `issue sheet missing ${s}`);
   }
@@ -1180,6 +1187,8 @@ test("gatePills: failed first, then timed, cached, skipped; summary-only failure
   ]);
   assert.deepEqual(pure.gatePills(pure.parseGates("1 failed: core/x · setup 0.1s")).map((p) => `${p.kind}:${p.id}`), ["fail:core/x"]);
   assert.deepEqual(pure.gatePills(pure.parseGates("")), []);
+  const retried = pure.parseGates("FAIL  rust/test  3.0s / 60s\nok    rust/test  2.0s / 60s\nok    core/docs  0.1s / 5s");
+  assert.deepEqual(pure.gatePills(retried).map((p) => `${p.kind}:${p.id}`), ["ok:rust/test", "ok:core/docs"], "retried gate: one pill, last result");
 });
 
 test("checksChip: `N/N ✓` on pass, `✗ <gate>` (+more) on fail, plain chip without gate output", () => {
@@ -1220,8 +1229,27 @@ test("ciStatus reads the entry's ci field or ci / nightly events; chip links onl
   ];
   assert.equal(pure.ciStatus({ repo: "a", issue: 1 }, evs).tone, "pass", "row: own issue only");
   const wide = pure.ciStatus({ repo: "a", issue: 1 }, evs, "a", 1, true);
-  assert.deepEqual([wide.tone, wide.name], ["fail", "nightly"], "sheet: newest incl. repo-wide nightly");
+  assert.deepEqual([wide.tone, wide.name], ["pass", "ci"], "sheet: the issue's own CI wins over a newer nightly");
   assert.equal(pure.ciStatus({ repo: "a", issue: 2 }, [{ seq: 1, kind: "job-nightly", repo: "a", data: { error: "boom" } }], "a", 2, true).tone, "fail");
+
+  const prFail = [
+    { seq: 1, kind: "ci", repo: "a", issue: 1, data: { conclusion: "failure" } },
+    { seq: 2, kind: "job-nightly", repo: "a", issue: null, data: { ok: true } },
+  ];
+  assert.equal(pure.ciStatus({ repo: "a", issue: 1 }, prFail, "a", 1, true).tone, "fail", "a newer nightly pass never hides a failed PR run");
+  const repoCi = [
+    { seq: 1, kind: "ci", repo: "a", issue: null, data: { conclusion: "failure" } },
+    { seq: 2, kind: "github-actions", repo: "a", data: { conclusion: "failure" } },
+  ];
+  assert.equal(pure.ciStatus({ repo: "a", issue: 1 }, repoCi, "a", 1, true), null, "repo-wide: only job-nightly counts");
+  const fallback = pure.ciStatus({ repo: "a", issue: 1 }, [...repoCi, { seq: 0, kind: "job-nightly", repo: "a", data: { ok: true } }], "a", 1, true);
+  assert.deepEqual([fallback.tone, fallback.name], ["pass", "nightly"]);
+
+  const tone = (v) => pure.ciStatus({ repo: "a", issue: 1, ci: v }, [])?.tone;
+  for (const v of ["startup_failure", "stale", "failure", "cancelled", "timed_out"]) assert.equal(tone(v), "fail", v);
+  for (const v of ["queued", "in_progress", "pending", "waiting"]) assert.equal(tone(v), "pending", v);
+  for (const v of ["neutral", "skipped", "completed", "weird"]) assert.equal(tone(v), "neutral", v);
+  assert.equal(tone({ status: "completed", conclusion: null }), "neutral", "completed without conclusion is not pending");
 
   const { g } = sheetSandbox();
   assert.equal(g.ciChipHtml({ tone: "pass", name: "ci", state: "success", url: "https://gh/r/1" }),
@@ -1229,6 +1257,9 @@ test("ciStatus reads the entry's ci field or ci / nightly events; chip links onl
   assert.equal(g.ciChipHtml({ tone: "fail", name: "<n>", state: "x", url: "javascript:alert(1)" }),
     '<span class="lbl bad" data-ci="fail" title="&lt;n&gt;: x">&lt;n&gt; ✗</span>');
   assert.equal(g.ciChipHtml(null), "");
+  assert.equal(g.ciChipHtml({ tone: "neutral", name: "ci", state: "skipped", url: "" }), '<span class="lbl skip" data-ci="neutral" title="ci: skipped">ci –</span>');
+  assert.equal(g.prInlineHtml({ repo: "a", issue: 1, ci: "failure" }), '<span class="lbl bad" data-ci="fail" title="ci: failure">ci ✗</span>', "no PR: CI chip still shows");
+  assert.equal(g.prInlineHtml({ repo: "a", issue: 1, ci: "failure" }, { ci: false }), "");
   assert.match(g.prInlineHtml({ repo: "a", issue: 1, pr_number: 2, ci: "success" }), /data-ci="pass"/);
   assert.ok(!g.prInlineHtml({ repo: "a", issue: 1, pr_number: 2, ci: "success" }, { ci: false }).includes("data-ci"));
 });
