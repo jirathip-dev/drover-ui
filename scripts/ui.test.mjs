@@ -90,7 +90,7 @@ test("build watcher caps reloads per build id so a flapping server cannot loop",
 });
 
 test("probe fingerprint prefers etag, hashes bodies otherwise, and fails closed", async () => {
-  const files = { "/": "<html>", "/app.js": "x", "/scene.js": "y", "/board.css": "z", "/assets/build.js": "w" };
+  const files = { "/": "<html>", "/app.js": "x", "/scene.js": "y", "/board.css": "z", "/build.js": "w" };
   const fake = (etag, ok = true) => async (p) => ({
     ok,
     headers: { get: (h) => (h === "etag" && etag ? `"${etag}${p}"` : null) },
@@ -112,11 +112,28 @@ test("fnv1a matches the reference vectors", () => {
 });
 
 test("app.js wires every build signal and the module is served where it imports from", () => {
-  assert.ok(appSrc.includes("from '/assets/build.js"), "build.js import missing");
+  assert.ok(appSrc.includes("from '/build.js"), "build.js import missing");
   assert.ok(appSrc.includes("builds.seen('x-build', r.headers.get('x-build'))"), "x-build header unchecked");
   assert.ok(appSrc.includes("builds.seen('ui_build', status?.ui_build)"), "status.ui_build unchecked");
   assert.ok(appSrc.includes("addEventListener('visibilitychange', probeBuild)"), "resume probe missing");
   assert.ok(fs.existsSync(path.join(process.cwd(), "dist/build.js")), "dist/build.js missing");
+});
+
+// `drover serve --ui-dir dist` serves dist/ at the site root, so /x.js must be dist/x.js. A path that misses
+// 404s: a module import blanks the board, a probe path never fingerprints, so auto-reload never fires.
+test("every root module import and probe path names a file served from dist/", () => {
+  const dist = path.join(process.cwd(), "dist");
+  const served = (p) => {
+    const file = p.split("?")[0].replace(/^\//, "");
+    return file === "" ? "index.html" : file;
+  };
+  const urls = [...PROBE_PATHS];
+  for (const f of fs.readdirSync(dist).filter((f) => f.endsWith(".js"))) {
+    const src = fs.readFileSync(path.join(dist, f), "utf8");
+    for (const m of src.matchAll(/\bfrom\s+'(\/[^']+)'/g)) urls.push(m[1]);
+  }
+  assert.ok(urls.length > PROBE_PATHS.length, "no root imports found");
+  for (const u of urls) assert.ok(fs.existsSync(path.join(dist, served(u))), `${u} is not served from dist/`);
 });
 
 test("index.html links the v1 horse app icon and manifest, not a sprite-pack icon", () => {

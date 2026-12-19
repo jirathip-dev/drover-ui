@@ -1,6 +1,6 @@
 // Drover UI — authentic terminal theme + full-screen animated v1 Scene (zero Blocks, no Threads tab)
 import { updateScene, setSceneOpen } from '/scene.js?v=8';
-import { createBuildWatcher, probeFingerprint } from '/assets/build.js?v=1';
+import { createBuildWatcher, probeFingerprint } from '/build.js?v=1';
 const $ = (s) => document.querySelector(s);
 const H = document.documentElement;
 

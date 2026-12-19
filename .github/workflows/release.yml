@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+# One publish per commit at a time; a re-run waits for the first instead of racing it to the same tag.
+concurrency:
+  group: release-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
 env:
   SHA: ${{ github.event.workflow_run.head_sha }}
   BRANCH: ${{ github.event.workflow_run.head_branch }}
@@ -40,8 +45,13 @@ jobs:
         run: |
           s=$(printf %.7s "$SHA")
           if [ "$BRANCH" = main ]; then tag="build-$s" pre=""; else tag="build-$BRANCH-$s" pre=1; fi
-          gh release create "$tag" -R "$REPO" --target "$SHA" --title "$tag" --notes "drover-ui $BRANCH @ $SHA" \
-            ${pre:+"--prerelease"} drover-ui-dist.tar.gz SHA256SUMS
+          # A re-run on the same sha finds the release already there: replace its assets instead of failing.
+          if gh release view "$tag" -R "$REPO" >/dev/null 2>&1; then
+            gh release upload "$tag" -R "$REPO" --clobber drover-ui-dist.tar.gz SHA256SUMS
+          else
+            gh release create "$tag" -R "$REPO" --target "$SHA" --title "$tag" --notes "drover-ui $BRANCH @ $SHA" \
+              ${pre:+"--prerelease"} drover-ui-dist.tar.gz SHA256SUMS
+          fi
       - name: prune staging prereleases over 14 days old
         if: env.BRANCH == 'staging'
         run: |
