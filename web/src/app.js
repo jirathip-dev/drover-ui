@@ -1,5 +1,6 @@
 // Drover UI — authentic terminal theme + full-screen animated v1 Scene (zero Blocks, no Threads tab)
-import { updateScene, setSceneOpen } from '/scene.js?v=7';
+import { updateScene, setSceneOpen } from '/scene.js?v=8';
+import { createBuildWatcher, probeFingerprint } from '/build.js?v=1';
 const $ = (s) => document.querySelector(s);
 const H = document.documentElement;
 
@@ -194,12 +195,32 @@ function showToast(msg, tone = 'g') {
   toastTimer = setTimeout(() => { el.hidden = true; }, 3500);
 }
 
+// A newer drover-ui build reloads the page (v1 `upgrade()`); typing defers it to the next focusout.
+const typing = () => !!document.activeElement?.matches('input, textarea, select, [contenteditable]');
+const builds = createBuildWatcher({
+  reload: () => location.reload(),
+  isTyping: typing,
+  onDefer: () => showToast('new UI build: reloads when you finish typing', 'a'),
+  onFocusOut: (fn) => document.addEventListener('focusout', () => setTimeout(fn), { once: true }),
+  storage: sessionStorage,
+});
+// Fallback when drover sends no build signal: fingerprint the served UI files on load, on return to the tab, and
+// every `drover.uiProbeSecs` seconds (default 300; 0 turns the timer off).
+const probeSecs = Number(localStorage.getItem('drover.uiProbeSecs') || 300);
+async function probeBuild() {
+  if (document.hidden || builds.has('x-build') || builds.has('ui_build')) return;
+  try {
+    builds.seen('probe', await probeFingerprint(fetch));
+  } catch {}
+}
+
 async function api(path, opts = {}) {
   const r = await fetch(path, {
     cache: 'no-store',
     headers: opts.body ? { 'content-type': 'application/json' } : undefined,
     ...opts,
   });
+  builds.seen('x-build', r.headers.get('x-build'));
   if (!r.ok) {
     let txt = `${r.status}`;
     try { const j = await r.json(); txt = j.error || txt; } catch {}
@@ -352,6 +373,7 @@ async function refresh(silent = false) {
       api('/api/v1/events?limit=250'),
       api('/api/v1/lanes'),
     ]);
+    builds.seen('ui_build', status?.ui_build);
     state.status = status;
     state.stats = stats;
     state.issues = Array.isArray(issues) ? issues : [];
@@ -390,52 +412,148 @@ function syncHeader() {
   });
 }
 
+// v1 Needs-You ask cards: full question, every option inline, custom reply, later (snooze).
+// Shared by #cards and the Scene `.hn` strip; drafts survive SSE re-renders.
+const SNOOZE_KEY = 'drover.ask-snooze';
+const askDrafts = new Map();
+let askSnooze = {};
+try { askSnooze = JSON.parse(localStorage.getItem(SNOOZE_KEY) || '{}') || {}; } catch { askSnooze = {}; }
+
+function snoozeMins() {
+  const n = Number(localStorage.getItem('drover.snooze-mins'));
+  return Number.isFinite(n) && n > 0 ? n : 60;
+}
+
+function saveSnooze() {
+  localStorage.setItem(SNOOZE_KEY, JSON.stringify(askSnooze));
+}
+
+function isSnoozed(ask, now = Date.now()) {
+  return Number(askSnooze[ask.id] || 0) > now;
+}
+
+function splitAsks(asks, now = Date.now()) {
+  const open = [];
+  const later = [];
+  for (const a of asks) (isSnoozed(a, now) ? later : open).push(a);
+  return { open, later };
+}
+
+function askCardHtml(a) {
+  const ref = a.issue != null ? `${a.repo}#${a.issue}` : a.repo;
+  const opts = (a.options || []).map((opt, idx) =>
+    `<button type="button" class="pick" data-ask-opt="${idx + 1}"><span>${idx + 1}. ${esc(opt)}</span></button>`
+  ).join('');
+  return `
+    <div class="card warn k-ask" data-ask-card="${esc(a.id)}">
+      <div class="ch"><b>${esc(ref)}</b> <span class="tag needs">${esc(a.kind || 'ask')}</span> <span class="m">${esc(relAge(a.created_at))}</span></div>
+      <div class="txt">${esc(a.question)}</div>
+      <div class="choice">
+        ${opts}
+        <form class="other" data-ask-reply>
+          <input name="other" type="text" placeholder="other…" autocomplete="off" value="${esc(askDrafts.get(a.id) || '')}">
+          <button type="submit"><span>send</span></button>
+        </form>
+      </div>
+      <div class="bar"><button type="button" data-ask-later><span>later</span></button></div>
+    </div>`;
+}
+
+async function answerAsk(id, choice) {
+  const c = String(choice ?? '').trim();
+  if (!c) return false;
+  try {
+    await api(`/api/v1/asks/${encodeURIComponent(id)}/answer`, {
+      method: 'POST',
+      body: JSON.stringify({ choice: c, actor: 'owner' }),
+    });
+    askDrafts.delete(id);
+    showToast('ask answered', 'g');
+    refresh(true);
+    return true;
+  } catch (e) {
+    showToast(`failed: ${e.message}`, 'r');
+    return false;
+  }
+}
+
+function snoozeAsk(id) {
+  askSnooze[id] = Date.now() + snoozeMins() * 60000;
+  saveSnooze();
+  renderAll();
+}
+
+function unsnoozeAll() {
+  askSnooze = {};
+  saveSnooze();
+  renderAll();
+}
+
+// Renders cards into `host` only when the set of asks changed, so a half-typed reply or focus
+// is never clobbered by a live refresh; listeners are bound once per host.
+function renderAskCards(host, asks, head = '') {
+  const nowMin = Math.floor(Date.now() / 60000);
+  const sig = head + '|' + asks.map((a) => `${a.id}:${nowMin - Math.floor(Number(a.created_at || 0) / 60)}`).join(',');
+  if (host.dataset.sig === sig) return;
+  const focused = document.activeElement?.closest?.('[data-ask-card]')?.dataset.askCard;
+  host.dataset.sig = sig;
+  host.innerHTML = head + asks.map(askCardHtml).join('');
+  if (focused) {
+    const inp = [...host.querySelectorAll('[data-ask-card]')].find((c) => c.dataset.askCard === focused)?.querySelector('input');
+    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  }
+  if (host.dataset.bound) return;
+  host.dataset.bound = '1';
+  host.addEventListener('input', (e) => {
+    const card = e.target.closest?.('[data-ask-card]');
+    if (card && e.target.name === 'other') askDrafts.set(card.dataset.askCard, e.target.value);
+  });
+  host.addEventListener('submit', (e) => {
+    const form = e.target.closest?.('[data-ask-reply]');
+    if (!form) return;
+    e.preventDefault();
+    const card = form.closest('[data-ask-card]');
+    answerAsk(card.dataset.askCard, form.elements.other.value);
+  });
+  host.addEventListener('click', (e) => {
+    const t = e.target instanceof Element ? e.target : null;
+    const card = t?.closest('[data-ask-card]');
+    const opt = t?.closest('[data-ask-opt]');
+    if (card && opt) {
+      card.classList.add('pending');
+      answerAsk(card.dataset.askCard, opt.dataset.askOpt).then((ok) => { if (!ok) card.classList.remove('pending'); });
+      return;
+    }
+    if (card && t.closest('[data-ask-later]')) return snoozeAsk(card.dataset.askCard);
+    if (t?.closest('[data-ask-jump]')) {
+      host.querySelector('[data-ask-card]')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      return;
+    }
+    if (t?.closest('[data-ask-unsnooze]')) unsnoozeAll();
+  });
+}
+
 function renderAsksBanner() {
   const asks = state.status?.open_asks || [];
+  const live = new Set(asks.map((a) => a.id));
+  let pruned = false;
+  for (const id of Object.keys(askSnooze)) {
+    if (!live.has(id) || Number(askSnooze[id]) <= Date.now()) { delete askSnooze[id]; pruned = true; }
+  }
+  for (const id of askDrafts.keys()) if (!live.has(id)) askDrafts.delete(id);
+  if (pruned) saveSnooze();
+  const { open, later } = splitAsks(asks);
   const host = $('#cards');
   if (!asks.length) {
+    host.dataset.sig = '';
     host.innerHTML = '';
     return;
   }
-  host.innerHTML = asks.map((a) => {
-    const num = a.issue != null ? `#${a.issue}` : a.repo;
-    const firstOpt = a.options && a.options.length ? a.options[0] : null;
-    const age = relAge(a.created_at);
-    return `
-      <div class="ask-banner" data-ask-id="${esc(a.id)}">
-        <span class="ab-main">${esc(num)} · ${esc(a.kind)} · ${esc(trunc(a.question, 66))} · <span class="m">${esc(age)}</span></span>
-        ${firstOpt
-          ? `<button type="button" class="ab-act" data-quick-ask="${esc(a.id)}"><span>${esc(trunc(firstOpt, 52))}</span></button>`
-          : `<button type="button" class="ab-act" data-open-ask="${esc(a.id)}"><span>answer</span></button>`
-        }
-      </div>`;
-  }).join('');
-
-  host.querySelectorAll('[data-quick-ask]').forEach((btn) => {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const id = btn.dataset.quickAsk;
-      const ask = asks.find((x) => x.id === id);
-      const choice = ask?.options?.[0] || '1';
-      try {
-        await api(`/api/v1/asks/${encodeURIComponent(id)}/answer`, {
-          method: 'POST',
-          body: JSON.stringify({ choice, actor: 'owner' }),
-        });
-        showToast(`answered: ${choice}`, 'g');
-        refresh(true);
-      } catch (err) {
-        showToast(`failed: ${err.message}`, 'r');
-      }
-    });
-  });
-
-  host.querySelectorAll('.ask-banner').forEach((el) => {
-    el.addEventListener('click', () => {
-      const ask = asks.find((x) => x.id === el.dataset.askId);
-      if (ask) openAskSheet(ask);
-    });
-  });
+  const head = `<div class="chips ny">` +
+    (open.length ? `<button type="button" class="on" data-ask-jump><span>needs you ${open.length}</span></button>` : '') +
+    (later.length ? `<button type="button" data-ask-unsnooze><span>later ${later.length} · show</span></button>` : '') +
+    `</div>`;
+  renderAskCards(host, open, head);
 }
 
 function renderScene() {
@@ -448,10 +566,7 @@ function renderScene() {
     asks: state.status?.open_asks || [],
     issues: state.issues,
     onLane: (name) => openLaneTail(name),
-    onAsk: (id) => {
-      const ask = (state.status?.open_asks || []).find((a) => a.id === id);
-      if (ask) openAskSheet(ask);
-    },
+    renderAsks: (host, asks) => renderAskCards(host, splitAsks(asks).open),
     onIssue: (repo, num) => {
       const it = state.issues.find((x) => x.repo === repo && x.number === num);
       if (it) openIssueSheet(it);
@@ -1034,44 +1149,6 @@ function closeSheet() {
   H.classList.remove('sheet');
 }
 
-function openAskSheet(ask) {
-  const num = ask.issue != null ? `${ask.repo}#${ask.issue}` : ask.repo;
-  const optsHtml = (ask.options || []).map((opt, idx) => `
-    <button type="button" class="pick" data-opt="${idx + 1}"><span>${idx + 1}. ${esc(opt)}</span></button>
-  `).join('');
-  openSheet(`ask · ${num} (${ask.kind})`, `
-    <p class="m">id ${esc(ask.id)} · opened ${esc(relAge(ask.created_at))} ago</p>
-    <div class="body-md">${esc(ask.question)}</div>
-    ${optsHtml ? `<p class="sh">choose an option</p><div class="choice">${optsHtml}</div>` : ''}
-    <p class="sh">or reply directly</p>
-    <div class="other">
-      <input id="ask-custom" type="text" placeholder="type answer…">
-      <button id="ask-send" type="button"><span>send</span></button>
-    </div>
-  `, (root) => {
-    const submit = async (choice) => {
-      if (!choice.trim()) return;
-      try {
-        await api(`/api/v1/asks/${encodeURIComponent(ask.id)}/answer`, {
-          method: 'POST',
-          body: JSON.stringify({ choice, actor: 'owner' }),
-        });
-        closeSheet();
-        showToast('ask answered', 'g');
-        refresh(true);
-      } catch (e) {
-        showToast(`failed: ${e.message}`, 'r');
-      }
-    };
-    root.querySelectorAll('[data-opt]').forEach((b) => {
-      b.addEventListener('click', () => submit(b.dataset.opt));
-    });
-    root.querySelector('#ask-send').addEventListener('click', () => {
-      submit(root.querySelector('#ask-custom').value);
-    });
-  });
-}
-
 function openIssueSheet(it, focusBlockers = false) {
   const q = queueEntry(it.repo, it.number);
   const queued = Boolean(q);
@@ -1407,8 +1484,11 @@ window.addEventListener('hashchange', () => {
 });
 
 setInterval(syncHeader, 30000);
+if (probeSecs > 0) setInterval(probeBuild, probeSecs * 1000);
+document.addEventListener('visibilitychange', probeBuild);
 
 await applyScheme(state.scheme);
 await applyPack(state.pack);
 await refresh(false);
 connectSse();
+probeBuild();
