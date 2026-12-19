@@ -622,6 +622,23 @@ function eventSummary(ev) {
       sub: `${issueRef}${titleText}`,
     };
   }
+  if (k === 'mirror-pushed' || k === 'mirror-failed') {
+    const u = String(d.remote_url || '');
+    const host = u.includes('github.com') ? 'github'
+      : u.includes('gitlab.com') ? 'gitlab'
+      : u.includes('azure.com') ? 'azure'
+      : u;
+    const br = d.branch ? ` (${d.branch})` : '';
+    const sha = d.sha ? ` · ${String(d.sha).slice(0, 7)}` : '';
+    const err = d.error ? ` · ${trunc(d.error, 80)}` : '';
+    return {
+      sprite: k === 'mirror-failed' ? 'fail' : 'done',
+      ascii: k === 'mirror-failed' ? '!' : '↑',
+      title: `${k === 'mirror-failed' ? 'mirror failed' : 'mirrored'} · ${host}${br}${sha}`,
+      sub: `${issueRef}${err}`,
+      tone: k === 'mirror-failed' ? 'bad' : '',
+    };
+  }
   return {
     sprite: 'queued',
     ascii: '·',
