@@ -166,3 +166,104 @@ test("Scene .hn renders the shared interactive ask cards instead of a tap-to-she
   assert.ok(appSrc.includes("renderAsks: (host, asks) => renderAskCards(host, splitAsks(asks).open)"));
   assert.ok(!appSrc.includes("ask-banner"), "compact single-line banner replaced by full cards");
 });
+
+// ---- #12: queue position numbers + lanes grouped by workflow state ----
+function boardSandbox(over = {}) {
+  const host = { dataset: {}, innerHTML: "", addEventListener() {}, focus() {}, setSelectionRange() {} };
+  const ctx = {
+    localStorage: { getItem: () => null, setItem() {} },
+    document: { querySelectorAll: () => [], getElementById: () => null },
+    location: { hash: "" },
+    state: {
+      pack: "terminal", themeJson: null, status: { repos: [], open_asks: [] }, stats: null,
+      issues: [], queue: [], lanes: [], search: "", repoFilter: "", queueFilter: "queued",
+      issueLimit: 80, reposExpanded: false, ...over,
+    },
+    $: () => host,
+    bindPauseButtons() {}, triggerDrive() {}, openFleetsSheet() {}, openNewIssueSheet() {},
+    openIssueSheet() {}, openLaneTail() {}, renderAll() {},
+    Date, JSON, Number, Math, String, Object, Set, Map, Array, Infinity,
+  };
+  vm.createContext(ctx);
+  const code = slice(appSrc, "function esc(", "function trunc(") +
+    slice(appSrc, "function spriteBox(", "let loading") +
+    slice(appSrc, "function sparkSvg(", "function classifyEvent(") +
+    slice(appSrc, "const LIVE_LANE_STATES", "function openSheet(") +
+    "globalThis.__t = { queueRanks, laneGroup, groupLanes, renderQueue, renderLanes };";
+  vm.runInContext(code, ctx);
+  return { t: ctx.__t, ctx, host };
+}
+
+const Q = [
+  { repo: "a", issue: 5, stage: "queued", position: 3 },
+  { repo: "b", issue: 7, stage: "queued", position: 1 },
+  { repo: "a", issue: 9, stage: "impl", position: 0 },
+  { repo: "a", issue: 2, stage: "queued", position: 2 },
+];
+const ranksOf = (m) => Object.fromEntries(m);
+
+test("queueRanks numbers waiting items 1..n in position order, overall and per repo", () => {
+  const { t } = boardSandbox();
+  assert.deepEqual(ranksOf(t.queueRanks(Q)), { "b#7": 1, "a#2": 2, "a#5": 3 });
+  assert.deepEqual(ranksOf(t.queueRanks(Q, "a")), { "a#2": 1, "a#5": 2 });
+  // missing position keeps API order after positioned items
+  assert.deepEqual(ranksOf(t.queueRanks([{ repo: "x", issue: 1 }, { repo: "x", issue: 2, position: 4 }])), { "x#2": 1, "x#1": 2 });
+});
+
+test("queued rows show their rank, sorted by it; in-progress rows get none; search does not renumber", () => {
+  const { t, ctx, host } = boardSandbox({ queue: Q });
+  t.renderQueue();
+  const nums = [...host.innerHTML.matchAll(/<span class="qn"[^>]*>(\d+)<\/span>\s*<span class="rsg">[\s\S]*?<b>([^<]+)<\/b>/g)].map((m) => `${m[1]}:${m[2]}`);
+  assert.deepEqual(nums, ["1:b#7", "2:a#2", "3:a#5"]);
+  assert.ok(!/class="qn"[^>]*>\d+<\/span>\s*<span class="rsg">[\s\S]{0,200}a#9/.test(host.innerHTML), "in-progress row must not be numbered");
+  ctx.state.repoFilter = "a";
+  t.renderQueue();
+  assert.match(host.innerHTML, /class="qn"[^>]*>1<\/span>[\s\S]*?<b>a#2<\/b>/);
+  assert.match(host.innerHTML, /class="qn"[^>]*>2<\/span>[\s\S]*?<b>a#5<\/b>/);
+  ctx.state.search = "a#5";
+  t.renderQueue();
+  assert.match(host.innerHTML, /class="qn"[^>]*>2<\/span>[\s\S]*?<b>a#5<\/b>/);
+});
+
+test("laneGroup sorts lanes into needs / working / gate / recent", () => {
+  const { t } = boardSandbox();
+  const g = (l, q, asked) => t.laneGroup(l, q, asked);
+  assert.equal(g({ state: "working", role: "impl" }), "working");
+  assert.equal(g({ state: "running", role: "fix" }), "working");
+  assert.equal(g({ state: "running", role: "design" }), "working");
+  assert.equal(g({ state: "running", role: "architect" }), "working");
+  assert.equal(g({ state: "running", role: "rev" }), "gate");
+  assert.equal(g({ state: "running", role: "impl" }, { stage: "checking" }), "gate");
+  assert.equal(g({ state: "running", role: "impl" }, { stage: "waiting-ask" }), "needs");
+  assert.equal(g({ state: "idle", role: "impl" }, { stage: "impl", waiting: "blocked by #3" }), "needs");
+  assert.equal(g({ state: "working", role: "impl" }, null, true), "needs");
+  assert.equal(g({ state: "blocked", role: "impl" }), "needs");
+  assert.equal(g({ state: "exited", role: "impl" }, null, true), "recent");
+  assert.equal(g({ state: "done", role: "rev" }), "recent");
+});
+
+test("[lanes] renders grouped sections with counts in fixed order and hides empty ones", () => {
+  const lanes = [
+    { name: "l1", repo: "a", issue: 1, role: "impl", state: "working" },
+    { name: "l2", repo: "a", issue: 2, role: "rev", state: "running" },
+    { name: "l3", repo: "a", issue: 3, role: "impl", state: "running" },
+    { name: "l4", repo: "a", issue: 4, role: "impl", state: "exited" },
+    { name: "<l5>", repo: "a", issue: 5, role: "fix", state: "working" },
+  ];
+  const { t, host } = boardSandbox({
+    lanes,
+    queue: [{ repo: "a", issue: 3, stage: "waiting-ask" }],
+    status: { repos: [], open_asks: [] },
+  });
+  t.renderLanes();
+  const heads = [...host.innerHTML.matchAll(/<p class="sh[^"]*">([^<]+)<\/p><div class="list" data-lane-group="(\w+)">/g)].map((m) => `${m[2]}=${m[1]}`);
+  assert.deepEqual(heads, ["needs=needs you / blocked (1)", "working=working (2)", "gate=at the gate (1)", "recent=recent / done (1)"]);
+  assert.ok(host.innerHTML.includes("&lt;l5&gt;") && !host.innerHTML.includes("<l5>"), "lane names escaped");
+  assert.ok(!host.innerHTML.includes("live lanes"), "flat list replaced");
+
+  const empty = boardSandbox({ lanes: [{ name: "x", role: "impl", state: "exited" }] });
+  empty.t.renderLanes();
+  assert.match(empty.host.innerHTML, /no active lanes running in shed/);
+  assert.ok(!empty.host.innerHTML.includes('data-lane-group="working"'));
+  assert.match(empty.host.innerHTML, /recent \/ done \(1\)/);
+});
