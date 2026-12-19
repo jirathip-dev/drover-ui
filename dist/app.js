@@ -1,6 +1,7 @@
 // Drover UI — authentic terminal theme + full-screen animated v1 Scene (zero Blocks, no Threads tab)
 import { updateScene, setSceneOpen } from '/scene.js?v=8';
-import { createBuildWatcher, probeFingerprint } from '/build.js?v=1';
+import { createBuildWatcher, probeFingerprint } from '/build.js?v=2';
+import { pushSupported, pushStatus, enablePush, disablePush, pushLabel } from '/push.js?v=1';
 const $ = (s) => document.querySelector(s);
 const H = document.documentElement;
 
@@ -1573,7 +1574,17 @@ function openSettingsSheet() {
         </div>
       `).join('')}
     </div>
+    ${pushSupported(window) ? `
+    <p class="sh">alerts</p>
+    <div class="list">
+      <div class="row tap" data-push-toggle>
+        <div class="rm"><span class="rt">push alerts</span></div>
+        <span class="rv" data-push-state>${pushLabel(null)}</span>
+      </div>
+    </div>` : ''}
   `, (root) => {
+    const pushRow = root.querySelector('[data-push-toggle]');
+    if (pushRow) bindPushRow(pushRow);
     root.querySelectorAll('[data-set-pack]').forEach((b) => {
       b.addEventListener('click', () => {
         applyPack(b.dataset.setPack);
@@ -1586,6 +1597,29 @@ function openSettingsSheet() {
         closeSheet();
       });
     });
+  });
+}
+
+// Web Push opt-in row (drover#10): shows this browser's subscription, tap flips it.
+function bindPushRow(row) {
+  const deps = { nav: navigator, api, Notification: window.Notification };
+  const val = row.querySelector('[data-push-state]');
+  let st = null;
+  let busy = false;
+  const show = (next) => { st = next; val.textContent = pushLabel(st); };
+  pushStatus(deps).then(show, (e) => { val.textContent = 'unavailable'; console.warn('push status failed', e); });
+  row.addEventListener('click', async () => {
+    if (busy || !st) return;
+    busy = true;
+    val.textContent = '…';
+    try {
+      show(st.on ? { ...(await disablePush(deps)), enabled: st.enabled } : await enablePush(deps));
+    } catch (e) {
+      show(st);
+      showToast(`alerts: ${e.message}`, 'r');
+    } finally {
+      busy = false;
+    }
   });
 }
 
