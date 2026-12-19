@@ -9,7 +9,7 @@ const fail = (msg) => {
 };
 
 // 1. JS syntax check on every UI module, in dist/ and web/src/
-const MODULES = ["app.js", "scene.js", "build.js"];
+const MODULES = ["app.js", "scene.js", "build.js", "push.js"];
 for (const rel of MODULES.flatMap((m) => [`dist/${m}`, `web/src/${m}`])) {
   const fp = path.join(root, rel);
   if (!fs.existsSync(fp)) fail(`missing ${rel}`);

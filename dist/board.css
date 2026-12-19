@@ -75,6 +75,9 @@ input[type=checkbox]{width:var(--s4);height:var(--s4);accent-color:var(--l)}
 .rs.bad{color:var(--r)}.rs.warn{color:var(--a)}
 .rv{flex:none;color:var(--mute);white-space:nowrap}
 .qn{flex:none;min-width:2ch;text-align:right;color:var(--mute);font-variant-numeric:tabular-nums}
+.eh{display:flex;width:100%;height:auto;min-height:var(--hit);gap:var(--s2);padding:var(--s1) 0;justify-content:flex-start;text-align:left;color:var(--fg);border-bottom:1px solid var(--line);text-transform:none}
+.eh::before,.eh::after{content:none}
+.eh>.ec{flex:none;width:2ch;color:var(--mute)}
 .ra{display:flex;justify-content:flex-end;gap:var(--s3);padding:var(--s1) 0}
 .rsg{flex:none;display:inline-grid;place-items:center;width:var(--ctl)}
 .rsp{width:calc(var(--s4) + var(--s2));height:calc(var(--s4) + var(--s2));image-rendering:pixelated;shape-rendering:crispEdges}

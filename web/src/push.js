@@ -1,0 +1,81 @@
+// Web Push alerts opt-in (drover#10): owner asks and rate-limit/recovery escalations as phone notifications.
+// Pure logic with injected effects (`nav` = navigator, `api` = app.js api()) so scripts/ui.test.mjs can drive it.
+// drover serves a push-only /sw.js; a dist/sw.js would replace it and must handle `push` and `notificationclick`.
+
+export const SW_URL = '/sw.js';
+
+/** Web Push needs a service worker and PushManager (missing on iOS Safari outside an installed PWA). */
+export function pushSupported(win) {
+  return !!(win && win.navigator && win.navigator.serviceWorker && win.PushManager);
+}
+
+/** Base64url VAPID public key -> Uint8Array for pushManager.subscribe's applicationServerKey. */
+export function b64urlToBytes(s) {
+  const b64 = String(s).replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(String(s).length / 4) * 4, '=');
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** Short device label so the server can tell subscriptions apart. */
+export function deviceLabel(ua = '') {
+  for (const [re, name] of [[/iPhone/, 'iPhone'], [/iPad/, 'iPad'], [/Android/, 'Android'], [/Macintosh|Mac OS/, 'Mac'], [/Windows/, 'Windows'], [/Linux/, 'Linux']]) {
+    if (re.test(ua)) return name;
+  }
+  return 'browser';
+}
+
+async function currentSub(nav) {
+  const reg = await nav.serviceWorker.getRegistration('/');
+  return reg ? reg.pushManager.getSubscription() : null;
+}
+
+/** {on, enabled}: on = this browser holds a subscription; enabled = the server has a [push] subject and sends. */
+export async function pushStatus({ nav, api }) {
+  const [sub, vk] = await Promise.all([currentSub(nav), api('/api/v1/push/vapid-key')]);
+  return { on: !!sub, enabled: !!vk.enabled };
+}
+
+/** Turn alerts on: register the worker, subscribe with the server's VAPID key, save the subscription. */
+export async function enablePush({ nav, api, Notification }) {
+  // Ask first, while the tap's user activation is still fresh (iOS refuses the prompt after awaits).
+  if (Notification && Notification.permission !== 'granted') {
+    if ((await Notification.requestPermission()) !== 'granted') throw new Error('notifications blocked');
+  }
+  const reg = await nav.serviceWorker.register(SW_URL);
+  const { key } = await api('/api/v1/push/vapid-key');
+  if (!key) throw new Error('server has no push key');
+  const had = await reg.pushManager.getSubscription();
+  const sub = had || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlToBytes(key) }));
+  let res;
+  try {
+    res = await api('/api/v1/push/subscribe', {
+      method: 'POST',
+      body: JSON.stringify({ ...sub.toJSON(), label: deviceLabel(nav.userAgent), actor: 'ui' }),
+    });
+  } catch (e) {
+    // The server never saved it: drop the subscription we just made so the row doesn't read "on".
+    if (!had) await sub.unsubscribe().catch(() => {});
+    throw e;
+  }
+  return { on: true, enabled: !!res.enabled };
+}
+
+/** Turn alerts off: forget the subscription on the server, then drop it in the browser.
+ *  Server first, so a failed DELETE leaves both sides subscribed and the row still truthfully "on". */
+export async function disablePush({ nav, api }) {
+  const sub = await currentSub(nav);
+  if (!sub) return { on: false };
+  const { endpoint } = sub;
+  await api('/api/v1/push/subscribe', { method: 'DELETE', body: JSON.stringify({ endpoint, actor: 'ui' }) });
+  await sub.unsubscribe();
+  return { on: false };
+}
+
+/** Row value text for the settings sheet. */
+export function pushLabel(st) {
+  if (!st) return '…';
+  if (!st.on) return 'off';
+  return st.enabled ? '● on' : 'saved · server off';
+}
