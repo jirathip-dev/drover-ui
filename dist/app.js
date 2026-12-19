@@ -338,6 +338,21 @@ function roundInfo(q, status) {
   return { n, max, out: n >= max };
 }
 
+/**
+ * `{n, max, out}` for the stage stepper's checks ↔ review loop once an entry has gone round more than once
+ * (`round > 1`, or failed heads that sent it back), else null. Unlike roundInfo it holds for any stage, so a
+ * merged or parked entry still shows how many rounds it took.
+ */
+function loopInfo(q, status) {
+  if (!q) return null;
+  const round = Math.max(0, Math.floor(Number(q.round) || 0));
+  const failed = Array.isArray(q.failed_heads) ? q.failed_heads.length : 0;
+  const n = Math.max(round, failed ? failed + 1 : 0);
+  if (n < 2) return null;
+  const max = maxRoundsFor(q, status);
+  return { n, max, out: n >= max };
+}
+
 // One gatekeeper result line: `ok    core/docs   0.0s /  10s`, `cached core/rules (0.0s) / 5s`, `skip  core/pin  …`.
 const GATE_LINE = /^(ok|cached|skip|warn|[A-Z]+)\s+([\w.-]+\/[\w./-]+)(?:\s+\(?(\d+(?:\.\d+)?)s\)?)?/;
 
@@ -1517,8 +1532,11 @@ function ciChipHtml(ci) {
     : `<span ${attrs}>${text}</span>`;
 }
 
-/** The issue sheet's stage bar; arch / design buttons with saved notes reveal them below. */
-function stepperHtml(steps) {
+/**
+ * The issue sheet's stage bar; arch / design buttons with saved notes reveal them below. `loop` (loopInfo) adds a
+ * `↻ ×N/M` pill after checks for the checks ↔ review rounds.
+ */
+function stepperHtml(steps, loop = null) {
   if (!steps?.length) return '';
   const MARK = { done: '✓ ', fail: '✗ ', skip: '– ' };
   const items = steps.map((s, i) => {
@@ -1527,7 +1545,10 @@ function stepperHtml(steps) {
     const step = s.note
       ? `<button type="button" class="${cls}" data-step="${esc(s.id)}" data-step-status="${s.status}" aria-expanded="false"><span>${inner}</span></button>`
       : `<span class="${cls}" data-step="${esc(s.id)}" data-step-status="${s.status}">${inner}</span>`;
-    return `${i ? '<i class="wf-a" aria-hidden="true">→</i>' : ''}${step}`;
+    const pill = loop && s.id === 'checking'
+      ? `<span class="wf-loop${loop.out ? ' wf-loop-out' : ''}" data-loop="${loop.n}/${loop.max}" title="checks ↔ review: round ${loop.n} of ${loop.max}">↻ ×${loop.n}/${loop.max}</span>`
+      : '';
+    return `${i ? '<i class="wf-a" aria-hidden="true">→</i>' : ''}${step}${pill}`;
   }).join('');
   const notes = steps.filter((s) => s.note)
     .map((s) => `<div class="wf-note body-md" data-step-note="${esc(s.id)}" hidden>${esc(s.note)}</div>`).join('');
@@ -1802,7 +1823,7 @@ function renderQueue() {
           <span class="rt"><b>${esc(it.repo)}#${it.number}</b> ${esc(it.title)}</span>
           <span class="rs wrap">${stageTag} ${waitTag} ${blockTag} ${labels}</span>
         </div>
-        ${it.queued ? queueActionsHtml(it) : '<span class="rv">open</span>'}
+        ${it.queued ? '' : '<span class="rv">open</span>'}
       </div>`;
   };
 
@@ -2007,7 +2028,6 @@ function renderQueue() {
     });
   });
 
-  bindQueueActions($('#main'));
   bindDag();
   applyMoments();
 }
@@ -2073,18 +2093,6 @@ function isFirstInRepo(repo, issue) {
   return repoOrder(state.queue, repo)[0] === Number(issue);
 }
 
-function queueActionsHtml(it) {
-  const a = `data-q-repo="${esc(it.repo)}" data-q-num="${Number(it.number)}"`;
-  const parked = it.stage === 'parked';
-  return `
-    <span class="row-act">
-      ${isFirstInRepo(it.repo, it.number) ? '' : `<button type="button" data-q-act="top" ${a}><span>top</span></button>`}
-      <button type="button" data-q-act="${parked ? 'unpark' : 'park'}" ${a}><span>${parked ? 'unpark' : 'park'}</span></button>
-      <button type="button" data-q-act="blockers" ${a}><span>block</span></button>
-      <button type="button" class="bad" data-q-act="remove" ${a}><span>remove</span></button>
-    </span>`;
-}
-
 /** Runs one queue action against drover's REST API, then refreshes. Resolves true on success. */
 async function queueAction(act, repo, issue, extra = {}) {
   const base = `/api/v1/queue/${encodeURIComponent(repo)}`;
@@ -2112,22 +2120,6 @@ async function queueAction(act, repo, issue, extra = {}) {
     showToast(`${act} failed: ${e.message}`, 'r');
     return false;
   }
-}
-
-function bindQueueActions(root) {
-  root.querySelectorAll('[data-q-act]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const repo = btn.dataset.qRepo;
-      const num = Number(btn.dataset.qNum);
-      if (btn.dataset.qAct === 'blockers') {
-        const it = state.issues.find((x) => x.repo === repo && x.number === num) || { repo, number: num, title: queueEntry(repo, num)?.title || '' };
-        openIssueSheet(it, true);
-        return;
-      }
-      queueAction(btn.dataset.qAct, repo, num);
-    });
-  });
 }
 
 function classifyEvent(ev) {
@@ -2525,9 +2517,11 @@ function openIssueSheet(it, focusBlockers = false) {
   const ckSha = String(checks?.data?.head_sha || '');
   const ckNow = checks && (!q?.head_sha || !ckSha || ckSha === q.head_sha) ? (checks.kind === 'checks-pass' ? 'pass' : 'fail') : '';
   const steps = queued ? workflowSteps(q, { roles: repoCfg?.roles || [], checks: ckNow }) : [];
+  const loop = queued ? loopInfo(q, state.status) : null;
+  const blkOpen = focusBlockers || blockedBy.length > 0;
   const ci = ciChipHtml(ciStatus(q || { repo: it.repo, issue: it.number }, state.events || [], it.repo, it.number, true));
   openSheet(`${it.repo}#${it.number}`, `
-    ${stepperHtml(steps)}
+    ${stepperHtml(steps, loop)}
     <p><b>${esc(it.title)}</b></p>
     <p class="m">
       state: ${esc(it.state || 'open')} · repo: ${esc(it.repo)} ${it.paused ? '(paused)' : '(active)'}
@@ -2543,13 +2537,14 @@ function openIssueSheet(it, focusBlockers = false) {
       ${queued
         ? `${isFirstInRepo(it.repo, it.number) ? '' : '<button id="iss-top" type="button"><span>move to top</span></button>'}
            <button id="iss-park" type="button"><span>${parked ? 'unpark' : 'park'}</span></button>
+           <button id="iss-block" type="button" aria-controls="iss-blk" aria-expanded="${blkOpen}"><span>block</span></button>
            <button id="iss-unqueue" type="button" class="bad"><span>remove from queue</span></button>`
         : `<button id="iss-enqueue" type="button"><span>enqueue</span></button>`
       }
       <button id="iss-filter-repo" type="button"><span>filter ${esc(it.repo)}</span></button>
     </div>
     ${queued ? `
-    <div class="fd">
+    <div class="fd blk" id="iss-blk"${blkOpen ? '' : ' hidden'}>
       <span class="fk">blocked by</span>
       <input id="iss-blockers" type="text" inputmode="numeric" value="${esc(blockedBy.join(', '))}" placeholder="issue numbers, e.g. 12, 14">
       <button id="iss-blockers-save" type="button"><span>set</span></button>
@@ -2581,7 +2576,19 @@ function openIssueSheet(it, focusBlockers = false) {
     const saveBlockers = () => act('blockers', { blockers: parseBlockers(blk.value, it.number) });
     root.querySelector('#iss-blockers-save')?.addEventListener('click', saveBlockers);
     blk?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveBlockers(); } });
-    if (focusBlockers) blk?.focus();
+    const blkRow = root.querySelector('#iss-blk');
+    const openBlockers = () => {
+      if (!blkRow) return;
+      blkRow.hidden = false;
+      root.querySelector('#iss-block')?.setAttribute('aria-expanded', 'true');
+      blkRow.classList.remove('hl');
+      void blkRow.offsetWidth; // restart the highlight on a repeat tap
+      blkRow.classList.add('hl');
+      blk?.focus();
+      blkRow.scrollIntoView?.({ block: 'nearest' });
+    };
+    root.querySelector('#iss-block')?.addEventListener('click', openBlockers);
+    if (focusBlockers) openBlockers();
     root.querySelector('#iss-filter-repo')?.addEventListener('click', () => {
       state.repoFilter = it.repo;
       closeSheet();

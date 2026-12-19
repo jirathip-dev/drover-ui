@@ -39,7 +39,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, dagLayout, dagNeighbors, dagShown, dagWidth, dagPath, dagSvg, gatePills, checksChip, ciStatus, workflowSteps, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, dagLayout, dagNeighbors, dagShown, dagWidth, dagPath, dagSvg, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive };",
     )
 );
 
@@ -118,9 +118,10 @@ test("app.js wires queue actions to drover REST endpoints and moments onto rows"
     "/park`",
     "/blockers`",
     "method: 'DELETE'",
-    'data-q-act="top"',
-    'data-q-act="blockers"',
-    'data-q-act="remove"',
+    "act('top')",
+    "act(parked ? 'unpark' : 'park')",
+    "act('blockers', { blockers: parseBlockers(blk.value, it.number) })",
+    "act('remove')",
     "data-mo-key=",
     "document.addEventListener('keydown', onShortcut)",
     "trackMoments();",
@@ -838,6 +839,9 @@ test("queue rows show round N/M, an anvil-ui PR link, head SHA, checks and verdi
   assert.match(row(4), /data-verdict="fail"/);
   assert.match(row(5), /class="lbl paused" data-round="3\/3">round 3\/3</, "escalated row warns");
   assert.ok(!row(6).includes("data-round"), "queued rows have no round");
+  for (const n of [4, 5, 6]) {
+    assert.ok(!/row-act|data-q-act|<button/.test(row(n)), `queued row ${n} carries no inline action buttons`);
+  }
 });
 
 test("checks for an older head are not shown as the PR's status", () => {
@@ -1515,7 +1519,7 @@ test("stepper html: arch/design notes are buttons revealing an escaped summary; 
   assert.equal(g.stepperHtml([]), "");
   const btnCss = (fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8").match(/button\.wf-s\{([^}]*)\}/) || [])[1];
   assert.ok(btnCss != null && !/border|padding/.test(btnCss), "button.wf-s must keep the .wf-s / .wf-done / .wf-fail border");
-  for (const s of ["${stepperHtml(steps)}", "bindStepper(root);", "workflowSteps(q, { roles: repoCfg?.roles || [], checks: ckNow })"]) {
+  for (const s of ["${stepperHtml(steps, loop)}", "loopInfo(q, state.status)", "bindStepper(root);", "workflowSteps(q, { roles: repoCfg?.roles || [], checks: ckNow })"]) {
     assert.ok(appSrc.includes(s), `issue sheet missing ${s}`);
   }
 });
@@ -1856,4 +1860,110 @@ test("issue numbers rendered into scene and lane HTML go through esc()", () => {
   assert.ok(sceneSrc22.includes('data-scene-issue="${esc(qi.issue)}"') && sceneSrc22.includes("<span>#${esc(qi.issue)}"));
   assert.ok(!/\$\{qi\.issue\}/.test(sceneSrc22), "raw qi.issue in scene HTML");
   assert.ok(appSrc.includes("`${esc(l.repo)}#${esc(l.issue)}`") && !appSrc.includes("`${esc(l.repo)}#${l.issue}`"));
+});
+
+test("loopInfo: checks ↔ review loop count from round or failed heads, against max_rounds", () => {
+  const st = { repos: [{ name: "a", max_rounds: 8 }] };
+  assert.equal(pure.loopInfo(null, st), null);
+  assert.equal(pure.loopInfo({ repo: "a", stage: "review", round: 1 }, st), null, "first round: no loop");
+  assert.equal(pure.loopInfo({ repo: "a", stage: "impl" }, st), null);
+  assert.deepEqual({ ...pure.loopInfo({ repo: "a", stage: "fix", round: 5 }, st) }, { n: 5, max: 8, out: false }, "repo max_rounds, not /3");
+  assert.deepEqual({ ...pure.loopInfo({ repo: "b", stage: "review", round: 3 }, st) }, { n: 3, max: 3, out: true }, "drover default without max_rounds");
+  assert.deepEqual({ ...pure.loopInfo({ repo: "a", stage: "review", round: 1, failed_heads: ["x", "y"] }, st) }, { n: 3, max: 8, out: false }, "failed heads count as rounds");
+  assert.equal(pure.loopInfo({ repo: "a", stage: "merged", round: 4 }, st).n, 4, "merged entries keep their loop count");
+});
+
+test("stepper html: loop pill sits on checks, before the arrow to review", () => {
+  const { g } = sheetSandbox();
+  const st = pure.workflowSteps({ stage: "fix", last_verdict: "FAIL: x" }, { checks: "pass" });
+  const html = g.stepperHtml(st, { n: 5, max: 8, out: false });
+  assert.match(html, /data-step="checking" data-step-status="todo">checks<\/span><span class="wf-loop" data-loop="5\/8" title="checks ↔ review: round 5 of 8">↻ ×5\/8<\/span><i class="wf-a" aria-hidden="true">→<\/i><span class="wf-s wf-fail" data-step="review"/);
+  assert.match(g.stepperHtml(st, { n: 3, max: 3, out: true }), /class="wf-loop wf-loop-out" data-loop="3\/3"/, "spent rounds warn");
+  assert.ok(!g.stepperHtml(st).includes("wf-loop"), "no loop, no pill");
+  const css = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  assert.match(css, /\.wf-loop\{[^}]*white-space:nowrap/, "pill never splits; .wf wraps on narrow widths");
+  assert.match(css, /\.wf\{[^}]*flex-wrap:wrap/);
+});
+
+function issueSheetSandbox(st) {
+  const s = sheetSandbox(st);
+  vm.runInContext(slice(appSrc, "function openIssueSheet(", "async function loadIssueGates("), s.ctx);
+  const calls = [];
+  let sheet = null;
+  const els = new Map();
+  const el = (id) => {
+    if (!els.has(id)) {
+      const m = sheet.html.match(new RegExp(`<[a-z]+ [^>]*id="${id}"[^>]*>`));
+      if (!m) return null;
+      const on = {};
+      const cls = new Set();
+      els.set(id, {
+        hidden: / hidden/.test(m[0]), value: (m[0].match(/value="([^"]*)"/) || [])[1] || "", focused: false, attrs: {},
+        classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c) },
+        addEventListener: (k, f) => { on[k] = f; }, click: () => on.click?.(), setAttribute(k, v) { this.attrs[k] = v; },
+        focus() { this.focused = true; }, offsetWidth: 1,
+      });
+    }
+    return els.get(id);
+  };
+  const root = { querySelector: (sel) => (sel.startsWith("#") ? el(sel.slice(1)) : null), querySelectorAll: () => [] };
+  Object.assign(s.ctx, {
+    openSheet: (title, html, bind) => { sheet = { title, html }; bind(root); },
+    queueAction: async (...a) => { calls.push(a); return true; },
+    closeSheet() {}, loadIssueGates() {}, renderQueue() {}, api: async () => ({}), showToast() {}, refresh() {},
+  });
+  return { open: (it, f) => { els.clear(); s.ctx.openIssueSheet(it, f); return sheet; }, el, calls, ctx: s.ctx };
+}
+
+test("issue sheet: queued issues get top, park, block, remove and filter; block opens the blocked-by editor", async () => {
+  const sb = issueSheetSandbox({
+    status: { repos: [{ name: "a", max_rounds: 6 }], open_asks: [] },
+    queue: [{ repo: "a", issue: 1, stage: "queued", position: 1 }, { repo: "a", issue: 2, stage: "review", position: 2, round: 4, pr_number: 7 }],
+    events: [],
+  });
+  const it = { repo: "a", number: 2, title: "t" };
+  const { html } = sb.open(it);
+  const bar = html.split('<div class="bar">')[1].split("</div>")[0];
+  assert.deepEqual([...bar.matchAll(/id="(iss-[\w-]+)"/g)].map((m) => m[1]), ["iss-top", "iss-park", "iss-block", "iss-unqueue", "iss-filter-repo"]);
+  assert.match(bar, /<span>move to top<\/span>[\s\S]*<span>park<\/span>[\s\S]*<span>block<\/span>[\s\S]*<span>remove from queue<\/span>[\s\S]*<span>filter a<\/span>/);
+  assert.match(html, /<div class="fd blk" id="iss-blk" hidden>[\s\S]*id="iss-blockers"[\s\S]*id="iss-blockers-save"/, "no blockers: editor collapsed");
+  assert.match(html, /data-loop="4\/6"[^>]*>↻ ×4\/6</, "stepper shows the loop against repo max_rounds");
+
+  sb.el("iss-block").click();
+  assert.equal(sb.el("iss-blk").hidden, false, "block expands the editor");
+  assert.ok(sb.el("iss-blk").classList.contains("hl"), "and highlights it");
+  assert.ok(sb.el("iss-blockers").focused, "and focuses the input");
+  assert.equal(sb.el("iss-block").attrs["aria-expanded"], "true");
+
+  sb.el("iss-blockers").value = "#9, 3 2";
+  sb.el("iss-blockers-save").click();
+  sb.el("iss-top").click();
+  sb.el("iss-park").click();
+  sb.el("iss-unqueue").click();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(JSON.parse(JSON.stringify(sb.calls)), [
+    ["blockers", "a", 2, { blockers: [3, 9] }],
+    ["top", "a", 2, null],
+    ["park", "a", 2, null],
+    ["remove", "a", 2, null],
+  ]);
+  sb.el("iss-filter-repo").click();
+  assert.equal(sb.ctx.state.repoFilter, "a");
+
+  const first = sb.open({ repo: "a", number: 1, title: "t" });
+  assert.ok(!first.html.includes('id="iss-top"'), "already first in repo: no move to top");
+  assert.ok(!first.html.includes("wf-loop"), "first round: no loop pill");
+  sb.ctx.state.queue[0].stage = "parked";
+  sb.ctx.state.queue[0].blocked_by = [5];
+  const parked = sb.open({ repo: "a", number: 1, title: "t" });
+  assert.match(parked.html, /id="iss-park" type="button"><span>unpark<\/span>/);
+  assert.match(parked.html, /<div class="fd blk" id="iss-blk">/, "existing blockers: editor open");
+  assert.match(parked.html, /value="5"/);
+
+  const backlog = sb.open({ repo: "a", number: 3, title: "t" });
+  assert.ok(backlog.html.includes('id="iss-enqueue"') && !/iss-(block|park|top|unqueue)"/.test(backlog.html), "unqueued: enqueue only");
+
+  const css = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  assert.match(css, /\.fd\.blk input\{min-width:0\}/, "input can shrink so [set] never clips");
+  assert.match(css, /\.fd\.blk>button\{flex:none\}/);
 });
