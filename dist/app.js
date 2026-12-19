@@ -1,0 +1,938 @@
+// Drover UI — authentic terminal theme (zero Blocks, no Threads tab)
+const $ = (s) => document.querySelector(s);
+const H = document.documentElement;
+
+const SCHEMES = [
+  { id: 'clean-dark', label: 'Clean dark (default)', file: 'clean.json', mode: 'dark' },
+  { id: 'clean-light', label: 'Clean light', file: 'clean.json', mode: 'light' },
+  { id: 'farm', label: 'Farm dark', file: 'farm.json' },
+  { id: 'farm-light', label: 'Farm light', file: 'farm-light.json' },
+  { id: 'bush-dark', label: 'Bush dark', file: 'bush-dark.json' },
+  { id: 'bush-light', label: 'Bush light', file: 'bush-light.json' },
+  { id: 'garden-dark', label: 'Garden dark', file: 'garden-dark.json' },
+  { id: 'garden-light', label: 'Garden light', file: 'garden-light.json' },
+  { id: 'kitchen', label: 'Kitchen dark', file: 'kitchen.json' },
+  { id: 'kitchen-light', label: 'Kitchen light', file: 'kitchen-light.json' },
+  { id: 'github-dark', label: 'GitHub dark', file: 'github-dark.json' },
+  { id: 'dracula', label: 'Dracula', file: 'dracula.json' },
+  { id: 'gruvbox', label: 'Gruvbox', file: 'gruvbox.json' },
+  { id: 'nord', label: 'Nord', file: 'nord.json' },
+  { id: 'solarized-dark', label: 'Solarized dark', file: 'solarized-dark.json' },
+  { id: 'paper', label: 'Paper', file: 'paper.json' },
+];
+
+const PACKS = ['farm', 'bush', 'garden', 'kitchen', 'terminal'];
+
+const state = {
+  tab: (location.hash.replace(/^#/, '') || localStorage.getItem('drover.tab') || 'queue'),
+  scheme: localStorage.getItem('drover.scheme') || 'clean-dark',
+  pack: localStorage.getItem('drover.pack') || 'farm',
+  sceneOpen: localStorage.getItem('drover.scene') === '1',
+  sceneSvg: '',
+  themeJson: null,
+  status: null,
+  stats: null,
+  issues: [],
+  queue: [],
+  events: [],
+  lanes: [],
+  lastUpdate: 0,
+  live: 'wait',
+  queueFilter: 'all',
+  repoFilter: '',
+  search: '',
+  issueLimit: 80,
+  eventFilter: 'all',
+};
+
+if (!['queue', 'events', 'lanes'].includes(state.tab)) state.tab = 'queue';
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
+function trunc(s, n) {
+  const t = String(s ?? '');
+  return t.length > n ? t.slice(0, n - 1) + '…' : t;
+}
+
+function relAge(tsSec) {
+  if (!tsSec) return '';
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - Number(tsSec));
+  if (diff < 60) return `${diff}s`;
+  const m = Math.floor(diff / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  const remM = m % 60;
+  if (h < 24) return remM > 0 ? `${h}h ${remM}m` : `${h}h`;
+  const d = Math.floor(h / 24);
+  return `${d}d`;
+}
+
+function dayBucket(tsSec) {
+  const d = new Date(Number(tsSec) * 1000);
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfDay = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfDay) / 86400000);
+  if (diffDays <= 0) return 'today';
+  if (diffDays === 1) return 'yesterday';
+  return d.toISOString().slice(0, 10);
+}
+
+let toastTimer = null;
+function showToast(msg, tone = 'g') {
+  const el = $('#toast');
+  el.className = `msg ${tone}`;
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 3500);
+}
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {
+    cache: 'no-store',
+    headers: opts.body ? { 'content-type': 'application/json' } : undefined,
+    ...opts,
+  });
+  if (!r.ok) {
+    let txt = `${r.status}`;
+    try { const j = await r.json(); txt = j.error || txt; } catch {}
+    throw new Error(txt);
+  }
+  return r.json();
+}
+
+async function applyScheme(id) {
+  const def = SCHEMES.find((s) => s.id === id) || SCHEMES[0];
+  state.scheme = def.id;
+  localStorage.setItem('drover.scheme', def.id);
+  try {
+    const raw = await fetch(`/schemes/${def.file}`).then((r) => r.json());
+    const obj = def.mode ? raw.schemes[def.mode] : raw;
+    const cs = obj['color-scheme'] || 'dark';
+    const toks = Object.entries(obj.tokens || {}).map(([k, v]) => `${k}:${v}`).join(';');
+    $('#sch').textContent = `:root{color-scheme:${cs};${toks}}`;
+    H.dataset.scheme = def.id;
+    const meta = document.querySelector('meta[name=theme-color]');
+    if (meta && obj.tokens?.['--bg']) meta.content = obj.tokens['--bg'];
+  } catch (e) {
+    console.warn('scheme load failed', e);
+  }
+}
+
+async function applyPack(pack) {
+  state.pack = PACKS.includes(pack) ? pack : 'farm';
+  localStorage.setItem('drover.pack', state.pack);
+  H.dataset.theme = state.pack;
+  if (state.pack === 'terminal') {
+    $('#sprites-host').innerHTML = '';
+    state.themeJson = null;
+    state.sceneSvg = '';
+    renderAll();
+    return;
+  }
+  try {
+    const [spritesText, themeJson] = await Promise.all([
+      fetch(`/packs/${state.pack}/sprites.svg`).then((r) => (r.ok ? r.text() : '')),
+      fetch(`/packs/${state.pack}/theme.json`).then((r) => (r.ok ? r.json() : null)),
+    ]);
+    const inner = spritesText.replace(/^[\s\S]*?<svg[^>]*>/i, '').replace(/<\/svg>\s*$/i, '');
+    $('#sprites-host').innerHTML = inner;
+    state.themeJson = themeJson;
+    let sceneRes = await fetch(`/packs/${state.pack}/scene.svg`);
+    if (!sceneRes.ok) sceneRes = await fetch('/packs/bush/scene.svg');
+    state.sceneSvg = sceneRes.ok ? await sceneRes.text() : '';
+  } catch (e) {
+    console.warn('pack load failed', e);
+  }
+  renderAll();
+}
+
+function spriteIcon(key, fallbackAscii = '·') {
+  if (state.pack === 'terminal') {
+    return `<span class="rsg"><i class="rsa">${esc(fallbackAscii)}</i></span>`;
+  }
+  const id = state.themeJson?.row_sprites?.[key] || state.themeJson?.row_sprites?.queued || 'r-merged';
+  return `<span class="rsg"><svg class="rsp" viewBox="0 0 16 16"><use href="#${esc(id)}"></use></svg></span>`;
+}
+
+let loading = false;
+async function refresh(silent = false) {
+  if (loading) return;
+  loading = true;
+  if (!silent) $('#ld').hidden = false;
+  try {
+    const [status, stats, issues, queue, events, lanes] = await Promise.all([
+      api('/api/v1/status'),
+      api('/api/v1/stats'),
+      api('/api/v1/issues?open=true'),
+      api('/api/v1/queue'),
+      api('/api/v1/events?limit=250'),
+      api('/api/v1/lanes'),
+    ]);
+    state.status = status;
+    state.stats = stats;
+    state.issues = Array.isArray(issues) ? issues : [];
+    state.queue = Array.isArray(queue) ? queue : [];
+    state.events = Array.isArray(events) ? events : [];
+    state.lanes = Array.isArray(lanes) ? lanes : [];
+    state.lastUpdate = Date.now();
+    renderAll();
+  } catch (e) {
+    showToast(`refresh failed: ${e.message}`, 'r');
+  } finally {
+    loading = false;
+    $('#ld').hidden = true;
+    syncHeader();
+  }
+}
+
+function syncHeader() {
+  const dot = $('#dot');
+  dot.className = state.live === 'on' ? 'g' : navigator.onLine ? 'a' : 'r';
+  dot.title = state.live === 'on' ? 'live (SSE)' : 'reconnecting';
+  $('#scb').setAttribute('aria-pressed', String(state.sceneOpen));
+  if (state.lastUpdate) {
+    const d = new Date(state.lastUpdate);
+    const hm = d.toTimeString().slice(0, 5);
+    const mins = Math.floor((Date.now() - state.lastUpdate) / 60000);
+    $('#stale').textContent = `last update ${hm}${mins >= 1 ? ` · ${mins}m ago` : ''}`;
+  }
+  const openAsks = state.status?.open_asks?.length || 0;
+  $('#nav-queue').innerHTML = openAsks > 0
+    ? `queue<span class="n">·${openAsks}</span>`
+    : 'queue';
+  document.querySelectorAll('#nav a').forEach((a) => {
+    a.classList.toggle('on', a.dataset.tab === state.tab);
+  });
+}
+
+function renderAsksBanner() {
+  const asks = state.status?.open_asks || [];
+  const host = $('#cards');
+  if (!asks.length) {
+    host.innerHTML = '';
+    return;
+  }
+  host.innerHTML = asks.map((a) => {
+    const num = a.issue != null ? `#${a.issue}` : a.repo;
+    const firstOpt = a.options && a.options.length ? a.options[0] : null;
+    const age = relAge(a.created_at);
+    return `
+      <div class="ask-banner" data-ask-id="${esc(a.id)}">
+        <span class="ab-main">${esc(num)} · ${esc(a.kind)} · ${esc(trunc(a.question, 66))} · <span class="m">${esc(age)}</span></span>
+        ${firstOpt
+          ? `<button type="button" class="ab-act" data-quick-ask="${esc(a.id)}"><span>${esc(trunc(firstOpt, 52))}</span></button>`
+          : `<button type="button" class="ab-act" data-open-ask="${esc(a.id)}"><span>answer</span></button>`
+        }
+      </div>`;
+  }).join('');
+
+  host.querySelectorAll('.ask-banner').forEach((el) => {
+    el.addEventListener('click', () => {
+      const ask = asks.find((x) => x.id === el.dataset.askId);
+      if (ask) openAskSheet(ask);
+    });
+  });
+}
+
+function renderScene() {
+  const wrap = $('#scene-wrap');
+  wrap.hidden = !state.sceneOpen;
+  if (!state.sceneOpen) {
+    wrap.innerHTML = '';
+    return;
+  }
+  const repos = state.status?.repos || [];
+  const activeRepos = repos.filter((r) => !r.paused).length;
+  const lanes = state.lanes.filter((l) => ['starting', 'running', 'working', 'idle', 'asleep'].includes(l.state));
+  const asks = state.status?.open_asks?.length || 0;
+  const loadClass = asks > 0 ? 'sign-held heat-held light-held' : lanes.length > 0 ? 'sign-busy heat-busy light-busy' : 'sign-calm heat-calm light-calm';
+  const sceneSvgHtml = state.sceneSvg
+    ? state.sceneSvg.replace('<svg ', '<svg class="rsn" ')
+    : '<div style="height:140px;background:var(--card)"></div>';
+  const laneChips = lanes.length
+    ? lanes.map((l) => {
+        const sp = state.themeJson?.actions?.[l.role || 'impl'] || 'a-bound';
+        return `<span class="scene-lane-chip" data-lane="${esc(l.name)}">
+          <svg viewBox="0 0 16 16"><use href="#${esc(sp)}"></use></svg>
+          <span>${esc(l.name)} · ${esc(l.state)}</span>
+        </span>`;
+      }).join('')
+    : '<span class="scene-pill">all quiet in the paddock</span>';
+
+  wrap.innerHTML = `
+    <div id="scene" class="scene-panel ${loadClass}">
+      ${sceneSvgHtml}
+      <div class="scene-overlay">
+        <div class="scene-meta">
+          <span class="scene-pill">${activeRepos}/${repos.length} active repos · ${lanes.length} lanes · ${state.issues.length} open issues</span>
+          <span class="scene-pill">${esc(state.pack)}</span>
+        </div>
+        <div class="scene-lanes">${laneChips}</div>
+      </div>
+    </div>`;
+
+  wrap.querySelectorAll('[data-lane]').forEach((el) => {
+    el.addEventListener('click', () => openLaneTail(el.dataset.lane));
+  });
+}
+
+function sparkSvg(values) {
+  const arr = Array.isArray(values) && values.length ? values : [0, 0, 0, 0, 0, 0, 0];
+  const max = Math.max(1, ...arr);
+  const w = 100, h = 18;
+  const pts = arr.map((v, i) => {
+    const x = arr.length === 1 ? w : (i / (arr.length - 1)) * w;
+    const y = h - 2 - (v / max) * (h - 4);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const area = `0,${h} ${pts.join(' ')} ${w},${h}`;
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+    <polygon class="spark-fill" points="${area}"></polygon>
+    <polyline points="${pts.join(' ')}"></polyline>
+  </svg>`;
+}
+
+function renderQueue() {
+  const repos = state.status?.repos || [];
+  const stats = state.stats || {
+    merged_7d: 0, merged_daily: [0,0,0,0,0,0,0], done_today: 0, busy: 0,
+    approval: 0, owner: 0, rate_limited: 0, rounds_per_issue: 1.0,
+    in_flight: 0, in_flight_cap: 0, needs_you: 0, in_progress: 0, queued: 0,
+  };
+  const pausedReposCount = repos.filter((r) => r.paused).length;
+  const activeReposCount = repos.length - pausedReposCount;
+
+  const qLower = state.search.trim().toLowerCase();
+  const filtered = state.issues.filter((it) => {
+    if (state.repoFilter && it.repo !== state.repoFilter) return false;
+    if (state.queueFilter === 'paused' && !it.paused) return false;
+    if (state.queueFilter === 'queued' && !it.queued) return false;
+    if (qLower) {
+      const hay = `${it.repo}#${it.number} ${it.title} ${(it.labels || []).join(' ')}`.toLowerCase();
+      if (!hay.includes(qLower)) return false;
+    }
+    return true;
+  });
+
+  const inProgressItems = filtered.filter((i) => i.queued && ['impl', 'checking', 'review', 'fix', 'ready-to-merge'].includes(i.stage));
+  const queuedItems = filtered.filter((i) => i.queued && !['impl', 'checking', 'review', 'fix', 'ready-to-merge'].includes(i.stage));
+  const backlogItems = filtered.filter((i) => !i.queued);
+  const shownBacklog = backlogItems.slice(0, state.issueLimit);
+
+  const issueRowHtml = (it) => {
+    const spKey = it.stage === 'impl' || it.stage === 'fix' ? 'impl'
+      : it.stage === 'review' ? 'rev'
+      : it.stage === 'waiting-ask' ? 'needs'
+      : 'queued';
+    const labels = (it.labels || []).slice(0, 3).map((l) => `<span class="lbl">${esc(l)}</span>`).join(' ');
+    const stageTag = it.queued
+      ? `<span class="lbl queued">${esc(it.stage || 'queued')}${it.pr_number ? ` · PR #${it.pr_number}` : ''}</span>`
+      : (it.paused ? `<span class="lbl paused">paused</span>` : '');
+    return `
+      <div class="row tap" data-issue-repo="${esc(it.repo)}" data-issue-num="${it.number}">
+        ${spriteIcon(spKey, it.queued ? '>' : '#')}
+        <div class="rm">
+          <span class="rt"><b>${esc(it.repo)}#${it.number}</b> ${esc(it.title)}</span>
+          <span class="rs">${stageTag} ${labels}</span>
+        </div>
+        <span class="rv">${it.queued ? esc(it.stage || 'queued') : 'open'}</span>
+      </div>`;
+  };
+
+  $('#main').innerHTML = `
+    <div class="tabh">
+      <span class="tw"><b>the paddock</b> <span class="m">· queue</span></span>
+      <button id="btn-fleets" type="button"><span>fleets…</span></button>
+      <button id="btn-drive" type="button"><span>drive all now</span></button>
+    </div>
+
+    <div class="chips">
+      <button type="button" class="${state.queueFilter === 'all' ? 'on' : ''}" data-qf="all"><span>all ${state.issues.length}</span></button>
+      <button type="button" class="${state.queueFilter === 'queued' ? 'on' : ''}" data-qf="queued"><span>queued ${state.queue.length}</span></button>
+      <button type="button" class="${state.queueFilter === 'paused' ? 'on' : ''}" data-qf="paused"><span>paused ${pausedReposCount}</span></button>
+      ${state.repoFilter ? `<button type="button" class="on" id="btn-clear-repo"><span>repo:${esc(state.repoFilter)} ×</span></button>` : ''}
+    </div>
+
+    <div class="stats">
+      <div class="st"><b>${stats.merged_7d}</b><span class="m">merged · 7d</span>${sparkSvg(stats.merged_daily)}</div>
+      <div class="st"><b>${stats.busy}</b><span class="m">busy</span></div>
+      <div class="st ${stats.approval ? 'warn' : ''}"><b>${stats.approval}</b><span class="m">approval</span></div>
+      <div class="st ${stats.owner ? 'warn' : ''}"><b>${stats.owner}</b><span class="m">owner</span></div>
+      <div class="st ${stats.rate_limited ? 'warn' : ''}"><b>${stats.rate_limited}</b><span class="m">rate-limited</span></div>
+      <div class="st"><b>${Number(stats.rounds_per_issue || 1).toFixed(1)}</b><span class="m">rounds / issue</span></div>
+      <div class="st"><b>${stats.in_flight}/${stats.in_flight_cap}</b><span class="m">in flight</span></div>
+      <div class="st"><b>${state.issues.length}</b><span class="m">open issues</span></div>
+    </div>
+
+    <div class="stats">
+      <div class="st ${stats.needs_you ? 'warn' : ''}"><b>${stats.needs_you}</b><span class="m">needs you</span></div>
+      <div class="st"><b>${stats.in_progress}</b><span class="m">in progress</span></div>
+      <div class="st"><b>${stats.queued}</b><span class="m">queued</span></div>
+      <div class="st"><b>${stats.done_today}</b><span class="m">done today</span></div>
+    </div>
+
+    <div class="filter-bar">
+      <input id="issue-search" type="search" value="${esc(state.search)}" placeholder="filter ${state.issues.length} open issues (repo, #num, title, label)…">
+      <button id="btn-new-issue" type="button"><span>+ new issue</span></button>
+    </div>
+
+    ${inProgressItems.length ? `<p class="sh g">in progress (${inProgressItems.length})</p><div class="list">${inProgressItems.map(issueRowHtml).join('')}</div>` : ''}
+    ${queuedItems.length ? `<p class="sh">queued (${queuedItems.length})</p><div class="list">${queuedItems.map(issueRowHtml).join('')}</div>` : ''}
+
+    <p class="sh">open issues (${backlogItems.length}${state.repoFilter ? ` in ${esc(state.repoFilter)}` : ''}${activeReposCount === 0 && pausedReposCount > 0 ? ' · all fleets paused' : ''})</p>
+    <div class="list">
+      ${shownBacklog.length ? shownBacklog.map(issueRowHtml).join('') : '<p class="m" style="padding:12px 0">no matching issues</p>'}
+    </div>
+    ${backlogItems.length > shownBacklog.length
+      ? `<div class="pager"><button id="btn-more-issues" type="button"><span>show more (${backlogItems.length - shownBacklog.length} remaining)</span></button></div>`
+      : ''}
+  `;
+
+  $('#btn-fleets').addEventListener('click', openFleetsSheet);
+  $('#btn-drive').addEventListener('click', () => triggerDrive(state.repoFilter || null));
+  $('#btn-new-issue').addEventListener('click', openNewIssueSheet);
+  $('#btn-clear-repo')?.addEventListener('click', () => { state.repoFilter = ''; state.issueLimit = 80; renderQueue(); });
+  $('#btn-more-issues')?.addEventListener('click', () => { state.issueLimit += 100; renderQueue(); });
+
+  document.querySelectorAll('[data-qf]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.queueFilter = b.dataset.qf;
+      state.issueLimit = 80;
+      renderQueue();
+    });
+  });
+
+  const inp = $('#issue-search');
+  inp.addEventListener('input', () => {
+    const pos = inp.selectionStart;
+    state.search = inp.value;
+    state.issueLimit = 80;
+    renderQueue();
+    const again = $('#issue-search');
+    if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+  });
+
+  document.querySelectorAll('[data-issue-repo]').forEach((row) => {
+    row.addEventListener('click', () => {
+      const repo = row.dataset.issueRepo;
+      const num = Number(row.dataset.issueNum);
+      const it = state.issues.find((x) => x.repo === repo && x.number === num);
+      if (it) openIssueSheet(it);
+    });
+  });
+}
+
+function classifyEvent(ev) {
+  const k = String(ev.kind || '');
+  if (k === 'merged') return 'merges';
+  if (k === 'verdict') return 'verdicts';
+  if (k.includes('ask') || k === 'needs-decision') return 'asks';
+  if (k.includes('spawn') || k.includes('lane') || k === 'run-done') return 'lanes';
+  return 'other';
+}
+
+function isImportant(ev) {
+  const c = classifyEvent(ev);
+  return c === 'merges' || c === 'asks' || (c === 'verdicts' && String(ev.data?.body || '').startsWith('FAIL'));
+}
+
+function eventSummary(ev) {
+  const k = String(ev.kind || '');
+  const d = ev.data || {};
+  const issueRef = ev.issue != null ? `${ev.repo}#${ev.issue}` : ev.repo;
+  const titleText = d.title ? ` ${d.title}` : '';
+  if (k === 'merged') {
+    const pr = d.pr || d.pr_number ? ` · PR #${d.pr || d.pr_number}` : '';
+    return {
+      sprite: 'merged',
+      ascii: '✓',
+      title: `merged into ${d.into || 'staging'}${pr}`,
+      sub: `${issueRef}${titleText}`,
+    };
+  }
+  if (k === 'verdict') {
+    const body = String(d.body || '');
+    const pass = body.startsWith('PASS');
+    const fail = body.startsWith('FAIL');
+    return {
+      sprite: fail ? 'fail' : 'rev',
+      ascii: fail ? '!' : '≡',
+      title: fail ? 'verdict · FAIL' : pass ? 'verdict · PASS' : 'verdict',
+      sub: `${issueRef}${titleText}`,
+      tone: fail ? 'bad' : '',
+    };
+  }
+  if (k === 'ask-opened' || k === 'needs-decision') {
+    return {
+      sprite: 'needs',
+      ascii: '?',
+      title: `ask · ${d.kind || 'owner'}`,
+      sub: `${issueRef} ${trunc(d.question || d.title || '', 110)}`,
+      tone: 'warn',
+    };
+  }
+  if (k === 'ask-answered') {
+    return {
+      sprite: 'done',
+      ascii: '✓',
+      title: `ask answered · ${ev.actor}`,
+      sub: `${issueRef} ${trunc(d.answer || '', 100)}`,
+    };
+  }
+  if (k === 'spawn-started' || k === 'lane-spawned') {
+    return {
+      sprite: d.role === 'rev' ? 'rev' : 'impl',
+      ascii: '>',
+      title: `spawned ${d.role || 'lane'}${d.agent ? ` · ${d.agent}` : ''}`,
+      sub: `${issueRef}${titleText}`,
+    };
+  }
+  if (k === 'run-done') {
+    return {
+      sprite: 'done',
+      ascii: '·',
+      title: `lane done · ${d.agent || ev.actor}`,
+      sub: `${issueRef}${titleText}`,
+    };
+  }
+  return {
+    sprite: 'queued',
+    ascii: '·',
+    title: `${k}${ev.actor ? ` · ${ev.actor}` : ''}`,
+    sub: `${issueRef}${titleText}`,
+  };
+}
+
+function renderEvents() {
+  const filters = ['all', 'merges', 'verdicts', 'lanes', 'asks', 'important'];
+  const filtered = state.events.filter((ev) => {
+    if (state.repoFilter && ev.repo !== state.repoFilter) return false;
+    if (state.eventFilter === 'all') return true;
+    if (state.eventFilter === 'important') return isImportant(ev);
+    return classifyEvent(ev) === state.eventFilter;
+  });
+
+  const groups = new Map();
+  for (const ev of filtered) {
+    const b = dayBucket(ev.ts);
+    if (!groups.has(b)) groups.set(b, []);
+    groups.get(b).push(ev);
+  }
+
+  let sectionsHtml = '';
+  for (const [bucket, evs] of groups.entries()) {
+    sectionsHtml += `<p class="sh">${esc(bucket)}</p><div class="list">`;
+    sectionsHtml += evs.map((ev) => {
+      const s = eventSummary(ev);
+      return `
+        <div class="row tap" data-ev-seq="${ev.seq}">
+          ${spriteIcon(s.sprite, s.ascii)}
+          <div class="rm">
+            <span class="rt">${esc(s.title)}</span>
+            <span class="rs ${s.tone || ''}">${esc(s.sub)}</span>
+          </div>
+          <span class="rv">${esc(relAge(ev.ts))}</span>
+        </div>`;
+    }).join('');
+    sectionsHtml += '</div>';
+  }
+
+  $('#main').innerHTML = `
+    <div class="tabh">
+      <span class="tw"><b>logbook</b> <span class="m">· events</span></span>
+      ${state.repoFilter ? `<button type="button" id="ev-clear-repo"><span>repo:${esc(state.repoFilter)} ×</span></button>` : ''}
+    </div>
+    <div class="chips">
+      ${filters.map((f) => `<button type="button" class="${state.eventFilter === f ? 'on' : ''}" data-ef="${f}"><span>${f}</span></button>`).join('')}
+    </div>
+    ${sectionsHtml || '<p class="m" style="padding:12px 0">no events match this filter</p>'}
+  `;
+
+  $('#ev-clear-repo')?.addEventListener('click', () => { state.repoFilter = ''; renderEvents(); });
+  document.querySelectorAll('[data-ef]').forEach((b) => {
+    b.addEventListener('click', () => { state.eventFilter = b.dataset.ef; renderEvents(); });
+  });
+  document.querySelectorAll('[data-ev-seq]').forEach((row) => {
+    row.addEventListener('click', () => {
+      const seq = Number(row.dataset.evSeq);
+      const ev = state.events.find((x) => x.seq === seq);
+      if (ev) openEventSheet(ev);
+    });
+  });
+}
+
+function renderLanes() {
+  const repos = state.status?.repos || [];
+  const countsByRepo = new Map();
+  for (const it of state.issues) {
+    countsByRepo.set(it.repo, (countsByRepo.get(it.repo) || 0) + 1);
+  }
+  const liveLanes = state.lanes.filter((l) => ['starting', 'running', 'working', 'idle', 'asleep'].includes(l.state));
+  const otherLanes = state.lanes.filter((l) => !liveLanes.includes(l));
+
+  const laneRow = (l) => `
+    <div class="row tap" data-lane-name="${esc(l.name)}">
+      ${spriteIcon(l.role === 'rev' ? 'rev' : 'impl', '>')}
+      <div class="rm">
+        <span class="rt"><b>${esc(l.name)}</b> ${l.repo && l.issue ? `${esc(l.repo)}#${l.issue}` : ''}</span>
+        <span class="rs">${esc(l.role || 'lane')} · ${esc(l.cwd || '')}</span>
+      </div>
+      <span class="tag ${l.state === 'working' || l.state === 'running' ? 'working' : ''}">${esc(l.state)}</span>
+    </div>`;
+
+  const repoRow = (r) => {
+    const openN = countsByRepo.get(r.name) || 0;
+    return `
+      <div class="row tap" data-repo-jump="${esc(r.name)}">
+        ${spriteIcon(r.paused ? 'idle' : 'queued', r.paused ? '||' : '●')}
+        <div class="rm">
+          <span class="rt"><b>${esc(r.name)}</b> <span class="m">(${esc(r.provider)} · ${esc(r.integration)})</span></span>
+          <span class="rs">${openN} open issues · ${r.in_flight}/${r.configured_cap} in flight · ${r.queued} queued</span>
+        </div>
+        <span class="tag ${r.paused ? 'warn' : 'ok'}">${r.paused ? 'paused' : 'active'}</span>
+      </div>`;
+  };
+
+  $('#main').innerHTML = `
+    <div class="tabh">
+      <span class="tw"><b>lanes</b> <span class="m">· shed</span></span>
+      <button id="btn-drive-lanes" type="button"><span>drive all now</span></button>
+    </div>
+
+    <p class="sh ${liveLanes.length ? 'g' : ''}">live lanes (${liveLanes.length})</p>
+    <div class="list">
+      ${liveLanes.length ? liveLanes.map(laneRow).join('') : '<p class="m" style="padding:8px 0">no active lanes running in shed</p>'}
+    </div>
+
+    ${otherLanes.length ? `<p class="sh">recent lanes (${otherLanes.length})</p><div class="list">${otherLanes.slice(0, 15).map(laneRow).join('')}</div>` : ''}
+
+    <p class="sh">attached repos (${repos.length})</p>
+    <div class="list">
+      ${repos.map(repoRow).join('')}
+    </div>
+  `;
+
+  $('#btn-drive-lanes').addEventListener('click', () => triggerDrive(null));
+  document.querySelectorAll('[data-lane-name]').forEach((row) => {
+    row.addEventListener('click', () => openLaneTail(row.dataset.laneName));
+  });
+  document.querySelectorAll('[data-repo-jump]').forEach((row) => {
+    row.addEventListener('click', () => {
+      state.repoFilter = row.dataset.repoJump;
+      state.queueFilter = 'all';
+      state.tab = 'queue';
+      location.hash = 'queue';
+      localStorage.setItem('drover.tab', 'queue');
+      renderAll();
+    });
+  });
+}
+
+function openSheet(title, html, bindFn) {
+  $('#sheet-title').textContent = title;
+  $('#sheet-body').innerHTML = html;
+  $('#sheet').hidden = false;
+  H.classList.add('sheet');
+  if (bindFn) bindFn($('#sheet-body'));
+}
+
+function closeSheet() {
+  $('#sheet').hidden = true;
+  H.classList.remove('sheet');
+}
+
+function openAskSheet(ask) {
+  const num = ask.issue != null ? `${ask.repo}#${ask.issue}` : ask.repo;
+  const optsHtml = (ask.options || []).map((opt, idx) => `
+    <button type="button" class="pick" data-opt="${idx + 1}"><span>${idx + 1}. ${esc(opt)}</span></button>
+  `).join('');
+  openSheet(`ask · ${num} (${ask.kind})`, `
+    <p class="m">id ${esc(ask.id)} · opened ${esc(relAge(ask.created_at))} ago</p>
+    <div class="body-md">${esc(ask.question)}</div>
+    ${optsHtml ? `<p class="sh">choose an option</p><div class="choice">${optsHtml}</div>` : ''}
+    <p class="sh">or reply directly</p>
+    <div class="other">
+      <input id="ask-custom" type="text" placeholder="type answer…">
+      <button id="ask-send" type="button"><span>send</span></button>
+    </div>
+  `, (root) => {
+    const submit = async (choice) => {
+      if (!choice.trim()) return;
+      try {
+        await api(`/api/v1/asks/${encodeURIComponent(ask.id)}/answer`, {
+          method: 'POST',
+          body: JSON.stringify({ choice, actor: 'owner' }),
+        });
+        closeSheet();
+        showToast('ask answered', 'g');
+        refresh(true);
+      } catch (e) {
+        showToast(`failed: ${e.message}`, 'r');
+      }
+    };
+    root.querySelectorAll('[data-opt]').forEach((b) => {
+      b.addEventListener('click', () => submit(b.dataset.opt));
+    });
+    root.querySelector('#ask-send').addEventListener('click', () => {
+      submit(root.querySelector('#ask-custom').value);
+    });
+  });
+}
+
+function openIssueSheet(it) {
+  const labels = (it.labels || []).map((l) => `<span class="lbl">${esc(l)}</span>`).join(' ');
+  openSheet(`${it.repo}#${it.number}`, `
+    <p><b>${esc(it.title)}</b></p>
+    <p class="m">
+      state: ${esc(it.state)} · repo: ${esc(it.repo)} ${it.paused ? '(paused)' : '(active)'}
+      ${it.queued ? ` · stage: ${esc(it.stage || 'queued')}` : ''}
+      ${it.pr_number ? ` · PR #${it.pr_number}` : ''}
+    </p>
+    ${labels ? `<p>${labels}</p>` : ''}
+    <div class="bar">
+      ${it.queued
+        ? `<button id="iss-unqueue" type="button" class="bad"><span>remove from queue</span></button>`
+        : `<button id="iss-enqueue" type="button"><span>enqueue</span></button>`
+      }
+      <button id="iss-filter-repo" type="button"><span>filter ${esc(it.repo)}</span></button>
+    </div>
+    <div class="body-md">${esc(it.body || '(no description)')}</div>
+  `, (root) => {
+    root.querySelector('#iss-enqueue')?.addEventListener('click', async () => {
+      try {
+        await api('/api/v1/queue', {
+          method: 'POST',
+          body: JSON.stringify({ repo: it.repo, issue: it.number, actor: 'ui' }),
+        });
+        closeSheet();
+        showToast(`queued ${it.repo}#${it.number}`, 'g');
+        refresh(true);
+      } catch (e) { showToast(e.message, 'r'); }
+    });
+    root.querySelector('#iss-unqueue')?.addEventListener('click', async () => {
+      try {
+        await api(`/api/v1/queue/${encodeURIComponent(it.repo)}/${it.number}`, { method: 'DELETE' });
+        closeSheet();
+        showToast(`removed ${it.repo}#${it.number}`, 'g');
+        refresh(true);
+      } catch (e) { showToast(e.message, 'r'); }
+    });
+    root.querySelector('#iss-filter-repo')?.addEventListener('click', () => {
+      state.repoFilter = it.repo;
+      closeSheet();
+      renderQueue();
+    });
+  });
+}
+
+function openNewIssueSheet() {
+  const repos = state.status?.repos || [];
+  const defaultRepo = state.repoFilter || repos[0]?.name || 'drover';
+  openSheet('new issue (anvil)', `
+    <div class="fd">
+      <span class="fk">repo</span>
+      <select id="ni-repo" class="inp">
+        ${repos.map((r) => `<option value="${esc(r.name)}" ${r.name === defaultRepo ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}
+      </select>
+    </div>
+    <div class="fd">
+      <span class="fk">title</span>
+      <input id="ni-title" type="text" placeholder="issue title">
+    </div>
+    <div class="fd">
+      <span class="fk">labels</span>
+      <input id="ni-labels" type="text" placeholder="comma-separated (optional)">
+    </div>
+    <div class="fd">
+      <span class="fk">enqueue now</span>
+      <input id="ni-enqueue" type="checkbox">
+    </div>
+    <p class="sh">body</p>
+    <textarea id="ni-body" class="inp" placeholder="description / acceptance criteria…"></textarea>
+    <div class="bar">
+      <button id="ni-submit" type="button"><span>create issue</span></button>
+    </div>
+  `, (root) => {
+    root.querySelector('#ni-submit').addEventListener('click', async () => {
+      const repo = root.querySelector('#ni-repo').value;
+      const title = root.querySelector('#ni-title').value.trim();
+      const body = root.querySelector('#ni-body').value;
+      const labels = root.querySelector('#ni-labels').value.split(',').map((x) => x.trim()).filter(Boolean);
+      const enqueue = root.querySelector('#ni-enqueue').checked;
+      if (!title) return showToast('title is required', 'a');
+      try {
+        const created = await api(`/api/v1/repos/${encodeURIComponent(repo)}/issues`, {
+          method: 'POST',
+          body: JSON.stringify({ title, body, labels, enqueue, actor: 'ui' }),
+        });
+        closeSheet();
+        showToast(`created ${repo}#${created.number}`, 'g');
+        refresh(true);
+      } catch (e) {
+        showToast(e.message, 'r');
+      }
+    });
+  });
+}
+
+function openFleetsSheet() {
+  const repos = state.status?.repos || [];
+  const counts = new Map();
+  for (const it of state.issues) counts.set(it.repo, (counts.get(it.repo) || 0) + 1);
+  openSheet(`fleets (${repos.length})`, `
+    <div class="bar">
+      <button id="fl-all" type="button"><span>show all repos</span></button>
+    </div>
+    <div class="list">
+      ${repos.map((r) => `
+        <div class="row tap" data-pick-repo="${esc(r.name)}">
+          <div class="rm">
+            <span class="rt"><b>${esc(r.name)}</b></span>
+            <span class="rs">${counts.get(r.name) || 0} open · ${r.in_flight}/${r.configured_cap} in flight · ${r.queued} queued</span>
+          </div>
+          <span class="tag ${r.paused ? 'warn' : 'ok'}">${r.paused ? 'paused' : 'active'}</span>
+        </div>
+      `).join('')}
+    </div>
+  `, (root) => {
+    root.querySelector('#fl-all').addEventListener('click', () => {
+      state.repoFilter = '';
+      closeSheet();
+      renderAll();
+    });
+    root.querySelectorAll('[data-pick-repo]').forEach((row) => {
+      row.addEventListener('click', () => {
+        state.repoFilter = row.dataset.pickRepo;
+        state.queueFilter = 'all';
+        closeSheet();
+        renderAll();
+      });
+    });
+  });
+}
+
+function openEventSheet(ev) {
+  const s = eventSummary(ev);
+  const body = ev.data?.body ? `<div class="body-md">${esc(ev.data.body)}</div>` : '';
+  openSheet(`${s.title}`, `
+    <p class="m">${esc(ev.repo)}${ev.issue != null ? `#${ev.issue}` : ''} · ${new Date(ev.ts * 1000).toLocaleString()} · actor: ${esc(ev.actor)}</p>
+    ${ev.data?.title ? `<p><b>${esc(ev.data.title)}</b></p>` : ''}
+    ${body}
+    <p class="sh">payload</p>
+    <pre>${esc(JSON.stringify(ev.data, null, 2))}</pre>
+  `);
+}
+
+async function openLaneTail(name) {
+  openSheet(`lane · ${name}`, '<p class="m">loading log tail…</p>');
+  try {
+    const res = await api(`/api/v1/lanes/${encodeURIComponent(name)}/tail?lines=140`);
+    $('#sheet-body').innerHTML = `<pre>${esc(res.tail || '(empty log)')}</pre>`;
+  } catch (e) {
+    $('#sheet-body').innerHTML = `<p class="msg r">${esc(e.message)}</p>`;
+  }
+}
+
+function openSettingsSheet() {
+  openSheet('settings', `
+    <p class="sh">sprite pack</p>
+    <div class="chips">
+      ${PACKS.map((p) => `<button type="button" class="${state.pack === p ? 'on' : ''}" data-set-pack="${p}"><span>${p}</span></button>`).join('')}
+    </div>
+    <p class="sh">colour scheme</p>
+    <div class="list">
+      ${SCHEMES.map((s) => `
+        <div class="row tap" data-set-scheme="${esc(s.id)}">
+          <div class="rm"><span class="rt">${esc(s.label)}</span></div>
+          <span class="rv">${state.scheme === s.id ? '● active' : ''}</span>
+        </div>
+      `).join('')}
+    </div>
+  `, (root) => {
+    root.querySelectorAll('[data-set-pack]').forEach((b) => {
+      b.addEventListener('click', () => {
+        applyPack(b.dataset.setPack);
+        closeSheet();
+      });
+    });
+    root.querySelectorAll('[data-set-scheme]').forEach((row) => {
+      row.addEventListener('click', () => {
+        applyScheme(row.dataset.setScheme);
+        closeSheet();
+      });
+    });
+  });
+}
+
+async function triggerDrive(repo) {
+  try {
+    showToast(repo ? `driving ${repo}…` : 'driving all active repos…', 'a');
+    await api('/api/v1/drive', {
+      method: 'POST',
+      body: JSON.stringify(repo ? { repo } : {}),
+    });
+    showToast('drive pass complete', 'g');
+    refresh(true);
+  } catch (e) {
+    showToast(`drive error: ${e.message}`, 'r');
+  }
+}
+
+function renderAll() {
+  syncHeader();
+  renderAsksBanner();
+  renderScene();
+  if (state.tab === 'queue') renderQueue();
+  else if (state.tab === 'events') renderEvents();
+  else renderLanes();
+}
+
+function connectSse() {
+  const es = new EventSource('/api/v1/stream');
+  es.onopen = () => { state.live = 'on'; syncHeader(); };
+  es.addEventListener('update', () => { refresh(true); });
+  es.onerror = () => { state.live = 'wait'; syncHeader(); };
+}
+
+$('#scb').addEventListener('click', () => {
+  state.sceneOpen = !state.sceneOpen;
+  localStorage.setItem('drover.scene', state.sceneOpen ? '1' : '0');
+  syncHeader();
+  renderScene();
+});
+$('#rf').addEventListener('click', () => refresh(false));
+$('#sysb').addEventListener('click', openSettingsSheet);
+$('#sheet-close').addEventListener('click', closeSheet);
+$('#sheet').addEventListener('click', (e) => { if (e.target === $('#sheet')) closeSheet(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
+
+document.querySelectorAll('#nav a').forEach((a) => {
+  a.addEventListener('click', (e) => {
+    e.preventDefault();
+    state.tab = a.dataset.tab;
+    location.hash = state.tab;
+    localStorage.setItem('drover.tab', state.tab);
+    renderAll();
+  });
+});
+
+window.addEventListener('hashchange', () => {
+  const h = location.hash.replace(/^#/, '');
+  if (['queue', 'events', 'lanes'].includes(h) && h !== state.tab) {
+    state.tab = h;
+    renderAll();
+  }
+});
+
+setInterval(syncHeader, 30000);
+
+await applyScheme(state.scheme);
+await applyPack(state.pack);
+await refresh(false);
+connectSse();
