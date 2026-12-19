@@ -39,7 +39,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, epicOf, epicSegments, epicProgress };",
     )
 );
 
@@ -696,6 +696,97 @@ test("an open lightbox owns arrows and Esc ahead of the board shortcuts", () => 
   ctx.lightbox = null;
   key("Escape");
   assert.deepEqual(calls.at(-1), "shortcut", "with no lightbox, keys go to the board shortcuts");
+});
+
+// ---- #15: visual-only epic:<slug> grouping in the Queue view ----
+test("epicOf reads the epic:<slug> label; other labels give none", () => {
+  assert.equal(pure.epicOf(["bug", "epic:anvil-ui"]), "anvil-ui");
+  assert.equal(pure.epicOf(["Epic: big thing "]), "big thing");
+  assert.equal(pure.epicOf(["epic", "epic:", "epics:x", "bug"]), "");
+  assert.equal(pure.epicOf(undefined), "");
+});
+
+test("epicSegments gathers members at the first member's place and keeps order", () => {
+  const rows = [
+    { n: 1, labels: ["epic:a"] },
+    { n: 2, labels: [] },
+    { n: 3, labels: ["epic:b"] },
+    { n: 4, labels: ["epic:a"] },
+  ];
+  const segs = pure.epicSegments(rows).map((g) => `${g.epic || "-"}:${g.rows.map((r) => r.n).join(",")}`);
+  assert.deepEqual(segs, ["a:1,4", "-:2", "b:3"]);
+});
+
+test("epicProgress counts closed or merged members over open + closed issues, deduped", () => {
+  const issues = [
+    { repo: "r", number: 1, state: "open", labels: ["epic:a"] },
+    { repo: "r", number: 2, state: "open", labels: ["epic:a"] },
+    { repo: "r", number: 3, state: "closed", labels: ["epic:a"] },
+    { repo: "r", number: 1, state: "closed", labels: ["epic:a"] },
+    { repo: "s", number: 1, state: "open", labels: ["epic:a"] },
+    { repo: "r", number: 9, state: "open", labels: ["bug"] },
+  ];
+  const p = pure.epicProgress(issues, [{ repo: "r", issue: 2, stage: "merged" }]);
+  assert.deepEqual(Object.fromEntries(p), { a: { merged: 2, total: 4 } });
+});
+
+const EPIC_ISSUES = [
+  { repo: "a", number: 2, title: "two", state: "open", labels: ["epic:anvil-ui"] },
+  { repo: "a", number: 5, title: "five", state: "open", labels: ["epic:anvil-ui"] },
+  { repo: "b", number: 7, title: "seven", state: "open", labels: ["bug"] },
+];
+const EPIC_CLOSED = [
+  { repo: "a", number: 1, state: "closed", labels: ["epic:anvil-ui"] },
+  { repo: "a", number: 3, state: "closed", labels: ["epic:<x>"] },
+];
+const epicBoard = (over = {}) => boardSandbox({
+  queue: Q, issues: EPIC_ISSUES, closedIssues: EPIC_CLOSED,
+  epicGroup: true, epicCollapsed: new Set(), ...over,
+});
+
+test("[queue] epic header shows slug and n/m merged; members nest under it with their ranks", () => {
+  const { t, host } = epicBoard();
+  t.renderQueue();
+  const h = host.innerHTML;
+  assert.match(h, /<button type="button" class="eh" data-epic="anvil-ui" aria-expanded="true">[\s\S]*?<b>epic:anvil-ui<\/b> <span class="m">· 1\/3 merged<\/span>/);
+  // rank order 1:b#7, then the epic group (2:a#2, 3:a#5) nested and numbered as before
+  const order = [...h.matchAll(/data-epic="([^"]+)"|<div class="row tap( in1)?"[^>]*>\s*<span class="qn"[^>]*>(\d+)<\/span>[\s\S]*?<b>([^<]+)<\/b>/g)]
+    .map((m) => (m[1] ? `epic:${m[1]}` : `${m[3]}:${m[4]}${m[2] ? ":in" : ""}`));
+  assert.deepEqual(order, ["1:b#7", "epic:anvil-ui", "2:a#2:in", "3:a#5:in"]);
+  assert.ok(!h.includes('data-epic="bug"'), "non-epic rows get no header");
+  assert.ok(!/<span class="lbl">epic:anvil-ui<\/span>/.test(h), "nested rows drop the redundant epic label chip");
+  assert.match(h, /data-epic-toggle/, "group-by-epic toggle shown when epics exist");
+});
+
+test("[queue] collapsed epic hides members but keeps the header; grouping off renders flat", () => {
+  const c = epicBoard({ epicCollapsed: new Set(["anvil-ui"]) });
+  c.t.renderQueue();
+  assert.match(c.host.innerHTML, /data-epic="anvil-ui" aria-expanded="false">\s*<span class="ec">▸<\/span>/);
+  assert.ok(!c.host.innerHTML.includes("<b>a#2</b>") && !c.host.innerHTML.includes("<b>a#5</b>"));
+  assert.ok(c.host.innerHTML.includes("<b>b#7</b>"));
+
+  const off = epicBoard({ epicGroup: false });
+  off.t.renderQueue();
+  assert.ok(!off.host.innerHTML.includes('class="eh"'));
+  assert.ok(off.host.innerHTML.includes('<span class="lbl">epic:anvil-ui</span>'), "flat rows keep the label");
+  assert.match(off.host.innerHTML, /class="qn"[^>]*>2<\/span>[\s\S]*?<b>a#2<\/b>/);
+});
+
+test("[queue] no epic labels: no headers, no toggle, rows unchanged", () => {
+  const { t, host } = boardSandbox({ queue: Q, issues: [EPIC_ISSUES[2]], closedIssues: [], epicGroup: true, epicCollapsed: new Set() });
+  t.renderQueue();
+  assert.ok(!host.innerHTML.includes('class="eh"'));
+  assert.ok(!host.innerHTML.includes("data-epic"));
+  assert.ok(!host.innerHTML.includes(" in1"));
+});
+
+test("[queue] epic slugs are escaped in headers", () => {
+  const { t, host } = boardSandbox({
+    queueFilter: "all", queue: [], closedIssues: [], epicGroup: true, epicCollapsed: new Set(),
+    issues: [{ repo: "a", number: 3, title: "x", state: "open", labels: ["epic:<x>"] }],
+  });
+  t.renderQueue();
+  assert.ok(host.innerHTML.includes("epic:&lt;x&gt;") && !host.innerHTML.includes("epic:<x>"));
 });
 
 // ---- #5: Web Push alerts opt-in (drover#10) ----

@@ -46,6 +46,12 @@ const state = {
   search: '',
   issueLimit: 80,
   eventFilter: 'all',
+  epicGroup: localStorage.getItem('drover.epic-group') !== '0',
+  epicCollapsed: (() => {
+    try { return new Set(JSON.parse(localStorage.getItem('drover.epics-collapsed') || '[]')); } catch { return new Set(); }
+  })(),
+  closedIssues: [],
+  closedAt: 0,
 };
 
 function esc(s) {
@@ -157,6 +163,47 @@ function parseBlockers(text, self = null) {
   return [...new Set(nums.map(Number))]
     .filter((n) => n > 0 && n !== Number(self))
     .sort((a, b) => a - b);
+}
+
+/** The slug of an issue's first `epic:<slug>` label, else '' (visual grouping only). */
+function epicOf(labels = []) {
+  for (const l of labels || []) {
+    const m = /^epic:\s*(\S.*)$/i.exec(String(l ?? '').trim());
+    if (m) return m[1].trim();
+  }
+  return '';
+}
+
+/** Rows in their order; one epic's members gather at its first member's place, the rest stay single. */
+function epicSegments(rows = []) {
+  const out = [];
+  const at = new Map();
+  for (const it of rows) {
+    const slug = epicOf(it.labels);
+    if (!slug) { out.push({ epic: '', rows: [it] }); continue; }
+    if (!at.has(slug)) { at.set(slug, out.length); out.push({ epic: slug, rows: [] }); }
+    out[at.get(slug)].rows.push(it);
+  }
+  return out;
+}
+
+/** Epic slug → { merged, total } over every known issue (open and closed, first copy wins). */
+function epicProgress(issues = [], queue = []) {
+  const mergedQ = new Set(queue.filter((q) => q.stage === 'merged').map((q) => queueKey(q.repo, q.issue)));
+  const seen = new Set();
+  const out = new Map();
+  for (const it of issues) {
+    const slug = epicOf(it.labels);
+    if (!slug) continue;
+    const k = queueKey(it.repo, it.number);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const p = out.get(slug) || { merged: 0, total: 0 };
+    p.total++;
+    if (String(it.state || '').toLowerCase() === 'closed' || mergedQ.has(k)) p.merged++;
+    out.set(slug, p);
+  }
+  return out;
 }
 // --- pure:end
 
@@ -384,6 +431,7 @@ async function refresh(silent = false) {
     state.lastUpdate = Date.now();
     renderAll();
     trackMoments();
+    refreshEpicClosed().then((changed) => { if (changed) renderAll(); });
   } catch (e) {
     showToast(`refresh failed: ${e.message}`, 'r');
   } finally {
@@ -391,6 +439,31 @@ async function refresh(silent = false) {
     $('#ld').hidden = true;
     syncHeader();
   }
+}
+
+// Closed epic members feed the `n/m merged` header count. Fetched only while some open issue carries
+// an epic:<slug> label, and at most once per EPIC_CLOSED_MS, since it lists every closed issue.
+const EPIC_CLOSED_MS = 60_000;
+async function refreshEpicClosed() {
+  if (!state.issues.some((it) => epicOf(it.labels))) {
+    const had = state.closedIssues.length > 0;
+    state.closedIssues = [];
+    return had;
+  }
+  if (Date.now() - state.closedAt < EPIC_CLOSED_MS) return false;
+  state.closedAt = Date.now();
+  try {
+    const all = await api('/api/v1/issues?open=false');
+    state.closedIssues = (Array.isArray(all) ? all : [])
+      .filter((it) => String(it.state || '').toLowerCase() === 'closed' && epicOf(it.labels));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function saveEpicCollapsed() {
+  localStorage.setItem('drover.epics-collapsed', JSON.stringify([...state.epicCollapsed]));
 }
 
 function syncHeader() {
@@ -845,19 +918,22 @@ function renderQueue() {
   });
   const shownBacklog = backlogItems.slice(0, state.issueLimit);
 
-  const issueRowHtml = (it) => {
+  const epics = epicProgress([...state.issues, ...(state.closedIssues || [])], state.queue);
+  const grouping = state.epicGroup && epics.size > 0;
+
+  const issueRowHtml = (it, cls = '') => {
     const spKey = it.stage === 'impl' || it.stage === 'fix' ? 'impl'
       : ['review', 'verify', 'architect', 'design'].includes(it.stage) ? 'rev'
       : it.stage === 'waiting-ask' ? 'needs'
       : 'queued';
-    const labels = (it.labels || []).slice(0, 3).map((l) => `<span class="lbl">${esc(l)}</span>`).join(' ');
+    const labels = (it.labels || []).filter((l) => !cls || !epicOf([l])).slice(0, 3).map((l) => `<span class="lbl">${esc(l)}</span>`).join(' ');
     const stageTag = it.queued
       ? stageBadge(it.stage || 'queued', it.pr_number ? ` · PR #${it.pr_number}` : '')
       : (it.paused ? `<span class="lbl paused">paused</span>` : '');
     const waitTag = it.waiting ? `<span class="lbl paused">${esc(it.waiting)}</span>` : '';
     const blockTag = it.blocked_by?.length ? `<span class="lbl paused">blocked by ${esc(it.blocked_by.map((n) => `#${n}`).join(' '))}</span>` : '';
     return `
-      <div class="row tap" data-issue-repo="${esc(it.repo)}" data-issue-num="${it.number}" data-mo-key="${esc(queueKey(it.repo, it.number))}">
+      <div class="row tap${cls ? ` ${cls}` : ''}" data-issue-repo="${esc(it.repo)}" data-issue-num="${it.number}" data-mo-key="${esc(queueKey(it.repo, it.number))}">
         ${it.rank ? `<span class="qn" title="queue position">${it.rank}</span>` : ''}
         ${spriteIcon(spKey, it.queued ? '>' : '#')}
         <div class="rm">
@@ -866,6 +942,20 @@ function renderQueue() {
         </div>
         ${it.queued ? queueActionsHtml(it) : '<span class="rv">open</span>'}
       </div>`;
+  };
+
+  // Rows of one section; with grouping on, epic members nest under a collapsible header and keep their rank.
+  const rowsHtml = (rows) => {
+    if (!grouping) return rows.map((it) => issueRowHtml(it)).join('');
+    return epicSegments(rows).map((seg) => {
+      if (!seg.epic) return issueRowHtml(seg.rows[0]);
+      const open = !state.epicCollapsed.has(seg.epic);
+      const p = epics.get(seg.epic) || { merged: 0, total: seg.rows.length };
+      return `
+      <button type="button" class="eh" data-epic="${esc(seg.epic)}" aria-expanded="${open}">
+        <span class="ec">${open ? '▾' : '▸'}</span><span><b>epic:${esc(seg.epic)}</b> <span class="m">· ${p.merged}/${p.total} merged</span></span>
+      </button>${open ? seg.rows.map((it) => issueRowHtml(it, 'in1')).join('') : ''}`;
+    }).join('');
   };
 
   const pausedRepoRows = pausedRepos
@@ -899,18 +989,18 @@ function renderQueue() {
       </div>`;
   } else if (state.queueFilter === 'queued') {
     bodySections = `
-      ${inProgressItems.length ? `<p class="sh g">in progress (${inProgressItems.length})</p><div class="list">${inProgressItems.map(issueRowHtml).join('')}</div>` : ''}
+      ${inProgressItems.length ? `<p class="sh g">in progress (${inProgressItems.length})</p><div class="list">${rowsHtml(inProgressItems)}</div>` : ''}
       <p class="sh">queued (${queuedOnlyItems.length}${state.repoFilter ? ` in ${esc(state.repoFilter)}` : ''})</p>
       <div class="list">
-        ${queuedOnlyItems.length ? queuedOnlyItems.map(issueRowHtml).join('') : '<p class="m" style="padding:12px 0">no queued issues</p>'}
+        ${queuedOnlyItems.length ? rowsHtml(queuedOnlyItems) : '<p class="m" style="padding:12px 0">no queued issues</p>'}
       </div>`;
   } else {
     bodySections = `
-      ${inProgressItems.length ? `<p class="sh g">in progress (${inProgressItems.length})</p><div class="list">${inProgressItems.map(issueRowHtml).join('')}</div>` : ''}
-      ${queuedOnlyItems.length ? `<p class="sh">queued (${queuedOnlyItems.length})</p><div class="list">${queuedOnlyItems.map(issueRowHtml).join('')}</div>` : ''}
+      ${inProgressItems.length ? `<p class="sh g">in progress (${inProgressItems.length})</p><div class="list">${rowsHtml(inProgressItems)}</div>` : ''}
+      ${queuedOnlyItems.length ? `<p class="sh">queued (${queuedOnlyItems.length})</p><div class="list">${rowsHtml(queuedOnlyItems)}</div>` : ''}
       <p class="sh">open issues (${backlogItems.length}${state.repoFilter ? ` in ${esc(state.repoFilter)}` : ''}${activeReposCount === 0 && pausedReposCount > 0 ? ' · all fleets paused' : ''})</p>
       <div class="list">
-        ${shownBacklog.length ? shownBacklog.map(issueRowHtml).join('') : '<p class="m" style="padding:12px 0">no matching issues</p>'}
+        ${shownBacklog.length ? rowsHtml(shownBacklog) : '<p class="m" style="padding:12px 0">no matching issues</p>'}
       </div>
       ${backlogItems.length > shownBacklog.length
         ? `<div class="pager"><button id="btn-more-issues" type="button"><span>show more (${backlogItems.length - shownBacklog.length} remaining)</span></button></div>`
@@ -929,6 +1019,7 @@ function renderQueue() {
       <button type="button" class="${state.queueFilter === 'queued' ? 'on' : ''}" data-qf="queued"><span>queued ${state.queue.length}</span></button>
       ${activeRepoChips}
       <button type="button" class="${state.queueFilter === 'paused' ? 'on' : ''}" data-qf="paused"><span>paused ${pausedReposCount}</span></button>
+      ${epics.size && state.queueFilter !== 'paused' ? `<button type="button" class="${state.epicGroup ? 'on' : ''}" data-epic-toggle><span>epics</span></button>` : ''}
       ${state.repoFilter && selectedRepoObj?.paused ? `<button type="button" class="on" id="btn-clear-repo"><span>repo:${esc(state.repoFilter)} ×</span></button>` : ''}
       ${selectedRepoObj ? `<button type="button" class="${selectedRepoObj.paused ? 'btn-resume' : 'btn-pause'}" data-toggle-pause="${esc(selectedRepoObj.name)}" data-next-paused="${selectedRepoObj.paused ? 'false' : 'true'}"><span>${selectedRepoObj.paused ? `resume ${esc(selectedRepoObj.name)}` : `pause ${esc(selectedRepoObj.name)}`}</span></button>` : ''}
     </div>
@@ -991,6 +1082,24 @@ function renderQueue() {
   });
 
   bindPauseButtons($('#main'));
+
+  document.querySelectorAll('[data-epic-toggle]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.epicGroup = !state.epicGroup;
+      localStorage.setItem('drover.epic-group', state.epicGroup ? '1' : '0');
+      renderQueue();
+    });
+  });
+
+  document.querySelectorAll('[data-epic]').forEach((h) => {
+    h.addEventListener('click', () => {
+      const slug = h.dataset.epic;
+      if (state.epicCollapsed.has(slug)) state.epicCollapsed.delete(slug);
+      else state.epicCollapsed.add(slug);
+      saveEpicCollapsed();
+      renderQueue();
+    });
+  });
 
   document.querySelectorAll('[data-paused-repo]').forEach((row) => {
     row.addEventListener('click', () => {
