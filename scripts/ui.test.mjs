@@ -39,7 +39,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, epicOf, epicSegments, epicProgress };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, hostHealth, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, dagLayout, dagNeighbors, dagShown, dagWidth, dagPath, dagSvg, gatePills, checksChip, ciStatus, workflowSteps };",
     )
 );
 
@@ -782,7 +782,7 @@ test("anvilUiUrl maps drover's anvil API URLs onto anvil-ui routes on :3443", ()
 
 test("heavySlots and shedAccounts read /api/v1/status and stay null/empty when absent", () => {
   assert.equal(pure.heavySlots({ repos: [{ name: "a" }] }), null);
-  assert.deepEqual({ ...pure.heavySlots({ heavy: { active: 2, max: 2 } }), repos: [] }, { active: 2, max: 2, full: true, repos: [] });
+  assert.deepEqual({ ...pure.heavySlots({ heavy: { active: 2, max: 2 } }), repos: [], holders: [] }, { active: 2, max: 2, full: true, repos: [], holders: [] });
   const h = pure.heavySlots({ max_heavy: 2, repos: [{ name: "a", heavy: true, in_flight: 1 }, { name: "b", in_flight: 3 }] });
   assert.deepEqual([h.active, h.max, h.full, [...h.repos]], [1, 2, false, ["a"]]);
   assert.deepEqual([pure.heavySlots({ heavy_active: 1 }).max], [null]);
@@ -797,7 +797,7 @@ function sheetSandbox(st = {}) {
   const b = boardSandbox(st);
   vm.runInContext(
     slice(appSrc, "function relAge(", "function dayBucket(") +
-      "globalThis.__g = { gatesHtml, hostBarHtml, repoCapsHtml, prInlineHtml, roundTag, askRoundTag };",
+      "globalThis.__g = { gatesHtml, hostStripHtml, hostSheetHtml, repoCapsHtml, prInlineHtml, roundTag, askRoundTag, stepperHtml, ciChipHtml };",
     b.ctx,
   );
   return { ...b, g: b.ctx.__g };
@@ -810,7 +810,7 @@ test("gate breakdown card shows counts, failed gate names, duration, cache hit a
   assert.match(html, /data-gates="fail"/);
   assert.match(html, /gatekeeper · checks fail · PR #9/);
   assert.match(html, /data-gate-stats>2\/4 passed · 2 failed · 1 skipped · 2\.5s · cache 20% · @abcdef1 · 1m ago</);
-  assert.match(html, /data-gate-failed><span class="lbl bad">core\/hygiene<\/span> <span class="lbl bad">local\/ui-checks<\/span>/);
+  assert.match(html, /data-gate-pills><span class="lbl bad" data-gate="fail">✗ core\/hygiene 0\.4s<\/span> <span class="lbl bad" data-gate="fail">✗ local\/ui-checks 2\.1s<\/span> <span class="lbl ok" data-gate="ok">core\/docs 0\.0s<\/span> <span class="lbl" data-gate="cached">core\/rules cached<\/span> <span class="lbl skip" data-gate="skip">core\/duplication skip<\/span>/);
   assert.match(html, /<details class="gk-log"><summary>log tail \(11 lines\)<\/summary><pre>gatekeeper 1\.15\.0/);
   assert.ok(html.includes("&lt;script&gt;") && !html.includes("<script>"), "tail escaped");
   assert.match(g.gatesHtml({ kind: "checks-pass", data: { tail: GK_PASS } }), /data-gates="pass"[\s\S]*3\/3 passed · 0 failed · 1 skipped/);
@@ -834,7 +834,7 @@ test("queue rows show round N/M, an anvil-ui PR link, head SHA, checks and verdi
   assert.match(row(4), /data-round="2\/3">round 2\/3</);
   assert.match(row(4), /<a class="lnk" href="https:\/\/localhost:3443\/a\/pulls\/9" target="_blank" rel="noopener" data-pr-link>PR #9<\/a>/);
   assert.match(row(4), /data-head-sha title="abcdef1234">@abcdef1</);
-  assert.match(row(4), /class="lbl ok" data-checks>checks pass</);
+  assert.match(row(4), /class="lbl ok" data-checks="pass">checks ✓</, "no gate lines in the tail: plain chip");
   assert.match(row(4), /data-verdict="fail"/);
   assert.match(row(5), /class="lbl paused" data-round="3\/3">round 3\/3</, "escalated row warns");
   assert.ok(!row(6).includes("data-round"), "queued rows have no round");
@@ -857,26 +857,73 @@ test("ask cards carry the issue's round N/M", () => {
   assert.ok(!t.askCardHtml({ ...ASK, issue: null }).includes("data-round"));
 });
 
-test("host bar shows host, heavy slots and Shed accounts; repo rows show caps and auto-recovery", () => {
-  const { g, t, host } = sheetSandbox({
-    status: {
-      host: "mini",
-      heavy: { active: 2, max: 2 },
-      accounts: [{ name: "claude", state: "ok", lanes: 3 }, { name: "<c>", state: "rate-limited" }],
-      repos: [
-        { name: "a", provider: "anvil", integration: "staging", in_flight: 1, effective_cap: 1, configured_cap: 2, queued: 0, heavy: true, recovery_active: true },
-        { name: "b", provider: "anvil", integration: "main", in_flight: 0, effective_cap: 2, configured_cap: 2, queued: 0, auto_recovery: false },
-      ],
-      open_asks: [],
-    },
-  });
-  const bar = g.hostBarHtml(sheetSandbox().ctx.state.status);
-  assert.equal(bar, "", "nothing reported, no bar");
+test("heavySlots names each slot's holder: reported holders, else active lanes of heavy repos", () => {
+  const told = pure.heavySlots({ heavy: { max: 2, holders: [{ repo: "cooee", issue: 1, lane: "l1" }, "bare"] } });
+  assert.deepEqual([told.active, told.max, told.holders.map((x) => `${x.repo}#${x.issue}:${x.lane}`)], [2, 2, ["cooee#1:l1", "bare#null:"]]);
+  assert.deepEqual(pure.heavySlots({ heavy_slots: [{ repo: "x", number: 3 }], max_heavy: 1 }).holders.map((x) => x.issue), [3]);
+  const s = {
+    max_heavy: 2,
+    repos: [{ name: "cooee", heavy: true, in_flight: 1 }, { name: "ui", in_flight: 2 }],
+    active_lanes: [{ repo: "cooee", issue: 1, name: "c1", state: "running" }, { repo: "cooee", issue: 2, name: "c2", state: "dead" }, { repo: "cooee", issue: 1, name: "c1-rev", role: "rev", state: "running" }, { repo: "ui", issue: 4, name: "u4" }],
+  };
+  const h = pure.heavySlots(s);
+  assert.deepEqual([h.active, h.max, h.holders.map((x) => `${x.repo}#${x.issue}`)], [1, 2, ["cooee#1"]]);
+  assert.deepEqual(pure.heavySlots(s, []).holders, [], "explicit lanes win over the status's");
+});
+
+test("shedAccounts reads Shed records: provider/name, 7d usage, active, rate-limited and signed-out", () => {
+  const a = pure.shedAccounts({ accounts: [
+    { provider: "claude", name: "guyjrt", flow: { state: "signed_in" }, usage: { windows: [{ id: "5h", used_pct: 90 }, { id: "7d", used_pct: 43 }] }, preferred: true },
+    { provider: "claude", name: "work", flow: { state: "at_limit" }, usage: { windows: [{ id: "7d", used_pct: 100 }] } },
+    { provider: "codex", name: "default", flow: { state: "signed_out" } },
+    { name: "flat", state: "ok", used_7d: "120%", active: false, preferred: true },
+  ] });
+  assert.deepEqual(a.map((x) => [x.name, x.used7d, x.active, x.rateLimited, x.signedOut, x.tone]), [
+    ["claude/guyjrt", 43, true, false, false, "ok"],
+    ["claude/work", 100, false, true, false, "warn"],
+    ["codex/default", null, false, false, true, "bad"],
+    ["flat", 100, false, false, false, "ok"],
+  ]);
+});
+
+test("hostHealth reads host name, scalar host facts and backup state; null when absent", () => {
+  assert.equal(pure.hostHealth({}), null);
+  assert.deepEqual(pure.hostHealth({ host: "mini" }), { name: "mini", facts: [], backup: null });
+  const h = pure.hostHealth({ host: { name: "mini", load_avg: 1.5, disk_free: "40G", nested: {}, backup: { ok: false, last_at: 100, error: "r2 403" } } });
+  assert.deepEqual([h.name, h.facts, h.backup], ["mini", [["load avg", "1.5"], ["disk free", "40G"]], { state: "failing", at: 100, error: "r2 403", tone: "bad" }]);
+  assert.equal(pure.hostHealth({ backup: "streaming" }).backup.tone, "ok");
+  assert.equal(pure.hostHealth({ backup: { state: "stale" } }).backup.tone, "bad");
+});
+
+const FULL_STATUS = {
+  host: { name: "mini", uptime: "3d" },
+  backup: { state: "streaming", last_at: Math.floor(Date.now() / 1000) - 120 },
+  heavy: { max: 2, holders: [{ repo: "cooee", issue: 1, lane: "cooee-1" }] },
+  accounts: [
+    { provider: "claude", name: "guyjrt", flow: { state: "signed_in" }, usage: { windows: [{ id: "7d", used_pct: 43 }] }, preferred: true },
+    { provider: "claude", name: "<w>", flow: { state: "at_limit" }, usage: { windows: [{ id: "7d", used_pct: 95 }] } },
+    { provider: "codex", name: "default", flow: { state: "signed_out" } },
+  ],
+  repos: [
+    { name: "a", provider: "anvil", integration: "staging", in_flight: 1, effective_cap: 1, configured_cap: 2, queued: 0, heavy: true, recovery_active: true },
+    { name: "b", provider: "anvil", integration: "main", in_flight: 0, effective_cap: 2, configured_cap: 2, queued: 0, auto_recovery: false },
+  ],
+  open_asks: [],
+};
+
+test("lanes tab leads with a one-line host strip: heavy slots with holders, the active account and the rest", () => {
+  const { g, t, host } = sheetSandbox({ status: FULL_STATUS });
+  assert.equal(g.hostStripHtml({ repos: [], open_asks: [] }), "", "nothing reported, no strip");
   t.renderLanes();
-  assert.match(host.innerHTML, /data-host>host mini</);
-  assert.match(host.innerHTML, /class="lbl paused" data-heavy title="a">heavy 2\/2</);
-  assert.match(host.innerHTML, /class="lbl queued" data-account="claude">● claude · ok · 3 lanes</);
-  assert.match(host.innerHTML, /class="lbl paused" data-account="&lt;c&gt;">● &lt;c&gt; · rate-limited</);
+  const strip = host.innerHTML.split("data-hoststrip")[1].split("</button>")[0];
+  assert.ok(host.innerHTML.indexOf("data-hoststrip") < host.innerHTML.indexOf("data-lane-group") || !host.innerHTML.includes("data-lane-group"));
+  assert.ok(!strip.includes("\n"), "one line");
+  assert.match(strip, /data-strip-host>mini</);
+  assert.match(strip, /data-strip-heavy>heavy 1\/2 \(cooee#1\)</);
+  assert.match(strip, /data-strip-account="claude\/guyjrt">claude\/guyjrt 43% <i class="dot ok">●<\/i>/);
+  assert.match(strip, /data-strip-more>\+2 accounts</);
+  assert.ok(!strip.includes("data-strip-backup"), "healthy backup stays out of the strip");
+  assert.equal((host.innerHTML.match(/data-hoststrip/g) || []).length, 1);
   const repoRow = (n) => host.innerHTML.split(`data-repo-jump="${n}"`)[1].split("data-repo-jump=")[0];
   assert.match(repoRow("a"), /1\/1 in flight/);
   assert.match(repoRow("a"), /data-cap>cap 1\/2</);
@@ -885,7 +932,49 @@ test("host bar shows host, heavy slots and Shed accounts; repo rows show caps an
   assert.match(repoRow("b"), /data-recovery="off">auto-recovery off</);
   assert.ok(!repoRow("b").includes("data-cap"));
   t.renderQueue();
-  assert.match(host.innerHTML, /data-hostbar/, "queue tab shows the bar too");
+  assert.match(host.innerHTML, /data-hoststrip/, "queue tab shows the strip too");
+});
+
+test("host strip adapts to partial status: heavy only, one account, a failing backup, escaped names", () => {
+  const { g } = sheetSandbox();
+  const heavyOnly = g.hostStripHtml({ max_heavy: 2, heavy_active: 2 });
+  assert.match(heavyOnly, /class="a" data-strip-heavy>heavy 2\/2</, "full slots warn");
+  assert.ok(!heavyOnly.includes("data-strip-account") && !heavyOnly.includes("data-strip-host"));
+  const one = g.hostStripHtml({ accounts: [{ name: "<x>", state: "rate-limited" }] });
+  assert.match(one, /data-strip-account="&lt;x&gt;">&lt;x&gt; limited <i class="dot warn">●<\/i>/);
+  assert.ok(!one.includes("data-strip-more") && !one.includes("<x>"));
+  assert.match(g.hostStripHtml({ accounts: ["a", "b"] }), /\+1 account</);
+  assert.match(g.hostStripHtml({ backup: { state: "<failed>" } }), /class="r" data-strip-backup>backup &lt;failed&gt;</);
+});
+
+test("barn / host sheet lists host + backup, every heavy slot and every account with a 7d bar and badges", () => {
+  const { g } = sheetSandbox();
+  const html = g.hostSheetHtml(FULL_STATUS);
+  assert.match(html, /data-sheet-host[\s\S]*<b>mini<\/b>[\s\S]*uptime 3d/);
+  assert.match(html, /data-backup="ok"[\s\S]*streaming · 2m ago/);
+  assert.match(html, /heavy slots 1\/2/);
+  assert.match(html, /data-heavy-slot="1"[\s\S]*slot 1 · cooee#1 <span class="m">· cooee-1<\/span>[\s\S]*held/);
+  assert.match(html, /data-heavy-slot="2"[\s\S]*slot 2 · <span class="m">free<\/span>/);
+  assert.match(html, /shed accounts \(3\)/);
+  const acct = (n) => html.split(`data-acct="${n}"`)[1].split("data-acct=")[0];
+  assert.match(acct("claude/guyjrt"), /data-acct-active>● active</);
+  assert.match(acct("claude/guyjrt"), /<progress class="u7 " max="100" value="43"><\/progress> 43% 7d/);
+  assert.match(acct("claude/&lt;w&gt;"), /data-acct-limited>rate-limited</);
+  assert.match(acct("claude/&lt;w&gt;"), /class="u7 hi" max="100" value="95"/);
+  assert.match(acct("codex/default"), /data-acct-out>signed out</);
+  assert.match(acct("codex/default"), /7d usage n\/a/);
+  assert.ok(!html.includes("<w>"), "account names escaped");
+  assert.match(g.hostSheetHtml({}), /drover reports no host/);
+  assert.match(g.hostSheetHtml({ heavy_active: 1 }), /slot 1 · <span class="m">in use<\/span>/, "count without holders");
+});
+
+test("the host strip opens the barn / host sheet on both tabs", () => {
+  assert.ok(appSrc.includes("document.querySelectorAll('[data-hoststrip]').forEach((b) => b.addEventListener('click', () => openHostSheet()))"));
+  assert.ok(appSrc.includes("openSheet('barn / host', hostSheetHtml(state.status))"));
+  const lanes = slice(appSrc, "function renderLanes(", "function openSheet(");
+  const queue = slice(appSrc, "function renderQueue(", "function classifyEvent(");
+  assert.ok(lanes.includes("bindHostStrip();") && queue.includes("bindHostStrip();"));
+  assert.ok(!appSrc.includes("hostBarHtml"), "old multi-chip bar removed");
 });
 
 test("issue and event sheets wire the gate breakdown and anvil-ui issue link; row links skip the sheet", () => {
@@ -1097,7 +1186,7 @@ test("settings alerts row re-reads push status after a failed flip", () => {
 test("index.html cache-busts app.js past the pre-push version", () => {
   const html = fs.readFileSync(new URL("../dist/index.html", import.meta.url), "utf8");
   const v = Number((html.match(/\/app\.js\?v=(\d+)/) || [])[1]);
-  assert.ok(v >= 13, `app.js?v=${v}: bump it when app.js changes`);
+  assert.ok(v >= 18, `app.js?v=${v}: bump it when app.js changes`);
 });
 
 test("push status reads getSubscription and the server's enabled flag", async () => {
@@ -1223,4 +1312,261 @@ test("lane sheet renders the tail through laneLogHtml, styled in board.css", () 
   for (const sel of [".lt-prompt", ".lt-tool", ".lt-st.g", ".lt-st.r", ".lt-st.a", ".lt-code", ".tk-k", ".hs .hrm"]) {
     assert.ok(css.includes(sel), `board.css missing ${sel}`);
   }
+});
+
+// ---- #20: one blocked-by pill + dependency DAG rail ----
+test("blockedInfo merges blocked_by with a 'blocked by' waiting note into one deduped list", () => {
+  assert.deepEqual({ ...pure.blockedInfo("blocked by #3", [3, 5], 9) }, { blocked: [3, 5], waiting: "" });
+  assert.deepEqual({ ...pure.blockedInfo("blocked by #7, #2", [], 9) }, { blocked: [2, 7], waiting: "" });
+  assert.deepEqual({ ...pure.blockedInfo("Blocked by #4 until 2026-12-20", null, 9) }, { blocked: [4], waiting: "" }, "only #N counts from the note");
+  assert.deepEqual({ ...pure.blockedInfo("heavy slot", [3], 9) }, { blocked: [3], waiting: "heavy slot" }, "other notes stay");
+  assert.deepEqual({ ...pure.blockedInfo(undefined, undefined, 9) }, { blocked: [], waiting: "" });
+  assert.deepEqual({ ...pure.blockedInfo("blocked by #9", [9], 9) }, { blocked: [], waiting: "" }, "never itself");
+  assert.equal(pure.blockedText([3, 5]), "blocked by #3, #5");
+  assert.equal(pure.blockedText([]), "");
+});
+
+const R = (number, blocked = [], repo = "a") => ({ repo, number, blocked });
+
+test("dagLayout: one track per blocker spanning its dependents; overlapping spans get separate tracks", () => {
+  // 0:#1  1:#2(<-1)  2:#3(<-1)  3:#4(<-2)
+  const lay = pure.dagLayout([R(1), R(2, [1]), R(3, [1]), R(4, [2])]);
+  assert.equal(lay.tracks, 2);
+  assert.deepEqual(lay.edges.map((e) => ({ ...e })), [
+    { from: 0, to: 1, track: 0 },
+    { from: 0, to: 2, track: 0 },
+    { from: 1, to: 3, track: 1 },
+  ]);
+  assert.deepEqual([...lay.nodes], [0, 1, 2, 3]);
+  // disjoint spans reuse track 0
+  const seq = pure.dagLayout([R(1), R(2, [1]), R(3), R(4, [3])]);
+  assert.equal(seq.tracks, 1);
+  assert.deepEqual(seq.edges.map((e) => e.track), [0, 0]);
+});
+
+test("dagLayout: blockers below dependents, other repos, hidden rows and self-links draw no wrong edges", () => {
+  const up = pure.dagLayout([R(5, [6]), R(6)]);
+  assert.deepEqual(up.edges.map((e) => ({ ...e })), [{ from: 1, to: 0, track: 0 }]);
+  const none = pure.dagLayout([R(1), R(2, [1], "b"), R(3, [99]), R(4, [4])]);
+  assert.deepEqual([...none.edges], []);
+  assert.equal(none.tracks, 0);
+  assert.deepEqual(pure.dagLayout([]).edges.length, 0);
+});
+
+test("dagNeighbors gives direct blockers and dependents only", () => {
+  const lay = pure.dagLayout([R(1), R(2, [1]), R(3, [2])]);
+  assert.deepEqual({ ...pure.dagNeighbors(lay, 1) }, { up: [0], down: [2] });
+  assert.deepEqual({ ...pure.dagNeighbors(lay, 0) }, { up: [], down: [1] });
+  assert.deepEqual({ ...pure.dagNeighbors(null, 0) }, { up: [], down: [] });
+});
+
+test("dagShown: auto-on for a filtered repo with edges; the toggle forces on or off", () => {
+  const lay = pure.dagLayout([R(1), R(2, [1])]);
+  assert.equal(pure.dagShown("", "a", lay), true);
+  assert.equal(pure.dagShown("", "", lay), false);
+  assert.equal(pure.dagShown("1", "", lay), true);
+  assert.equal(pure.dagShown("0", "a", lay), false);
+  assert.equal(pure.dagShown("1", "a", pure.dagLayout([R(1)])), false, "no edges, no rail");
+});
+
+test("dagPath draws node → elbow → track → elbow → node, in either direction", () => {
+  assert.equal(pure.dagPath({ track: 0 }, 10, 50), "M6.5 10H11.5Q16.5 10 16.5 15V45Q16.5 50 11.5 50H6.5");
+  assert.equal(pure.dagPath({ track: 1 }, 50, 10), "M6.5 50H21.5Q26.5 50 26.5 45V15Q26.5 10 21.5 10H6.5");
+  assert.equal(pure.dagPath({ track: 0 }, 10, 14), "M6.5 10H14.5Q16.5 10 16.5 12V12Q16.5 14 14.5 14H6.5", "tight rows shrink the elbow");
+  assert.equal(pure.dagWidth(0), 0);
+  assert.equal(pure.dagWidth(2), 33);
+});
+
+test("dagSvg renders one path per edge and hollow nodes for blocked rows", () => {
+  const lay = pure.dagLayout([R(1), R(2, [1]), R(3, [1])]);
+  const svg = pure.dagSvg(lay, [20, 60, 100], 120);
+  assert.match(svg, /^<svg class="dag" width="23" height="120" viewBox="0 0 23 120" aria-hidden="true">/);
+  assert.equal((svg.match(/<path /g) || []).length, 2);
+  assert.match(svg, /data-dag-from="0" data-dag-to="2"/);
+  assert.match(svg, /<circle cx="6.5" cy="20" r="3" data-dag-node="0"><\/circle>/);
+  assert.match(svg, /data-dag-node="1" class="bk"/);
+  assert.equal(pure.dagSvg(pure.dagLayout([R(1)]), [1], 10), "");
+  assert.equal((pure.dagSvg(lay, [20, 60], 120).match(/<path /g) || []).length, 1, "unmeasured rows are skipped");
+});
+
+const DAG_Q = [
+  { repo: "a", issue: 1, stage: "impl" },
+  { repo: "a", issue: 2, stage: "queued", position: 1, waiting: "blocked by #1", blocked_by: [1] },
+  { repo: "a", issue: 3, stage: "queued", position: 2, waiting: "blocked by #1, #2", blocked_by: [2, 1] },
+];
+
+test("[queue] a blocked row shows one 'blocked by #N, #M' pill, not a waiting note beside it", () => {
+  const { t, host } = boardSandbox({ queue: DAG_Q });
+  t.renderQueue();
+  const row = (n) => host.innerHTML.split(`data-issue-num="${n}"`)[1].split("data-issue-num=")[0];
+  assert.equal((row(3).match(/blocked by/g) || []).length, 1);
+  assert.match(row(3), /<span class="lbl paused" data-blocked>blocked by #1, #2<\/span>/);
+  assert.equal((row(2).match(/blocked by/g) || []).length, 1);
+  assert.ok(!row(1).includes("blocked by"));
+});
+
+test("[queue] graph chip and rail: auto-on with a repo filter, off unfiltered, toggle overrides", () => {
+  const on = boardSandbox({ queue: DAG_Q, repoFilter: "a", dagMode: "" });
+  on.t.renderQueue();
+  assert.match(on.host.innerHTML, /<button type="button" class="on" data-dag-toggle><span>graph<\/span><\/button>/);
+  assert.match(on.host.innerHTML, /<div class="dag-host dag-on" data-dag-host>/);
+  assert.match(on.host.innerHTML, /data-issue-num="1"[^>]*data-dag-i="0"/);
+  assert.equal(on.ctx.state.dag.edges.length, 3);
+
+  const off = boardSandbox({ queue: DAG_Q, dagMode: "" });
+  off.t.renderQueue();
+  assert.match(off.host.innerHTML, /<button type="button" class="" data-dag-toggle>/);
+  assert.match(off.host.innerHTML, /<div class="dag-host" data-dag-host>/);
+  assert.equal(off.ctx.state.dag, null);
+
+  const forced = boardSandbox({ queue: DAG_Q, dagMode: "1" });
+  forced.t.renderQueue();
+  assert.match(forced.host.innerHTML, /dag-host dag-on/);
+
+  const plain = boardSandbox({ queue: Q, repoFilter: "a" });
+  plain.t.renderQueue();
+  assert.ok(!plain.host.innerHTML.includes("data-dag-toggle"), "no blockers, no chip");
+});
+
+const steps = (q, o) => pure.workflowSteps(q, o).map((s) => `${s.label}:${s.status}`).join(" ");
+
+test("workflow stepper: core stages always, arch/design/verify only when configured or used", () => {
+  assert.equal(steps({ stage: "impl" }), "impl:active checks:todo review:todo merged:todo");
+  assert.equal(steps({ stage: "queued" }), "impl:todo checks:todo review:todo merged:todo");
+  assert.equal(
+    steps({ stage: "review", pr_number: 3, workflow: { done: [] } }, { roles: ["impl", "rev", "architect", "design", "verify"] }),
+    "arch:skip design:skip impl:done checks:done review:active verify:todo merged:todo",
+    "configured pre-impl stages this issue skipped show as skipped, not done",
+  );
+  assert.equal(
+    steps({ stage: "review", pr_number: 3 }, { roles: ["architect", "design"] }),
+    "arch:done design:done impl:done checks:done review:active merged:todo",
+    "workflow.done not reported: passed stages are not claimed skipped",
+  );
+  assert.equal(
+    steps({ stage: "impl", workflow: { done: ["design"], notes: { design: "use tabs" } } }),
+    "design:done impl:active checks:todo review:todo merged:todo",
+    "present in workflow, not configured: still shown",
+  );
+  assert.equal(steps({ stage: "architect" }), "arch:active impl:todo checks:todo review:todo merged:todo");
+  assert.equal(steps({ stage: "verify", workflow: { verify: null } }, { roles: [] }), "impl:done checks:done review:done verify:active merged:todo");
+  assert.equal(steps({ stage: "ready-to-merge" }), "impl:done checks:done review:done merged:active");
+  assert.equal(steps({ stage: "merged" }), "impl:done checks:done review:done merged:done");
+  assert.equal(steps({ stage: "parked", workflow: { done: ["architect"] } }), "arch:done impl:todo checks:todo review:todo merged:todo");
+});
+
+test("workflow stepper: a fix round marks the stage that sent it back red", () => {
+  assert.equal(steps({ stage: "fix", last_verdict: "FAIL: x" }, { checks: "fail" }), "impl:active checks:fail review:todo merged:todo");
+  assert.equal(steps({ stage: "fix", last_verdict: "FAIL: x" }, { checks: "pass" }), "impl:active checks:todo review:fail merged:todo");
+  assert.equal(
+    steps({ stage: "fix", workflow: { verify: { sha: "a", pass: false } } }, { checks: "pass" }),
+    "impl:active checks:todo review:todo verify:fail merged:todo",
+  );
+  assert.equal(steps({ stage: "fix" }), "impl:active checks:todo review:todo merged:todo");
+});
+
+test("workflow stepper: waiting-ask sits on the pending pre-impl stage, else impl / review", () => {
+  const roles = ["design", "architect"];
+  assert.equal(steps({ stage: "waiting-ask" }, { roles }), "arch:active design:todo impl:todo checks:todo review:todo merged:todo");
+  assert.equal(steps({ stage: "waiting-ask", workflow: { done: ["architect"] } }, { roles }), "arch:done design:active impl:todo checks:todo review:todo merged:todo");
+  assert.equal(steps({ stage: "waiting-ask", pr_number: 4 }), "impl:done checks:done review:active merged:todo");
+  assert.equal(steps({ stage: "waiting-ask" }), "impl:active checks:todo review:todo merged:todo");
+});
+
+test("stepper html: arch/design notes are buttons revealing an escaped summary; others plain", () => {
+  const { g } = sheetSandbox();
+  const html = g.stepperHtml(pure.workflowSteps({ stage: "impl", workflow: { done: ["design", "architect"], notes: { design: "<b>tabs</b>", architect: " " } } }));
+  assert.match(html, /<div class="wf" data-stepper><span class="wf-s wf-done" data-step="architect" data-step-status="done">✓ arch<\/span>/, "blank note: no button");
+  assert.match(html, /<button type="button" class="wf-s wf-done" data-step="design" data-step-status="done" aria-expanded="false"><span>✓ design<\/span><\/button>/);
+  assert.match(html, /<span class="wf-s wf-active" data-step="impl" data-step-status="active">impl<\/span>/);
+  assert.match(html, /<div class="wf-note body-md" data-step-note="design" hidden>&lt;b&gt;tabs&lt;\/b&gt;<\/div>/);
+  assert.equal(g.stepperHtml([]), "");
+  const btnCss = (fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8").match(/button\.wf-s\{([^}]*)\}/) || [])[1];
+  assert.ok(btnCss != null && !/border|padding/.test(btnCss), "button.wf-s must keep the .wf-s / .wf-done / .wf-fail border");
+  for (const s of ["${stepperHtml(steps)}", "bindStepper(root);", "workflowSteps(q, { roles: repoCfg?.roles || [], checks: ckNow })"]) {
+    assert.ok(appSrc.includes(s), `issue sheet missing ${s}`);
+  }
+});
+
+test("gatePills: failed first, then timed, cached, skipped; summary-only failures still get a pill", () => {
+  assert.deepEqual(pure.gatePills(pure.parseGates(GK_FAIL)).map((p) => `${p.kind}:${p.id}`), [
+    "fail:core/hygiene", "fail:local/ui-checks", "ok:core/docs", "cached:core/rules", "skip:core/duplication",
+  ]);
+  assert.deepEqual(pure.gatePills(pure.parseGates("1 failed: core/x · setup 0.1s")).map((p) => `${p.kind}:${p.id}`), ["fail:core/x"]);
+  assert.deepEqual(pure.gatePills(pure.parseGates("")), []);
+  const retried = pure.parseGates("FAIL  rust/test  3.0s / 60s\nok    rust/test  2.0s / 60s\nok    core/docs  0.1s / 5s");
+  assert.deepEqual(pure.gatePills(retried).map((p) => `${p.kind}:${p.id}`), ["ok:rust/test", "ok:core/docs"], "retried gate: one pill, last result");
+});
+
+test("checksChip: `N/N ✓` on pass, `✗ <gate>` (+more) on fail, plain chip without gate output", () => {
+  assert.deepEqual({ ...pure.checksChip({ kind: "checks-pass", data: { tail: GK_PASS } }), title: "" }, { pass: true, text: "3/3 ✓", title: "" });
+  const f = pure.checksChip({ kind: "checks-fail", data: { tail: GK_FAIL } });
+  assert.deepEqual([f.pass, f.text, f.title], [false, "✗ core/hygiene +1", "core/hygiene, local/ui-checks"]);
+  assert.equal(pure.checksChip({ kind: "checks-fail", data: { tail: "FAIL  rust/clippy  3.0s / 60s" } }).text, "✗ rust/clippy");
+  assert.equal(pure.checksChip({ kind: "checks-fail", data: {} }).text, "checks ✗");
+  assert.equal(pure.checksChip(null), null);
+});
+
+test("queue rows show the per-gate checks chip for the current head", () => {
+  const { t, host } = sheetSandbox({
+    status: { repos: [{ name: "a" }], open_asks: [] },
+    queue: [{ repo: "a", issue: 4, stage: "fix", pr_number: 9, head_sha: "h1" }, { repo: "a", issue: 5, stage: "review", pr_number: 10 }],
+    events: [
+      { seq: 1, kind: "checks-fail", repo: "a", issue: 4, data: { head_sha: "h1", tail: "FAIL  rust/clippy  3.0s / 60s\n1 failed: rust/clippy" } },
+      { seq: 2, kind: "checks-pass", repo: "a", issue: 5, data: { tail: GK_PASS } },
+    ],
+  });
+  t.renderQueue();
+  const row = (n) => host.innerHTML.split(`data-issue-num="${n}"`)[1].split("data-issue-num=")[0];
+  assert.match(row(4), /<span class="lbl bad" data-checks="fail" title="rust\/clippy">✗ rust\/clippy<\/span>/);
+  assert.match(row(5), /<span class="lbl ok" data-checks="pass" title="4 gates passed · setup 0\.5s">3\/3 ✓<\/span>/);
+  assert.ok(!host.innerHTML.includes("data-stepper"), "rows keep the single stage badge");
+});
+
+test("ciStatus reads the entry's ci field or ci / nightly events; chip links only http(s) runs", () => {
+  assert.equal(pure.ciStatus({ repo: "a", issue: 1 }, []), null);
+  const own = pure.ciStatus({ repo: "a", issue: 1, ci: { name: "build", conclusion: "failure", url: "https://gh/run/1" } }, []);
+  assert.deepEqual([own.tone, own.name, own.url], ["fail", "build", "https://gh/run/1"]);
+  assert.equal(pure.ciStatus({ repo: "a", issue: 1, ci_status: "in_progress" }, []).tone, "pending");
+  const evs = [
+    { seq: 1, kind: "ci", repo: "a", issue: 1, data: { status: "success", name: "ci" } },
+    { seq: 2, kind: "job-nightly", repo: "a", issue: null, data: { ok: false, tail: "x" } },
+    { seq: 3, kind: "ci", repo: "b", issue: 1, data: { status: "failure" } },
+    { seq: 4, kind: "checks-fail", repo: "a", issue: 1 },
+  ];
+  assert.equal(pure.ciStatus({ repo: "a", issue: 1 }, evs).tone, "pass", "row: own issue only");
+  const wide = pure.ciStatus({ repo: "a", issue: 1 }, evs, "a", 1, true);
+  assert.deepEqual([wide.tone, wide.name], ["pass", "ci"], "sheet: the issue's own CI wins over a newer nightly");
+  assert.equal(pure.ciStatus({ repo: "a", issue: 2 }, [{ seq: 1, kind: "job-nightly", repo: "a", data: { error: "boom" } }], "a", 2, true).tone, "fail");
+
+  const prFail = [
+    { seq: 1, kind: "ci", repo: "a", issue: 1, data: { conclusion: "failure" } },
+    { seq: 2, kind: "job-nightly", repo: "a", issue: null, data: { ok: true } },
+  ];
+  assert.equal(pure.ciStatus({ repo: "a", issue: 1 }, prFail, "a", 1, true).tone, "fail", "a newer nightly pass never hides a failed PR run");
+  const repoCi = [
+    { seq: 1, kind: "ci", repo: "a", issue: null, data: { conclusion: "failure" } },
+    { seq: 2, kind: "github-actions", repo: "a", data: { conclusion: "failure" } },
+  ];
+  assert.equal(pure.ciStatus({ repo: "a", issue: 1 }, repoCi, "a", 1, true), null, "repo-wide: only job-nightly counts");
+  const fallback = pure.ciStatus({ repo: "a", issue: 1 }, [...repoCi, { seq: 0, kind: "job-nightly", repo: "a", data: { ok: true } }], "a", 1, true);
+  assert.deepEqual([fallback.tone, fallback.name], ["pass", "nightly"]);
+
+  const tone = (v) => pure.ciStatus({ repo: "a", issue: 1, ci: v }, [])?.tone;
+  for (const v of ["startup_failure", "stale", "failure", "cancelled", "timed_out"]) assert.equal(tone(v), "fail", v);
+  for (const v of ["queued", "in_progress", "pending", "waiting"]) assert.equal(tone(v), "pending", v);
+  for (const v of ["neutral", "skipped", "completed", "weird"]) assert.equal(tone(v), "neutral", v);
+  assert.equal(tone({ status: "completed", conclusion: null }), "neutral", "completed without conclusion is not pending");
+
+  const { g } = sheetSandbox();
+  assert.equal(g.ciChipHtml({ tone: "pass", name: "ci", state: "success", url: "https://gh/r/1" }),
+    '<a class="lbl ok" data-ci="pass" title="ci: success" href="https://gh/r/1" target="_blank" rel="noopener">ci ✓</a>');
+  assert.equal(g.ciChipHtml({ tone: "fail", name: "<n>", state: "x", url: "javascript:alert(1)" }),
+    '<span class="lbl bad" data-ci="fail" title="&lt;n&gt;: x">&lt;n&gt; ✗</span>');
+  assert.equal(g.ciChipHtml(null), "");
+  assert.equal(g.ciChipHtml({ tone: "neutral", name: "ci", state: "skipped", url: "" }), '<span class="lbl skip" data-ci="neutral" title="ci: skipped">ci –</span>');
+  assert.equal(g.prInlineHtml({ repo: "a", issue: 1, ci: "failure" }), '<span class="lbl bad" data-ci="fail" title="ci: failure">ci ✗</span>', "no PR: CI chip still shows");
+  assert.equal(g.prInlineHtml({ repo: "a", issue: 1, ci: "failure" }, { ci: false }), "");
+  assert.match(g.prInlineHtml({ repo: "a", issue: 1, pr_number: 2, ci: "success" }), /data-ci="pass"/);
+  assert.ok(!g.prInlineHtml({ repo: "a", issue: 1, pr_number: 2, ci: "success" }, { ci: false }).includes("data-ci"));
 });
