@@ -1,0 +1,2 @@
+packs = ["core"]
+integration = "staging"

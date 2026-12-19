@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Drover Play</title>
+<style>
+  :root {
+    --bg: #0c0e12; --panel: #141821; --border: #232938;
+    --fg: #e6ebf5; --muted: #8b95aa; --accent: #6ea8fe;
+    --ok: #3fb950; --warn: #d29922; --err: #f85149; --pill: #1d2330;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  header { position: sticky; top: 0; z-index: 20; background: rgba(12,14,18,.92); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); padding: 10px 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; justify-content: space-between; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.live { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .repos { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-width: 60vw; }
+  .repo-chip { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 3px 9px; font-size: 12px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+  .repo-chip.selected { border-color: var(--accent); }
+  .repo-chip .cap { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--pill); color: var(--muted); }
+  .badge.ok { background: rgba(63,185,80,.15); color: var(--ok); }
+  .badge.warn { background: rgba(210,153,34,.18); color: var(--warn); }
+  .badge.err { background: rgba(248,81,73,.18); color: var(--err); }
+  .badge.accent { background: rgba(110,168,254,.18); color: var(--accent); }
+  button { background: var(--panel); color: var(--fg); border: 1px solid var(--border); border-radius: 7px; padding: 6px 11px; font: inherit; font-size: 12px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #0b1220; border-color: var(--accent); font-weight: 600; }
+  .stage-wrap { position: relative; max-width: 1120px; margin: 14px auto 0; padding: 0 18px; }
+  .stage { position: relative; height: 220px; border-radius: 14px; overflow: hidden; border: 1px solid var(--border); background: #10141c; }
+  .stage img.scene-bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .88; pointer-events: none; }
+  .stage-overlay { position: relative; z-index: 2; height: 100%; padding: 14px 16px; display: flex; flex-direction: column; justify-content: space-between; background: linear-gradient(180deg, rgba(12,14,18,.35) 0%, rgba(12,14,18,.78) 100%); }
+  .lane-strip { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+  .lane-pill { background: rgba(14,18,26,.88); border: 1px solid rgba(110,168,254,.45); border-radius: 10px; padding: 6px 10px; font-size: 12px; display: flex; align-items: center; gap: 7px; backdrop-filter: blur(6px); cursor: pointer; }
+  .lane-pill.idle { border-color: var(--border); opacity: .75; }
+  nav { max-width: 1120px; margin: 12px auto 0; display: flex; gap: 6px; padding: 0 18px; border-bottom: 1px solid var(--border); }
+  .tab { background: transparent; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 12px; color: var(--muted); font-weight: 500; }
+  .tab.active { color: var(--fg); border-bottom-color: var(--accent); }
+  main { max-width: 1120px; margin: 0 auto; padding: 14px 18px 44px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 13px 15px; margin-bottom: 10px; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .meta { color: var(--muted); font-size: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .opts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  input, select { background: #0e1117; color: var(--fg); border: 1px solid var(--border); border-radius: 7px; padding: 6px 9px; font: inherit; font-size: 13px; }
+  pre { background: #0a0c10; border: 1px solid var(--border); border-radius: 8px; padding: 10px; overflow: auto; max-height: 360px; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 10px 0 0; white-space: pre-wrap; }
+  .empty { color: var(--muted); padding: 26px 12px; text-align: center; border: 1px dashed var(--border); border-radius: 10px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; align-items: center; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span id="dot" class="dot"></span>Drover Play</div>
+  <div id="repos" class="repos"></div>
+  <div style="display:flex;gap:8px;align-items:center">
+    <select id="themeSel" title="Play scene theme">
+      <option value="bush">Bush</option>
+      <option value="garden">Garden</option>
+      <option value="kitchen">Kitchen</option>
+    </select>
+    <select id="repoFilter"><option value="">All repos</option></select>
+    <button id="driveBtn" class="primary">Drive now</button>
+  </div>
+</header>
+
+<section class="stage-wrap">
+  <div class="stage">
+    <img id="sceneBg" class="scene-bg" src="/assets/packs/bush/scene.svg" alt="Play scene" />
+    <div class="stage-overlay">
+      <div class="row">
+        <span id="stageSummary" class="badge accent">Connecting...</span>
+        <span class="meta" style="color:#c8d2e6">Anvil local forge + Drover lanes</span>
+      </div>
+      <div id="laneStrip" class="lane-strip"></div>
+    </div>
+  </div>
+</section>
+
+<nav>
+  <button class="tab active" data-tab="asks">Asks <span id="cnt-asks" class="badge">0</span></button>
+  <button class="tab" data-tab="lanes">Lanes <span id="cnt-lanes" class="badge">0</span></button>
+  <button class="tab" data-tab="queue">Queue <span id="cnt-queue" class="badge">0</span></button>
+  <button class="tab" data-tab="events">Events <span id="cnt-events" class="badge">0</span></button>
+</nav>
+<main id="view"></main>
+
+<script>
+let activeTab = "asks";
+let filterRepo = "";
+let snap = null;
+let queueItems = [];
+let openTail = null;
+let tailCache = {};
+
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", "\"":"&quot;" }[c]));
+const relTime = ts => {
+  if (!ts) return "";
+  const d = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+  if (d < 60) return `${d}s ago`;
+  if (d < 3600) return `${Math.floor(d / 60)}m ago`;
+  if (d < 86400) return `${Math.floor(d / 3600)}h ago`;
+  return `${Math.floor(d / 86400)}d ago`;
+};
+
+const savedTheme = localStorage.getItem("drover-play-theme") || "bush";
+const themeSel = document.getElementById("themeSel");
+themeSel.value = savedTheme;
+document.getElementById("sceneBg").src = `/assets/packs/${savedTheme}/scene.svg`;
+themeSel.addEventListener("change", e => {
+  const t = e.target.value;
+  localStorage.setItem("drover-play-theme", t);
+  document.getElementById("sceneBg").src = `/assets/packs/${t}/scene.svg`;
+});
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+
+async function refresh() {
+  const [s, q] = await Promise.all([
+    api("/api/v1/status"),
+    api("/api/v1/queue?all=false")
+  ]);
+  snap = s;
+  queueItems = q;
+  renderHeader();
+  renderScene();
+  renderBody();
+}
+
+function filtered(arr) {
+  if (!filterRepo) return arr;
+  return arr.filter(x => x.repo === filterRepo);
+}
+
+function renderHeader() {
+  const repos = snap?.repos || [];
+  const sel = document.getElementById("repoFilter");
+  const cur = sel.value;
+  sel.innerHTML = `<option value="">All repos (${repos.length})</option>` +
+    repos.map(r => `<option value="${esc(r.name)}">${esc(r.name)}</option>`).join("");
+  sel.value = cur;
+
+  document.getElementById("repos").innerHTML = repos.slice(0, 8).map(r => `
+    <span class="repo-chip${filterRepo === r.name ? " selected" : ""}" onclick="pickRepo(&quot;${esc(r.name)}&quot;)">
+      <strong>${esc(r.name)}</strong>
+      <span class="cap">${r.in_flight}/${r.effective_cap}${r.recovery_active ? " rec" : ""}</span>
+      ${r.paused ? `<span class="badge warn">paused</span>` : ""}
+      ${r.open_asks ? `<span class="badge accent">${r.open_asks} ask</span>` : ""}
+    </span>
+  `).join("") + (repos.length > 8 ? `<span class="badge">+${repos.length - 8} more</span>` : "");
+
+  document.getElementById("cnt-asks").textContent = filtered(snap?.open_asks || []).length;
+  document.getElementById("cnt-lanes").textContent = filtered(snap?.active_lanes || []).length;
+  document.getElementById("cnt-queue").textContent = filtered(queueItems || []).length;
+  document.getElementById("cnt-events").textContent = filtered(snap?.recent_events || []).length;
+}
+
+function renderScene() {
+  const repos = snap?.repos || [];
+  const lanes = filtered(snap?.active_lanes || []);
+  const asks = filtered(snap?.open_asks || []);
+  const activeCount = repos.filter(r => !r.paused).length;
+  document.getElementById("stageSummary").textContent =
+    `${activeCount}/${repos.length} active repos · ${lanes.length} lanes · ${asks.length} open asks`;
+
+  const strip = document.getElementById("laneStrip");
+  if (!lanes.length) {
+    strip.innerHTML = `<div class="lane-pill idle">No active agent lanes right now — all quiet in the paddock</div>`;
+    return;
+  }
+  strip.innerHTML = lanes.map(l => `
+    <div class="lane-pill" onclick="inspectLane(&quot;${esc(l.name)}&quot;)">
+      <span class="dot live"></span>
+      <strong>${esc(l.repo || l.name)}</strong>
+      ${l.issue ? `<span>#${l.issue}</span>` : ""}
+      ${l.role ? `<span class="badge accent">${esc(l.role)}</span>` : ""}
+      <span class="badge ok">${esc(l.state)}</span>
+    </div>
+  `).join("");
+}
+
+function stageBadge(stage) {
+  const cls = stage === "merged" ? "ok" : (stage === "parked" || stage === "fix" ? "err" : (stage === "queued" ? "" : "accent"));
+  return `<span class="badge ${cls}">${esc(stage)}</span>`;
+}
+
+function renderBody() {
+  const el = document.getElementById("view");
+  if (!snap) { el.innerHTML = `<div class="empty">Loading...</div>`; return; }
+
+  if (activeTab === "asks") {
+    const asks = filtered(snap.open_asks || []);
+    if (!asks.length) { el.innerHTML = `<div class="empty">No open asks. Everything is flowing.</div>`; return; }
+    el.innerHTML = asks.map(a => {
+      const scope = a.issue ? `<span class="badge">#${a.issue}</span>` : `<span class="badge accent">fleet / repo-wide</span>`;
+      const opts = (a.options || []).map(o =>
+        `<button onclick="answerAsk(&quot;${esc(a.id)}&quot;, &quot;${esc(o)}&quot;)">${esc(o)}</button>`
+      ).join("");
+      return `
+        <div class="card">
+          <div class="row">
+            <div class="meta"><strong>${esc(a.repo)}</strong> ${scope} <span class="badge warn">${esc(a.kind)}</span> <span>${relTime(a.created_at)}</span></div>
+            <span class="meta">${esc(a.id)}</span>
+          </div>
+          <div style="margin-top:8px;white-space:pre-wrap">${esc(a.question)}</div>
+          <div class="opts">
+            ${opts}
+            <input id="ans-${esc(a.id)}" placeholder="Custom answer..." style="flex:1;min-width:160px" />
+            <button class="primary" onclick="answerAskInput(&quot;${esc(a.id)}&quot;)">Reply</button>
+          </div>
+        </div>`;
+    }).join("");
+    return;
+  }
+
+  if (activeTab === "lanes") {
+    const lanes = filtered(snap.active_lanes || []);
+    if (!lanes.length) { el.innerHTML = `<div class="empty">No active shed lanes.</div>`; return; }
+    el.innerHTML = lanes.map(l => `
+      <div class="card">
+        <div class="row">
+          <div>
+            <strong>${esc(l.name)}</strong>
+            <span class="badge ${l.state === "running" || l.state === "working" || l.state === "idle" ? "ok" : "warn"}">${esc(l.state)}</span>
+            ${l.role ? `<span class="badge accent">${esc(l.role)}</span>` : ""}
+          </div>
+          <div class="meta">
+            ${l.repo ? `<span>${esc(l.repo)}${l.issue ? ` #${l.issue}` : ""}</span>` : ""}
+            <button onclick="toggleTail(&quot;${esc(l.name)}&quot;)">${openTail === l.name ? "Hide tail" : "View tail"}</button>
+          </div>
+        </div>
+        ${openTail === l.name ? `<pre>${esc(tailCache[l.name] ?? "Loading...")}</pre>` : ""}
+      </div>
+    `).join("");
+    return;
+  }
+
+  if (activeTab === "queue") {
+    const items = filtered(queueItems || []);
+    const repos = snap.repos || [];
+    const form = repos.length ? `
+      <div class="bar">
+        <select id="qRepo">${repos.map(r => `<option value="${esc(r.name)}"${r.name === filterRepo ? " selected" : ""}>${esc(r.name)}</option>`).join("")}</select>
+        <input id="qIssue" type="number" min="1" placeholder="Issue #" style="width:110px" />
+        <button class="primary" onclick="enqueueIssue()">Enqueue issue</button>
+      </div>` : "";
+    if (!items.length) { el.innerHTML = form + `<div class="empty">Queue is empty.</div>`; return; }
+    el.innerHTML = form + items.map(it => {
+      const blockers = (it.blocked_by || []).length ? `<span class="badge warn">blocked by ${it.blocked_by.map(b => `#${b}`).join(", ")}</span>` : "";
+      return `
+        <div class="card">
+          <div class="row">
+            <div>
+              <strong>${esc(it.repo)}</strong> #${it.issue}
+              ${it.title ? `<span>${esc(it.title)}</span>` : ""}
+            </div>
+            <div class="meta">
+              ${stageBadge(it.stage)}
+              ${it.pr_number ? `<span class="badge">PR #${it.pr_number}</span>` : ""}
+              ${blockers}
+              ${it.round ? `<span class="badge">r${it.round}</span>` : ""}
+              <button onclick="removeQueue(&quot;${esc(it.repo)}&quot;, ${it.issue})">Remove</button>
+            </div>
+          </div>
+          ${it.waiting ? `<div class="meta" style="color:var(--err);margin-top:6px">${esc(it.waiting)}</div>` : ""}
+        </div>`;
+    }).join("");
+    return;
+  }
+
+  const evs = filtered(snap.recent_events || []);
+  if (!evs.length) { el.innerHTML = `<div class="empty">No events yet.</div>`; return; }
+  el.innerHTML = evs.map(e => `
+    <div class="card" style="padding:9px 13px">
+      <div class="row">
+        <div class="meta">
+          <span class="badge accent">${esc(e.kind)}</span>
+          <strong>${esc(e.repo)}</strong>
+          ${e.issue ? `<span>#${e.issue}</span>` : ""}
+          <span>by ${esc(e.actor)}</span>
+        </div>
+        <span class="meta">${relTime(e.ts)}</span>
+      </div>
+      ${e.data && Object.keys(e.data).length ? `<div class="meta" style="margin-top:4px;font-family:ui-monospace,monospace">${esc(JSON.stringify(e.data))}</div>` : ""}
+    </div>
+  `).join("");
+}
+
+window.pickRepo = name => {
+  filterRepo = filterRepo === name ? "" : name;
+  document.getElementById("repoFilter").value = filterRepo;
+  renderHeader();
+  renderScene();
+  renderBody();
+};
+
+window.inspectLane = async name => {
+  activeTab = "lanes";
+  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === "lanes"));
+  await window.toggleTail(name);
+};
+
+window.answerAsk = async (id, choice) => {
+  await api(`/api/v1/asks/${encodeURIComponent(id)}/answer`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ choice, actor: "owner-play" })
+  });
+  await refresh();
+};
+
+window.answerAskInput = async id => {
+  const v = document.getElementById(`ans-${id}`)?.value?.trim();
+  if (!v) return;
+  await window.answerAsk(id, v);
+};
+
+window.toggleTail = async name => {
+  if (openTail === name) { openTail = null; renderBody(); return; }
+  openTail = name;
+  renderBody();
+  try {
+    const res = await api(`/api/v1/lanes/${encodeURIComponent(name)}/tail?lines=120`);
+    tailCache[name] = res.tail || "(empty)";
+  } catch (e) {
+    tailCache[name] = `Error: ${e.message}`;
+  }
+  renderBody();
+};
+
+window.enqueueIssue = async () => {
+  const repo = document.getElementById("qRepo").value;
+  const issue = Number(document.getElementById("qIssue").value);
+  if (!repo || !issue) return;
+  await api("/api/v1/queue", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ repo, issue, actor: "owner-play" })
+  });
+  await refresh();
+};
+
+window.removeQueue = async (repo, issue) => {
+  await api(`/api/v1/queue/${encodeURIComponent(repo)}/${issue}`, { method: "DELETE" });
+  await refresh();
+};
+
+document.querySelectorAll(".tab").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    activeTab = btn.dataset.tab;
+    renderBody();
+  });
+});
+
+document.getElementById("repoFilter").addEventListener("change", e => {
+  filterRepo = e.target.value;
+  renderHeader();
+  renderScene();
+  renderBody();
+});
+
+document.getElementById("driveBtn").addEventListener("click", async () => {
+  const btn = document.getElementById("driveBtn");
+  btn.disabled = true;
+  try {
+    await api("/api/v1/drive", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ repo: filterRepo || null })
+    });
+    await refresh();
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+function connectSse() {
+  const dot = document.getElementById("dot");
+  const es = new EventSource("/api/v1/stream");
+  es.onopen = () => dot.classList.add("live");
+  es.addEventListener("update", () => refresh().catch(() => {}));
+  es.onerror = () => {
+    dot.classList.remove("live");
+    es.close();
+    setTimeout(connectSse, 4000);
+  };
+}
+
+refresh().catch(() => {});
+connectSse();
+setInterval(() => refresh().catch(() => {}), 15000);
+</script>
+</body>
+</html>
