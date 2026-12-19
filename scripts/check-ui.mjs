@@ -1,0 +1,63 @@
+import fs from "node:fs";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+
+const root = process.cwd();
+const fail = (msg) => {
+  console.error(`FAIL: ${msg}`);
+  process.exit(1);
+};
+
+// 1. JS syntax check on dist/app.js and web/src/app.js
+for (const rel of ["dist/app.js", "web/src/app.js"]) {
+  const fp = path.join(root, rel);
+  if (!fs.existsSync(fp)) fail(`missing ${rel}`);
+  execFileSync(process.execPath, ["--check", fp], { stdio: "inherit" });
+}
+
+// 2. dist/app.js must stay in sync with web/src/app.js
+const distApp = fs.readFileSync(path.join(root, "dist/app.js"), "utf8");
+const srcApp = fs.readFileSync(path.join(root, "web/src/app.js"), "utf8");
+if (distApp !== srcApp) {
+  fail("dist/app.js and web/src/app.js have diverged");
+}
+
+// 3. Static hygiene & security checks (no eval, no inline on*= handlers, no raw tokens)
+const html = fs.readFileSync(path.join(root, "dist/index.html"), "utf8");
+for (const [label, re, text] of [
+  ["eval() in app.js", /\beval\s*\(/, distApp],
+  ["new Function() in app.js", /\bnew\s+Function\s*\(/, distApp],
+  ["inline on*= handler in index.html", /\son(click|load|error|input|change)\s*=/i, html],
+  ["leaked token literal", /(ghp_|github_pat_|sk-ant-|sk-proj-)/, distApp + html],
+]) {
+  if (re.test(text)) fail(`disallowed pattern: ${label}`);
+}
+
+// 4. Required CSS & HTML elements
+if (!fs.existsSync(path.join(root, "dist/board.css"))) fail("missing dist/board.css");
+for (const id of ["sprites-host", "cards", "scene-wrap", "main", "nav", "sheet"]) {
+  if (!html.includes(`id="${id}"`)) fail(`index.html missing #${id}`);
+}
+
+// 5. Validate every colour scheme JSON
+const schemesDir = path.join(root, "dist/schemes");
+const schemeFiles = fs.readdirSync(schemesDir).filter((f) => f.endsWith(".json"));
+if (schemeFiles.length < 10) fail(`expected >= 10 schemes, found ${schemeFiles.length}`);
+for (const f of schemeFiles) {
+  const parsed = JSON.parse(fs.readFileSync(path.join(schemesDir, f), "utf8"));
+  const obj = parsed.schemes ? parsed.schemes.dark : parsed;
+  if (!obj || !obj.tokens || !obj.tokens["--bg"] || !obj.tokens["--fg"]) {
+    fail(`scheme ${f} missing --bg/--fg tokens`);
+  }
+}
+
+// 6. Validate every sprite pack (farm, bush, garden, kitchen)
+for (const pack of ["farm", "bush", "garden", "kitchen"]) {
+  const pdir = path.join(root, "dist/packs", pack);
+  const tj = JSON.parse(fs.readFileSync(path.join(pdir, "theme.json"), "utf8"));
+  if (!tj.row_sprites || !tj.actions) fail(`pack ${pack}/theme.json missing row_sprites/actions`);
+  const svg = fs.readFileSync(path.join(pdir, "sprites.svg"), "utf8");
+  if (!svg.includes("<g ") || !svg.includes("</g>")) fail(`pack ${pack}/sprites.svg invalid`);
+}
+
+console.log(`drover-ui checks OK (${schemeFiles.length} schemes, 4 sprite packs, syntax + hygiene clean)`);

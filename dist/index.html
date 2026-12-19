@@ -20,9 +20,9 @@
   .lbl{border:1px solid var(--edge);border-radius:4px;padding:0 5px;font-size:10px;color:var(--mute);white-space:nowrap}
   .lbl.paused{color:var(--a);border-color:color-mix(in srgb,var(--a) 45%,transparent)}
   .lbl.queued{color:var(--g);border-color:color-mix(in srgb,var(--g) 45%,transparent)}
-  .scene-panel{margin:var(--s2) 0;border:1px solid var(--edge);border-radius:10px;overflow:hidden;position:relative;background:var(--card)}
-  .scene-panel .rsn{display:block;width:100%;max-height:220px;object-fit:cover;image-rendering:pixelated;shape-rendering:crispEdges}
-  .scene-overlay{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:space-between;padding:var(--s2) var(--s3);pointer-events:none}
+  .scene-panel{margin:var(--s2) 0;height:210px;border:1px solid var(--edge);border-radius:10px;overflow:hidden;position:relative;background:#485e3b;--sky1:#388fc4;--sky2:#8ebbc6;color:#f4ecd8}
+  .scene-panel .rsn{position:absolute;inset:0;display:block;width:100%;height:100%;image-rendering:pixelated;shape-rendering:crispEdges}
+  .scene-overlay{position:relative;z-index:1;height:100%;box-sizing:border-box;display:flex;flex-direction:column;justify-content:space-between;padding:var(--s2) var(--s3);pointer-events:none}
   .scene-meta{display:flex;justify-content:space-between;align-items:center;gap:var(--s2)}
   .scene-pill{background:rgba(0,0,0,.62);color:#f4ecd8;padding:2px 8px;border-radius:4px;font-size:var(--fs-meta)}
   .scene-lanes{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:flex-end;pointer-events:auto}
@@ -71,6 +71,6 @@
     <div id="sheet-body" class="sb"></div>
   </div>
 </div>
-<script type="module" src="/app.js"></script>
+<script type="module" src="/app.js?v=6"></script>
 </body>
 </html>

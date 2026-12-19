@@ -280,7 +280,7 @@ function renderScene() {
     : '<span class="scene-pill">all quiet in the paddock</span>';
 
   wrap.innerHTML = `
-    <div id="scene" class="scene-panel ${loadClass}">
+    <div id="paddock-scene" class="scene-panel ${loadClass}">
       ${sceneSvgHtml}
       <div class="scene-overlay">
         <div class="scene-meta">
