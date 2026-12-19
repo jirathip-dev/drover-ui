@@ -1,4 +1,5 @@
-// Drover UI — authentic terminal theme (zero Blocks, no Threads tab)
+// Drover UI — authentic terminal theme + full-screen animated v1 Scene (zero Blocks, no Threads tab)
+import { updateScene, setSceneOpen } from '/scene.js?v=7';
 const $ = (s) => document.querySelector(s);
 const H = document.documentElement;
 
@@ -28,7 +29,7 @@ const state = {
   scheme: localStorage.getItem('drover.scheme') || 'clean-dark',
   pack: localStorage.getItem('drover.pack') || 'farm',
   sceneOpen: localStorage.getItem('drover.scene') === '1',
-  sceneSvg: '',
+  reposExpanded: localStorage.getItem('drover.repos-expanded') === '1',
   themeJson: null,
   status: null,
   stats: null,
@@ -131,7 +132,6 @@ async function applyPack(pack) {
   if (state.pack === 'terminal') {
     $('#sprites-host').innerHTML = '';
     state.themeJson = null;
-    state.sceneSvg = '';
     renderAll();
     return;
   }
@@ -143,9 +143,6 @@ async function applyPack(pack) {
     const inner = spritesText.replace(/^[\s\S]*?<svg[^>]*>/i, '').replace(/<\/svg>\s*$/i, '');
     $('#sprites-host').innerHTML = inner;
     state.themeJson = themeJson;
-    let sceneRes = await fetch(`/packs/${state.pack}/scene.svg`);
-    if (!sceneRes.ok) sceneRes = await fetch('/packs/bush/scene.svg');
-    state.sceneSvg = sceneRes.ok ? await sceneRes.text() : '';
   } catch (e) {
     console.warn('pack load failed', e);
   }
@@ -255,45 +252,25 @@ function renderAsksBanner() {
 }
 
 function renderScene() {
-  const wrap = $('#scene-wrap');
-  wrap.hidden = !state.sceneOpen;
-  if (!state.sceneOpen) {
-    wrap.innerHTML = '';
-    return;
-  }
-  const repos = state.status?.repos || [];
-  const activeRepos = repos.filter((r) => !r.paused).length;
-  const lanes = state.lanes.filter((l) => ['starting', 'running', 'working', 'idle', 'asleep'].includes(l.state));
-  const asks = state.status?.open_asks?.length || 0;
-  const loadClass = asks > 0 ? 'sign-held heat-held light-held' : lanes.length > 0 ? 'sign-busy heat-busy light-busy' : 'sign-calm heat-calm light-calm';
-  const sceneSvgHtml = state.sceneSvg
-    ? state.sceneSvg.replace('<svg ', '<svg class="rsn" ')
-    : '<div style="height:140px;background:var(--card)"></div>';
-  const laneChips = lanes.length
-    ? lanes.map((l, i) => {
-        const sp = state.themeJson?.actions?.[l.role || 'impl'] || 'a-bound';
-        return `<span class="scene-lane-chip" data-lane="${esc(l.name)}">
-          <svg viewBox="${esc(spriteBox(sp))}" style="${esc(lookStyle(i))}"><use href="#${esc(sp)}"></use></svg>
-          <span>${esc(l.name)} · ${esc(l.state)}</span>
-        </span>`;
-      }).join('')
-    : '<span class="scene-pill">all quiet in the paddock</span>';
-
-  wrap.innerHTML = `
-    <div id="paddock-scene" class="scene-panel ${loadClass}">
-      ${sceneSvgHtml}
-      <div class="scene-overlay">
-        <div class="scene-meta">
-          <span class="scene-pill">${activeRepos}/${repos.length} active repos · ${lanes.length} lanes · ${state.issues.length} open issues</span>
-          <span class="scene-pill">${esc(state.pack)}</span>
-        </div>
-        <div class="scene-lanes">${laneChips}</div>
-      </div>
-    </div>`;
-
-  wrap.querySelectorAll('[data-lane]').forEach((el) => {
-    el.addEventListener('click', () => openLaneTail(el.dataset.lane));
+  updateScene({
+    pack: state.pack,
+    theme: state.themeJson,
+    repos: state.status?.repos || [],
+    lanes: state.lanes,
+    queue: state.queue,
+    asks: state.status?.open_asks || [],
+    issues: state.issues,
+    onLane: (name) => openLaneTail(name),
+    onAsk: (id) => {
+      const ask = (state.status?.open_asks || []).find((a) => a.id === id);
+      if (ask) openAskSheet(ask);
+    },
+    onIssue: (repo, num) => {
+      const it = state.issues.find((x) => x.repo === repo && x.number === num);
+      if (it) openIssueSheet(it);
+    },
   });
+  setSceneOpen(state.sceneOpen);
 }
 
 function sparkSvg(values) {
@@ -740,6 +717,9 @@ function renderLanes() {
       </div>`;
   };
 
+  const activeRepos = repos.filter((r) => !r.paused);
+  const pausedRepos = repos.filter((r) => r.paused);
+
   $('#main').innerHTML = `
     <div class="tabh">
       <span class="tw"><b>lanes</b> <span class="m">· shed</span></span>
@@ -753,13 +733,21 @@ function renderLanes() {
 
     ${otherLanes.length ? `<p class="sh">recent lanes (${otherLanes.length})</p><div class="list">${otherLanes.slice(0, 15).map(laneRow).join('')}</div>` : ''}
 
-    <p class="sh">attached repos (${repos.length})</p>
-    <div class="list">
-      ${repos.map(repoRow).join('')}
-    </div>
+    ${activeRepos.length ? `<p class="sh g">active repos (${activeRepos.length})</p><div class="list">${activeRepos.map(repoRow).join('')}</div>` : ''}
+
+    <button id="btn-toggle-repos" type="button" class="sh-toggle" aria-expanded="${String(state.reposExpanded)}">
+      <span>${state.reposExpanded ? '▾' : '▸'} paused repos (${pausedRepos.length} of ${repos.length})</span>
+      <span>${state.reposExpanded ? 'hide' : 'show'}</span>
+    </button>
+    ${state.reposExpanded ? `<div class="list">${pausedRepos.map(repoRow).join('')}</div>` : ''}
   `;
 
   $('#btn-drive-lanes').addEventListener('click', () => triggerDrive(null));
+  $('#btn-toggle-repos').addEventListener('click', () => {
+    state.reposExpanded = !state.reposExpanded;
+    localStorage.setItem('drover.repos-expanded', state.reposExpanded ? '1' : '0');
+    renderLanes();
+  });
   bindPauseButtons($('#main'));
   document.querySelectorAll('[data-lane-name]').forEach((row) => {
     row.addEventListener('click', () => openLaneTail(row.dataset.laneName));

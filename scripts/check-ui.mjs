@@ -9,7 +9,7 @@ const fail = (msg) => {
 };
 
 // 1. JS syntax check on dist/app.js and web/src/app.js
-for (const rel of ["dist/app.js", "web/src/app.js"]) {
+for (const rel of ["dist/app.js", "web/src/app.js", "dist/scene.js", "web/src/scene.js"]) {
   const fp = path.join(root, rel);
   if (!fs.existsSync(fp)) fail(`missing ${rel}`);
   execFileSync(process.execPath, ["--check", fp], { stdio: "inherit" });
@@ -35,7 +35,7 @@ for (const [label, re, text] of [
 
 // 4. Required CSS & HTML elements
 if (!fs.existsSync(path.join(root, "dist/board.css"))) fail("missing dist/board.css");
-for (const id of ["sprites-host", "cards", "scene-wrap", "main", "nav", "sheet"]) {
+for (const id of ["sprites-host", "cards", "hlt", "main", "nav", "sheet"]) {
   if (!html.includes(`id="${id}"`)) fail(`index.html missing #${id}`);
 }
 

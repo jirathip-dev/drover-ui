@@ -20,14 +20,8 @@
   .lbl{border:1px solid var(--edge);border-radius:4px;padding:0 5px;font-size:10px;color:var(--mute);white-space:nowrap}
   .lbl.paused{color:var(--a);border-color:color-mix(in srgb,var(--a) 45%,transparent)}
   .lbl.queued{color:var(--g);border-color:color-mix(in srgb,var(--g) 45%,transparent)}
-  .scene-panel{margin:var(--s2) 0;height:210px;border:1px solid var(--edge);border-radius:10px;overflow:hidden;position:relative;background:#485e3b;--sky1:#388fc4;--sky2:#8ebbc6;color:#f4ecd8}
-  .scene-panel .rsn{position:absolute;inset:0;display:block;width:100%;height:100%;image-rendering:pixelated;shape-rendering:crispEdges}
-  .scene-overlay{position:relative;z-index:1;height:100%;box-sizing:border-box;display:flex;flex-direction:column;justify-content:space-between;padding:var(--s2) var(--s3);pointer-events:none}
-  .scene-meta{display:flex;justify-content:space-between;align-items:center;gap:var(--s2)}
-  .scene-pill{background:rgba(0,0,0,.62);color:#f4ecd8;padding:2px 8px;border-radius:4px;font-size:var(--fs-meta)}
-  .scene-lanes{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:flex-end;pointer-events:auto}
-  .scene-lane-chip{display:inline-flex;align-items:center;gap:6px;background:rgba(0,0,0,.72);border:1px solid rgba(255,255,255,.2);color:#f4ecd8;padding:4px 8px;border-radius:6px;font-size:var(--fs-meta);cursor:pointer}
-  .scene-lane-chip svg{width:20px;height:20px;image-rendering:pixelated}
+  .sh-toggle{display:flex;align-items:center;justify-content:space-between;width:100%;padding:6px 0;margin:var(--s2) 0 0;background:none;border:0;color:var(--mute);font:inherit;font-size:var(--fs-meta);cursor:pointer;text-align:left}
+  .sh-toggle:hover{color:var(--fg)}
   .sheet-close{margin-left:auto}
   .body-md{white-space:pre-wrap;font-size:var(--fs);line-height:1.55;padding:var(--s2);border:1px solid var(--line);border-radius:6px;background:var(--card);max-height:40vh;overflow:auto;margin:var(--s2) 0}
   .spark{width:100%;height:18px;margin-top:4px;fill:none;stroke:var(--l);stroke-width:1.6}
@@ -48,6 +42,7 @@
 <header>
   <b>drover</b>
   <i id="dot" class="a" title="connecting"></i>
+  <button id="hlt" type="button" hidden aria-label="scene light"><span>A</span></button>
   <button id="scb" type="button" aria-pressed="false" aria-label="scene mode"><span>scene</span></button>
   <button id="rf" type="button" aria-label="refresh"><span>↻</span></button>
   <button id="sysb" type="button" aria-haspopup="dialog" aria-label="settings"><span>⚙</span></button>
@@ -58,7 +53,6 @@
 </div>
 <p id="toast" hidden></p>
 <div id="cards"></div>
-<div id="scene-wrap" hidden></div>
 <main id="main"></main>
 <nav id="nav" aria-label="Primary">
   <a href="#queue" data-tab="queue" class="on"><span id="nav-queue">queue</span></a>
@@ -71,6 +65,6 @@
     <div id="sheet-body" class="sb"></div>
   </div>
 </div>
-<script type="module" src="/app.js?v=6"></script>
+<script type="module" src="/app.js?v=7"></script>
 </body>
 </html>
