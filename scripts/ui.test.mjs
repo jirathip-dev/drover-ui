@@ -39,7 +39,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, dagLayout, dagNeighbors, dagShown, dagWidth, dagPath, dagSvg, gatePills, checksChip, ciStatus, workflowSteps };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, dagLayout, dagNeighbors, dagShown, dagWidth, dagPath, dagSvg, gatePills, checksChip, ciStatus, workflowSteps, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive };",
     )
 );
 
@@ -1601,6 +1601,118 @@ test("ciStatus reads the entry's ci field or ci / nightly events; chip links onl
   assert.equal(g.prInlineHtml({ repo: "a", issue: 1, ci: "failure" }, { ci: false }), "");
   assert.match(g.prInlineHtml({ repo: "a", issue: 1, pr_number: 2, ci: "success" }), /data-ci="pass"/);
   assert.ok(!g.prInlineHtml({ repo: "a", issue: 1, pr_number: 2, ci: "success" }, { ci: false }).includes("data-ci"));
+});
+
+const evn = (seq, kind = "merged", ts = seq) => ({ seq, ts, kind, repo: "r" });
+
+test("logbook: page URLs carry repo, server-side kind list, before_seq and limit", () => {
+  assert.equal(pure.eventsUrl(), `/api/v1/events?limit=${pure.EVENT_PAGE}`);
+  assert.equal(
+    pure.eventsUrl({ repo: "drover ui", kinds: pure.EVENT_KINDS.asks, before: 42 }),
+    "/api/v1/events?repo=drover%20ui&kind=ask-opened,ask-answered,needs-decision&before_seq=42&limit=100",
+  );
+  assert.equal(pure.eventsUrl({ kinds: pure.EVENT_KINDS.merges, limit: 350 }), "/api/v1/events?kind=merged&limit=350");
+  assert.deepEqual(pure.EVENT_KINDS.verdicts, ["verdict"]);
+  assert.equal(pure.EVENT_KINDS.all, undefined, "[all] stays unfiltered");
+  assert.equal(pure.EVENT_KINDS.lanes, undefined, "[lanes] kinds are open-ended: client-side only");
+  for (const k of [...pure.EVENT_KINDS.merges, ...pure.EVENT_KINDS.verdicts, ...pure.EVENT_KINDS.asks]) {
+    assert.ok(pure.EVENT_KINDS.important.includes(k), `[important] covers ${k}`);
+  }
+});
+
+test("logbook: a page shows whether drover honoured before_seq and kind", () => {
+  const page = [evn(9), evn(8, "verdict")];
+  assert.deepEqual(pure.pageHonours(page, { before: 10, kinds: ["merged", "verdict"] }), { before: true, kind: true });
+  assert.deepEqual(pure.pageHonours(page, { before: 9 }), { before: false, kind: true }, "seq 9 at before_seq=9: ignored");
+  assert.deepEqual(pure.pageHonours(page, { kinds: ["merged"] }), { before: true, kind: false }, "a verdict in a merged page");
+  assert.deepEqual(pure.pageHonours([], { before: 1, kinds: ["merged"] }), { before: true, kind: true });
+});
+
+test("logbook: older pages merge below loaded events, deduped and newest first", () => {
+  assert.equal(pure.oldestSeq([]), null);
+  assert.equal(pure.oldestSeq([evn(7), evn(3), evn(5)]), 3);
+  const merged = pure.mergeEvents([evn(10), evn(9)], [evn(9), evn(4), evn(2)]);
+  assert.deepEqual(merged.map((e) => e.seq), [10, 9, 4, 2]);
+});
+
+test("logbook: live refreshes prepend new events and keep scrolled-back history", () => {
+  const log = [evn(100), evn(99), evn(20), evn(10)];
+  const fresh = [evn(102), evn(101), evn(100)];
+  assert.deepEqual(pure.foldLive(log, fresh).map((e) => e.seq), [102, 101, 100, 99, 20, 10]);
+  assert.deepEqual(pure.foldLive([], fresh).map((e) => e.seq), [102, 101, 100], "nothing loaded yet: the live window");
+  // A full window that starts above everything loaded leaves an unknown gap: restart from the live window.
+  const full = Array.from({ length: pure.BOARD_EVENTS }, (_, i) => evn(1000 - i));
+  assert.deepEqual(pure.foldLive(log, full).map((e) => e.seq), full.map((e) => e.seq));
+  assert.equal(pure.foldLive(log, full.slice(0, 5)).length, log.length + 5, "a short window is complete: no gap");
+});
+
+test("logbook: renders from the paged log with an auto-loading [load older events] pager", () => {
+  const body = appSrc.slice(appSrc.indexOf("function renderEvents("), appSrc.indexOf("const LIVE_LANE_STATES"));
+  assert.ok(body.includes("log.events.filter("), "rows come from the paged logbook, not the live window");
+  assert.ok(body.includes('id="ev-more"') && body.includes("load older events"), "pager button missing");
+  assert.ok(body.includes("watchOlder("), "scroll-to-bottom auto-load missing");
+  assert.ok(appSrc.includes("new IntersectionObserver("), "auto-load needs an IntersectionObserver");
+  assert.ok(appSrc.includes("foldLive(state.log.events, state.events)"), "SSE refresh must fold into the logbook");
+});
+
+// Runs the real logbook()/loadOlderEvents() against a fake drover. `honours` picks which params it applies.
+function logbookHarness(all, honours) {
+  const src = (from, to) => appSrc.slice(appSrc.indexOf(from), appSrc.indexOf(to));
+  const calls = [];
+  const ctx = {
+    ...pure,
+    state: { tab: "events", eventFilter: "merges", repoFilter: "", events: all.slice(0, 5), log: { key: "" }, eventCaps: { kind: null, before: null } },
+    $: () => null,
+    renderEvents: () => {},
+    showToast: (m) => { throw new Error(`unexpected toast: ${m}`); },
+    api: async (url) => {
+      calls.push(url);
+      const u = new URL(url, "http://x");
+      let evs = all;
+      const kinds = u.searchParams.get("kind");
+      const before = u.searchParams.get("before_seq");
+      if (honours.kind && kinds) evs = evs.filter((e) => kinds.split(",").includes(e.kind));
+      if (honours.before && before) evs = evs.filter((e) => e.seq < Number(before));
+      return evs.slice(0, Math.min(500, Number(u.searchParams.get("limit"))));
+    },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(src("function logbook(", "let olderObs") + "\nthis.logbook = logbook; this.loadOlderEvents = loadOlderEvents;", ctx);
+  return { ctx, calls };
+}
+// 400 events, newest first; every 10th is a merge.
+const history = Array.from({ length: 400 }, (_, i) => evn(400 - i, (400 - i) % 10 ? "lane-ended" : "merged"));
+const mergeSeqs = (evs) => evs.filter((e) => e.kind === "merged").map((e) => e.seq);
+
+test("logbook: drover honouring kind + before_seq pages merges with server-side filtering", async () => {
+  const { ctx, calls } = logbookHarness(history, { kind: true, before: true });
+  await ctx.loadOlderEvents();
+  assert.equal(calls[0], "/api/v1/events?kind=merged&before_seq=396&limit=100");
+  assert.deepEqual(ctx.state.eventCaps, { kind: true, before: true });
+  assert.ok(ctx.state.log.done, "fewer than a page of merges left: start of log");
+  assert.deepEqual(mergeSeqs(ctx.logbook().events), mergeSeqs(history), "every merge loaded once, newest first");
+  await ctx.loadOlderEvents();
+  assert.equal(calls.length, 1, "done: no more requests");
+});
+
+test("logbook: drover ignoring kind + before_seq falls back to client filtering and a growing window", async () => {
+  const { ctx, calls } = logbookHarness(history, { kind: false, before: false });
+  await ctx.loadOlderEvents();
+  assert.deepEqual(ctx.state.eventCaps, { kind: false, before: false });
+  assert.equal(calls[1], "/api/v1/events?limit=350", "retried as a wider window without kind=");
+  await ctx.loadOlderEvents();
+  assert.equal(calls[2], "/api/v1/events?limit=450");
+  assert.ok(ctx.state.log.done, "server returned less than asked: start of log");
+  assert.deepEqual(mergeSeqs(ctx.logbook().events), mergeSeqs(history));
+});
+
+test("logbook: switching tab or repo restarts the log from the live window", async () => {
+  const { ctx } = logbookHarness(history, { kind: true, before: true });
+  await ctx.loadOlderEvents();
+  assert.ok(ctx.logbook().events.length > 5);
+  ctx.state.eventFilter = "verdicts";
+  assert.equal(ctx.logbook().events.length, 5);
+  assert.equal(ctx.logbook().done, false);
 });
 
 // ---- PR #24 round 3: review fixes ----
