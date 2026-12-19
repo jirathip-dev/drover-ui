@@ -375,18 +375,10 @@ function drawScene() {
   q('.hs .n').textContent = `· ${repoLanes.length} here`;
   q('.sum').textContent = `${repo.paused ? 'paused' : 'active'} · ${repo.in_flight}/${repo.configured_cap} in flight · ${repoQueue.length} queued · ${repoOpenCount} open`;
 
-  // Needs-you ask cards inside scene
+  // Needs-you ask cards inside scene: the same interactive v1 cards as #cards (app.js renders them)
   const hn = q('.hn');
-  if (repoAsks.length) {
-    hn.innerHTML = repoAsks.map((a) => `
-      <div class="card tap" data-scene-ask="${esc(a.id)}">
-        <p class="r"><b>${a.issue != null ? `#${a.issue}` : esc(a.repo)} · ${esc(a.kind)}</b></p>
-        <p>${esc(a.question)}</p>
-      </div>
-    `).join('');
-  } else {
-    hn.innerHTML = '';
-  }
+  if (latestCtx.renderAsks) latestCtx.renderAsks(hn, repoAsks);
+  else hn.replaceChildren();
 
   // Pagination dots
   const hdt = q('.hdt');
@@ -521,8 +513,7 @@ S.addEventListener('click', (e) => {
     return go(activeIndex(repos) + (t.closest('.hnx') ? 1 : -1));
   }
   if (t.closest('.hq')) { HQ.hidden = true; return; }
-  const askEl = t.closest('[data-scene-ask]');
-  if (askEl && latestCtx?.onAsk) return latestCtx.onAsk(askEl.dataset.sceneAsk);
+  if (t.closest('.hn')) return;
   const laneEl = t.closest('[data-scene-lane]');
   if (laneEl && latestCtx?.onLane) return latestCtx.onLane(laneEl.dataset.sceneLane);
   const issEl = t.closest('[data-scene-issue]');
