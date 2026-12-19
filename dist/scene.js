@@ -132,7 +132,8 @@ S.id = 'scene';
 S.hidden = true;
 S.append(...nodes(
   '<div class="hpages"><section class="hp">' +
-  '<div class="hs"><p><b></b> <span class="n"></span></p><p class="sum"></p></div>' +
+  '<div class="hs"><p><b></b> <span class="n"></span></p><p class="sum"></p>' +
+  '<button type="button" class="hrm" hidden><span></span></button></div>' +
   '<div class="hn"></div>' +
   `<div class="hr"><div class="hc">${clouds()}</div><svg class="rsn" aria-hidden="true"></svg><div class="fog"></div>` +
   '<button type="button" class="hnv hpv" aria-label="previous repo"><span>‹</span></button>' +
@@ -156,6 +157,8 @@ const FK_COLORS = ['fk-g', 'fk-c', 'fk-p', 'fk-a', 'fk-l'];
 
 let light = LIGHTS.includes(localStorage.getItem('drover.scene-light')) ? localStorage.getItem('drover.scene-light') : 'auto';
 let atRepo = localStorage.getItem('drover.scene-repo') || '';
+// Which repos the switcher pages through: 'active' (unpaused only, the default) or 'all'
+let repoMode = localStorage.getItem('drover.scene-repos') === 'all' ? 'all' : 'active';
 let on = false;
 let builtKey = '';
 let madeTheme = null;
@@ -176,16 +179,25 @@ let nextFlash = 0;
 let latestCtx = null;
 
 const rawBackdrops = new Map();
-function getBackdrop(pack) {
+const BACKDROP_RETRY_MS = 30000;
+function getBackdrop(pack, fetchFn = fetch) {
   if (pack === 'farm' || pack === 'terminal') return '';
   if (!rawBackdrops.has(pack)) {
     rawBackdrops.set(pack, '');
-    fetch(`/packs/${pack}/scene.svg`)
-      .then((r) => (r.ok ? r.text() : ''))
-      .catch(() => '')
+    // A 404 means the pack ships no backdrop: cache that. A network or server failure is
+    // forgotten after a pause so a later draw fetches again instead of keeping the fallback forever.
+    Promise.resolve()
+      .then(() => fetchFn(`/packs/${pack}/scene.svg`))
+      .then((r) => {
+        if (r.ok) return r.text();
+        if (r.status === 404) return '';
+        throw new Error(`HTTP ${r.status}`);
+      })
       .then((svg) => {
         rawBackdrops.set(pack, /^\s*<svg[\s>]/.test(svg) ? svg : '');
         if (svg && on && latestCtx) drawScene();
+      }, () => {
+        setTimeout(() => rawBackdrops.delete(pack), BACKDROP_RETRY_MS);
       });
   }
   return rawBackdrops.get(pack) || '';
@@ -245,15 +257,32 @@ function buildSymbols(theme) {
   addSym('sm-fail', theme?.moments?.fail?.sprite);
 }
 
-function orderedRepos(ctx) {
+function orderedRepos(ctx, mode = repoMode) {
   const all = ctx?.repos || [];
-  // Active repos first, then repos with queued items, then the rest
-  return [...all].sort((a, b) => {
+  // 'active' pages only active repos (see isActiveRepo), falling back to every repo when none is active
+  const live = all.filter((r) => isActiveRepo(r, ctx?.asks));
+  const pick = mode === 'all' || !live.length ? all : live;
+  // Unpaused first, then most in flight, then most queued, then by name
+  return [...pick].sort((a, b) => {
     if (a.paused !== b.paused) return a.paused ? 1 : -1;
     if (b.in_flight !== a.in_flight) return b.in_flight - a.in_flight;
     if (b.queued !== a.queued) return b.queued - a.queued;
     return a.name.localeCompare(b.name);
   });
+}
+
+/** Scene chrome pill: `[active N]` / `[all M]`, or null when there is nothing to toggle (all or none active). */
+function repoModePill(ctx, mode = repoMode) {
+  const all = ctx?.repos || [];
+  const total = all.length;
+  const live = all.filter((r) => isActiveRepo(r, ctx?.asks)).length;
+  if (!live || live === total) return null;
+  return mode === 'all' ? { mode, label: `all ${total}`, next: 'active' } : { mode, label: `active ${live}`, next: 'all' };
+}
+
+/** A repo counts as active when it is unpaused, still has lanes in flight, or has open asks. */
+function isActiveRepo(r, asks) {
+  return !r.paused || r.in_flight > 0 || (asks || []).some((a) => a.repo === r.name);
 }
 
 function activeIndex(repos) {
@@ -373,6 +402,13 @@ function drawScene() {
 
   q('.hs b').textContent = repo.name;
   q('.hs .n').textContent = `· ${repoLanes.length} here`;
+  const pill = repoModePill(latestCtx);
+  const pillBtn = q('.hrm');
+  pillBtn.hidden = !pill;
+  if (pill) {
+    pillBtn.firstElementChild.textContent = pill.label;
+    pillBtn.setAttribute('aria-label', `scene repos: ${pill.label}; show ${pill.next}`);
+  }
   q('.sum').textContent = `${repo.paused ? 'paused' : 'active'} · ${repo.in_flight}/${repo.configured_cap} in flight · ${repoQueue.length} queued · ${repoOpenCount} open`;
 
   // Needs-you ask cards inside scene: the same interactive v1 cards as #cards (app.js renders them)
@@ -408,9 +444,9 @@ function drawScene() {
   const railSym = hasSym('srail') ? 'srail' : 'sa-idle';
   const queueBtn = (qi) => {
     const blocked = qi.waiting && qi.waiting.startsWith('blocked');
-    return `<button type="button" class="hqh${blocked ? ' n' : ''}" data-scene-issue="${qi.issue}" data-scene-repo="${esc(qi.repo)}">
+    return `<button type="button" class="hqh${blocked ? ' n' : ''}" data-scene-issue="${esc(qi.issue)}" data-scene-repo="${esc(qi.repo)}">
       <svg viewBox="0 0 132 100"><use href="#${esc(railSym)}"/></svg>
-      <span>#${qi.issue}${blocked ? `<br><i class="r">${esc(qi.waiting)}</i>` : ''}</span>
+      <span>#${esc(qi.issue)}${blocked ? `<br><i class="r">${esc(qi.waiting)}</i>` : ''}</span>
     </button>`;
   };
 
@@ -499,18 +535,28 @@ function startAnim() {
 
 // Interactions: prev/next, tap lane/issue/ask, keyboard arrows, swipe/wheel
 let swipe = null;
-let swiped = false;
+let swipedAt = -Infinity;
+const SWIPE_CLICK_MS = 400;
 let wheelAt = 0;
 let wheelX = 0;
 let wheelDone = false;
 
 S.addEventListener('click', (e) => {
-  if (swiped) { swiped = false; e.stopPropagation(); return; }
+  // The click a swipe's own pointerup fires is swallowed; a later tap is never eaten by a stale flag.
+  if (e.timeStamp - swipedAt < SWIPE_CLICK_MS) { swipedAt = -Infinity; e.stopPropagation(); return; }
   const t = e.target instanceof Element ? e.target : null;
   if (!t) return;
   if (t.closest('.hnv')) {
     const repos = orderedRepos(latestCtx);
     return go(activeIndex(repos) + (t.closest('.hnx') ? 1 : -1));
+  }
+  if (t.closest('.hrm')) {
+    repoMode = repoMode === 'all' ? 'active' : 'all';
+    localStorage.setItem('drover.scene-repos', repoMode);
+    P.scrollTop = 0;
+    builtKey = '';
+    drawScene();
+    return;
   }
   if (t.closest('.hq')) { HQ.hidden = true; return; }
   if (t.closest('.hn')) return;
@@ -524,6 +570,8 @@ S.addEventListener('click', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if (!on || H.classList.contains('sheet') || e.altKey || e.ctrlKey || e.metaKey) return;
+  // An open modal over the scene (the mockup lightbox) owns the arrows: they step its images, not the repo.
+  if (document.querySelector('[aria-modal="true"]')) return;
   if (e.target instanceof Element && e.target.closest('input, textarea, select')) return;
   const k = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
   if (k && latestCtx) {
@@ -548,7 +596,7 @@ P.addEventListener('wheel', (e) => {
 
 P.addEventListener('pointerdown', (e) => {
   swipe = e.button === 0 ? { x: e.clientX, id: e.pointerId } : null;
-  swiped = false;
+  swipedAt = -Infinity;
 });
 P.addEventListener('pointermove', (e) => {
   if (!swipe || e.pointerId !== swipe.id) return;
@@ -560,7 +608,7 @@ P.addEventListener('pointerup', (e) => {
   swipe = null;
   S.classList.remove('drag');
   if (Math.abs(dx) > 40 && latestCtx) {
-    swiped = true;
+    swipedAt = e.timeStamp;
     go(activeIndex(orderedRepos(latestCtx)) - Math.sign(dx));
   }
 });
@@ -598,7 +646,9 @@ export function updateScene(ctx) {
 }
 
 export function setSceneOpen(v) {
+  const was = on;
   on = Boolean(v);
+  if (on === was) return;
   S.hidden = !on;
   HQ.hidden = true;
   if (on && latestCtx) {
