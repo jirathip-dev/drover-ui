@@ -319,24 +319,61 @@ function renderQueue() {
     approval: 0, owner: 0, rate_limited: 0, rounds_per_issue: 1.0,
     in_flight: 0, in_flight_cap: 0, needs_you: 0, in_progress: 0, queued: 0,
   };
-  const pausedReposCount = repos.filter((r) => r.paused).length;
+  const pausedRepos = repos.filter((r) => r.paused);
+  const pausedReposCount = pausedRepos.length;
   const activeReposCount = repos.length - pausedReposCount;
 
-  const qLower = state.search.trim().toLowerCase();
-  const filtered = state.issues.filter((it) => {
-    if (state.repoFilter && it.repo !== state.repoFilter) return false;
-    if (state.queueFilter === 'paused' && !it.paused) return false;
-    if (state.queueFilter === 'queued' && !it.queued) return false;
-    if (qLower) {
-      const hay = `${it.repo}#${it.number} ${it.title} ${(it.labels || []).join(' ')}`.toLowerCase();
-      if (!hay.includes(qLower)) return false;
-    }
-    return true;
-  });
+  const issueByKey = new Map();
+  const openCountByRepo = new Map();
+  for (const it of state.issues) {
+    issueByKey.set(`${it.repo}#${it.number}`, it);
+    openCountByRepo.set(it.repo, (openCountByRepo.get(it.repo) || 0) + 1);
+  }
+  const queueByKey = new Map();
+  for (const q of state.queue) {
+    queueByKey.set(`${q.repo}#${q.issue}`, q);
+  }
+  const repoByName = new Map(repos.map((r) => [r.name, r]));
 
-  const inProgressItems = filtered.filter((i) => i.queued && ['impl', 'checking', 'review', 'fix', 'ready-to-merge'].includes(i.stage));
-  const queuedItems = filtered.filter((i) => i.queued && !['impl', 'checking', 'review', 'fix', 'ready-to-merge'].includes(i.stage));
-  const backlogItems = filtered.filter((i) => !i.queued);
+  const qLower = state.search.trim().toLowerCase();
+  const matchesSearch = (repo, number, title, labels, extra = '') => {
+    if (!qLower) return true;
+    const hay = `${repo}#${number} ${title || ''} ${(labels || []).join(' ')} ${extra}`.toLowerCase();
+    return hay.includes(qLower);
+  };
+
+  // Enriched queue items straight from state.queue (preserving queue order)
+  const enrichedQueue = state.queue
+    .filter((q) => !state.repoFilter || q.repo === state.repoFilter)
+    .map((q) => {
+      const iss = issueByKey.get(`${q.repo}#${q.issue}`);
+      const rinfo = repoByName.get(q.repo);
+      return {
+        repo: q.repo,
+        number: q.issue,
+        title: iss?.title || q.title || `(issue #${q.issue})`,
+        body: iss?.body || '',
+        state: iss?.state || 'open',
+        labels: iss?.labels || [],
+        paused: rinfo ? rinfo.paused : Boolean(iss?.paused),
+        queued: true,
+        stage: q.stage || 'queued',
+        pr_number: q.pr_number,
+        waiting: q.waiting || '',
+        blocked_by: q.blocked_by || [],
+        position: q.position,
+      };
+    })
+    .filter((it) => matchesSearch(it.repo, it.number, it.title, it.labels, `${it.stage} ${it.waiting}`));
+
+  const inProgressItems = enrichedQueue.filter((i) => ['impl', 'checking', 'review', 'fix', 'ready-to-merge', 'waiting-ask'].includes(i.stage));
+  const queuedOnlyItems = enrichedQueue.filter((i) => !['impl', 'checking', 'review', 'fix', 'ready-to-merge', 'waiting-ask'].includes(i.stage));
+
+  const backlogItems = state.issues.filter((it) => {
+    if (it.queued || queueByKey.has(`${it.repo}#${it.number}`)) return false;
+    if (state.repoFilter && it.repo !== state.repoFilter) return false;
+    return matchesSearch(it.repo, it.number, it.title, it.labels);
+  });
   const shownBacklog = backlogItems.slice(0, state.issueLimit);
 
   const issueRowHtml = (it) => {
@@ -348,22 +385,66 @@ function renderQueue() {
     const stageTag = it.queued
       ? `<span class="lbl queued">${esc(it.stage || 'queued')}${it.pr_number ? ` · PR #${it.pr_number}` : ''}</span>`
       : (it.paused ? `<span class="lbl paused">paused</span>` : '');
+    const waitTag = it.waiting ? `<span class="lbl paused">${esc(it.waiting)}</span>` : '';
     return `
       <div class="row tap" data-issue-repo="${esc(it.repo)}" data-issue-num="${it.number}">
         ${spriteIcon(spKey, it.queued ? '>' : '#')}
         <div class="rm">
           <span class="rt"><b>${esc(it.repo)}#${it.number}</b> ${esc(it.title)}</span>
-          <span class="rs">${stageTag} ${labels}</span>
+          <span class="rs">${stageTag} ${waitTag} ${labels}</span>
         </div>
         <span class="rv">${it.queued ? esc(it.stage || 'queued') : 'open'}</span>
       </div>`;
   };
 
+  const pausedRepoRows = pausedRepos
+    .filter((r) => !qLower || `${r.name} ${r.provider} ${r.integration}`.toLowerCase().includes(qLower))
+    .map((r) => `
+      <div class="row tap" data-paused-repo="${esc(r.name)}">
+        ${spriteIcon('idle', '||')}
+        <div class="rm">
+          <span class="rt"><b>${esc(r.name)}</b> <span class="m">(${esc(r.integration)})</span></span>
+          <span class="rs">${openCountByRepo.get(r.name) || 0} open · ${r.queued} queued · cap ${r.configured_cap}</span>
+        </div>
+        <span class="row-act">
+          <button type="button" class="btn-resume" data-toggle-pause="${esc(r.name)}" data-next-paused="false"><span>resume</span></button>
+        </span>
+      </div>`).join('');
+
+  const selectedRepoObj = state.repoFilter ? repoByName.get(state.repoFilter) : null;
+
+  let bodySections = '';
+  if (state.queueFilter === 'paused') {
+    bodySections = `
+      <p class="sh">paused repos (${pausedReposCount} of ${repos.length})</p>
+      <div class="list">
+        ${pausedRepoRows || '<p class="m" style="padding:12px 0">no paused repos</p>'}
+      </div>`;
+  } else if (state.queueFilter === 'queued') {
+    bodySections = `
+      ${inProgressItems.length ? `<p class="sh g">in progress (${inProgressItems.length})</p><div class="list">${inProgressItems.map(issueRowHtml).join('')}</div>` : ''}
+      <p class="sh">queued (${queuedOnlyItems.length}${state.repoFilter ? ` in ${esc(state.repoFilter)}` : ''})</p>
+      <div class="list">
+        ${queuedOnlyItems.length ? queuedOnlyItems.map(issueRowHtml).join('') : '<p class="m" style="padding:12px 0">no queued issues</p>'}
+      </div>`;
+  } else {
+    bodySections = `
+      ${inProgressItems.length ? `<p class="sh g">in progress (${inProgressItems.length})</p><div class="list">${inProgressItems.map(issueRowHtml).join('')}</div>` : ''}
+      ${queuedOnlyItems.length ? `<p class="sh">queued (${queuedOnlyItems.length})</p><div class="list">${queuedOnlyItems.map(issueRowHtml).join('')}</div>` : ''}
+      <p class="sh">open issues (${backlogItems.length}${state.repoFilter ? ` in ${esc(state.repoFilter)}` : ''}${activeReposCount === 0 && pausedReposCount > 0 ? ' · all fleets paused' : ''})</p>
+      <div class="list">
+        ${shownBacklog.length ? shownBacklog.map(issueRowHtml).join('') : '<p class="m" style="padding:12px 0">no matching issues</p>'}
+      </div>
+      ${backlogItems.length > shownBacklog.length
+        ? `<div class="pager"><button id="btn-more-issues" type="button"><span>show more (${backlogItems.length - shownBacklog.length} remaining)</span></button></div>`
+        : ''}`;
+  }
+
   $('#main').innerHTML = `
     <div class="tabh">
       <span class="tw"><b>the paddock</b> <span class="m">· queue</span></span>
       <button id="btn-fleets" type="button"><span>fleets…</span></button>
-      <button id="btn-drive" type="button"><span>drive all now</span></button>
+      <button id="btn-drive" type="button"><span>drive now</span></button>
     </div>
 
     <div class="chips">
@@ -371,6 +452,7 @@ function renderQueue() {
       <button type="button" class="${state.queueFilter === 'queued' ? 'on' : ''}" data-qf="queued"><span>queued ${state.queue.length}</span></button>
       <button type="button" class="${state.queueFilter === 'paused' ? 'on' : ''}" data-qf="paused"><span>paused ${pausedReposCount}</span></button>
       ${state.repoFilter ? `<button type="button" class="on" id="btn-clear-repo"><span>repo:${esc(state.repoFilter)} ×</span></button>` : ''}
+      ${selectedRepoObj ? `<button type="button" class="${selectedRepoObj.paused ? 'btn-resume' : 'btn-pause'}" data-toggle-pause="${esc(selectedRepoObj.name)}" data-next-paused="${selectedRepoObj.paused ? 'false' : 'true'}"><span>${selectedRepoObj.paused ? `resume ${esc(selectedRepoObj.name)}` : `pause ${esc(selectedRepoObj.name)}`}</span></button>` : ''}
     </div>
 
     <div class="stats">
@@ -392,20 +474,11 @@ function renderQueue() {
     </div>
 
     <div class="filter-bar">
-      <input id="issue-search" type="search" value="${esc(state.search)}" placeholder="filter ${state.issues.length} open issues (repo, #num, title, label)…">
+      <input id="issue-search" type="search" value="${esc(state.search)}" placeholder="${state.queueFilter === 'paused' ? 'filter paused repos…' : `filter ${state.queueFilter === 'queued' ? state.queue.length + ' queued' : state.issues.length + ' open'} issues (repo, #num, title, label)…`}">
       <button id="btn-new-issue" type="button"><span>+ new issue</span></button>
     </div>
 
-    ${inProgressItems.length ? `<p class="sh g">in progress (${inProgressItems.length})</p><div class="list">${inProgressItems.map(issueRowHtml).join('')}</div>` : ''}
-    ${queuedItems.length ? `<p class="sh">queued (${queuedItems.length})</p><div class="list">${queuedItems.map(issueRowHtml).join('')}</div>` : ''}
-
-    <p class="sh">open issues (${backlogItems.length}${state.repoFilter ? ` in ${esc(state.repoFilter)}` : ''}${activeReposCount === 0 && pausedReposCount > 0 ? ' · all fleets paused' : ''})</p>
-    <div class="list">
-      ${shownBacklog.length ? shownBacklog.map(issueRowHtml).join('') : '<p class="m" style="padding:12px 0">no matching issues</p>'}
-    </div>
-    ${backlogItems.length > shownBacklog.length
-      ? `<div class="pager"><button id="btn-more-issues" type="button"><span>show more (${backlogItems.length - shownBacklog.length} remaining)</span></button></div>`
-      : ''}
+    ${bodySections}
   `;
 
   $('#btn-fleets').addEventListener('click', openFleetsSheet);
@@ -418,6 +491,16 @@ function renderQueue() {
     b.addEventListener('click', () => {
       state.queueFilter = b.dataset.qf;
       state.issueLimit = 80;
+      renderQueue();
+    });
+  });
+
+  bindPauseButtons($('#main'));
+
+  document.querySelectorAll('[data-paused-repo]').forEach((row) => {
+    row.addEventListener('click', () => {
+      state.repoFilter = row.dataset.pausedRepo;
+      state.queueFilter = 'all';
       renderQueue();
     });
   });
@@ -436,7 +519,7 @@ function renderQueue() {
     row.addEventListener('click', () => {
       const repo = row.dataset.issueRepo;
       const num = Number(row.dataset.issueNum);
-      const it = state.issues.find((x) => x.repo === repo && x.number === num);
+      const it = issueByKey.get(`${repo}#${num}`) || enrichedQueue.find((x) => x.repo === repo && x.number === num);
       if (it) openIssueSheet(it);
     });
   });
@@ -607,16 +690,19 @@ function renderLanes() {
         ${spriteIcon(r.paused ? 'idle' : 'queued', r.paused ? '||' : '●')}
         <div class="rm">
           <span class="rt"><b>${esc(r.name)}</b> <span class="m">(${esc(r.provider)} · ${esc(r.integration)})</span></span>
-          <span class="rs">${openN} open issues · ${r.in_flight}/${r.configured_cap} in flight · ${r.queued} queued</span>
+          <span class="rs">${openN} open · ${r.in_flight}/${r.configured_cap} in flight · ${r.queued} queued</span>
         </div>
-        <span class="tag ${r.paused ? 'warn' : 'ok'}">${r.paused ? 'paused' : 'active'}</span>
+        <span class="row-act">
+          <span class="tag ${r.paused ? 'warn' : 'ok'}">${r.paused ? 'paused' : 'active'}</span>
+          <button type="button" class="${r.paused ? 'btn-resume' : 'btn-pause'}" data-toggle-pause="${esc(r.name)}" data-next-paused="${r.paused ? 'false' : 'true'}"><span>${r.paused ? 'resume' : 'pause'}</span></button>
+        </span>
       </div>`;
   };
 
   $('#main').innerHTML = `
     <div class="tabh">
       <span class="tw"><b>lanes</b> <span class="m">· shed</span></span>
-      <button id="btn-drive-lanes" type="button"><span>drive all now</span></button>
+      <button id="btn-drive-lanes" type="button"><span>drive now</span></button>
     </div>
 
     <p class="sh ${liveLanes.length ? 'g' : ''}">live lanes (${liveLanes.length})</p>
@@ -633,6 +719,7 @@ function renderLanes() {
   `;
 
   $('#btn-drive-lanes').addEventListener('click', () => triggerDrive(null));
+  bindPauseButtons($('#main'));
   document.querySelectorAll('[data-lane-name]').forEach((row) => {
     row.addEventListener('click', () => openLaneTail(row.dataset.laneName));
   });
@@ -706,6 +793,7 @@ function openIssueSheet(it) {
     <p class="m">
       state: ${esc(it.state)} · repo: ${esc(it.repo)} ${it.paused ? '(paused)' : '(active)'}
       ${it.queued ? ` · stage: ${esc(it.stage || 'queued')}` : ''}
+      ${it.waiting ? ` · ${esc(it.waiting)}` : ''}
       ${it.pr_number ? ` · PR #${it.pr_number}` : ''}
     </p>
     ${labels ? `<p>${labels}</p>` : ''}
@@ -810,7 +898,10 @@ function openFleetsSheet() {
             <span class="rt"><b>${esc(r.name)}</b></span>
             <span class="rs">${counts.get(r.name) || 0} open · ${r.in_flight}/${r.configured_cap} in flight · ${r.queued} queued</span>
           </div>
-          <span class="tag ${r.paused ? 'warn' : 'ok'}">${r.paused ? 'paused' : 'active'}</span>
+          <span class="row-act">
+            <span class="tag ${r.paused ? 'warn' : 'ok'}">${r.paused ? 'paused' : 'active'}</span>
+            <button type="button" class="${r.paused ? 'btn-resume' : 'btn-pause'}" data-toggle-pause="${esc(r.name)}" data-next-paused="${r.paused ? 'false' : 'true'}" data-reopen-fleets="1"><span>${r.paused ? 'resume' : 'pause'}</span></button>
+          </span>
         </div>
       `).join('')}
     </div>
@@ -820,6 +911,7 @@ function openFleetsSheet() {
       closeSheet();
       renderAll();
     });
+    bindPauseButtons(root, true);
     root.querySelectorAll('[data-pick-repo]').forEach((row) => {
       row.addEventListener('click', () => {
         state.repoFilter = row.dataset.pickRepo;
@@ -880,6 +972,31 @@ function openSettingsSheet() {
         applyScheme(row.dataset.setScheme);
         closeSheet();
       });
+    });
+  });
+}
+
+async function toggleRepoPause(repo, paused, reopenFleets = false) {
+  try {
+    await api(`/api/v1/repos/${encodeURIComponent(repo)}/pause`, {
+      method: 'POST',
+      body: JSON.stringify({ paused, actor: 'ui' }),
+    });
+    showToast(`${paused ? 'paused' : 'resumed'} ${repo}`, 'g');
+    await refresh(true);
+    if (reopenFleets && !$('#sheet').hidden) openFleetsSheet();
+  } catch (e) {
+    showToast(`failed: ${e.message}`, 'r');
+  }
+}
+
+function bindPauseButtons(root, reopenFleets = false) {
+  root.querySelectorAll('[data-toggle-pause]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const repo = btn.dataset.togglePause;
+      const nextPaused = btn.dataset.nextPaused === 'true';
+      toggleRepoPause(repo, nextPaused, reopenFleets || btn.dataset.reopenFleets === '1');
     });
   });
 }
