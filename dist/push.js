@@ -31,10 +31,26 @@ async function currentSub(nav) {
   return reg ? reg.pushManager.getSubscription() : null;
 }
 
-/** {on, enabled}: on = this browser holds a subscription; enabled = the server has a [push] subject and sends. */
+/** {on, enabled}: on = this browser holds a subscription; enabled = the server has a [push] subject and sends.
+ *  A failed key lookup only costs `enabled`: the row must still read (and switch off) a subscription this browser holds. */
 export async function pushStatus({ nav, api }) {
-  const [sub, vk] = await Promise.all([currentSub(nav), api('/api/v1/push/vapid-key')]);
-  return { on: !!sub, enabled: !!vk.enabled };
+  const [sub, vk] = await Promise.all([currentSub(nav), api('/api/v1/push/vapid-key').catch(() => null)]);
+  return { on: !!sub, enabled: !!vk?.enabled };
+}
+
+/** Resolve once `reg` has an active worker: pushManager.subscribe rejects while a first-visit worker is still installing. */
+export function activated(reg) {
+  if (reg.active) return Promise.resolve(reg);
+  const sw = reg.installing || reg.waiting;
+  if (!sw) return Promise.reject(new Error('service worker failed to install'));
+  return new Promise((resolve, reject) => {
+    const check = () => {
+      if (sw.state === 'activated') { sw.removeEventListener('statechange', check); resolve(reg); }
+      else if (sw.state === 'redundant') { sw.removeEventListener('statechange', check); reject(new Error('service worker failed to install')); }
+    };
+    sw.addEventListener('statechange', check);
+    check();
+  });
 }
 
 /** Turn alerts on: register the worker, subscribe with the server's VAPID key, save the subscription. */
@@ -43,7 +59,7 @@ export async function enablePush({ nav, api, Notification }) {
   if (Notification && Notification.permission !== 'granted') {
     if ((await Notification.requestPermission()) !== 'granted') throw new Error('notifications blocked');
   }
-  const reg = await nav.serviceWorker.register(SW_URL);
+  const reg = await activated(await nav.serviceWorker.register(SW_URL));
   const { key } = await api('/api/v1/push/vapid-key');
   if (!key) throw new Error('server has no push key');
   const had = await reg.pushManager.getSubscription();

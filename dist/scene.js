@@ -179,16 +179,25 @@ let nextFlash = 0;
 let latestCtx = null;
 
 const rawBackdrops = new Map();
-function getBackdrop(pack) {
+const BACKDROP_RETRY_MS = 30000;
+function getBackdrop(pack, fetchFn = fetch) {
   if (pack === 'farm' || pack === 'terminal') return '';
   if (!rawBackdrops.has(pack)) {
     rawBackdrops.set(pack, '');
-    fetch(`/packs/${pack}/scene.svg`)
-      .then((r) => (r.ok ? r.text() : ''))
-      .catch(() => '')
+    // A 404 means the pack ships no backdrop: cache that. A network or server failure is
+    // forgotten after a pause so a later draw fetches again instead of keeping the fallback forever.
+    Promise.resolve()
+      .then(() => fetchFn(`/packs/${pack}/scene.svg`))
+      .then((r) => {
+        if (r.ok) return r.text();
+        if (r.status === 404) return '';
+        throw new Error(`HTTP ${r.status}`);
+      })
       .then((svg) => {
         rawBackdrops.set(pack, /^\s*<svg[\s>]/.test(svg) ? svg : '');
         if (svg && on && latestCtx) drawScene();
+      }, () => {
+        setTimeout(() => rawBackdrops.delete(pack), BACKDROP_RETRY_MS);
       });
   }
   return rawBackdrops.get(pack) || '';
@@ -435,9 +444,9 @@ function drawScene() {
   const railSym = hasSym('srail') ? 'srail' : 'sa-idle';
   const queueBtn = (qi) => {
     const blocked = qi.waiting && qi.waiting.startsWith('blocked');
-    return `<button type="button" class="hqh${blocked ? ' n' : ''}" data-scene-issue="${qi.issue}" data-scene-repo="${esc(qi.repo)}">
+    return `<button type="button" class="hqh${blocked ? ' n' : ''}" data-scene-issue="${esc(qi.issue)}" data-scene-repo="${esc(qi.repo)}">
       <svg viewBox="0 0 132 100"><use href="#${esc(railSym)}"/></svg>
-      <span>#${qi.issue}${blocked ? `<br><i class="r">${esc(qi.waiting)}</i>` : ''}</span>
+      <span>#${esc(qi.issue)}${blocked ? `<br><i class="r">${esc(qi.waiting)}</i>` : ''}</span>
     </button>`;
   };
 
@@ -526,13 +535,15 @@ function startAnim() {
 
 // Interactions: prev/next, tap lane/issue/ask, keyboard arrows, swipe/wheel
 let swipe = null;
-let swiped = false;
+let swipedAt = -Infinity;
+const SWIPE_CLICK_MS = 400;
 let wheelAt = 0;
 let wheelX = 0;
 let wheelDone = false;
 
 S.addEventListener('click', (e) => {
-  if (swiped) { swiped = false; e.stopPropagation(); return; }
+  // The click a swipe's own pointerup fires is swallowed; a later tap is never eaten by a stale flag.
+  if (e.timeStamp - swipedAt < SWIPE_CLICK_MS) { swipedAt = -Infinity; e.stopPropagation(); return; }
   const t = e.target instanceof Element ? e.target : null;
   if (!t) return;
   if (t.closest('.hnv')) {
@@ -559,6 +570,8 @@ S.addEventListener('click', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if (!on || H.classList.contains('sheet') || e.altKey || e.ctrlKey || e.metaKey) return;
+  // An open modal over the scene (the mockup lightbox) owns the arrows: they step its images, not the repo.
+  if (document.querySelector('[aria-modal="true"]')) return;
   if (e.target instanceof Element && e.target.closest('input, textarea, select')) return;
   const k = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
   if (k && latestCtx) {
@@ -583,7 +596,7 @@ P.addEventListener('wheel', (e) => {
 
 P.addEventListener('pointerdown', (e) => {
   swipe = e.button === 0 ? { x: e.clientX, id: e.pointerId } : null;
-  swiped = false;
+  swipedAt = -Infinity;
 });
 P.addEventListener('pointermove', (e) => {
   if (!swipe || e.pointerId !== swipe.id) return;
@@ -595,7 +608,7 @@ P.addEventListener('pointerup', (e) => {
   swipe = null;
   S.classList.remove('drag');
   if (Math.abs(dx) > 40 && latestCtx) {
-    swiped = true;
+    swipedAt = e.timeStamp;
     go(activeIndex(orderedRepos(latestCtx)) - Math.sign(dx));
   }
 });
@@ -633,7 +646,9 @@ export function updateScene(ctx) {
 }
 
 export function setSceneOpen(v) {
+  const was = on;
   on = Boolean(v);
+  if (on === was) return;
   S.hidden = !on;
   HQ.hidden = true;
   if (on && latestCtx) {

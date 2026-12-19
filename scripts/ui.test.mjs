@@ -39,7 +39,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, hostHealth, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, dagLayout, dagNeighbors, dagShown, dagWidth, dagPath, dagSvg, gatePills, checksChip, ciStatus, workflowSteps };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, dagLayout, dagNeighbors, dagShown, dagWidth, dagPath, dagSvg, gatePills, checksChip, ciStatus, workflowSteps };",
     )
 );
 
@@ -1081,7 +1081,7 @@ test("[queue] epic slugs are escaped in headers", () => {
 // ---- #5: Web Push alerts opt-in (drover#10) ----
 const push = await import(new URL("../dist/push.js", import.meta.url).href);
 
-function pushRig({ subscribed = false, enabled = true, perm = "granted", grant = "granted", failOn = null } = {}) {
+function pushRig({ subscribed = false, enabled = true, perm = "granted", grant = "granted", failOn = null, keyFails = false, firstVisit = false } = {}) {
   const log = [];
   const key = Buffer.from(Uint8Array.from({ length: 65 }, (_, i) => i + 190)).toString("base64url");
   let sub = null;
@@ -1099,14 +1099,28 @@ function pushRig({ subscribed = false, enabled = true, perm = "granted", grant =
   const nav = {
     userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
     serviceWorker: {
-      register: async (u) => { log.push(["register", u]); registered = true; return { pushManager }; },
+      register: async (u) => {
+        log.push(["register", u]);
+        registered = true;
+        if (!firstVisit) return { active: {}, pushManager };
+        // First visit: the worker is still installing; subscribe() would reject until it activates.
+        const ls = [];
+        const sw = { state: "installing", addEventListener: (t, f) => ls.push(f), removeEventListener() {} };
+        const reg = { active: null, installing: sw, pushManager };
+        pushManager.subscribe = async (o) => {
+          if (!reg.active) throw new Error("no active service worker");
+          log.push(["subscribe", o.userVisibleOnly, [...o.applicationServerKey]]); sub = mkSub("https://push.example/new"); return sub;
+        };
+        setTimeout(() => { sw.state = "activated"; reg.active = sw; log.push(["activated"]); ls.forEach((f) => f()); }, 5);
+        return reg;
+      },
       getRegistration: async () => (registered ? { pushManager } : undefined),
     },
   };
   const api = async (p, o = {}) => {
     log.push(["api", o.method || "GET", p, o.body ? JSON.parse(o.body) : undefined]);
     if (failOn && o.method === failOn) throw new Error("boom");
-    if (p.endsWith("/vapid-key")) return { key, enabled };
+    if (p.endsWith("/vapid-key")) { if (keyFails) throw new Error("key lookup down"); return { key, enabled }; }
     if (o.method === "POST") return { subscribed: true, enabled };
     return { removed: true };
   };
@@ -1587,4 +1601,147 @@ test("ciStatus reads the entry's ci field or ci / nightly events; chip links onl
   assert.equal(g.prInlineHtml({ repo: "a", issue: 1, ci: "failure" }, { ci: false }), "");
   assert.match(g.prInlineHtml({ repo: "a", issue: 1, pr_number: 2, ci: "success" }), /data-ci="pass"/);
   assert.ok(!g.prInlineHtml({ repo: "a", issue: 1, pr_number: 2, ci: "success" }, { ci: false }).includes("data-ci"));
+});
+
+// ---- PR #24 round 3: review fixes ----
+test("push on (first visit): waits for the new worker to activate before subscribing", async () => {
+  const { deps, log } = pushRig({ firstVisit: true });
+  assert.deepEqual(await push.enablePush(deps), { on: true, enabled: true });
+  const at = (k) => log.findIndex((l) => l[0] === k);
+  assert.ok(at("activated") >= 0 && at("activated") < at("subscribe"), "subscribed before the worker was active");
+});
+
+test("push: a worker that goes redundant rejects instead of hanging", async () => {
+  const ls = [];
+  const sw = { state: "installing", addEventListener: (t, f) => ls.push(f), removeEventListener() {} };
+  const p = push.activated({ active: null, installing: sw });
+  sw.state = "redundant"; ls.forEach((f) => f());
+  await assert.rejects(p, /failed to install/);
+});
+
+test("push status: a failed key lookup still reads the browser subscription, so the row can switch off", async () => {
+  const { deps, log } = pushRig({ subscribed: true, keyFails: true });
+  assert.deepEqual(await push.pushStatus(deps), { on: true, enabled: false });
+  assert.deepEqual(await push.disablePush(deps), { on: false });
+  assert.deepEqual(log.at(-1), ["unsubscribe", "https://push.example/dev1"]);
+});
+
+test("backup tone matches whole words: unhealthy / broken / not ok are bad, never green", () => {
+  const tone = (state) => pure.hostHealth({ backup: { state } }).backup.tone;
+  for (const v of ["unhealthy", "broken", "not ok", "failed", "offline", "degraded", "error: r2"]) assert.equal(tone(v), "bad", v);
+  for (const v of ["ok", "healthy", "streaming", "fresh", "up to date", "OK"]) assert.equal(tone(v), "ok", v);
+  for (const v of ["token", "booked", "syncing"]) assert.equal(tone(v), "", v);
+});
+
+test("scene: ?scene=1 (manifest Scene shortcut) opens the scene; ?scene=0 closes it; else the stored choice", () => {
+  assert.equal(pure.sceneOpenAt("?scene=1", "0"), true);
+  assert.equal(pure.sceneOpenAt("?scene=0", "1"), false);
+  assert.equal(pure.sceneOpenAt("", "1"), true);
+  assert.equal(pure.sceneOpenAt("?x=1", null), false);
+  const m = JSON.parse(fs.readFileSync(path.join(process.cwd(), "dist/manifest.webmanifest"), "utf8"));
+  assert.ok(m.shortcuts.some((sc) => new URL(sc.url, "https://x/").searchParams.get("scene") === "1"));
+  assert.ok(appSrc.includes("sceneOpen: sceneOpenAt(location.search,"), "state does not read ?scene=");
+});
+
+// Scene interaction handlers, run against stub elements so arrows / taps / swipes can be driven.
+function sceneInput({ modal = false } = {}) {
+  const on = {};
+  const el = (name) => ({ addEventListener: (t, f) => { on[`${name}:${t}`] = f; }, classList: { add() {}, remove() {}, contains: () => false }, scrollTop: 0 });
+  const calls = [];
+  class Element { closest() { return null; } }
+  const ctx = {
+    S: el("S"), P: el("P"), HQ: {}, H: { classList: { contains: () => false } },
+    document: { addEventListener: (t, f) => { on[`doc:${t}`] = f; }, querySelector: (q) => (modal && q === '[aria-modal="true"]' ? {} : null) },
+    getSelection: () => null, localStorage: { setItem() {} },
+    Element, Math, Number, Infinity,
+    latestCtx: { repos: [] },
+    orderedRepos: () => [{ name: "a" }, { name: "b" }], activeIndex: () => 0,
+    go: (k) => calls.push(["go", k]), drawScene() {},
+  };
+  vm.createContext(ctx);
+  vm.runInContext("var on = true, repoMode = 'active', builtKey = '';" + slice(sceneSrc22, "let swipe = null;", "document.addEventListener('visibilitychange'"), ctx);
+  const tap = (timeStamp) => {
+    const target = new Element();
+    target.closest = (sel) => (sel === "[data-scene-lane]" ? { dataset: { sceneLane: "L" } } : null);
+    let stopped = false;
+    ctx.latestCtx.onLane = (n) => calls.push(["lane", n]);
+    on["S:click"]({ target, timeStamp, stopPropagation: () => { stopped = true; } });
+    return stopped;
+  };
+  return { on, calls, tap, Element };
+}
+
+test("scene: arrow keys page repos, but not while the mockup lightbox (aria-modal) is open", () => {
+  for (const modal of [false, true]) {
+    const t = sceneInput({ modal });
+    let prevented = false;
+    t.on["doc:keydown"]({ key: "ArrowRight", target: null, preventDefault: () => { prevented = true; } });
+    assert.deepEqual(t.calls, modal ? [] : [["go", 1]], `modal=${modal}`);
+    assert.equal(prevented, !modal);
+  }
+  assert.ok(appSrc.includes("el.setAttribute('aria-modal', 'true');"), "lightbox must stay marked aria-modal for the scene to see it");
+});
+
+test("scene: a swipe swallows only its own click; a later tap still opens the lane", () => {
+  const t = sceneInput();
+  t.on["P:pointerdown"]({ button: 0, clientX: 200, pointerId: 1 });
+  t.on["P:pointerup"]({ clientX: 100, pointerId: 1, timeStamp: 1000 });
+  assert.deepEqual(t.calls, [["go", 1]]);
+  // No click followed the swipe (pointer released off the scene). A tap much later must not be eaten.
+  assert.equal(t.tap(5000), false);
+  assert.deepEqual(t.calls.at(-1), ["lane", "L"]);
+  // The click the swipe itself fires is swallowed.
+  t.on["P:pointerdown"]({ button: 0, clientX: 200, pointerId: 2 });
+  t.on["P:pointerup"]({ clientX: 100, pointerId: 2, timeStamp: 6000 });
+  assert.equal(t.tap(6010), true);
+});
+
+test("scene: each update draws once; opening draws once; an unchanged open/close is a no-op", () => {
+  let draws = 0;
+  const ctx = { S: {}, HQ: {}, drawScene: () => draws++, updateLamp() {} };
+  vm.createContext(ctx);
+  const code = slice(sceneSrc22, "export function updateScene(", "\n}\n\nexport function setSceneOpen") + "\n}\n" +
+    sceneSrc22.slice(sceneSrc22.indexOf("export function setSceneOpen("));
+  vm.runInContext("var on = false, latestCtx = null, builtKey = '';" + code.replace(/export function/g, "function") + "globalThis.__s = { updateScene, setSceneOpen };", ctx);
+  const { updateScene, setSceneOpen } = ctx.__s;
+  // app.js renderScene(): updateScene(...) then setSceneOpen(state.sceneOpen)
+  const render = (open) => { updateScene({ theme: null }); setSceneOpen(open); };
+  render(true);
+  assert.equal(draws, 1, "opening");
+  render(true);
+  assert.equal(draws, 2, "an update while open must draw once, not twice");
+  render(false);
+  assert.equal(draws, 3, "the closing update draws once while still open");
+  render(false);
+  assert.equal(draws, 3, "updates while closed never draw");
+});
+
+test("scene backdrop: a failed fetch is retried later; a 404 is cached as no backdrop", async () => {
+  const run = async (respond) => {
+    const timers = [];
+    let fetches = 0;
+    const ctx = { on: false, latestCtx: null, drawScene() {}, Promise, Error, setTimeout: (f) => timers.push(f), fetch: null };
+    vm.createContext(ctx);
+    vm.runInContext(slice(sceneSrc22, "const rawBackdrops", "function hashStr(") + "globalThis.__g = getBackdrop;", ctx);
+    const f = async () => { fetches++; return respond(fetches); };
+    ctx.__g("bush", f);
+    await new Promise((r) => setTimeout(r, 5));
+    timers.forEach((t) => t());
+    const svg = ctx.__g("bush", f);
+    await new Promise((r) => setTimeout(r, 5));
+    return { fetches, svg, after: ctx.__g("bush", f) };
+  };
+  const flaky = await run((n) => (n === 1 ? Promise.reject(new Error("offline")) : { ok: true, text: async () => "<svg viewBox=\"0 0 1 1\"></svg>" }));
+  assert.equal(flaky.fetches, 2, "network failure must allow a retry");
+  assert.match(flaky.after, /^<svg/);
+  const five = await run((n) => (n === 1 ? { ok: false, status: 503 } : { ok: true, text: async () => "<svg></svg>" }));
+  assert.equal(five.fetches, 2, "a 5xx must allow a retry");
+  const missing = await run(() => ({ ok: false, status: 404 }));
+  assert.equal(missing.fetches, 1, "a pack with no scene.svg is not refetched");
+});
+
+test("issue numbers rendered into scene and lane HTML go through esc()", () => {
+  assert.ok(sceneSrc22.includes('data-scene-issue="${esc(qi.issue)}"') && sceneSrc22.includes("<span>#${esc(qi.issue)}"));
+  assert.ok(!/\$\{qi\.issue\}/.test(sceneSrc22), "raw qi.issue in scene HTML");
+  assert.ok(appSrc.includes("`${esc(l.repo)}#${esc(l.issue)}`") && !appSrc.includes("`${esc(l.repo)}#${l.issue}`"));
 });

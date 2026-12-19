@@ -1,7 +1,7 @@
 // Drover UI — authentic terminal theme + full-screen animated v1 Scene (zero Blocks, no Threads tab)
-import { updateScene, setSceneOpen } from '/scene.js?v=9';
+import { updateScene, setSceneOpen } from '/scene.js?v=10';
 import { createBuildWatcher, probeFingerprint } from '/build.js?v=2';
-import { pushSupported, pushStatus, enablePush, disablePush, pushLabel } from '/push.js?v=1';
+import { pushSupported, pushStatus, enablePush, disablePush, pushLabel } from '/push.js?v=2';
 const $ = (s) => document.querySelector(s);
 const H = document.documentElement;
 
@@ -30,7 +30,7 @@ const state = {
   tab: (location.hash.replace(/^#/, '') || localStorage.getItem('drover.tab') || 'queue'),
   scheme: localStorage.getItem('drover.scheme') || 'clean-dark',
   pack: localStorage.getItem('drover.pack') || 'farm',
-  sceneOpen: localStorage.getItem('drover.scene') === '1',
+  sceneOpen: sceneOpenAt(location.search, localStorage.getItem('drover.scene')),
   reposExpanded: localStorage.getItem('drover.repos-expanded') === '1',
   themeJson: null,
   status: null,
@@ -282,6 +282,12 @@ function keyAction(e) {
   if (e.key === 's' || e.key === 'S') return { type: 'scene' };
   if (e.key === '/') return { type: 'filter' };
   return null;
+}
+
+/** Whether the board boots into the Scene: `?scene=1` / `?scene=0` (the manifest's Scene shortcut) beat the stored choice. */
+function sceneOpenAt(search, stored) {
+  const v = new URLSearchParams(search || '').get('scene');
+  return v === '1' || v === '0' ? v === '1' : stored === '1';
 }
 
 /** The repo's queued issue numbers in queue order. */
@@ -627,6 +633,8 @@ function shedAccounts(status) {
  * Host and backup health from /api/v1/status: `host` (a name, or `{name, ...facts}`) and `backup` (a state, or
  * `{state|status|ok, last_at|at, error}`, at the top level or under `host`). Null when neither is reported.
  */
+const BACKUP_BAD = /\b(?:fail\w*|err\w*|stale|down|off(?:line)?|missing|broken|unhealthy|degraded|not)\b/i;
+const BACKUP_OK = /\b(?:ok|fresh|stream\w*|healthy|up)\b/i;
 function hostHealth(status) {
   const h = status?.host;
   const hostObj = h && typeof h === 'object' ? h : {};
@@ -641,7 +649,8 @@ function hostHealth(status) {
     const state = String(o.state ?? o.status ?? (o.ok === true ? 'ok' : o.ok === false ? 'failing' : '')).trim();
     const at = Number(o.last_at ?? o.last_sync ?? o.at ?? o.ts) || null;
     const error = String(o.error ?? '').trim();
-    const tone = error || /fail|error|stale|down|off|missing/i.test(state) ? 'bad' : /ok|fresh|stream|healthy|up/i.test(state) ? 'ok' : '';
+    // Whole words only: `unhealthy` or `broken` must not read as `healthy` / `ok`; bad words win over good ones.
+    const tone = error || BACKUP_BAD.test(state) ? 'bad' : BACKUP_OK.test(state) ? 'ok' : '';
     backup = { state, at, error, tone };
   }
   if (!name && !facts.length && !backup) return null;
@@ -2271,7 +2280,7 @@ function renderLanes() {
     <div class="row tap" data-lane-name="${esc(l.name)}" data-mo-key="${esc(`lane:${l.name}`)}${l.repo && l.issue ? ` ${esc(queueKey(l.repo, l.issue))}` : ''}">
       ${spriteIcon(['rev', 'verify', 'architect', 'design'].includes(l.role) ? 'rev' : 'impl', '>')}
       <div class="rm">
-        <span class="rt"><b>${esc(l.name)}</b> ${l.repo && l.issue ? `${esc(l.repo)}#${l.issue}` : ''}</span>
+        <span class="rt"><b>${esc(l.name)}</b> ${l.repo && l.issue ? `${esc(l.repo)}#${esc(l.issue)}` : ''}</span>
         <span class="rs">${stageBadge(laneStage(l))} ${esc(l.role || 'lane')} · ${esc(l.cwd || '')}</span>
       </div>
       <span class="tag ${l.state === 'working' || l.state === 'running' ? 'working' : ''}">${esc(l.state)}</span>
@@ -2769,6 +2778,13 @@ window.addEventListener('hashchange', () => {
 setInterval(syncHeader, 30000);
 if (probeSecs > 0) setInterval(probeBuild, probeSecs * 1000);
 document.addEventListener('visibilitychange', probeBuild);
+
+if (new URLSearchParams(location.search).has('scene')) {
+  localStorage.setItem('drover.scene', state.sceneOpen ? '1' : '0');
+  const u = new URL(location.href);
+  u.searchParams.delete('scene');
+  history.replaceState(null, '', u.pathname + u.search + u.hash);
+}
 
 await applyScheme(state.scheme);
 await applyPack(state.pack);
