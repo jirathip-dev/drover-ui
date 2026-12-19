@@ -39,7 +39,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, epicOf, epicSegments, epicProgress };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, epicOf, epicSegments, epicProgress };",
     )
 );
 
@@ -283,7 +283,7 @@ function askSandbox(store = {}) {
     encodeURIComponent,
   };
   vm.createContext(ctx);
-  const code = slice(appSrc, "function esc(", "function trunc(") +
+  const code = slice(appSrc, "function esc(", "function relAge(") +
     slice(appSrc, "function relAge(", "function dayBucket(") +
     slice(appSrc, "const SNOOZE_KEY", "function renderScene(") +
     "globalThis.__t = { askCardHtml, splitAsks, snoozeAsk, answerAsk, renderAsksBanner, askSnooze: () => askSnooze };";
@@ -696,6 +696,206 @@ test("an open lightbox owns arrows and Esc ahead of the board shortcuts", () => 
   ctx.lightbox = null;
   key("Escape");
   assert.deepEqual(calls.at(-1), "shortcut", "with no lightbox, keys go to the board shortcuts");
+});
+
+// ---- #10: gatekeeper breakdown, round N/M, anvil-ui links, heavy slots + Shed accounts ----
+const GK_FAIL = [
+  "gatekeeper 1.15.0 · legs core local · base 53ae8b4dfe5c · 3 files changed · host lane · cache reads [\"host\"] writes [\"host\"]",
+  "ok    core/docs            0.0s /   10s",
+  "      docs: 2 files, 0 findings",
+  "skip  core/duplication                     every changed file matches [scope] ignore",
+  "FAIL  core/hygiene         0.4s /    5s",
+  "      $ check hygiene",
+  "      log: target/gatekeeper/core-hygiene.log   rerun: ./.gatekeeper/run check --gate core/hygiene",
+  "cached core/rules        (0.0s) /    5s   lane run at 4cbd26b",
+  "FAIL  local/ui-checks      2.1s /   60s",
+  "1 failed: core/hygiene, local/ui-checks · 1 of 5 gates cached · ran 2.5s · saved 0.0s (0 %) · 0 rechecked, 0 differed · 0 refused · setup 0.8s",
+].join("\n");
+const GK_PASS = ["ok    core/docs   0.2s /  10s", "cached core/rules (1.0s) / 5s", "skip  core/pin  every changed file", "ok    local/ui-checks  1.3s / 60s", "4 gates passed · setup 0.5s"].join("\n");
+
+test("parseGates reads gatekeeper result lines and the closing summary", () => {
+  const f = pure.parseGates(GK_FAIL);
+  assert.deepEqual(f.failedNames, ["core/hygiene", "local/ui-checks"]);
+  assert.equal(f.total, 5);
+  assert.equal(f.failed, 2);
+  assert.equal(f.skipped, 1);
+  assert.equal(f.passed, 2);
+  assert.equal(f.secs, 2.5, "summary `ran` wins");
+  assert.equal(f.cacheHit, 20);
+  assert.deepEqual(f.gates.map((g) => `${g.status}:${g.id}`), ["pass:core/docs", "skip:core/duplication", "fail:core/hygiene", "pass:core/rules", "fail:local/ui-checks"]);
+
+  const p = pure.parseGates(GK_PASS);
+  assert.deepEqual([p.total, p.passed, p.failed, p.skipped, p.cacheHit], [4, 3, 0, 1, 25]);
+  assert.equal(p.secs.toFixed(1), "1.5", "no `ran`: sums the gates that ran, not cached ones");
+
+  // tail cut the per-gate lines: the summary still names the failures
+  const cut = pure.parseGates("1 failed: core/x · setup 0.1s");
+  assert.deepEqual([cut.failedNames, cut.total], [["core/x"], 0]);
+  const none = pure.parseGates("npm test\n3 passing");
+  assert.deepEqual([none.total, none.failed, none.cacheHit, none.secs], [0, 0, null, null]);
+  assert.equal(pure.parseGates(undefined).total, 0);
+  assert.deepEqual([pure.fmtSecs(0.84), pure.fmtSecs(42.4), pure.fmtSecs(185), pure.fmtSecs("x")], ["0.8s", "42s", "3m 05s", ""]);
+});
+
+test("latestChecks picks the newest checks event for the issue", () => {
+  const evs = [
+    { seq: 1, kind: "checks-fail", repo: "r", issue: 4 },
+    { seq: 3, kind: "checks-pass", repo: "r", issue: 4 },
+    { seq: 9, kind: "verdict", repo: "r", issue: 4 },
+    { seq: 7, kind: "checks-fail", repo: "r", issue: 5 },
+    { seq: 8, kind: "checks-fail", repo: "q", issue: 4 },
+  ];
+  assert.equal(pure.latestChecks(evs, "r", 4).seq, 3);
+  assert.equal(pure.latestChecks(evs, "r", "5").seq, 7);
+  assert.equal(pure.latestChecks(evs, "r", 6), null);
+});
+
+test("round N/M: in-progress entries only, max_rounds from entry, repo, fleet, else drover's default", () => {
+  const st = { max_rounds: 5, repos: [{ name: "a", max_rounds: 4 }] };
+  assert.deepEqual({ ...pure.roundInfo({ repo: "a", stage: "fix", round: 2 }, st) }, { n: 2, max: 4, out: false });
+  assert.deepEqual({ ...pure.roundInfo({ repo: "a", stage: "waiting-ask", round: 4, max_rounds: 4 }, st) }, { n: 4, max: 4, out: true });
+  assert.equal(pure.maxRoundsFor({ repo: "b" }, st), 5);
+  assert.equal(pure.maxRoundsFor({ repo: "b" }, {}), 3);
+  assert.equal(pure.maxRoundsFor({ repo: "b", max_rounds: "x" }, null), 3);
+  assert.deepEqual({ ...pure.roundInfo({ repo: "b", stage: "impl" }, null) }, { n: 0, max: 3, out: false });
+  assert.equal(pure.roundInfo({ repo: "a", stage: "queued", round: 1 }, st), null);
+  assert.equal(pure.roundInfo({ repo: "a", stage: "parked", round: 1 }, st), null);
+  assert.equal(pure.roundInfo(null, st), null);
+});
+
+test("anvilUiUrl maps drover's anvil API URLs onto anvil-ui routes on :3443", () => {
+  const api = "http://127.0.0.1:7781/api/v1/repos/drover-ui/pulls/14";
+  assert.equal(pure.anvilUiUrl("pulls", "drover-ui", 14, { url: api, pageHost: "mini.tail.ts.net" }), "https://mini.tail.ts.net:3443/drover-ui/pulls/14");
+  assert.equal(pure.anvilUiUrl("issues", "drover-ui", 10, { url: "http://forge.lan:7781/api/v1/repos/drover-ui/issues/10" }), "https://forge.lan:3443/drover-ui/issues/10");
+  // drover's web_url pointing at the forge's :3443 API (the live fleet config)
+  assert.equal(pure.anvilUiUrl("pulls", "drover-ui", 15, { url: "https://mini.tail.ts.net:3443/api/v1/repos/drover-ui/pulls/15" }), "https://mini.tail.ts.net:3443/drover-ui/pulls/15");
+  assert.equal(pure.anvilUiUrl("pulls", "x", 2, { provider: "anvil", slug: "owner/drover", pageHost: "h" }), "https://h:3443/drover/pulls/2");
+  assert.equal(pure.anvilUiUrl("pulls", "x", 2, { provider: "anvil" }), "https://localhost:3443/x/pulls/2");
+  assert.equal(pure.anvilUiUrl("pulls", "r", 3, { url: api, base: "https://forge.example:3443/" }), "https://forge.example:3443/drover-ui/pulls/3", "drover.anvilUi base overrides the origin");
+  assert.equal(pure.anvilUiUrl("issues", "r", 3, { url: "https://mini:3443/r/issues/3" }), "https://mini:3443/r/issues/3", "already an anvil-ui URL");
+  assert.equal(pure.anvilUiUrl("pulls", "r", 3, { url: "https://github.com/o/r/pull/3" }), "https://github.com/o/r/pull/3", "other forges pass through");
+  assert.equal(pure.anvilUiUrl("pulls", "r", 3, { url: "javascript:alert(1)" }), "", "non-http URLs are dropped");
+  assert.equal(pure.anvilUiUrl("pulls", "r", 0, { provider: "anvil" }), "");
+  assert.equal(pure.anvilUiUrl("tree", "r", 3, { provider: "anvil" }), "");
+  assert.equal(pure.anvilUiUrl("pulls", "a b", 3, { provider: "anvil", pageHost: "h" }), "https://h:3443/a%20b/pulls/3");
+});
+
+test("heavySlots and shedAccounts read /api/v1/status and stay null/empty when absent", () => {
+  assert.equal(pure.heavySlots({ repos: [{ name: "a" }] }), null);
+  assert.deepEqual({ ...pure.heavySlots({ heavy: { active: 2, max: 2 } }), repos: [] }, { active: 2, max: 2, full: true, repos: [] });
+  const h = pure.heavySlots({ max_heavy: 2, repos: [{ name: "a", heavy: true, in_flight: 1 }, { name: "b", in_flight: 3 }] });
+  assert.deepEqual([h.active, h.max, h.full, [...h.repos]], [1, 2, false, ["a"]]);
+  assert.deepEqual([pure.heavySlots({ heavy_active: 1 }).max], [null]);
+
+  assert.deepEqual(pure.shedAccounts({}), []);
+  const a = pure.shedAccounts({ accounts: [{ name: "claude", state: "ok", lanes: 2 }, { id: "codex", status: "rate-limited" }, { name: "x", state: "expired" }, "bare", { state: "ok" }] });
+  assert.deepEqual(a.map((x) => `${x.name}:${x.tone}`), ["claude:ok", "codex:warn", "x:bad", "bare:"]);
+  assert.equal(pure.shedAccounts({ shed_accounts: [{ name: "s" }] })[0].name, "s");
+});
+
+function sheetSandbox(st = {}) {
+  const b = boardSandbox(st);
+  vm.runInContext(
+    slice(appSrc, "function relAge(", "function dayBucket(") +
+      "globalThis.__g = { gatesHtml, hostBarHtml, repoCapsHtml, prInlineHtml, roundTag, askRoundTag };",
+    b.ctx,
+  );
+  return { ...b, g: b.ctx.__g };
+}
+
+test("gate breakdown card shows counts, failed gate names, duration, cache hit and an expandable tail", () => {
+  const { g } = sheetSandbox();
+  const ev = { seq: 2, kind: "checks-fail", repo: "r", issue: 4, ts: Math.floor(Date.now() / 1000) - 60, data: { pr: 9, head_sha: "abcdef1234", tail: GK_FAIL + "\n<script>" } };
+  const html = g.gatesHtml(ev);
+  assert.match(html, /data-gates="fail"/);
+  assert.match(html, /gatekeeper · checks fail · PR #9/);
+  assert.match(html, /data-gate-stats>2\/4 passed · 2 failed · 1 skipped · 2\.5s · cache 20% · @abcdef1 · 1m ago</);
+  assert.match(html, /data-gate-failed><span class="lbl bad">core\/hygiene<\/span> <span class="lbl bad">local\/ui-checks<\/span>/);
+  assert.match(html, /<details class="gk-log"><summary>log tail \(11 lines\)<\/summary><pre>gatekeeper 1\.15\.0/);
+  assert.ok(html.includes("&lt;script&gt;") && !html.includes("<script>"), "tail escaped");
+  assert.match(g.gatesHtml({ kind: "checks-pass", data: { tail: GK_PASS } }), /data-gates="pass"[\s\S]*3\/3 passed · 0 failed · 1 skipped/);
+  assert.equal(g.gatesHtml(null), "");
+  assert.ok(!g.gatesHtml({ kind: "checks-pass", data: {} }).includes("gk-log"), "no tail, no log section");
+});
+
+test("queue rows show round N/M, an anvil-ui PR link, head SHA, checks and verdict badges", () => {
+  const { t, host } = sheetSandbox({
+    status: { repos: [{ name: "a", provider: "anvil", slug: "a", web_url: "http://127.0.0.1:7781/api/v1/repos/a", max_rounds: 3 }], open_asks: [] },
+    queueFilter: "queued",
+    queue: [
+      { repo: "a", issue: 4, stage: "fix", round: 2, pr_number: 9, pr_url: "http://127.0.0.1:7781/api/v1/repos/a/pulls/9", head_sha: "abcdef1234", last_verdict: "FAIL: tests" },
+      { repo: "a", issue: 5, stage: "waiting-ask", round: 3 },
+      { repo: "a", issue: 6, stage: "queued", round: 1 },
+    ],
+    events: [{ seq: 1, kind: "checks-pass", repo: "a", issue: 4, data: { head_sha: "abcdef1234" } }],
+  });
+  t.renderQueue();
+  const row = (n) => host.innerHTML.split(`data-issue-num="${n}"`)[1].split("data-issue-num=")[0];
+  assert.match(row(4), /data-round="2\/3">round 2\/3</);
+  assert.match(row(4), /<a class="lnk" href="https:\/\/localhost:3443\/a\/pulls\/9" target="_blank" rel="noopener" data-pr-link>PR #9<\/a>/);
+  assert.match(row(4), /data-head-sha title="abcdef1234">@abcdef1</);
+  assert.match(row(4), /class="lbl ok" data-checks>checks pass</);
+  assert.match(row(4), /data-verdict="fail"/);
+  assert.match(row(5), /class="lbl paused" data-round="3\/3">round 3\/3</, "escalated row warns");
+  assert.ok(!row(6).includes("data-round"), "queued rows have no round");
+});
+
+test("checks for an older head are not shown as the PR's status", () => {
+  const { g } = sheetSandbox({ events: [{ seq: 1, kind: "checks-fail", repo: "a", issue: 4, data: { head_sha: "old" } }] });
+  assert.ok(!g.prInlineHtml({ repo: "a", issue: 4, pr_number: 9, head_sha: "new" }).includes("data-checks"));
+  assert.match(g.prInlineHtml({ repo: "a", issue: 4, pr_number: 9 }), /<span class="lbl">PR #9<\/span>/, "no anvil repo: plain PR label");
+  assert.equal(g.prInlineHtml({ repo: "a", issue: 4 }), "");
+});
+
+test("ask cards carry the issue's round N/M", () => {
+  const { t, ctx } = askSandbox();
+  ctx.state.queue = [{ repo: "drover-ui", issue: 2, stage: "waiting-ask", round: 3 }];
+  assert.match(t.askCardHtml(ASK), /<span class="tag needs">decision<\/span> <span class="lbl paused" data-round="3\/3">round 3\/3<\/span>/);
+  const s2 = approvalSandbox();
+  s2.ctx.state.queue = [{ repo: "drover-ui", issue: 11, stage: "design", round: 0 }];
+  assert.match(s2.t.askCardHtml(DESIGN), /data-round="0\/3"/);
+  assert.ok(!t.askCardHtml({ ...ASK, issue: null }).includes("data-round"));
+});
+
+test("host bar shows host, heavy slots and Shed accounts; repo rows show caps and auto-recovery", () => {
+  const { g, t, host } = sheetSandbox({
+    status: {
+      host: "mini",
+      heavy: { active: 2, max: 2 },
+      accounts: [{ name: "claude", state: "ok", lanes: 3 }, { name: "<c>", state: "rate-limited" }],
+      repos: [
+        { name: "a", provider: "anvil", integration: "staging", in_flight: 1, effective_cap: 1, configured_cap: 2, queued: 0, heavy: true, recovery_active: true },
+        { name: "b", provider: "anvil", integration: "main", in_flight: 0, effective_cap: 2, configured_cap: 2, queued: 0, auto_recovery: false },
+      ],
+      open_asks: [],
+    },
+  });
+  const bar = g.hostBarHtml(sheetSandbox().ctx.state.status);
+  assert.equal(bar, "", "nothing reported, no bar");
+  t.renderLanes();
+  assert.match(host.innerHTML, /data-host>host mini</);
+  assert.match(host.innerHTML, /class="lbl paused" data-heavy title="a">heavy 2\/2</);
+  assert.match(host.innerHTML, /class="lbl queued" data-account="claude">● claude · ok · 3 lanes</);
+  assert.match(host.innerHTML, /class="lbl paused" data-account="&lt;c&gt;">● &lt;c&gt; · rate-limited</);
+  const repoRow = (n) => host.innerHTML.split(`data-repo-jump="${n}"`)[1].split("data-repo-jump=")[0];
+  assert.match(repoRow("a"), /1\/1 in flight/);
+  assert.match(repoRow("a"), /data-cap>cap 1\/2</);
+  assert.match(repoRow("a"), /data-repo-heavy/);
+  assert.match(repoRow("a"), /data-recovery="active">recovering</);
+  assert.match(repoRow("b"), /data-recovery="off">auto-recovery off</);
+  assert.ok(!repoRow("b").includes("data-cap"));
+  t.renderQueue();
+  assert.match(host.innerHTML, /data-hostbar/, "queue tab shows the bar too");
+});
+
+test("issue and event sheets wire the gate breakdown and anvil-ui issue link; row links skip the sheet", () => {
+  for (const s of [
+    "${gatesHtml(checks)}",
+    "loadIssueGates(root.querySelector('[data-gates-host]'), it.repo, it.number)",
+    "anvilLink('issues', it.repo, it.number, q?.issue_url || it.url)",
+    "ev.kind === 'checks-pass' || ev.kind === 'checks-fail' ? gatesHtml(ev) : ''",
+    "e.target.closest('a[href]')) return;",
+  ]) assert.ok(appSrc.includes(s), `missing ${s}`);
 });
 
 // ---- #15: visual-only epic:<slug> grouping in the Queue view ----
