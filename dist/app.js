@@ -260,6 +260,139 @@ function latestChecks(events = [], repo, issue) {
   return best;
 }
 
+/**
+ * Per-gate pills from a parsed tail, one per gate id: failed gates first, then timed, cached and skipped ones.
+ * A failure the summary names but the tail cut still gets a pill.
+ */
+function gatePills(g) {
+  // A retried gate appears once per attempt; its last line is the result.
+  const gates = [...new Map((g?.gates || []).map((x) => [x.id, x])).values()];
+  const seen = new Set(gates.map((x) => x.id));
+  const failed = [
+    ...gates.filter((x) => x.status === 'fail'),
+    ...(g?.failedNames || []).filter((n) => !seen.has(n)).map((id) => ({ id, status: 'fail', cached: false, secs: null })),
+  ].map((x) => ({ id: x.id, kind: 'fail', secs: x.secs }));
+  const pass = gates.filter((x) => x.status === 'pass');
+  return [
+    ...failed,
+    ...pass.filter((x) => !x.cached).map((x) => ({ id: x.id, kind: 'ok', secs: x.secs })),
+    ...pass.filter((x) => x.cached).map((x) => ({ id: x.id, kind: 'cached', secs: x.secs })),
+    ...gates.filter((x) => x.status === 'skip').map((x) => ({ id: x.id, kind: 'skip', secs: null })),
+  ];
+}
+
+/** Compact row chip for a checks event: `33/33 ✓`, `✗ rust/clippy +1`, else plain `checks ✓` / `checks ✗`. */
+function checksChip(ev) {
+  if (!ev) return null;
+  const pass = ev.kind === 'checks-pass';
+  const g = parseGates(ev.data?.tail);
+  if (!pass && g.failedNames.length) {
+    const more = g.failedNames.length - 1;
+    return { pass, text: `✗ ${g.failedNames[0]}${more ? ` +${more}` : ''}`, title: g.failedNames.join(', ') };
+  }
+  if (pass && g.total) return { pass, text: `${g.passed}/${g.total - g.skipped} ✓`, title: g.summary };
+  return { pass, text: `checks ${pass ? '✓' : '✗'}`, title: '' };
+}
+
+const CI_EVENT = /^(ci|ci-.+|github-actions|actions|job-nightly)$/;
+
+/**
+ * GitHub Actions status / conclusion → chip tone. Only states that mean "still running" are pending; neutral,
+ * skipped, a completed run with no conclusion and unknown values are neutral, so a failure never looks pending.
+ */
+function ciTone(v) {
+  const s = String(v ?? '').toLowerCase();
+  if (!s) return '';
+  if (/^(success|pass(ed)?|ok|green|true)$/.test(s)) return 'pass';
+  if (/^(fail(ed|ure)?|error|startup_failure|stale|cancel(l)?ed|timed?_?out|red|false|action_required)$/.test(s)) return 'fail';
+  if (/^(queued|pending|waiting|requested|in_progress|running|expected)$/.test(s)) return 'pending';
+  return 'neutral';
+}
+
+/**
+ * CI / nightly status for an issue: the queue entry's `ci` (string or `{state|status|conclusion, url, name}`),
+ * else the newest `ci*` / `github-actions` / `job-nightly` event for the issue. With `repoWide`, an issue with no
+ * CI event of its own falls back to the repo's newest issue-less `job-nightly`. Null when drover reports none.
+ */
+function ciStatus(q, events = [], repo = q?.repo, issue = q?.issue, repoWide = false) {
+  const own = q?.ci ?? q?.ci_status;
+  if (own != null && own !== '') {
+    const o = typeof own === 'object' ? own : { state: own };
+    const tone = ciTone(o.conclusion ?? o.state ?? o.status);
+    if (tone) return { tone, name: String(o.name || 'ci'), url: String(o.url || o.html_url || ''), state: String(o.conclusion ?? o.state ?? o.status) };
+  }
+  let best = null;
+  let nightly = null;
+  for (const ev of events) {
+    if (!CI_EVENT.test(String(ev.kind || '')) || ev.repo !== repo) continue;
+    const newer = (cur) => !cur || Number(ev.seq) > Number(cur.seq);
+    if (ev.issue != null && Number(ev.issue) === Number(issue)) { if (newer(best)) best = ev; }
+    else if (repoWide && ev.issue == null && ev.kind === 'job-nightly' && newer(nightly)) nightly = ev;
+  }
+  best = best || nightly;
+  if (!best) return null;
+  const d = best.data || {};
+  const v = d.conclusion ?? d.state ?? d.status ?? d.ok ?? (d.error ? 'error' : '');
+  const tone = ciTone(v);
+  if (!tone) return null;
+  const name = best.kind === 'job-nightly' ? 'nightly' : String(d.name || d.workflow || 'ci');
+  return { tone, name, url: String(d.url || d.html_url || ''), state: String(v), ts: best.ts };
+}
+
+// The issue-sheet stage bar; `arch`, `design` and `verify` show only when configured or already used.
+const WORKFLOW_STEPS = [
+  { id: 'architect', label: 'arch', optional: true },
+  { id: 'design', label: 'design', optional: true },
+  { id: 'impl', label: 'impl' },
+  { id: 'checking', label: 'checks' },
+  { id: 'review', label: 'review' },
+  { id: 'verify', label: 'verify', optional: true },
+  { id: 'merged', label: 'merged' },
+];
+const PRE_IMPL = ['architect', 'design'];
+
+/**
+ * Stage bar for a queue entry: `[{id, label, status, note}]`, status one of done / active / fail / skip / todo.
+ * `roles` are the repo's workflow roles when drover reports them; `checks` is the latest checks event's
+ * result for the entry's head ('pass' / 'fail' / ''). A fix round marks the stage that sent it back red. A passed
+ * arch / design stage shows as skipped only when `workflow.done` is reported and leaves it out.
+ */
+function workflowSteps(q, { roles = [], checks = '' } = {}) {
+  const stage = String(q?.stage || 'queued');
+  const wf = q?.workflow && typeof q.workflow === 'object' ? q.workflow : {};
+  const reported = Array.isArray(wf.done);
+  const done = new Set(reported ? wf.done.map(String) : []);
+  const notes = wf.notes && typeof wf.notes === 'object' ? wf.notes : {};
+  const verify = wf.verify && typeof wf.verify === 'object' ? wf.verify : null;
+  const on = new Set((roles || []).map(String));
+  const shown = WORKFLOW_STEPS.filter((s) => !s.optional || on.has(s.id) || done.has(s.id) || notes[s.id] || stage === s.id
+    || (s.id === 'verify' && verify));
+  const idx = (id) => shown.findIndex((s) => s.id === id);
+  const hasPr = posInt(q?.pr_number) > 0;
+  let active = -1;
+  let fail = -1;
+  if (stage === 'merged') active = shown.length;
+  else if (stage === 'ready-to-merge') active = idx('merged');
+  else if (stage === 'fix') {
+    active = idx('impl');
+    const verdictFail = String(q?.last_verdict || '').startsWith('FAIL');
+    fail = checks === 'fail' ? idx('checking')
+      : verify && verify.pass === false && idx('verify') >= 0 ? idx('verify')
+      : verdictFail ? idx('review') : -1;
+  } else if (stage === 'waiting-ask') {
+    const pending = shown.find((s) => PRE_IMPL.includes(s.id) && !done.has(s.id));
+    active = !hasPr && pending ? idx(pending.id) : idx(hasPr ? 'review' : 'impl');
+  } else if (idx(stage) >= 0) active = idx(stage);
+  return shown.map((s, i) => {
+    let status = 'todo';
+    if (i === fail) status = 'fail';
+    else if (i === active) status = 'active';
+    else if (i < active) status = reported && PRE_IMPL.includes(s.id) && !done.has(s.id) ? 'skip' : 'done';
+    else if (PRE_IMPL.includes(s.id) && done.has(s.id)) status = 'done';
+    return { id: s.id, label: s.label, status, note: PRE_IMPL.includes(s.id) ? String(notes[s.id] || '').trim() : '' };
+  });
+}
+
 const ANVIL_UI_PORT = 3443;
 const LOOPBACK = /^(localhost|127(\.\d+){3}|0\.0\.0\.0|\[?::1\]?)$/i;
 
@@ -1075,10 +1208,13 @@ function verdictBadge(v) {
   return '';
 }
 
-/** Inline PR status: anvil-ui PR link, head SHA, latest checks result and review verdict. */
-function prInlineHtml(q) {
+/**
+ * Inline PR status: anvil-ui PR link, head SHA, latest checks chip, review verdict and (unless `ci: false`) CI chip.
+ * Without a PR only the CI chip shows.
+ */
+function prInlineHtml(q, { ci = true } = {}) {
   const n = posInt(q?.pr_number);
-  if (!n) return '';
+  if (!n) return ci && q ? ciChipHtml(ciStatus(q, state.events || [])) : '';
   const href = anvilLink('pulls', q.repo, n, q.pr_url);
   const pr = href
     ? `<a class="lnk" href="${esc(href)}" target="_blank" rel="noopener" data-pr-link>PR #${n}</a>`
@@ -1086,10 +1222,58 @@ function prInlineHtml(q) {
   const sha = q.head_sha ? `<span class="lbl" data-head-sha title="${esc(q.head_sha)}">@${esc(String(q.head_sha).slice(0, 7))}</span>` : '';
   const ck = latestChecks(state.events || [], q.repo, q.issue ?? q.number);
   const ckSha = String(ck?.data?.head_sha || '');
-  const checks = ck && (!q.head_sha || !ckSha || ckSha === q.head_sha)
-    ? `<span class="lbl ${ck.kind === 'checks-pass' ? 'ok' : 'bad'}" data-checks>checks ${ck.kind === 'checks-pass' ? 'pass' : 'fail'}</span>`
+  const chip = ck && (!q.head_sha || !ckSha || ckSha === q.head_sha) ? checksChip(ck) : null;
+  const checks = chip
+    ? `<span class="lbl ${chip.pass ? 'ok' : 'bad'}" data-checks="${chip.pass ? 'pass' : 'fail'}"${chip.title ? ` title="${esc(chip.title)}"` : ''}>${esc(chip.text)}</span>`
     : '';
-  return `${pr} ${sha} ${checks} ${verdictBadge(q.last_verdict)}`.replace(/\s+$/, '');
+  return `${pr} ${sha} ${checks} ${verdictBadge(q.last_verdict)} ${ci ? ciChipHtml(ciStatus(q, state.events || [])) : ''}`.replace(/\s+$/, '');
+}
+
+const CI_TONE_CLASS = { pass: 'ok', fail: 'bad', pending: 'paused', neutral: 'skip' };
+const CI_MARK = { pass: '✓', fail: '✗', pending: '…', neutral: '–' };
+/** Compact GitHub Actions / nightly chip; a link when the run has a URL. */
+function ciChipHtml(ci) {
+  if (!ci) return '';
+  const text = `${esc(ci.name)} ${CI_MARK[ci.tone]}`;
+  const attrs = `class="lbl ${CI_TONE_CLASS[ci.tone]}" data-ci="${ci.tone}" title="${esc(`${ci.name}: ${ci.state}`)}"`;
+  return /^https?:\/\//i.test(ci.url)
+    ? `<a ${attrs} href="${esc(ci.url)}" target="_blank" rel="noopener">${text}</a>`
+    : `<span ${attrs}>${text}</span>`;
+}
+
+/** The issue sheet's stage bar; arch / design buttons with saved notes reveal them below. */
+function stepperHtml(steps) {
+  if (!steps?.length) return '';
+  const MARK = { done: '✓ ', fail: '✗ ', skip: '– ' };
+  const items = steps.map((s, i) => {
+    const inner = `${MARK[s.status] || ''}${esc(s.label)}`;
+    const cls = `wf-s wf-${s.status}`;
+    const step = s.note
+      ? `<button type="button" class="${cls}" data-step="${esc(s.id)}" data-step-status="${s.status}" aria-expanded="false"><span>${inner}</span></button>`
+      : `<span class="${cls}" data-step="${esc(s.id)}" data-step-status="${s.status}">${inner}</span>`;
+    return `${i ? '<i class="wf-a" aria-hidden="true">→</i>' : ''}${step}`;
+  }).join('');
+  const notes = steps.filter((s) => s.note)
+    .map((s) => `<div class="wf-note body-md" data-step-note="${esc(s.id)}" hidden>${esc(s.note)}</div>`).join('');
+  return `<div class="wf" data-stepper>${items}</div>${notes}`;
+}
+
+function bindStepper(root) {
+  root.querySelectorAll('button[data-step]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const note = root.querySelector(`[data-step-note="${b.dataset.step}"]`);
+      if (!note) return;
+      note.hidden = !note.hidden;
+      b.setAttribute('aria-expanded', String(!note.hidden));
+    });
+  });
+}
+
+const PILL_CLASS = { fail: 'bad', ok: 'ok', cached: '', skip: 'skip' };
+function gatePillHtml(p) {
+  const tail = p.kind === 'cached' ? ' cached' : p.kind === 'skip' ? ' skip' : p.secs != null ? ` ${fmtSecs(p.secs)}` : '';
+  const cls = PILL_CLASS[p.kind];
+  return `<span class="lbl${cls ? ` ${cls}` : ''}" data-gate="${p.kind}">${p.kind === 'fail' ? '✗ ' : ''}${esc(p.id)}${tail}</span>`;
 }
 
 /** Gatekeeper breakdown card for one checks-pass / checks-fail event, with an expandable log tail. */
@@ -1098,6 +1282,7 @@ function gatesHtml(ev) {
   const pass = ev.kind === 'checks-pass';
   const tail = String(ev.data?.tail || '').replace(/\s+$/, '');
   const g = parseGates(tail);
+  const pills = gatePills(g);
   const bits = [];
   if (g.total) {
     bits.push(`${g.passed}/${g.total - g.skipped} passed`, `${g.failed} failed`);
@@ -1114,7 +1299,7 @@ function gatesHtml(ev) {
     <div class="gk" data-gates="${pass ? 'pass' : 'fail'}">
       <p class="sh ${pass ? 'g' : 'r'}">gatekeeper · checks ${pass ? 'pass' : 'fail'}${pr ? ` · PR #${pr}` : ''}</p>
       <p class="m" data-gate-stats>${esc(bits.join(' · '))}</p>
-      ${g.failedNames.length ? `<p class="gk-f" data-gate-failed>${g.failedNames.map((n) => `<span class="lbl bad">${esc(n)}</span>`).join(' ')}</p>` : ''}
+      ${pills.length ? `<p class="gk-f" data-gate-pills>${pills.map(gatePillHtml).join(' ')}</p>` : ''}
       ${tail ? `<details class="gk-log"><summary>log tail (${lines} lines)</summary><pre>${esc(tail)}</pre></details>` : ''}
     </div>`;
 }
@@ -1928,9 +2113,15 @@ function openIssueSheet(it, focusBlockers = false) {
   const waiting = q?.waiting || it.waiting;
   const pr = q?.pr_number || it.pr_number;
   const issueHref = anvilLink('issues', it.repo, it.number, q?.issue_url || it.url);
-  const prLine = prInlineHtml(q || { repo: it.repo, issue: it.number, pr_number: pr });
+  const prLine = prInlineHtml(q || { repo: it.repo, issue: it.number, pr_number: pr }, { ci: false });
   const checks = latestChecks(state.events, it.repo, it.number);
+  const repoCfg = (state.status?.repos || []).find((r) => r.name === it.repo);
+  const ckSha = String(checks?.data?.head_sha || '');
+  const ckNow = checks && (!q?.head_sha || !ckSha || ckSha === q.head_sha) ? (checks.kind === 'checks-pass' ? 'pass' : 'fail') : '';
+  const steps = queued ? workflowSteps(q, { roles: repoCfg?.roles || [], checks: ckNow }) : [];
+  const ci = ciChipHtml(ciStatus(q || { repo: it.repo, issue: it.number }, state.events || [], it.repo, it.number, true));
   openSheet(`${it.repo}#${it.number}`, `
+    ${stepperHtml(steps)}
     <p><b>${esc(it.title)}</b></p>
     <p class="m">
       state: ${esc(it.state || 'open')} · repo: ${esc(it.repo)} ${it.paused ? '(paused)' : '(active)'}
@@ -1939,7 +2130,7 @@ function openIssueSheet(it, focusBlockers = false) {
     </p>
     <p class="lnks">
       ${issueHref ? `<a class="lnk" href="${esc(issueHref)}" target="_blank" rel="noopener" data-issue-link>issue #${Number(it.number)}</a>` : ''}
-      ${prLine} ${roundTag(q)}
+      ${prLine} ${roundTag(q)} ${ci}
     </p>
     ${labels ? `<p>${labels}</p>` : ''}
     <div class="bar">
@@ -1962,6 +2153,7 @@ function openIssueSheet(it, focusBlockers = false) {
   `, (root) => {
     // Older checks may have scrolled out of the board's event window: look them up for this repo.
     if (!checks && pr) loadIssueGates(root.querySelector('[data-gates-host]'), it.repo, it.number);
+    bindStepper(root);
     const act = async (name, extra) => {
       if (await queueAction(name, it.repo, it.number, extra)) closeSheet();
     };

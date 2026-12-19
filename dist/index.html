@@ -75,6 +75,20 @@
   .gk{margin:var(--s2) 0}
   .gk-f{display:flex;flex-wrap:wrap;gap:var(--s1)}
   .gk-log>summary{cursor:pointer;color:var(--link);font-size:var(--fs-meta)}
+  /* workflow stage bar + per-gate pills + CI chip */
+  .lbl.skip{opacity:.6;border-style:dashed}
+  a.lbl{text-decoration:none}
+  .wf{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1);margin:0 0 var(--s2);font-size:var(--fs-meta)}
+  .wf-a{font-style:normal;color:var(--mute)}
+  .wf-s{border:1px solid var(--edge);border-radius:4px;padding:0 5px;color:var(--mute);white-space:nowrap}
+  button.wf-s{height:auto;font-size:inherit;line-height:inherit;text-transform:none}
+  button.wf-s::before{content:none}button.wf-s::after{content:""}
+  .wf-todo{opacity:.55}.wf-skip{opacity:.45;border-style:dashed}
+  .wf-done{color:var(--g);border-color:color-mix(in srgb,var(--g) 45%,transparent)}
+  .wf-fail{color:var(--r);border-color:var(--r);background:color-mix(in srgb,var(--r) 15%,transparent)}
+  .wf-active{color:var(--bg);background:var(--a);border-color:var(--a);font-weight:700;animation:wfp 1.6s ease-in-out infinite}
+  @keyframes wfp{50%{opacity:.6}}
+  .wf-note{margin:0 0 var(--s2);padding:var(--s2);border-left:2px solid var(--edge)}
 </style>
 </head>
 <body>
