@@ -250,10 +250,10 @@ function buildSymbols(theme) {
 
 function orderedRepos(ctx, mode = repoMode) {
   const all = ctx?.repos || [];
-  // 'active' pages only unpaused repos, falling back to every repo when none is active
-  const live = all.filter((r) => !r.paused);
+  // 'active' pages only active repos (see isActiveRepo), falling back to every repo when none is active
+  const live = all.filter((r) => isActiveRepo(r, ctx?.asks));
   const pick = mode === 'all' || !live.length ? all : live;
-  // Active repos first, then repos with queued items, then the rest
+  // Unpaused first, then most in flight, then most queued, then by name
   return [...pick].sort((a, b) => {
     if (a.paused !== b.paused) return a.paused ? 1 : -1;
     if (b.in_flight !== a.in_flight) return b.in_flight - a.in_flight;
@@ -263,11 +263,17 @@ function orderedRepos(ctx, mode = repoMode) {
 }
 
 /** Scene chrome pill: `[active N]` / `[all M]`, or null when there is nothing to toggle (all or none active). */
-function repoModePill(all, mode = repoMode) {
-  const total = (all || []).length;
-  const live = (all || []).filter((r) => !r.paused).length;
+function repoModePill(ctx, mode = repoMode) {
+  const all = ctx?.repos || [];
+  const total = all.length;
+  const live = all.filter((r) => isActiveRepo(r, ctx?.asks)).length;
   if (!live || live === total) return null;
   return mode === 'all' ? { mode, label: `all ${total}`, next: 'active' } : { mode, label: `active ${live}`, next: 'all' };
+}
+
+/** A repo counts as active when it is unpaused, still has lanes in flight, or has open asks. */
+function isActiveRepo(r, asks) {
+  return !r.paused || r.in_flight > 0 || (asks || []).some((a) => a.repo === r.name);
 }
 
 function activeIndex(repos) {
@@ -387,7 +393,7 @@ function drawScene() {
 
   q('.hs b').textContent = repo.name;
   q('.hs .n').textContent = `· ${repoLanes.length} here`;
-  const pill = repoModePill(latestCtx.repos);
+  const pill = repoModePill(latestCtx);
   const pillBtn = q('.hrm');
   pillBtn.hidden = !pill;
   if (pill) {

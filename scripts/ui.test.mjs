@@ -1240,16 +1240,25 @@ test("scene: active mode is the default and pages only unpaused repos", () => {
 
 test("scene: zero active repos falls back to every repo", () => {
   const t = sceneSandbox();
-  const paused = REPOS.map((r) => ({ ...r, paused: true }));
+  const paused = REPOS.map((r) => ({ ...r, paused: true, in_flight: 0 }));
   assert.equal(t.orderedRepos({ repos: paused }).length, 4);
-  assert.equal(t.repoModePill(paused), null, "nothing to toggle when none active");
+  assert.equal(t.repoModePill({ repos: paused }), null, "nothing to toggle when none active");
+});
+
+test("scene: a paused repo with lanes in flight or open asks stays in active mode, and the pill counts it", () => {
+  const t = sceneSandbox();
+  const repos = [...REPOS, { name: "e", paused: true, in_flight: 2, queued: 0 }];
+  const asks = [{ id: 1, repo: "c" }];
+  const names = [...t.orderedRepos({ repos, asks }).map((r) => r.name)];
+  assert.deepEqual(names, ["b", "d", "e", "c"], "unpaused first, then most in flight; a (paused, idle, no asks) hidden");
+  assert.equal(t.repoModePill({ repos, asks }, "active").label, `active ${names.length}`, "pill count matches what the scene pages");
 });
 
 test("scene: [active N] / [all M] pill, hidden when every repo is active; mode persists", () => {
   const t = sceneSandbox();
-  assert.deepEqual({ ...t.repoModePill(REPOS, "active") }, { mode: "active", label: "active 2", next: "all" });
-  assert.deepEqual({ ...t.repoModePill(REPOS, "all") }, { mode: "all", label: "all 4", next: "active" });
-  assert.equal(t.repoModePill(REPOS.map((r) => ({ ...r, paused: false }))), null);
+  assert.deepEqual({ ...t.repoModePill({ repos: REPOS }, "active") }, { mode: "active", label: "active 2", next: "all" });
+  assert.deepEqual({ ...t.repoModePill({ repos: REPOS }, "all") }, { mode: "all", label: "all 4", next: "active" });
+  assert.equal(t.repoModePill({ repos: REPOS.map((r) => ({ ...r, paused: false })) }), null);
   assert.equal(sceneSandbox({ "drover.scene-repos": "all" }).mode(), "all");
   assert.ok(sceneSrc22.includes('class="hrm"'), "pill missing from scene chrome");
   assert.ok(sceneSrc22.includes("localStorage.setItem('drover.scene-repos', repoMode)"), "pill click must persist the mode");
@@ -1296,6 +1305,15 @@ test("lane log: [tool] rows get completed/failed/pending chips; multi-line title
   assert.ok(html.includes('<span class="lt-tt">wait</span><i class="lt-st a">pending</i>'));
   assert.ok(html.includes('<span class="lt-tt">cat &lt;&lt;EOF</span><i class="lt-st g">completed</i><details><summary>+2 lines</summary><pre>body\nEOF</pre></details>'));
   assert.ok(html.includes('<span class="lt-tt">no status</span></div>'));
+});
+
+test("lane log: a status-less [tool] row does not swallow later prose ending in a status", () => {
+  const html = laneLog()("[tool] npm test\nThe build broke here (failed)\nmore text");
+  assert.ok(html.includes('<div class="lt-tool"><span class="lt-tt">npm test</span></div>'), "unfinished row stays one line, no chip");
+  assert.ok(html.includes("<p>The build broke here (failed)</p><p>more text</p>"), "prose after it renders as prose");
+  const cont = laneLog()("[tool] echo \"a\nb\" (completed)\nafter");
+  assert.ok(cont.includes('<span class="lt-tt">echo &quot;a</span><i class="lt-st g">completed</i>'), "open quote still joins lines");
+  assert.ok(cont.endsWith("<p>after</p></div>"));
 });
 
 test("lane log: every untrusted string is escaped (no XSS through markdown, code, tools or fence lang)", () => {

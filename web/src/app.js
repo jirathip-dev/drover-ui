@@ -1,5 +1,5 @@
 // Drover UI — authentic terminal theme + full-screen animated v1 Scene (zero Blocks, no Threads tab)
-import { updateScene, setSceneOpen } from '/scene.js?v=8';
+import { updateScene, setSceneOpen } from '/scene.js?v=9';
 import { createBuildWatcher, probeFingerprint } from '/build.js?v=2';
 import { pushSupported, pushStatus, enablePush, disablePush, pushLabel } from '/push.js?v=1';
 const $ = (s) => document.querySelector(s);
@@ -104,10 +104,21 @@ function inlineMd(text) {
   ).join('');
 }
 
-/** `[tool] <title> (status)`, possibly with a multi-line title: { title, status, end } or null. */
+/** True when a tool title's first line leaves something open (heredoc, trailing `\\`, odd quote, unclosed bracket). */
+function toolTitleContinues(line) {
+  if (/<<-?\s*['"]?\w+/.test(line) || /\\$/.test(line)) return true;
+  const n = (re) => (line.match(re) || []).length;
+  return n(/'/g) % 2 === 1 || n(/"/g) % 2 === 1 || n(/\(/g) > n(/\)/g) || n(/\{/g) > n(/\}/g) || n(/\[/g) > n(/\]/g);
+}
+
+/**
+ * `[tool] <title> (status)`, possibly with a multi-line title: { title, status, end } or null.
+ * The look-ahead only runs when the first line leaves something open, so a status-less row never swallows later prose.
+ */
 function toolCall(lines, i) {
   if (!/^\[tool\] /.test(lines[i])) return null;
-  for (let j = i; j < Math.min(lines.length, i + TOOL_SPAN); j++) {
+  const span = TOOL_END.test(lines[i]) || !toolTitleContinues(lines[i].slice(7)) ? 1 : TOOL_SPAN;
+  for (let j = i; j < Math.min(lines.length, i + span); j++) {
     if (j > i && /^\[tool\] /.test(lines[j])) break;
     const m = TOOL_END.exec(lines[j]);
     if (m) {
