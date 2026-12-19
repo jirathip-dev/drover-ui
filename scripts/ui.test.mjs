@@ -193,7 +193,7 @@ test("build watcher caps reloads per build id so a flapping server cannot loop",
 });
 
 test("probe fingerprint prefers etag, hashes bodies otherwise, and fails closed", async () => {
-  const files = { "/": "<html>", "/app.js": "x", "/scene.js": "y", "/board.css": "z", "/build.js": "w" };
+  const files = { "/": "<html>", "/app.js": "x", "/scene.js": "y", "/board.css": "z", "/build.js": "w", "/push.js": "v" };
   const fake = (etag, ok = true) => async (p) => ({
     ok,
     headers: { get: (h) => (h === "etag" && etag ? `"${etag}${p}"` : null) },
@@ -787,4 +787,136 @@ test("[queue] epic slugs are escaped in headers", () => {
   });
   t.renderQueue();
   assert.ok(host.innerHTML.includes("epic:&lt;x&gt;") && !host.innerHTML.includes("epic:<x>"));
+});
+
+// ---- #5: Web Push alerts opt-in (drover#10) ----
+const push = await import(new URL("../dist/push.js", import.meta.url).href);
+
+function pushRig({ subscribed = false, enabled = true, perm = "granted", grant = "granted", failOn = null } = {}) {
+  const log = [];
+  const key = Buffer.from(Uint8Array.from({ length: 65 }, (_, i) => i + 190)).toString("base64url");
+  let sub = null;
+  const mkSub = (endpoint) => ({
+    endpoint,
+    toJSON: () => ({ endpoint, expirationTime: null, keys: { p256dh: "P", auth: "A" } }),
+    unsubscribe: async () => { log.push(["unsubscribe", endpoint]); sub = null; return true; },
+  });
+  if (subscribed) sub = mkSub("https://push.example/dev1");
+  const pushManager = {
+    getSubscription: async () => sub,
+    subscribe: async (o) => { log.push(["subscribe", o.userVisibleOnly, [...o.applicationServerKey]]); sub = mkSub("https://push.example/new"); return sub; },
+  };
+  let registered = subscribed;
+  const nav = {
+    userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
+    serviceWorker: {
+      register: async (u) => { log.push(["register", u]); registered = true; return { pushManager }; },
+      getRegistration: async () => (registered ? { pushManager } : undefined),
+    },
+  };
+  const api = async (p, o = {}) => {
+    log.push(["api", o.method || "GET", p, o.body ? JSON.parse(o.body) : undefined]);
+    if (failOn && o.method === failOn) throw new Error("boom");
+    if (p.endsWith("/vapid-key")) return { key, enabled };
+    if (o.method === "POST") return { subscribed: true, enabled };
+    return { removed: true };
+  };
+  const Notification = { permission: perm, requestPermission: async () => { log.push(["perm"]); return grant; } };
+  return { deps: { nav, api, Notification }, log, keyBytes: [...Buffer.from(key, "base64url")] };
+}
+
+test("push: supported only with a service worker and PushManager", () => {
+  assert.equal(push.pushSupported({ navigator: { serviceWorker: {} }, PushManager: function () {} }), true);
+  assert.equal(push.pushSupported({ navigator: { serviceWorker: {} } }), false, "iOS Safari outside a PWA");
+  assert.equal(push.pushSupported({ navigator: {}, PushManager: function () {} }), false);
+});
+
+test("push: base64url VAPID key decodes to the raw bytes", () => {
+  const raw = Uint8Array.from({ length: 65 }, (_, i) => (i * 37) & 255);
+  assert.deepEqual([...push.b64urlToBytes(Buffer.from(raw).toString("base64url"))], [...raw]);
+});
+
+test("push on: register /sw.js, fetch the key, subscribe, POST toJSON() + label", async () => {
+  const { deps, log, keyBytes } = pushRig();
+  assert.deepEqual(await push.enablePush(deps), { on: true, enabled: true });
+  assert.deepEqual(log.map((l) => l.slice(0, 3)), [
+    ["register", "/sw.js"],
+    ["api", "GET", "/api/v1/push/vapid-key"],
+    ["subscribe", true, keyBytes],
+    ["api", "POST", "/api/v1/push/subscribe"],
+  ]);
+  assert.deepEqual(log[3][3], {
+    endpoint: "https://push.example/new", expirationTime: null, keys: { p256dh: "P", auth: "A" }, label: "iPhone", actor: "ui",
+  });
+});
+
+test("push on: asks notification permission first and stops when denied", async () => {
+  const ok = pushRig({ perm: "default" });
+  await push.enablePush(ok.deps);
+  assert.deepEqual(ok.log[0], ["perm"]);
+  const no = pushRig({ perm: "default", grant: "denied" });
+  await assert.rejects(push.enablePush(no.deps), /blocked/);
+  assert.deepEqual(no.log, [["perm"]], "nothing registered or subscribed after a denial");
+});
+
+test("push off: DELETE with the endpoint, then unsubscribe", async () => {
+  const { deps, log } = pushRig({ subscribed: true });
+  assert.deepEqual(await push.disablePush(deps), { on: false });
+  assert.deepEqual(log, [
+    ["api", "DELETE", "/api/v1/push/subscribe", { endpoint: "https://push.example/dev1", actor: "ui" }],
+    ["unsubscribe", "https://push.example/dev1"],
+  ]);
+});
+
+test("push off: a failed DELETE keeps the browser subscribed so status still reads on", async () => {
+  const { deps, log } = pushRig({ subscribed: true, failOn: "DELETE" });
+  await assert.rejects(push.disablePush(deps), /boom/);
+  assert.ok(!log.some((l) => l[0] === "unsubscribe"), "browser dropped its subscription after the server refused");
+  assert.equal((await push.pushStatus(deps)).on, true);
+});
+
+test("push on: a failed POST drops the new subscription so status reads off", async () => {
+  const { deps, log } = pushRig({ failOn: "POST" });
+  await assert.rejects(push.enablePush(deps), /boom/);
+  assert.deepEqual(log.at(-1), ["unsubscribe", "https://push.example/new"]);
+  assert.equal((await push.pushStatus(deps)).on, false);
+});
+
+test("push on: a failed POST keeps a subscription that already existed", async () => {
+  const { deps, log } = pushRig({ subscribed: true, failOn: "POST" });
+  await assert.rejects(push.enablePush(deps), /boom/);
+  assert.ok(!log.some((l) => l[0] === "unsubscribe"), "pre-existing subscription was dropped");
+});
+
+test("settings alerts row re-reads push status after a failed flip", () => {
+  const row = slice(appSrc, "function bindPushRow(", "async function toggleRepoPause(");
+  const fail = row.slice(row.indexOf("catch (e)"));
+  assert.ok(fail.indexOf("pushStatus(deps)") !== -1 && fail.indexOf("pushStatus(deps)") < fail.indexOf("showToast"), "error path does not re-read state");
+});
+
+test("index.html cache-busts app.js past the pre-push version", () => {
+  const html = fs.readFileSync(new URL("../dist/index.html", import.meta.url), "utf8");
+  const v = Number((html.match(/\/app\.js\?v=(\d+)/) || [])[1]);
+  assert.ok(v >= 13, `app.js?v=${v}: bump it when app.js changes`);
+});
+
+test("push status reads getSubscription and the server's enabled flag", async () => {
+  assert.deepEqual(await push.pushStatus(pushRig({ subscribed: true, enabled: false }).deps), { on: true, enabled: false });
+  assert.deepEqual(await push.pushStatus(pushRig().deps), { on: false, enabled: true });
+  assert.equal(push.pushLabel({ on: true, enabled: true }), "● on");
+  assert.equal(push.pushLabel({ on: true, enabled: false }), "saved · server off");
+  assert.equal(push.pushLabel({ on: false, enabled: true }), "off");
+});
+
+test("push: device label names the platform", () => {
+  assert.equal(push.deviceLabel("Mozilla/5.0 (Linux; Android 15)"), "Android");
+  assert.equal(push.deviceLabel("Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0)"), "Mac");
+  assert.equal(push.deviceLabel(""), "browser");
+});
+
+test("settings sheet shows the alerts row only when push is supported", () => {
+  const sheet = slice(appSrc, "function openSettingsSheet(", "async function toggleRepoPause(");
+  assert.ok(sheet.includes("pushSupported(window) ?"), "row not gated on PushManager");
+  assert.ok(sheet.includes('<p class="sh">alerts</p>') && sheet.includes('class="row tap" data-push-toggle'), "alerts row missing");
+  assert.ok(appSrc.includes("from '/push.js"), "push.js import missing");
 });
