@@ -17,6 +17,19 @@
   .filter-bar input{flex:1 1 220px;height:var(--ctl);box-sizing:border-box;font-size:var(--fs)}
   .lbl{border:1px solid var(--edge);border-radius:4px;padding:0 5px;font-size:10px;color:var(--mute);white-space:nowrap}
   .lbl.paused{color:var(--a);border-color:color-mix(in srgb,var(--a) 45%,transparent)}
+  .lbl[data-blocked]{white-space:normal}
+  .dag-host{position:relative}
+  .dag-host.dag-on{padding-left:var(--dag-w,0)}
+  .dag{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
+  .dag path{fill:none;stroke:var(--mute);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;opacity:.7}
+  .dag circle{fill:var(--mute);stroke:var(--mute);stroke-width:1.5}
+  .dag circle.bk{fill:var(--bg);stroke:var(--a)}
+  .dag-hl .dag path,.dag-hl .dag circle{opacity:.25}
+  .dag-hl .dag .hl{opacity:1}
+  .dag-hl .dag path.hl{stroke:var(--fg)}
+  .row.dag-me{background:color-mix(in srgb,var(--fg) 6%,transparent)}
+  .row.dag-up{background:color-mix(in srgb,var(--a) 14%,transparent)}
+  .row.dag-down{background:color-mix(in srgb,var(--c) 14%,transparent)}
   .lbl.queued{color:var(--g);border-color:color-mix(in srgb,var(--g) 45%,transparent)}
   .sh-toggle{display:flex;align-items:center;justify-content:space-between;width:100%;padding:6px 0;margin:var(--s2) 0 0;background:none;border:0;color:var(--mute);font:inherit;font-size:var(--fs-meta);cursor:pointer;text-align:left}
   .sh-toggle:hover{color:var(--fg)}
@@ -92,6 +105,6 @@
     <div id="sheet-body" class="sb"></div>
   </div>
 </div>
-<script type="module" src="/app.js?v=17"></script>
+<script type="module" src="/app.js?v=18"></script>
 </body>
 </html>
