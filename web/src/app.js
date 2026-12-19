@@ -411,7 +411,13 @@ function renderQueue() {
         </span>
       </div>`).join('');
 
+  const activeRepos = repos.filter((r) => !r.paused);
   const selectedRepoObj = state.repoFilter ? repoByName.get(state.repoFilter) : null;
+  const activeRepoChips = activeRepos.map((r) => {
+    const isOn = state.repoFilter === r.name && state.queueFilter !== 'paused';
+    const openN = openCountByRepo.get(r.name) || 0;
+    return `<button type="button" class="${isOn ? 'on' : ''}" data-active-repo="${esc(r.name)}"><span>● ${esc(r.name)} ${r.in_flight}/${r.configured_cap} · ${openN}</span></button>`;
+  }).join('');
 
   let bodySections = '';
   if (state.queueFilter === 'paused') {
@@ -448,10 +454,11 @@ function renderQueue() {
     </div>
 
     <div class="chips">
-      <button type="button" class="${state.queueFilter === 'all' ? 'on' : ''}" data-qf="all"><span>all ${state.issues.length}</span></button>
+      <button type="button" class="${state.queueFilter === 'all' && !state.repoFilter ? 'on' : ''}" data-qf="all"><span>all ${state.issues.length}</span></button>
       <button type="button" class="${state.queueFilter === 'queued' ? 'on' : ''}" data-qf="queued"><span>queued ${state.queue.length}</span></button>
+      ${activeRepoChips}
       <button type="button" class="${state.queueFilter === 'paused' ? 'on' : ''}" data-qf="paused"><span>paused ${pausedReposCount}</span></button>
-      ${state.repoFilter ? `<button type="button" class="on" id="btn-clear-repo"><span>repo:${esc(state.repoFilter)} ×</span></button>` : ''}
+      ${state.repoFilter && selectedRepoObj?.paused ? `<button type="button" class="on" id="btn-clear-repo"><span>repo:${esc(state.repoFilter)} ×</span></button>` : ''}
       ${selectedRepoObj ? `<button type="button" class="${selectedRepoObj.paused ? 'btn-resume' : 'btn-pause'}" data-toggle-pause="${esc(selectedRepoObj.name)}" data-next-paused="${selectedRepoObj.paused ? 'false' : 'true'}"><span>${selectedRepoObj.paused ? `resume ${esc(selectedRepoObj.name)}` : `pause ${esc(selectedRepoObj.name)}`}</span></button>` : ''}
     </div>
 
@@ -490,6 +497,23 @@ function renderQueue() {
   document.querySelectorAll('[data-qf]').forEach((b) => {
     b.addEventListener('click', () => {
       state.queueFilter = b.dataset.qf;
+      if (state.queueFilter === 'all' || state.queueFilter === 'paused') {
+        state.repoFilter = '';
+      }
+      state.issueLimit = 80;
+      renderQueue();
+    });
+  });
+
+  document.querySelectorAll('[data-active-repo]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const rname = b.dataset.activeRepo;
+      if (state.repoFilter === rname && state.queueFilter !== 'paused') {
+        state.repoFilter = '';
+      } else {
+        state.repoFilter = rname;
+        if (state.queueFilter === 'paused') state.queueFilter = 'all';
+      }
       state.issueLimit = 80;
       renderQueue();
     });
