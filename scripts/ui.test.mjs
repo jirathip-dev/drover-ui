@@ -1120,3 +1120,107 @@ test("settings sheet shows the alerts row only when push is supported", () => {
   assert.ok(sheet.includes('<p class="sh">alerts</p>') && sheet.includes('class="row tap" data-push-toggle'), "alerts row missing");
   assert.ok(appSrc.includes("from '/push.js"), "push.js import missing");
 });
+
+// ---- #22: Scene pages active repos only by default; rich lane transcript rendering ----
+const sceneSrc22 = fs.readFileSync(path.join(process.cwd(), "dist/scene.js"), "utf8");
+function sceneSandbox(store = {}) {
+  const ctx = {
+    localStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } },
+    String, Number, Object,
+  };
+  vm.createContext(ctx);
+  const code = slice(sceneSrc22, "// Which repos the switcher", "let on = false;") +
+    slice(sceneSrc22, "function orderedRepos(", "function lookStyle(") +
+    "globalThis.__t = { orderedRepos, repoModePill, activeIndex, mode: () => repoMode };";
+  vm.runInContext(code, ctx);
+  return ctx.__t;
+}
+const REPOS = [
+  { name: "a", paused: true, in_flight: 0, queued: 3 },
+  { name: "b", paused: false, in_flight: 1, queued: 0 },
+  { name: "c", paused: true, in_flight: 0, queued: 0 },
+  { name: "d", paused: false, in_flight: 0, queued: 2 },
+];
+
+test("scene: active mode is the default and pages only unpaused repos", () => {
+  const t = sceneSandbox();
+  assert.equal(t.mode(), "active");
+  assert.deepEqual([...t.orderedRepos({ repos: REPOS }).map((r) => r.name)], ["b", "d"]);
+  assert.deepEqual([...t.orderedRepos({ repos: REPOS }, "all").map((r) => r.name)], ["b", "d", "a", "c"]);
+});
+
+test("scene: zero active repos falls back to every repo", () => {
+  const t = sceneSandbox();
+  const paused = REPOS.map((r) => ({ ...r, paused: true }));
+  assert.equal(t.orderedRepos({ repos: paused }).length, 4);
+  assert.equal(t.repoModePill(paused), null, "nothing to toggle when none active");
+});
+
+test("scene: [active N] / [all M] pill, hidden when every repo is active; mode persists", () => {
+  const t = sceneSandbox();
+  assert.deepEqual({ ...t.repoModePill(REPOS, "active") }, { mode: "active", label: "active 2", next: "all" });
+  assert.deepEqual({ ...t.repoModePill(REPOS, "all") }, { mode: "all", label: "all 4", next: "active" });
+  assert.equal(t.repoModePill(REPOS.map((r) => ({ ...r, paused: false }))), null);
+  assert.equal(sceneSandbox({ "drover.scene-repos": "all" }).mode(), "all");
+  assert.ok(sceneSrc22.includes('class="hrm"'), "pill missing from scene chrome");
+  assert.ok(sceneSrc22.includes("localStorage.setItem('drover.scene-repos', repoMode)"), "pill click must persist the mode");
+});
+
+function laneLog() {
+  const ctx = {};
+  vm.createContext(ctx);
+  vm.runInContext(slice(appSrc, "function esc(", "// --- pure:begin") + "globalThis.__f = laneLogHtml;", ctx);
+  return ctx.__f;
+}
+
+test("lane log: leading > prompt collapses behind ▸ prompt (N lines); later quotes stay inline", () => {
+  const html = laneLog()("> line one\n>\n> line two\n\nworking on it\n> HEADS-UP: merge");
+  assert.match(html, /^<div class="lane-log"><details class="lt-prompt"><summary><span class="lt-tw">▸<\/span> prompt \(2 lines\)<\/summary>/);
+  assert.ok(!/<details[^>]* open/.test(html), "prompt starts collapsed");
+  assert.ok(html.includes("<p>working on it</p>"), "live activity sits outside the collapsed prompt");
+  assert.ok(html.includes("<blockquote>HEADS-UP: merge</blockquote>"));
+  assert.ok(!laneLog()("no prompt here").includes("lt-prompt"));
+});
+
+test("lane log: headings, bullets, numbered lists, bold and inline code", () => {
+  const html = laneLog()("## Plan\n- first **bold**\n- use `x()`\n1. step\nplain");
+  assert.ok(html.includes('<p class="lt-h h2">Plan</p>'));
+  assert.ok(html.includes("<ul><li>first <b>bold</b></li><li>use <code>x()</code></li></ul><ol><li>step</li></ol><p>plain</p>"));
+});
+
+test("lane log: fenced code keeps its language and highlights keywords, strings, numbers, comments", () => {
+  const html = laneLog()("```sh\nif true; then echo \"hi\" 42 # note\nfi\n```\nafter");
+  assert.ok(html.includes('<pre class="lt-code" data-lang="sh"><code>'));
+  assert.ok(html.includes('<span class="tk-k">if</span>'));
+  assert.ok(html.includes('<span class="tk-s">&quot;hi&quot;</span>'));
+  assert.ok(html.includes('<span class="tk-n">42</span>'));
+  assert.ok(html.includes('<span class="tk-c"># note</span>'));
+  assert.ok(html.endsWith("<p>after</p></div>"));
+  assert.ok(laneLog()("```\nhttps://x.y/z\n```").includes("https://x.y/z"), "a URL is not a comment");
+  assert.ok(laneLog()("```js\nlet a\n").includes('<span class="tk-k">let</span>'), "an unclosed fence (cut tail) still renders");
+});
+
+test("lane log: [tool] rows get completed/failed/pending chips; multi-line titles fold the rest", () => {
+  const html = laneLog()("[tool] cargo test (completed)\n[tool] rm x (failed)\n[tool] wait (pending)\n[tool] cat <<EOF\nbody\nEOF (completed)\n[tool] no status");
+  assert.ok(html.includes('<div class="lt-tool"><span class="lt-tt">cargo test</span><i class="lt-st g">completed</i></div>'));
+  assert.ok(html.includes('<span class="lt-tt">rm x</span><i class="lt-st r">failed</i>'));
+  assert.ok(html.includes('<span class="lt-tt">wait</span><i class="lt-st a">pending</i>'));
+  assert.ok(html.includes('<span class="lt-tt">cat &lt;&lt;EOF</span><i class="lt-st g">completed</i><details><summary>+2 lines</summary><pre>body\nEOF</pre></details>'));
+  assert.ok(html.includes('<span class="lt-tt">no status</span></div>'));
+});
+
+test("lane log: every untrusted string is escaped (no XSS through markdown, code, tools or fence lang)", () => {
+  const evil = '<img src=x onerror=alert(1)>';
+  const html = laneLog()(`> ${evil}\n## ${evil}\n- **${evil}**\n\`${evil}\`\n\`\`\`"><script>\n${evil}\n\`\`\`\n[tool] ${evil} (failed)\n${evil}`);
+  assert.ok(!/<img|<script|onerror=alert\(1\)>/.test(html.replace(/&lt;img src=x onerror=alert\(1\)&gt;/g, "")), html);
+  assert.ok(!html.includes('data-lang="\\"'), "fence lang cannot break out of the attribute");
+  assert.equal(laneLog()(""), '<div class="lane-log"><p class="m">(empty log)</p></div>');
+});
+
+test("lane sheet renders the tail through laneLogHtml, styled in board.css", () => {
+  assert.ok(appSrc.includes("$('#sheet-body').innerHTML = laneLogHtml(res.tail);"));
+  const css = fs.readFileSync(path.join(process.cwd(), "dist/board.css"), "utf8");
+  for (const sel of [".lt-prompt", ".lt-tool", ".lt-st.g", ".lt-st.r", ".lt-st.a", ".lt-code", ".tk-k", ".hs .hrm"]) {
+    assert.ok(css.includes(sel), `board.css missing ${sel}`);
+  }
+});

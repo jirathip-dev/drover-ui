@@ -65,6 +65,134 @@ function trunc(s, n) {
   return t.length > n ? t.slice(0, n - 1) + '…' : t;
 }
 
+// ---- Lane transcript rendering: every untrusted string goes through esc() before any markup is added ----
+const TOOL_STATUS = { completed: 'g', failed: 'r', pending: 'a', in_progress: 'a' };
+const TOOL_END = /\((completed|failed|pending|in_progress)\)\s*$/;
+const TOOL_SPAN = 24;
+const CODE_KW = new Set(('if else elif for while do done then fi case esac in return function fn let const var mut pub use ' +
+  'impl struct enum match import export from def class async await try catch except finally raise throw new ' +
+  'true false null None True False nil self this type interface echo cd exit').split(' '));
+const CODE_TOKEN = /(\/\/[^\n]*|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][\w]*\b)/g;
+
+/** One code line → escaped HTML with spans for comments, strings, numbers and keywords. */
+function codeLineHtml(line, lang = '') {
+  const hashComments = !/^(js|javascript|ts|typescript|rust|rs|go|c|cpp|java|css|json)$/.test(lang);
+  let out = '';
+  let at = 0;
+  for (const m of String(line).matchAll(CODE_TOKEN)) {
+    const tok = m[0];
+    let cls = '';
+    const edge = m.index === 0 || /\s/.test(line[m.index - 1]);
+    if (tok.startsWith('//')) cls = edge && !(lang && hashComments) ? 'tk-c' : '';
+    else if (tok[0] === '#') cls = edge && hashComments ? 'tk-c' : '';
+    else if (/^["'`]/.test(tok)) cls = 'tk-s';
+    else if (/^\d/.test(tok)) cls = 'tk-n';
+    else if (CODE_KW.has(tok)) cls = 'tk-k';
+    if (!cls && (tok.startsWith('//') || tok[0] === '#')) continue; // not a comment here: leave it as plain text
+    out += esc(line.slice(at, m.index)) + (cls ? `<span class="${cls}">${esc(tok)}</span>` : esc(tok));
+    at = m.index + tok.length;
+    if (cls === 'tk-c') break;
+  }
+  return out + esc(String(line).slice(at));
+}
+
+/** Inline markdown on one line: `code` and **bold**, escaping everything first. */
+function inlineMd(text) {
+  return String(text).split(/(`[^`\n]+`)/).map((part, i) =>
+    i % 2 ? `<code>${esc(part.slice(1, -1))}</code>` : esc(part).replace(/\*\*([^*]+?)\*\*/g, '<b>$1</b>')
+  ).join('');
+}
+
+/** `[tool] <title> (status)`, possibly with a multi-line title: { title, status, end } or null. */
+function toolCall(lines, i) {
+  if (!/^\[tool\] /.test(lines[i])) return null;
+  for (let j = i; j < Math.min(lines.length, i + TOOL_SPAN); j++) {
+    if (j > i && /^\[tool\] /.test(lines[j])) break;
+    const m = TOOL_END.exec(lines[j]);
+    if (m) {
+      const title = lines.slice(i, j + 1).join('\n').slice(7).replace(TOOL_END, '').replace(/\s+$/, '');
+      return { title, status: m[1], end: j };
+    }
+  }
+  return { title: lines[i].slice(7), status: '', end: i };
+}
+
+function toolRowHtml(t) {
+  const [first, ...rest] = t.title.split('\n');
+  const chip = t.status ? `<i class="lt-st ${TOOL_STATUS[t.status]}">${esc(t.status.replace('_', ' '))}</i>` : '';
+  const more = rest.length ? `<details><summary>+${rest.length} lines</summary><pre>${esc(rest.join('\n'))}</pre></details>` : '';
+  return `<div class="lt-tool"><span class="lt-tt">${esc(first)}</span>${chip}${more}</div>`;
+}
+
+/**
+ * Lane log tail → HTML: a leading `> ` prompt block collapsed behind `▸ prompt (N lines)`, markdown headings,
+ * bullets, **bold**, `code`, fenced code with light highlighting, and `[tool] … (status)` rows with chips.
+ */
+function laneLogHtml(text) {
+  const lines = String(text ?? '').replace(/\r\n?/g, '\n').replace(/\s+$/, '').split('\n');
+  if (lines.length === 1 && !lines[0]) return '<div class="lane-log"><p class="m">(empty log)</p></div>';
+  const out = [];
+  let i = 0;
+  // Leading prompt: quote lines (and blank lines between them) from the top
+  let end = 0;
+  for (let j = 0; j < lines.length; j++) {
+    if (/^>/.test(lines[j])) end = j + 1;
+    else if (lines[j].trim()) break;
+  }
+  if (end) {
+    const body = lines.slice(0, end).map((l) => l.replace(/^> ?/, ''));
+    const n = body.filter((l) => l.trim()).length;
+    out.push(`<details class="lt-prompt"><summary><span class="lt-tw">▸</span> prompt (${n} line${n === 1 ? '' : 's'})</summary>` +
+      `<div class="lt-q">${body.map((l) => `<p>${inlineMd(l) || '&nbsp;'}</p>`).join('')}</div></details>`);
+    i = end;
+  }
+  let list = null;
+  const flush = () => { if (list) { out.push(`<${list.tag}>${list.items.join('')}</${list.tag}>`); list = null; } };
+  while (i < lines.length) {
+    const line = lines[i];
+    const fence = /^\s*```\s*([\w+.-]*)/.exec(line);
+    if (fence) {
+      flush();
+      const lang = fence[1].toLowerCase();
+      const code = [];
+      i++;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) code.push(lines[i++]);
+      i++;
+      out.push(`<pre class="lt-code"${lang ? ` data-lang="${esc(lang)}"` : ''}><code>${code.map((l) => codeLineHtml(l, lang)).join('\n')}</code></pre>`);
+      continue;
+    }
+    const tool = toolCall(lines, i);
+    if (tool) {
+      flush();
+      out.push(toolRowHtml(tool));
+      i = tool.end + 1;
+      continue;
+    }
+    const h = /^(#{1,6})\s+(.*)$/.exec(line);
+    const li = /^\s*(?:([-*+])|(\d+)[.)])\s+(.*)$/.exec(line);
+    if (h) {
+      flush();
+      out.push(`<p class="lt-h h${h[1].length}">${inlineMd(h[2])}</p>`);
+    } else if (li) {
+      const tag = li[1] ? 'ul' : 'ol';
+      if (!list || list.tag !== tag) { flush(); list = { tag, items: [] }; }
+      list.items.push(`<li>${inlineMd(li[3])}</li>`);
+    } else if (/^>/.test(line)) {
+      flush();
+      out.push(`<blockquote>${inlineMd(line.replace(/^> ?/, ''))}</blockquote>`);
+    } else if (!line.trim()) {
+      flush();
+      out.push('<p class="lt-gap"></p>');
+    } else {
+      flush();
+      out.push(`<p>${inlineMd(line)}</p>`);
+    }
+    i++;
+  }
+  flush();
+  return `<div class="lane-log">${out.join('')}</div>`;
+}
+
 // --- pure:begin (DOM-free helpers; scripts/ui.test.mjs imports this block directly)
 const TABS = ['queue', 'events', 'lanes'];
 const MOMENT_MS = 2400;
@@ -1948,7 +2076,7 @@ async function openLaneTail(name) {
   openSheet(`lane · ${name}`, '<p class="m">loading log tail…</p>');
   try {
     const res = await api(`/api/v1/lanes/${encodeURIComponent(name)}/tail?lines=140`);
-    $('#sheet-body').innerHTML = `<pre>${esc(res.tail || '(empty log)')}</pre>`;
+    $('#sheet-body').innerHTML = laneLogHtml(res.tail);
   } catch (e) {
     $('#sheet-body').innerHTML = `<p class="msg r">${esc(e.message)}</p>`;
   }

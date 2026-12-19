@@ -132,7 +132,8 @@ S.id = 'scene';
 S.hidden = true;
 S.append(...nodes(
   '<div class="hpages"><section class="hp">' +
-  '<div class="hs"><p><b></b> <span class="n"></span></p><p class="sum"></p></div>' +
+  '<div class="hs"><p><b></b> <span class="n"></span></p><p class="sum"></p>' +
+  '<button type="button" class="hrm" hidden><span></span></button></div>' +
   '<div class="hn"></div>' +
   `<div class="hr"><div class="hc">${clouds()}</div><svg class="rsn" aria-hidden="true"></svg><div class="fog"></div>` +
   '<button type="button" class="hnv hpv" aria-label="previous repo"><span>‹</span></button>' +
@@ -156,6 +157,8 @@ const FK_COLORS = ['fk-g', 'fk-c', 'fk-p', 'fk-a', 'fk-l'];
 
 let light = LIGHTS.includes(localStorage.getItem('drover.scene-light')) ? localStorage.getItem('drover.scene-light') : 'auto';
 let atRepo = localStorage.getItem('drover.scene-repo') || '';
+// Which repos the switcher pages through: 'active' (unpaused only, the default) or 'all'
+let repoMode = localStorage.getItem('drover.scene-repos') === 'all' ? 'all' : 'active';
 let on = false;
 let builtKey = '';
 let madeTheme = null;
@@ -245,15 +248,26 @@ function buildSymbols(theme) {
   addSym('sm-fail', theme?.moments?.fail?.sprite);
 }
 
-function orderedRepos(ctx) {
+function orderedRepos(ctx, mode = repoMode) {
   const all = ctx?.repos || [];
+  // 'active' pages only unpaused repos, falling back to every repo when none is active
+  const live = all.filter((r) => !r.paused);
+  const pick = mode === 'all' || !live.length ? all : live;
   // Active repos first, then repos with queued items, then the rest
-  return [...all].sort((a, b) => {
+  return [...pick].sort((a, b) => {
     if (a.paused !== b.paused) return a.paused ? 1 : -1;
     if (b.in_flight !== a.in_flight) return b.in_flight - a.in_flight;
     if (b.queued !== a.queued) return b.queued - a.queued;
     return a.name.localeCompare(b.name);
   });
+}
+
+/** Scene chrome pill: `[active N]` / `[all M]`, or null when there is nothing to toggle (all or none active). */
+function repoModePill(all, mode = repoMode) {
+  const total = (all || []).length;
+  const live = (all || []).filter((r) => !r.paused).length;
+  if (!live || live === total) return null;
+  return mode === 'all' ? { mode, label: `all ${total}`, next: 'active' } : { mode, label: `active ${live}`, next: 'all' };
 }
 
 function activeIndex(repos) {
@@ -373,6 +387,13 @@ function drawScene() {
 
   q('.hs b').textContent = repo.name;
   q('.hs .n').textContent = `· ${repoLanes.length} here`;
+  const pill = repoModePill(latestCtx.repos);
+  const pillBtn = q('.hrm');
+  pillBtn.hidden = !pill;
+  if (pill) {
+    pillBtn.firstElementChild.textContent = pill.label;
+    pillBtn.setAttribute('aria-label', `scene repos: ${pill.label}; show ${pill.next}`);
+  }
   q('.sum').textContent = `${repo.paused ? 'paused' : 'active'} · ${repo.in_flight}/${repo.configured_cap} in flight · ${repoQueue.length} queued · ${repoOpenCount} open`;
 
   // Needs-you ask cards inside scene: the same interactive v1 cards as #cards (app.js renders them)
@@ -511,6 +532,14 @@ S.addEventListener('click', (e) => {
   if (t.closest('.hnv')) {
     const repos = orderedRepos(latestCtx);
     return go(activeIndex(repos) + (t.closest('.hnx') ? 1 : -1));
+  }
+  if (t.closest('.hrm')) {
+    repoMode = repoMode === 'all' ? 'active' : 'all';
+    localStorage.setItem('drover.scene-repos', repoMode);
+    P.scrollTop = 0;
+    builtKey = '';
+    drawScene();
+    return;
   }
   if (t.closest('.hq')) { HQ.hidden = true; return; }
   if (t.closest('.hn')) return;
