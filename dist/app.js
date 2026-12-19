@@ -1615,7 +1615,8 @@ function bindPushRow(row) {
     try {
       show(st.on ? { ...(await disablePush(deps)), enabled: st.enabled } : await enablePush(deps));
     } catch (e) {
-      show(st);
+      // Re-read the real state: a half-done flip must not leave the row showing the old value.
+      await pushStatus(deps).then(show, () => show(st));
       showToast(`alerts: ${e.message}`, 'r');
     } finally {
       busy = false;

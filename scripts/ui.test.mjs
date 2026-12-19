@@ -701,7 +701,7 @@ test("an open lightbox owns arrows and Esc ahead of the board shortcuts", () => 
 // ---- #5: Web Push alerts opt-in (drover#10) ----
 const push = await import(new URL("../dist/push.js", import.meta.url).href);
 
-function pushRig({ subscribed = false, enabled = true, perm = "granted", grant = "granted" } = {}) {
+function pushRig({ subscribed = false, enabled = true, perm = "granted", grant = "granted", failOn = null } = {}) {
   const log = [];
   const key = Buffer.from(Uint8Array.from({ length: 65 }, (_, i) => i + 190)).toString("base64url");
   let sub = null;
@@ -725,6 +725,7 @@ function pushRig({ subscribed = false, enabled = true, perm = "granted", grant =
   };
   const api = async (p, o = {}) => {
     log.push(["api", o.method || "GET", p, o.body ? JSON.parse(o.body) : undefined]);
+    if (failOn && o.method === failOn) throw new Error("boom");
     if (p.endsWith("/vapid-key")) return { key, enabled };
     if (o.method === "POST") return { subscribed: true, enabled };
     return { removed: true };
@@ -767,13 +768,45 @@ test("push on: asks notification permission first and stops when denied", async 
   assert.deepEqual(no.log, [["perm"]], "nothing registered or subscribed after a denial");
 });
 
-test("push off: unsubscribe, then DELETE with the endpoint", async () => {
+test("push off: DELETE with the endpoint, then unsubscribe", async () => {
   const { deps, log } = pushRig({ subscribed: true });
   assert.deepEqual(await push.disablePush(deps), { on: false });
   assert.deepEqual(log, [
-    ["unsubscribe", "https://push.example/dev1"],
     ["api", "DELETE", "/api/v1/push/subscribe", { endpoint: "https://push.example/dev1", actor: "ui" }],
+    ["unsubscribe", "https://push.example/dev1"],
   ]);
+});
+
+test("push off: a failed DELETE keeps the browser subscribed so status still reads on", async () => {
+  const { deps, log } = pushRig({ subscribed: true, failOn: "DELETE" });
+  await assert.rejects(push.disablePush(deps), /boom/);
+  assert.ok(!log.some((l) => l[0] === "unsubscribe"), "browser dropped its subscription after the server refused");
+  assert.equal((await push.pushStatus(deps)).on, true);
+});
+
+test("push on: a failed POST drops the new subscription so status reads off", async () => {
+  const { deps, log } = pushRig({ failOn: "POST" });
+  await assert.rejects(push.enablePush(deps), /boom/);
+  assert.deepEqual(log.at(-1), ["unsubscribe", "https://push.example/new"]);
+  assert.equal((await push.pushStatus(deps)).on, false);
+});
+
+test("push on: a failed POST keeps a subscription that already existed", async () => {
+  const { deps, log } = pushRig({ subscribed: true, failOn: "POST" });
+  await assert.rejects(push.enablePush(deps), /boom/);
+  assert.ok(!log.some((l) => l[0] === "unsubscribe"), "pre-existing subscription was dropped");
+});
+
+test("settings alerts row re-reads push status after a failed flip", () => {
+  const row = slice(appSrc, "function bindPushRow(", "async function toggleRepoPause(");
+  const fail = row.slice(row.indexOf("catch (e)"));
+  assert.ok(fail.indexOf("pushStatus(deps)") !== -1 && fail.indexOf("pushStatus(deps)") < fail.indexOf("showToast"), "error path does not re-read state");
+});
+
+test("index.html cache-busts app.js past the pre-push version", () => {
+  const html = fs.readFileSync(new URL("../dist/index.html", import.meta.url), "utf8");
+  const v = Number((html.match(/\/app\.js\?v=(\d+)/) || [])[1]);
+  assert.ok(v >= 13, `app.js?v=${v}: bump it when app.js changes`);
 });
 
 test("push status reads getSubscription and the server's enabled flag", async () => {

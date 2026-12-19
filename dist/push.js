@@ -46,22 +46,30 @@ export async function enablePush({ nav, api, Notification }) {
   const reg = await nav.serviceWorker.register(SW_URL);
   const { key } = await api('/api/v1/push/vapid-key');
   if (!key) throw new Error('server has no push key');
-  const sub = (await reg.pushManager.getSubscription())
-    || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlToBytes(key) }));
-  const res = await api('/api/v1/push/subscribe', {
-    method: 'POST',
-    body: JSON.stringify({ ...sub.toJSON(), label: deviceLabel(nav.userAgent), actor: 'ui' }),
-  });
+  const had = await reg.pushManager.getSubscription();
+  const sub = had || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlToBytes(key) }));
+  let res;
+  try {
+    res = await api('/api/v1/push/subscribe', {
+      method: 'POST',
+      body: JSON.stringify({ ...sub.toJSON(), label: deviceLabel(nav.userAgent), actor: 'ui' }),
+    });
+  } catch (e) {
+    // The server never saved it: drop the subscription we just made so the row doesn't read "on".
+    if (!had) await sub.unsubscribe().catch(() => {});
+    throw e;
+  }
   return { on: true, enabled: !!res.enabled };
 }
 
-/** Turn alerts off: drop the browser subscription, then forget it on the server. */
+/** Turn alerts off: forget the subscription on the server, then drop it in the browser.
+ *  Server first, so a failed DELETE leaves both sides subscribed and the row still truthfully "on". */
 export async function disablePush({ nav, api }) {
   const sub = await currentSub(nav);
   if (!sub) return { on: false };
   const { endpoint } = sub;
-  await sub.unsubscribe();
   await api('/api/v1/push/subscribe', { method: 'DELETE', body: JSON.stringify({ endpoint, actor: 'ui' }) });
+  await sub.unsubscribe();
   return { on: false };
 }
 
