@@ -52,6 +52,16 @@
   #iv.zoom>img{width:auto;max-width:none;max-height:none;cursor:zoom-out}
   #iv>.bar{gap:var(--s2) var(--s3)}
   #iv>.bar>.m{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  /* gatekeeper breakdown, round N/M, anvil-ui links, host / heavy / account bar */
+  .lbl.ok{color:var(--g);border-color:color-mix(in srgb,var(--g) 45%,transparent)}
+  .lbl.bad{color:var(--r);border-color:color-mix(in srgb,var(--r) 45%,transparent)}
+  a.lnk{color:var(--link);font-size:var(--fs-meta)}
+  .lnks{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2)}
+  .hostbar{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s2);margin:var(--s2) 0}
+  .rs.wrap{white-space:normal;line-height:1.7}
+  .gk{margin:var(--s2) 0}
+  .gk-f{display:flex;flex-wrap:wrap;gap:var(--s1)}
+  .gk-log>summary{cursor:pointer;color:var(--link);font-size:var(--fs-meta)}
 </style>
 </head>
 <body>

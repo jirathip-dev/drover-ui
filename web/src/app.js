@@ -157,6 +157,157 @@ function parseBlockers(text, self = null) {
     .filter((n) => n > 0 && n !== Number(self))
     .sort((a, b) => a - b);
 }
+
+const IN_PROGRESS_STAGES = ['architect', 'design', 'impl', 'checking', 'verify', 'review', 'fix', 'ready-to-merge', 'waiting-ask'];
+// drover's own default (`default_max_rounds`), used only while the API leaves max_rounds out.
+const DEFAULT_MAX_ROUNDS = 3;
+
+function posInt(v) {
+  const n = Number(v);
+  return v != null && v !== '' && Number.isInteger(n) && n > 0 ? n : 0;
+}
+
+/** max_rounds for a queue entry: the entry's, else its repo's, else the fleet's, else drover's default. */
+function maxRoundsFor(q, status) {
+  const repo = (status?.repos || []).find((r) => r.name === q?.repo);
+  return posInt(q?.max_rounds) || posInt(repo?.max_rounds) || posInt(status?.max_rounds) || DEFAULT_MAX_ROUNDS;
+}
+
+/** `{n, max, out}` for an active, fixing or escalated queue entry (`out` once rounds are spent), else null. */
+function roundInfo(q, status) {
+  if (!q || !IN_PROGRESS_STAGES.includes(q.stage || 'queued')) return null;
+  const n = Math.max(0, Math.floor(Number(q.round) || 0));
+  const max = maxRoundsFor(q, status);
+  return { n, max, out: n >= max };
+}
+
+// One gatekeeper result line: `ok    core/docs   0.0s /  10s`, `cached core/rules (0.0s) / 5s`, `skip  core/pin  …`.
+const GATE_LINE = /^(ok|cached|skip|warn|[A-Z]+)\s+([\w.-]+\/[\w./-]+)(?:\s+\(?(\d+(?:\.\d+)?)s\)?)?/;
+
+function gateStatus(word) {
+  if (word === 'skip') return 'skip';
+  return word === 'ok' || word === 'cached' || word === 'warn' ? 'pass' : 'fail';
+}
+
+/**
+ * Gate breakdown from a checks-pass / checks-fail event tail (the last lines of `./.gatekeeper/run check`).
+ * The closing summary (`N gates passed …` / `N failed: a, b …`) wins over per-gate lines, which a long run
+ * may have cut from the tail. A tail with no gatekeeper output gives total 0.
+ */
+function parseGates(tail) {
+  const gates = [];
+  let summary = '';
+  for (const raw of String(tail ?? '').split('\n')) {
+    const line = raw.trimEnd();
+    const m = GATE_LINE.exec(line);
+    if (m) {
+      gates.push({ id: m[2], status: gateStatus(m[1]), cached: m[1] === 'cached', secs: m[3] != null ? Number(m[3]) : null });
+    } else if (/^\d+ (gates passed|failed: )/.test(line)) {
+      summary = line;
+    }
+  }
+  const passedAll = /^(\d+) gates passed/.exec(summary);
+  const failedList = /^\d+ failed: (.+?)(?: · |$)/.exec(summary);
+  const cacheLine = /(\d+) of (\d+) gates cached/.exec(summary);
+  const ran = /· ran (\d+(?:\.\d+)?)s/.exec(summary);
+  const failedNames = failedList
+    ? failedList[1].split(',').map((s) => s.trim()).filter(Boolean)
+    : passedAll ? [] : gates.filter((g) => g.status === 'fail').map((g) => g.id);
+  const total = cacheLine ? Number(cacheLine[2]) : passedAll ? Number(passedAll[1]) : gates.length;
+  const skipped = gates.filter((g) => g.status === 'skip').length;
+  const cachedN = cacheLine ? Number(cacheLine[1]) : gates.filter((g) => g.cached).length;
+  const timed = gates.filter((g) => !g.cached && g.secs != null);
+  const secs = ran ? Number(ran[1]) : timed.length ? timed.reduce((s, g) => s + g.secs, 0) : null;
+  return {
+    gates,
+    total,
+    failed: failedNames.length,
+    skipped,
+    passed: Math.max(0, total - failedNames.length - skipped),
+    failedNames,
+    secs,
+    cacheHit: total ? Math.round((cachedN / total) * 100) : null,
+    summary,
+  };
+}
+
+/** `0.8s`, `42s`, `3m 05s`. */
+function fmtSecs(s) {
+  const n = Number(s);
+  if (!Number.isFinite(n) || n < 0) return '';
+  if (n < 10) return `${n.toFixed(1)}s`;
+  if (n < 60) return `${Math.round(n)}s`;
+  const m = Math.floor(n / 60);
+  return `${m}m ${String(Math.round(n - m * 60)).padStart(2, '0')}s`;
+}
+
+/** The newest checks-pass / checks-fail event for repo#issue. */
+function latestChecks(events = [], repo, issue) {
+  let best = null;
+  for (const ev of events) {
+    if (ev.kind !== 'checks-pass' && ev.kind !== 'checks-fail') continue;
+    if (ev.repo !== repo || Number(ev.issue) !== Number(issue)) continue;
+    if (!best || Number(ev.seq) > Number(best.seq)) best = ev;
+  }
+  return best;
+}
+
+const ANVIL_UI_PORT = 3443;
+const LOOPBACK = /^(localhost|127(\.\d+){3}|0\.0\.0\.0|\[?::1\]?)$/i;
+
+/**
+ * The anvil-ui page for an issue or PR: `https://<host>:3443/<repo>/(issues|pulls)/<n>`. drover hands out the
+ * anvil API URL (`http://127.0.0.1:7781/api/v1/repos/<repo>/pulls/<n>`) unless the repo sets `web_url`, so the
+ * repo name and host come from that URL; a loopback host becomes the page's host (the board is often opened from
+ * a phone), and `base` (`drover.anvilUi` in localStorage) overrides the origin. Non-anvil http(s) URLs pass
+ * through; anything else gives ''.
+ */
+function anvilUiUrl(kind, repo, n, { url = '', provider = '', slug = '', base = '', pageHost = '' } = {}) {
+  const num = posInt(n);
+  if (!num || (kind !== 'issues' && kind !== 'pulls')) return '';
+  const raw = String(url || '');
+  const isAnvil = provider === 'anvil' || /\/api\/v1\/repos\//.test(raw) || new RegExp(`:(7781|${ANVIL_UI_PORT})/`).test(raw);
+  if (!isAnvil) return /^https?:\/\//i.test(raw) ? raw : '';
+  const fromUrl = /\/api\/v1\/repos\/([^/?#]+)/.exec(raw) || new RegExp(`:${ANVIL_UI_PORT}/([^/?#]+)`).exec(raw);
+  const name = (fromUrl ? decodeURIComponent(fromUrl[1]) : '') || String(slug || '').split('/').pop() || String(repo || '');
+  if (!name) return '';
+  const path = `/${encodeURIComponent(name)}/${kind}/${num}`;
+  const b = String(base || '').trim().replace(/\/+$/, '');
+  if (/^https?:\/\//i.test(b)) return b + path;
+  const host = /^https?:\/\/(\[[^\]]+\]|[^/:?#]+)/i.exec(raw)?.[1] || '';
+  const h = host && !LOOPBACK.test(host) ? host : (String(pageHost || '').trim() || 'localhost');
+  return `https://${h.includes(':') && !h.startsWith('[') ? `[${h}]` : h}:${ANVIL_UI_PORT}${path}`;
+}
+
+/**
+ * Heavy-build slots from /api/v1/status: `heavy: {active, max}` or flat `heavy_active` / `max_heavy`; with no
+ * active count, the in-flight lanes of repos marked `heavy`. Null when drover reports none of it.
+ */
+function heavySlots(status) {
+  const h = status?.heavy && typeof status.heavy === 'object' ? status.heavy : {};
+  const heavyRepos = (status?.repos || []).filter((r) => r.heavy === true);
+  let active = h.active ?? status?.heavy_active;
+  const max = h.max ?? status?.max_heavy;
+  if (active == null && heavyRepos.length) active = heavyRepos.reduce((s, r) => s + (Number(r.in_flight) || 0), 0);
+  if (active == null && max == null) return null;
+  const a = Number(active) || 0;
+  const m = max == null || max === '' ? null : Number(max);
+  return { active: a, max: Number.isFinite(m) ? m : null, full: Number.isFinite(m) && a >= m, repos: heavyRepos.map((r) => r.name) };
+}
+
+/** Shed accounts from /api/v1/status (`accounts` or `shed_accounts`), each `{name, state, tone}`. */
+function shedAccounts(status) {
+  const list = Array.isArray(status?.accounts) ? status.accounts : Array.isArray(status?.shed_accounts) ? status.shed_accounts : [];
+  return list.map((a) => {
+    const o = a && typeof a === 'object' ? a : { name: a };
+    const name = String(o.name ?? o.id ?? '').trim();
+    const state = String(o.state ?? o.status ?? '').trim();
+    const tone = /error|fail|expired|invalid|down|revoked|logged.?out/i.test(state) ? 'bad'
+      : /limit|cool|throttl|exhaust|wait|paused/i.test(state) ? 'warn'
+      : state ? 'ok' : '';
+    return { name, state, tone, lanes: o.lanes ?? o.active_lanes ?? null };
+  }).filter((a) => a.name);
+}
 // --- pure:end
 
 if (!TABS.includes(state.tab)) state.tab = 'queue';
@@ -495,7 +646,7 @@ function approvalCardHtml(a) {
     .join('');
   return `
     <div class="card warn k-ask k-approve" data-ask-card="${esc(a.id)}">
-      <div class="ch"><b>${esc(ref)}</b> <span class="tag needs">${esc(a.kind)}</span> <span class="m">${esc(relAge(a.created_at))}</span></div>
+      <div class="ch"><b>${esc(ref)}</b> <span class="tag needs">${esc(a.kind)}</span> ${askRoundTag(a)}<span class="m">${esc(relAge(a.created_at))}</span></div>
       <div class="txt"><b>${esc(a.question)}</b></div>
       ${summary ? `<div class="txt ask-sum">${esc(summary)}</div>` : ''}
       ${askGalleryHtml(a)}
@@ -522,7 +673,7 @@ function askCardHtml(a) {
   ).join('');
   return `
     <div class="card warn k-ask" data-ask-card="${esc(a.id)}">
-      <div class="ch"><b>${esc(ref)}</b> <span class="tag needs">${esc(a.kind || 'ask')}</span> <span class="m">${esc(relAge(a.created_at))}</span></div>
+      <div class="ch"><b>${esc(ref)}</b> <span class="tag needs">${esc(a.kind || 'ask')}</span> ${askRoundTag(a)}<span class="m">${esc(relAge(a.created_at))}</span></div>
       <div class="txt">${esc(a.question)}</div>
       ${askGalleryHtml(a)}
       <div class="choice">
@@ -571,7 +722,7 @@ function unsnoozeAll() {
 // is never clobbered by a live refresh; listeners are bound once per host.
 function renderAskCards(host, asks, head = '') {
   const nowMin = Math.floor(Date.now() / 60000);
-  const sig = head + '|' + asks.map((a) => `${a.id}:${nowMin - Math.floor(Number(a.created_at || 0) / 60)}`).join(',');
+  const sig = head + '|' + asks.map((a) => `${a.id}:${nowMin - Math.floor(Number(a.created_at || 0) / 60)}:${askRoundTag(a)}`).join(',');
   if (host.dataset.sig === sig) return;
   const focused = document.activeElement?.closest?.('[data-ask-card]')?.dataset.askCard;
   host.dataset.sig = sig;
@@ -728,6 +879,104 @@ function stageBadge(stage, extra = '') {
   return `<span class="lbl stage s-${tone}" data-stage="${esc(s)}">${esc(s)}${extra}</span>`;
 }
 
+/** `round N/M` for an active / fixing / escalated entry; warns once the rounds are spent. */
+function roundTag(q) {
+  const r = roundInfo(q, state.status);
+  return r ? `<span class="lbl${r.out ? ' paused' : ''}" data-round="${r.n}/${r.max}">round ${r.n}/${r.max}</span>` : '';
+}
+
+function askRoundTag(a) {
+  if (a.issue == null) return '';
+  const tag = roundTag((state.queue || []).find((q) => q.repo === a.repo && Number(q.issue) === Number(a.issue)));
+  return tag ? `${tag} ` : '';
+}
+
+function anvilLink(kind, repo, n, url) {
+  let base = '';
+  let pageHost = '';
+  try { base = localStorage.getItem('drover.anvilUi') || ''; } catch {}
+  try { pageHost = location.hostname || ''; } catch {}
+  const r = (state.status?.repos || []).find((x) => x.name === repo);
+  return anvilUiUrl(kind, repo, n, { url: url || r?.web_url || '', provider: r?.provider, slug: r?.slug, base, pageHost });
+}
+
+function verdictBadge(v) {
+  const s = String(v || '');
+  if (s.startsWith('PASS')) return '<span class="lbl ok" data-verdict="pass">PASS</span>';
+  if (s.startsWith('FAIL')) return `<span class="lbl bad" data-verdict="fail" title="${esc(s.slice(0, 200))}">FAIL</span>`;
+  return '';
+}
+
+/** Inline PR status: anvil-ui PR link, head SHA, latest checks result and review verdict. */
+function prInlineHtml(q) {
+  const n = posInt(q?.pr_number);
+  if (!n) return '';
+  const href = anvilLink('pulls', q.repo, n, q.pr_url);
+  const pr = href
+    ? `<a class="lnk" href="${esc(href)}" target="_blank" rel="noopener" data-pr-link>PR #${n}</a>`
+    : `<span class="lbl">PR #${n}</span>`;
+  const sha = q.head_sha ? `<span class="lbl" data-head-sha title="${esc(q.head_sha)}">@${esc(String(q.head_sha).slice(0, 7))}</span>` : '';
+  const ck = latestChecks(state.events || [], q.repo, q.issue ?? q.number);
+  const ckSha = String(ck?.data?.head_sha || '');
+  const checks = ck && (!q.head_sha || !ckSha || ckSha === q.head_sha)
+    ? `<span class="lbl ${ck.kind === 'checks-pass' ? 'ok' : 'bad'}" data-checks>checks ${ck.kind === 'checks-pass' ? 'pass' : 'fail'}</span>`
+    : '';
+  return `${pr} ${sha} ${checks} ${verdictBadge(q.last_verdict)}`.replace(/\s+$/, '');
+}
+
+/** Gatekeeper breakdown card for one checks-pass / checks-fail event, with an expandable log tail. */
+function gatesHtml(ev) {
+  if (!ev) return '';
+  const pass = ev.kind === 'checks-pass';
+  const tail = String(ev.data?.tail || '').replace(/\s+$/, '');
+  const g = parseGates(tail);
+  const bits = [];
+  if (g.total) {
+    bits.push(`${g.passed}/${g.total - g.skipped} passed`, `${g.failed} failed`);
+    if (g.skipped) bits.push(`${g.skipped} skipped`);
+  }
+  if (g.secs != null) bits.push(fmtSecs(g.secs));
+  if (g.total) bits.push(`cache ${g.cacheHit}%`);
+  const sha = ev.data?.head_sha ? `@${String(ev.data.head_sha).slice(0, 7)}` : '';
+  if (sha) bits.push(sha);
+  if (ev.ts) bits.push(`${relAge(ev.ts)} ago`);
+  const pr = posInt(ev.data?.pr);
+  const lines = tail ? tail.split('\n').length : 0;
+  return `
+    <div class="gk" data-gates="${pass ? 'pass' : 'fail'}">
+      <p class="sh ${pass ? 'g' : 'r'}">gatekeeper · checks ${pass ? 'pass' : 'fail'}${pr ? ` · PR #${pr}` : ''}</p>
+      <p class="m" data-gate-stats>${esc(bits.join(' · '))}</p>
+      ${g.failedNames.length ? `<p class="gk-f" data-gate-failed>${g.failedNames.map((n) => `<span class="lbl bad">${esc(n)}</span>`).join(' ')}</p>` : ''}
+      ${tail ? `<details class="gk-log"><summary>log tail (${lines} lines)</summary><pre>${esc(tail)}</pre></details>` : ''}
+    </div>`;
+}
+
+/** Host / heavy-slot / Shed-account bar from /api/v1/status; empty when drover reports none of it. */
+function hostBarHtml(status) {
+  const host = typeof status?.host === 'string' ? status.host : status?.host?.name;
+  const heavy = heavySlots(status);
+  const accts = shedAccounts(status);
+  if (!host && !heavy && !accts.length) return '';
+  const tone = (t) => (t === 'ok' ? 'queued' : t === 'warn' || t === 'bad' ? 'paused' : '');
+  return `<div class="hostbar" data-hostbar>
+    ${host ? `<span class="lbl" data-host>host ${esc(host)}</span>` : ''}
+    ${heavy ? `<span class="lbl ${heavy.full ? 'paused' : ''}" data-heavy title="${esc(heavy.repos.join(', '))}">heavy ${heavy.active}${heavy.max != null ? `/${heavy.max}` : ''}</span>` : ''}
+    ${accts.map((a) => `<span class="lbl ${tone(a.tone)}" data-account="${esc(a.name)}">● ${esc(a.name)}${a.state ? ` · ${esc(a.state)}` : ''}${a.lanes != null ? ` · ${esc(a.lanes)} lanes` : ''}</span>`).join('')}
+  </div>`;
+}
+
+/** Per-repo cap (effective vs configured), heavy flag and auto-recovery state. */
+function repoCapsHtml(r) {
+  const eff = r.effective_cap ?? r.configured_cap;
+  const cap = eff !== r.configured_cap && r.configured_cap != null ? `cap ${eff}/${r.configured_cap}` : '';
+  return [
+    cap ? `<span class="lbl paused" data-cap>${esc(cap)}</span>` : '',
+    r.heavy ? '<span class="lbl" data-repo-heavy>heavy</span>' : '',
+    r.recovery_active ? '<span class="lbl paused" data-recovery="active">recovering</span>'
+      : r.auto_recovery === false ? '<span class="lbl" data-recovery="off">auto-recovery off</span>' : '',
+  ].filter(Boolean).join(' ');
+}
+
 function renderScene() {
   updateScene({
     pack: state.pack,
@@ -762,8 +1011,6 @@ function sparkSvg(values) {
     <polyline points="${pts.join(' ')}"></polyline>
   </svg>`;
 }
-
-const IN_PROGRESS_STAGES = ['architect', 'design', 'impl', 'checking', 'verify', 'review', 'fix', 'ready-to-merge', 'waiting-ask'];
 
 // 1-based scheduling rank of each waiting queue item ("repo#issue" -> n), in
 // `position` order; scoped to one repo when `repo` is set. Search never renumbers.
@@ -826,6 +1073,11 @@ function renderQueue() {
         queued: true,
         stage: q.stage || 'queued',
         pr_number: q.pr_number,
+        pr_url: q.pr_url,
+        head_sha: q.head_sha,
+        last_verdict: q.last_verdict,
+        round: q.round,
+        q,
         waiting: q.waiting || '',
         blocked_by: q.blocked_by || [],
         position: q.position,
@@ -851,7 +1103,7 @@ function renderQueue() {
       : 'queued';
     const labels = (it.labels || []).slice(0, 3).map((l) => `<span class="lbl">${esc(l)}</span>`).join(' ');
     const stageTag = it.queued
-      ? stageBadge(it.stage || 'queued', it.pr_number ? ` · PR #${it.pr_number}` : '')
+      ? `${stageBadge(it.stage || 'queued')} ${roundTag(it.q)} ${prInlineHtml(it.q)}`
       : (it.paused ? `<span class="lbl paused">paused</span>` : '');
     const waitTag = it.waiting ? `<span class="lbl paused">${esc(it.waiting)}</span>` : '';
     const blockTag = it.blocked_by?.length ? `<span class="lbl paused">blocked by ${esc(it.blocked_by.map((n) => `#${n}`).join(' '))}</span>` : '';
@@ -861,7 +1113,7 @@ function renderQueue() {
         ${spriteIcon(spKey, it.queued ? '>' : '#')}
         <div class="rm">
           <span class="rt"><b>${esc(it.repo)}#${it.number}</b> ${esc(it.title)}</span>
-          <span class="rs">${stageTag} ${waitTag} ${blockTag} ${labels}</span>
+          <span class="rs wrap">${stageTag} ${waitTag} ${blockTag} ${labels}</span>
         </div>
         ${it.queued ? queueActionsHtml(it) : '<span class="rv">open</span>'}
       </div>`;
@@ -922,6 +1174,8 @@ function renderQueue() {
       <button id="btn-fleets" type="button"><span>fleets…</span></button>
       <button id="btn-drive" type="button"><span>drive now</span></button>
     </div>
+
+    ${hostBarHtml(state.status)}
 
     <div class="chips">
       <button type="button" class="${state.queueFilter === 'all' && !state.repoFilter ? 'on' : ''}" data-qf="all"><span>all ${state.issues.length}</span></button>
@@ -1010,7 +1264,8 @@ function renderQueue() {
   });
 
   document.querySelectorAll('[data-issue-repo]').forEach((row) => {
-    row.addEventListener('click', () => {
+    row.addEventListener('click', (e) => {
+      if (e.target instanceof Element && e.target.closest('a[href]')) return;
       const repo = row.dataset.issueRepo;
       const num = Number(row.dataset.issueNum);
       const it = issueByKey.get(`${repo}#${num}`) || enrichedQueue.find((x) => x.repo === repo && x.number === num);
@@ -1124,6 +1379,18 @@ function eventSummary(ev) {
       ascii: fail ? '!' : '≡',
       title: fail ? 'verdict · FAIL' : pass ? 'verdict · PASS' : 'verdict',
       sub: `${issueRef}${titleText}`,
+      tone: fail ? 'bad' : '',
+    };
+  }
+  if (k === 'checks-pass' || k === 'checks-fail') {
+    const g = parseGates(d.tail);
+    const fail = k === 'checks-fail';
+    const counts = g.total ? ` · ${g.passed}/${g.total - g.skipped}` : '';
+    return {
+      sprite: fail ? 'fail' : 'done',
+      ascii: fail ? '!' : '✓',
+      title: `checks · ${fail ? 'FAIL' : 'pass'}${counts}${d.pr ? ` · PR #${d.pr}` : ''}`,
+      sub: `${issueRef}${g.failedNames.length ? ` · ${g.failedNames.join(', ')}` : ''}`,
       tone: fail ? 'bad' : '',
     };
   }
@@ -1307,7 +1574,7 @@ function renderLanes() {
         ${spriteIcon(r.paused ? 'idle' : 'queued', r.paused ? '||' : '●')}
         <div class="rm">
           <span class="rt"><b>${esc(r.name)}</b> <span class="m">(${esc(r.provider)} · ${esc(r.integration)})</span></span>
-          <span class="rs">${openN} open · ${r.in_flight}/${r.configured_cap} in flight · ${r.queued} queued</span>
+          <span class="rs wrap">${openN} open · ${r.in_flight}/${r.effective_cap ?? r.configured_cap} in flight · ${r.queued} queued ${repoCapsHtml(r)}</span>
         </div>
         <span class="row-act">
           <span class="tag ${r.paused ? 'warn' : 'ok'}">${r.paused ? 'paused' : 'active'}</span>
@@ -1324,6 +1591,7 @@ function renderLanes() {
       <span class="tw"><b>lanes</b> <span class="m">· shed</span></span>
       <button id="btn-drive-lanes" type="button"><span>drive now</span></button>
     </div>
+    ${hostBarHtml(state.status)}
 
     ${activeN ? '' : '<p class="m" style="padding:8px 0">no active lanes running in shed</p>'}
     ${LANE_GROUPS.map(([key, label, tone]) => {
@@ -1387,13 +1655,19 @@ function openIssueSheet(it, focusBlockers = false) {
   const labels = (it.labels || []).map((l) => `<span class="lbl">${esc(l)}</span>`).join(' ');
   const waiting = q?.waiting || it.waiting;
   const pr = q?.pr_number || it.pr_number;
+  const issueHref = anvilLink('issues', it.repo, it.number, q?.issue_url || it.url);
+  const prLine = prInlineHtml(q || { repo: it.repo, issue: it.number, pr_number: pr });
+  const checks = latestChecks(state.events, it.repo, it.number);
   openSheet(`${it.repo}#${it.number}`, `
     <p><b>${esc(it.title)}</b></p>
     <p class="m">
       state: ${esc(it.state || 'open')} · repo: ${esc(it.repo)} ${it.paused ? '(paused)' : '(active)'}
       ${queued ? ` · stage: ${esc(stage)}` : ''}
       ${waiting ? ` · ${esc(waiting)}` : ''}
-      ${pr ? ` · PR #${Number(pr)}` : ''}
+    </p>
+    <p class="lnks">
+      ${issueHref ? `<a class="lnk" href="${esc(issueHref)}" target="_blank" rel="noopener" data-issue-link>issue #${Number(it.number)}</a>` : ''}
+      ${prLine} ${roundTag(q)}
     </p>
     ${labels ? `<p>${labels}</p>` : ''}
     <div class="bar">
@@ -1411,8 +1685,11 @@ function openIssueSheet(it, focusBlockers = false) {
       <input id="iss-blockers" type="text" inputmode="numeric" value="${esc(blockedBy.join(', '))}" placeholder="issue numbers, e.g. 12, 14">
       <button id="iss-blockers-save" type="button"><span>set</span></button>
     </div>` : ''}
+    <div data-gates-host>${gatesHtml(checks)}</div>
     <div class="body-md">${esc(it.body || '(no description)')}</div>
   `, (root) => {
+    // Older checks may have scrolled out of the board's event window: look them up for this repo.
+    if (!checks && pr) loadIssueGates(root.querySelector('[data-gates-host]'), it.repo, it.number);
     const act = async (name, extra) => {
       if (await queueAction(name, it.repo, it.number, extra)) closeSheet();
     };
@@ -1441,6 +1718,14 @@ function openIssueSheet(it, focusBlockers = false) {
       renderQueue();
     });
   });
+}
+
+async function loadIssueGates(host, repo, issue) {
+  try {
+    const evs = await api(`/api/v1/events?repo=${encodeURIComponent(repo)}&limit=500`);
+    const ev = latestChecks(Array.isArray(evs) ? evs : [], repo, issue);
+    if (ev && host?.isConnected) host.innerHTML = gatesHtml(ev);
+  } catch {}
 }
 
 function openNewIssueSheet() {
@@ -1542,6 +1827,7 @@ function openEventSheet(ev) {
     <p class="m">${esc(ev.repo)}${ev.issue != null ? `#${ev.issue}` : ''} · ${new Date(ev.ts * 1000).toLocaleString()} · actor: ${esc(ev.actor)}</p>
     ${ask ? '<div data-ask-sheet></div>' : ''}
     ${ev.data?.title ? `<p><b>${esc(ev.data.title)}</b></p>` : ''}
+    ${ev.kind === 'checks-pass' || ev.kind === 'checks-fail' ? gatesHtml(ev) : ''}
     ${body}
     <p class="sh">payload</p>
     <pre>${esc(JSON.stringify(ev.data, null, 2))}</pre>
