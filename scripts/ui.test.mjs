@@ -39,7 +39,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, hostHealth, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, dagLayout, dagNeighbors, dagShown, dagWidth, dagPath, dagSvg, gatePills, checksChip, ciStatus, workflowSteps, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, dagLayout, dagNeighbors, dagShown, dagWidth, dagPath, dagSvg, gatePills, checksChip, ciStatus, workflowSteps, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive };",
     )
 );
 
@@ -1081,7 +1081,7 @@ test("[queue] epic slugs are escaped in headers", () => {
 // ---- #5: Web Push alerts opt-in (drover#10) ----
 const push = await import(new URL("../dist/push.js", import.meta.url).href);
 
-function pushRig({ subscribed = false, enabled = true, perm = "granted", grant = "granted", failOn = null } = {}) {
+function pushRig({ subscribed = false, enabled = true, perm = "granted", grant = "granted", failOn = null, keyFails = false, firstVisit = false } = {}) {
   const log = [];
   const key = Buffer.from(Uint8Array.from({ length: 65 }, (_, i) => i + 190)).toString("base64url");
   let sub = null;
@@ -1099,14 +1099,28 @@ function pushRig({ subscribed = false, enabled = true, perm = "granted", grant =
   const nav = {
     userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
     serviceWorker: {
-      register: async (u) => { log.push(["register", u]); registered = true; return { pushManager }; },
+      register: async (u) => {
+        log.push(["register", u]);
+        registered = true;
+        if (!firstVisit) return { active: {}, pushManager };
+        // First visit: the worker is still installing; subscribe() would reject until it activates.
+        const ls = [];
+        const sw = { state: "installing", addEventListener: (t, f) => ls.push(f), removeEventListener() {} };
+        const reg = { active: null, installing: sw, pushManager };
+        pushManager.subscribe = async (o) => {
+          if (!reg.active) throw new Error("no active service worker");
+          log.push(["subscribe", o.userVisibleOnly, [...o.applicationServerKey]]); sub = mkSub("https://push.example/new"); return sub;
+        };
+        setTimeout(() => { sw.state = "activated"; reg.active = sw; log.push(["activated"]); ls.forEach((f) => f()); }, 5);
+        return reg;
+      },
       getRegistration: async () => (registered ? { pushManager } : undefined),
     },
   };
   const api = async (p, o = {}) => {
     log.push(["api", o.method || "GET", p, o.body ? JSON.parse(o.body) : undefined]);
     if (failOn && o.method === failOn) throw new Error("boom");
-    if (p.endsWith("/vapid-key")) return { key, enabled };
+    if (p.endsWith("/vapid-key")) { if (keyFails) throw new Error("key lookup down"); return { key, enabled }; }
     if (o.method === "POST") return { subscribed: true, enabled };
     return { removed: true };
   };
@@ -1208,6 +1222,128 @@ test("settings sheet shows the alerts row only when push is supported", () => {
   assert.ok(sheet.includes("pushSupported(window) ?"), "row not gated on PushManager");
   assert.ok(sheet.includes('<p class="sh">alerts</p>') && sheet.includes('class="row tap" data-push-toggle'), "alerts row missing");
   assert.ok(appSrc.includes("from '/push.js"), "push.js import missing");
+});
+
+// ---- #22: Scene pages active repos only by default; rich lane transcript rendering ----
+const sceneSrc22 = fs.readFileSync(path.join(process.cwd(), "dist/scene.js"), "utf8");
+function sceneSandbox(store = {}) {
+  const ctx = {
+    localStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } },
+    String, Number, Object,
+  };
+  vm.createContext(ctx);
+  const code = slice(sceneSrc22, "// Which repos the switcher", "let on = false;") +
+    slice(sceneSrc22, "function orderedRepos(", "function lookStyle(") +
+    "globalThis.__t = { orderedRepos, repoModePill, activeIndex, mode: () => repoMode };";
+  vm.runInContext(code, ctx);
+  return ctx.__t;
+}
+const REPOS = [
+  { name: "a", paused: true, in_flight: 0, queued: 3 },
+  { name: "b", paused: false, in_flight: 1, queued: 0 },
+  { name: "c", paused: true, in_flight: 0, queued: 0 },
+  { name: "d", paused: false, in_flight: 0, queued: 2 },
+];
+
+test("scene: active mode is the default and pages only unpaused repos", () => {
+  const t = sceneSandbox();
+  assert.equal(t.mode(), "active");
+  assert.deepEqual([...t.orderedRepos({ repos: REPOS }).map((r) => r.name)], ["b", "d"]);
+  assert.deepEqual([...t.orderedRepos({ repos: REPOS }, "all").map((r) => r.name)], ["b", "d", "a", "c"]);
+});
+
+test("scene: zero active repos falls back to every repo", () => {
+  const t = sceneSandbox();
+  const paused = REPOS.map((r) => ({ ...r, paused: true, in_flight: 0 }));
+  assert.equal(t.orderedRepos({ repos: paused }).length, 4);
+  assert.equal(t.repoModePill({ repos: paused }), null, "nothing to toggle when none active");
+});
+
+test("scene: a paused repo with lanes in flight or open asks stays in active mode, and the pill counts it", () => {
+  const t = sceneSandbox();
+  const repos = [...REPOS, { name: "e", paused: true, in_flight: 2, queued: 0 }];
+  const asks = [{ id: 1, repo: "c" }];
+  const names = [...t.orderedRepos({ repos, asks }).map((r) => r.name)];
+  assert.deepEqual(names, ["b", "d", "e", "c"], "unpaused first, then most in flight; a (paused, idle, no asks) hidden");
+  assert.equal(t.repoModePill({ repos, asks }, "active").label, `active ${names.length}`, "pill count matches what the scene pages");
+});
+
+test("scene: [active N] / [all M] pill, hidden when every repo is active; mode persists", () => {
+  const t = sceneSandbox();
+  assert.deepEqual({ ...t.repoModePill({ repos: REPOS }, "active") }, { mode: "active", label: "active 2", next: "all" });
+  assert.deepEqual({ ...t.repoModePill({ repos: REPOS }, "all") }, { mode: "all", label: "all 4", next: "active" });
+  assert.equal(t.repoModePill({ repos: REPOS.map((r) => ({ ...r, paused: false })) }), null);
+  assert.equal(sceneSandbox({ "drover.scene-repos": "all" }).mode(), "all");
+  assert.ok(sceneSrc22.includes('class="hrm"'), "pill missing from scene chrome");
+  assert.ok(sceneSrc22.includes("localStorage.setItem('drover.scene-repos', repoMode)"), "pill click must persist the mode");
+});
+
+function laneLog() {
+  const ctx = {};
+  vm.createContext(ctx);
+  vm.runInContext(slice(appSrc, "function esc(", "// --- pure:begin") + "globalThis.__f = laneLogHtml;", ctx);
+  return ctx.__f;
+}
+
+test("lane log: leading > prompt collapses behind ▸ prompt (N lines); later quotes stay inline", () => {
+  const html = laneLog()("> line one\n>\n> line two\n\nworking on it\n> HEADS-UP: merge");
+  assert.match(html, /^<div class="lane-log"><details class="lt-prompt"><summary><span class="lt-tw">▸<\/span> prompt \(2 lines\)<\/summary>/);
+  assert.ok(!/<details[^>]* open/.test(html), "prompt starts collapsed");
+  assert.ok(html.includes("<p>working on it</p>"), "live activity sits outside the collapsed prompt");
+  assert.ok(html.includes("<blockquote>HEADS-UP: merge</blockquote>"));
+  assert.ok(!laneLog()("no prompt here").includes("lt-prompt"));
+});
+
+test("lane log: headings, bullets, numbered lists, bold and inline code", () => {
+  const html = laneLog()("## Plan\n- first **bold**\n- use `x()`\n1. step\nplain");
+  assert.ok(html.includes('<p class="lt-h h2">Plan</p>'));
+  assert.ok(html.includes("<ul><li>first <b>bold</b></li><li>use <code>x()</code></li></ul><ol><li>step</li></ol><p>plain</p>"));
+});
+
+test("lane log: fenced code keeps its language and highlights keywords, strings, numbers, comments", () => {
+  const html = laneLog()("```sh\nif true; then echo \"hi\" 42 # note\nfi\n```\nafter");
+  assert.ok(html.includes('<pre class="lt-code" data-lang="sh"><code>'));
+  assert.ok(html.includes('<span class="tk-k">if</span>'));
+  assert.ok(html.includes('<span class="tk-s">&quot;hi&quot;</span>'));
+  assert.ok(html.includes('<span class="tk-n">42</span>'));
+  assert.ok(html.includes('<span class="tk-c"># note</span>'));
+  assert.ok(html.endsWith("<p>after</p></div>"));
+  assert.ok(laneLog()("```\nhttps://x.y/z\n```").includes("https://x.y/z"), "a URL is not a comment");
+  assert.ok(laneLog()("```js\nlet a\n").includes('<span class="tk-k">let</span>'), "an unclosed fence (cut tail) still renders");
+});
+
+test("lane log: [tool] rows get completed/failed/pending chips; multi-line titles fold the rest", () => {
+  const html = laneLog()("[tool] cargo test (completed)\n[tool] rm x (failed)\n[tool] wait (pending)\n[tool] cat <<EOF\nbody\nEOF (completed)\n[tool] no status");
+  assert.ok(html.includes('<div class="lt-tool"><span class="lt-tt">cargo test</span><i class="lt-st g">completed</i></div>'));
+  assert.ok(html.includes('<span class="lt-tt">rm x</span><i class="lt-st r">failed</i>'));
+  assert.ok(html.includes('<span class="lt-tt">wait</span><i class="lt-st a">pending</i>'));
+  assert.ok(html.includes('<span class="lt-tt">cat &lt;&lt;EOF</span><i class="lt-st g">completed</i><details><summary>+2 lines</summary><pre>body\nEOF</pre></details>'));
+  assert.ok(html.includes('<span class="lt-tt">no status</span></div>'));
+});
+
+test("lane log: a status-less [tool] row does not swallow later prose ending in a status", () => {
+  const html = laneLog()("[tool] npm test\nThe build broke here (failed)\nmore text");
+  assert.ok(html.includes('<div class="lt-tool"><span class="lt-tt">npm test</span></div>'), "unfinished row stays one line, no chip");
+  assert.ok(html.includes("<p>The build broke here (failed)</p><p>more text</p>"), "prose after it renders as prose");
+  const cont = laneLog()("[tool] echo \"a\nb\" (completed)\nafter");
+  assert.ok(cont.includes('<span class="lt-tt">echo &quot;a</span><i class="lt-st g">completed</i>'), "open quote still joins lines");
+  assert.ok(cont.endsWith("<p>after</p></div>"));
+});
+
+test("lane log: every untrusted string is escaped (no XSS through markdown, code, tools or fence lang)", () => {
+  const evil = '<img src=x onerror=alert(1)>';
+  const html = laneLog()(`> ${evil}\n## ${evil}\n- **${evil}**\n\`${evil}\`\n\`\`\`"><script>\n${evil}\n\`\`\`\n[tool] ${evil} (failed)\n${evil}`);
+  assert.ok(!/<img|<script|onerror=alert\(1\)>/.test(html.replace(/&lt;img src=x onerror=alert\(1\)&gt;/g, "")), html);
+  assert.ok(!html.includes('data-lang="\\"'), "fence lang cannot break out of the attribute");
+  assert.equal(laneLog()(""), '<div class="lane-log"><p class="m">(empty log)</p></div>');
+});
+
+test("lane sheet renders the tail through laneLogHtml, styled in board.css", () => {
+  assert.ok(appSrc.includes("$('#sheet-body').innerHTML = laneLogHtml(res.tail);"));
+  const css = fs.readFileSync(path.join(process.cwd(), "dist/board.css"), "utf8");
+  for (const sel of [".lt-prompt", ".lt-tool", ".lt-st.g", ".lt-st.r", ".lt-st.a", ".lt-code", ".tk-k", ".hs .hrm"]) {
+    assert.ok(css.includes(sel), `board.css missing ${sel}`);
+  }
 });
 
 // ---- #20: one blocked-by pill + dependency DAG rail ----
@@ -1577,4 +1713,147 @@ test("logbook: switching tab or repo restarts the log from the live window", asy
   ctx.state.eventFilter = "verdicts";
   assert.equal(ctx.logbook().events.length, 5);
   assert.equal(ctx.logbook().done, false);
+});
+
+// ---- PR #24 round 3: review fixes ----
+test("push on (first visit): waits for the new worker to activate before subscribing", async () => {
+  const { deps, log } = pushRig({ firstVisit: true });
+  assert.deepEqual(await push.enablePush(deps), { on: true, enabled: true });
+  const at = (k) => log.findIndex((l) => l[0] === k);
+  assert.ok(at("activated") >= 0 && at("activated") < at("subscribe"), "subscribed before the worker was active");
+});
+
+test("push: a worker that goes redundant rejects instead of hanging", async () => {
+  const ls = [];
+  const sw = { state: "installing", addEventListener: (t, f) => ls.push(f), removeEventListener() {} };
+  const p = push.activated({ active: null, installing: sw });
+  sw.state = "redundant"; ls.forEach((f) => f());
+  await assert.rejects(p, /failed to install/);
+});
+
+test("push status: a failed key lookup still reads the browser subscription, so the row can switch off", async () => {
+  const { deps, log } = pushRig({ subscribed: true, keyFails: true });
+  assert.deepEqual(await push.pushStatus(deps), { on: true, enabled: false });
+  assert.deepEqual(await push.disablePush(deps), { on: false });
+  assert.deepEqual(log.at(-1), ["unsubscribe", "https://push.example/dev1"]);
+});
+
+test("backup tone matches whole words: unhealthy / broken / not ok are bad, never green", () => {
+  const tone = (state) => pure.hostHealth({ backup: { state } }).backup.tone;
+  for (const v of ["unhealthy", "broken", "not ok", "failed", "offline", "degraded", "error: r2"]) assert.equal(tone(v), "bad", v);
+  for (const v of ["ok", "healthy", "streaming", "fresh", "up to date", "OK"]) assert.equal(tone(v), "ok", v);
+  for (const v of ["token", "booked", "syncing"]) assert.equal(tone(v), "", v);
+});
+
+test("scene: ?scene=1 (manifest Scene shortcut) opens the scene; ?scene=0 closes it; else the stored choice", () => {
+  assert.equal(pure.sceneOpenAt("?scene=1", "0"), true);
+  assert.equal(pure.sceneOpenAt("?scene=0", "1"), false);
+  assert.equal(pure.sceneOpenAt("", "1"), true);
+  assert.equal(pure.sceneOpenAt("?x=1", null), false);
+  const m = JSON.parse(fs.readFileSync(path.join(process.cwd(), "dist/manifest.webmanifest"), "utf8"));
+  assert.ok(m.shortcuts.some((sc) => new URL(sc.url, "https://x/").searchParams.get("scene") === "1"));
+  assert.ok(appSrc.includes("sceneOpen: sceneOpenAt(location.search,"), "state does not read ?scene=");
+});
+
+// Scene interaction handlers, run against stub elements so arrows / taps / swipes can be driven.
+function sceneInput({ modal = false } = {}) {
+  const on = {};
+  const el = (name) => ({ addEventListener: (t, f) => { on[`${name}:${t}`] = f; }, classList: { add() {}, remove() {}, contains: () => false }, scrollTop: 0 });
+  const calls = [];
+  class Element { closest() { return null; } }
+  const ctx = {
+    S: el("S"), P: el("P"), HQ: {}, H: { classList: { contains: () => false } },
+    document: { addEventListener: (t, f) => { on[`doc:${t}`] = f; }, querySelector: (q) => (modal && q === '[aria-modal="true"]' ? {} : null) },
+    getSelection: () => null, localStorage: { setItem() {} },
+    Element, Math, Number, Infinity,
+    latestCtx: { repos: [] },
+    orderedRepos: () => [{ name: "a" }, { name: "b" }], activeIndex: () => 0,
+    go: (k) => calls.push(["go", k]), drawScene() {},
+  };
+  vm.createContext(ctx);
+  vm.runInContext("var on = true, repoMode = 'active', builtKey = '';" + slice(sceneSrc22, "let swipe = null;", "document.addEventListener('visibilitychange'"), ctx);
+  const tap = (timeStamp) => {
+    const target = new Element();
+    target.closest = (sel) => (sel === "[data-scene-lane]" ? { dataset: { sceneLane: "L" } } : null);
+    let stopped = false;
+    ctx.latestCtx.onLane = (n) => calls.push(["lane", n]);
+    on["S:click"]({ target, timeStamp, stopPropagation: () => { stopped = true; } });
+    return stopped;
+  };
+  return { on, calls, tap, Element };
+}
+
+test("scene: arrow keys page repos, but not while the mockup lightbox (aria-modal) is open", () => {
+  for (const modal of [false, true]) {
+    const t = sceneInput({ modal });
+    let prevented = false;
+    t.on["doc:keydown"]({ key: "ArrowRight", target: null, preventDefault: () => { prevented = true; } });
+    assert.deepEqual(t.calls, modal ? [] : [["go", 1]], `modal=${modal}`);
+    assert.equal(prevented, !modal);
+  }
+  assert.ok(appSrc.includes("el.setAttribute('aria-modal', 'true');"), "lightbox must stay marked aria-modal for the scene to see it");
+});
+
+test("scene: a swipe swallows only its own click; a later tap still opens the lane", () => {
+  const t = sceneInput();
+  t.on["P:pointerdown"]({ button: 0, clientX: 200, pointerId: 1 });
+  t.on["P:pointerup"]({ clientX: 100, pointerId: 1, timeStamp: 1000 });
+  assert.deepEqual(t.calls, [["go", 1]]);
+  // No click followed the swipe (pointer released off the scene). A tap much later must not be eaten.
+  assert.equal(t.tap(5000), false);
+  assert.deepEqual(t.calls.at(-1), ["lane", "L"]);
+  // The click the swipe itself fires is swallowed.
+  t.on["P:pointerdown"]({ button: 0, clientX: 200, pointerId: 2 });
+  t.on["P:pointerup"]({ clientX: 100, pointerId: 2, timeStamp: 6000 });
+  assert.equal(t.tap(6010), true);
+});
+
+test("scene: each update draws once; opening draws once; an unchanged open/close is a no-op", () => {
+  let draws = 0;
+  const ctx = { S: {}, HQ: {}, drawScene: () => draws++, updateLamp() {} };
+  vm.createContext(ctx);
+  const code = slice(sceneSrc22, "export function updateScene(", "\n}\n\nexport function setSceneOpen") + "\n}\n" +
+    sceneSrc22.slice(sceneSrc22.indexOf("export function setSceneOpen("));
+  vm.runInContext("var on = false, latestCtx = null, builtKey = '';" + code.replace(/export function/g, "function") + "globalThis.__s = { updateScene, setSceneOpen };", ctx);
+  const { updateScene, setSceneOpen } = ctx.__s;
+  // app.js renderScene(): updateScene(...) then setSceneOpen(state.sceneOpen)
+  const render = (open) => { updateScene({ theme: null }); setSceneOpen(open); };
+  render(true);
+  assert.equal(draws, 1, "opening");
+  render(true);
+  assert.equal(draws, 2, "an update while open must draw once, not twice");
+  render(false);
+  assert.equal(draws, 3, "the closing update draws once while still open");
+  render(false);
+  assert.equal(draws, 3, "updates while closed never draw");
+});
+
+test("scene backdrop: a failed fetch is retried later; a 404 is cached as no backdrop", async () => {
+  const run = async (respond) => {
+    const timers = [];
+    let fetches = 0;
+    const ctx = { on: false, latestCtx: null, drawScene() {}, Promise, Error, setTimeout: (f) => timers.push(f), fetch: null };
+    vm.createContext(ctx);
+    vm.runInContext(slice(sceneSrc22, "const rawBackdrops", "function hashStr(") + "globalThis.__g = getBackdrop;", ctx);
+    const f = async () => { fetches++; return respond(fetches); };
+    ctx.__g("bush", f);
+    await new Promise((r) => setTimeout(r, 5));
+    timers.forEach((t) => t());
+    const svg = ctx.__g("bush", f);
+    await new Promise((r) => setTimeout(r, 5));
+    return { fetches, svg, after: ctx.__g("bush", f) };
+  };
+  const flaky = await run((n) => (n === 1 ? Promise.reject(new Error("offline")) : { ok: true, text: async () => "<svg viewBox=\"0 0 1 1\"></svg>" }));
+  assert.equal(flaky.fetches, 2, "network failure must allow a retry");
+  assert.match(flaky.after, /^<svg/);
+  const five = await run((n) => (n === 1 ? { ok: false, status: 503 } : { ok: true, text: async () => "<svg></svg>" }));
+  assert.equal(five.fetches, 2, "a 5xx must allow a retry");
+  const missing = await run(() => ({ ok: false, status: 404 }));
+  assert.equal(missing.fetches, 1, "a pack with no scene.svg is not refetched");
+});
+
+test("issue numbers rendered into scene and lane HTML go through esc()", () => {
+  assert.ok(sceneSrc22.includes('data-scene-issue="${esc(qi.issue)}"') && sceneSrc22.includes("<span>#${esc(qi.issue)}"));
+  assert.ok(!/\$\{qi\.issue\}/.test(sceneSrc22), "raw qi.issue in scene HTML");
+  assert.ok(appSrc.includes("`${esc(l.repo)}#${esc(l.issue)}`") && !appSrc.includes("`${esc(l.repo)}#${l.issue}`"));
 });

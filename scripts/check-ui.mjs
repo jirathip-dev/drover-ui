@@ -82,4 +82,11 @@ for (const ic of manifest.icons) {
   if (buf.readUInt32BE(16) !== w || buf.readUInt32BE(20) !== h) fail(`manifest icon ${ic.src} is not ${ic.sizes}`);
 }
 
+// 8. every manifest shortcut's query params must be read by the board, or the shortcut silently opens the plain board
+for (const sc of manifest.shortcuts || []) {
+  for (const key of new URL(sc.url, "https://x/").searchParams.keys()) {
+    if (!distJs.includes(`get('${key}')`)) fail(`manifest shortcut "${sc.name}" uses ?${key}= but no module reads it`);
+  }
+}
+
 console.log(`drover-ui checks OK (${schemeFiles.length} schemes, 4 sprite packs, syntax + hygiene clean)`);

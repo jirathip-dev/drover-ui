@@ -1,7 +1,7 @@
 // Drover UI — authentic terminal theme + full-screen animated v1 Scene (zero Blocks, no Threads tab)
-import { updateScene, setSceneOpen } from '/scene.js?v=8';
+import { updateScene, setSceneOpen } from '/scene.js?v=10';
 import { createBuildWatcher, probeFingerprint } from '/build.js?v=2';
-import { pushSupported, pushStatus, enablePush, disablePush, pushLabel } from '/push.js?v=1';
+import { pushSupported, pushStatus, enablePush, disablePush, pushLabel } from '/push.js?v=2';
 const $ = (s) => document.querySelector(s);
 const H = document.documentElement;
 
@@ -30,7 +30,7 @@ const state = {
   tab: (location.hash.replace(/^#/, '') || localStorage.getItem('drover.tab') || 'queue'),
   scheme: localStorage.getItem('drover.scheme') || 'clean-dark',
   pack: localStorage.getItem('drover.pack') || 'farm',
-  sceneOpen: localStorage.getItem('drover.scene') === '1',
+  sceneOpen: sceneOpenAt(location.search, localStorage.getItem('drover.scene')),
   reposExpanded: localStorage.getItem('drover.repos-expanded') === '1',
   themeJson: null,
   status: null,
@@ -68,6 +68,145 @@ function esc(s) {
 function trunc(s, n) {
   const t = String(s ?? '');
   return t.length > n ? t.slice(0, n - 1) + '…' : t;
+}
+
+// ---- Lane transcript rendering: every untrusted string goes through esc() before any markup is added ----
+const TOOL_STATUS = { completed: 'g', failed: 'r', pending: 'a', in_progress: 'a' };
+const TOOL_END = /\((completed|failed|pending|in_progress)\)\s*$/;
+const TOOL_SPAN = 24;
+const CODE_KW = new Set(('if else elif for while do done then fi case esac in return function fn let const var mut pub use ' +
+  'impl struct enum match import export from def class async await try catch except finally raise throw new ' +
+  'true false null None True False nil self this type interface echo cd exit').split(' '));
+const CODE_TOKEN = /(\/\/[^\n]*|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][\w]*\b)/g;
+
+/** One code line → escaped HTML with spans for comments, strings, numbers and keywords. */
+function codeLineHtml(line, lang = '') {
+  const hashComments = !/^(js|javascript|ts|typescript|rust|rs|go|c|cpp|java|css|json)$/.test(lang);
+  let out = '';
+  let at = 0;
+  for (const m of String(line).matchAll(CODE_TOKEN)) {
+    const tok = m[0];
+    let cls = '';
+    const edge = m.index === 0 || /\s/.test(line[m.index - 1]);
+    if (tok.startsWith('//')) cls = edge && !(lang && hashComments) ? 'tk-c' : '';
+    else if (tok[0] === '#') cls = edge && hashComments ? 'tk-c' : '';
+    else if (/^["'`]/.test(tok)) cls = 'tk-s';
+    else if (/^\d/.test(tok)) cls = 'tk-n';
+    else if (CODE_KW.has(tok)) cls = 'tk-k';
+    if (!cls && (tok.startsWith('//') || tok[0] === '#')) continue; // not a comment here: leave it as plain text
+    out += esc(line.slice(at, m.index)) + (cls ? `<span class="${cls}">${esc(tok)}</span>` : esc(tok));
+    at = m.index + tok.length;
+    if (cls === 'tk-c') break;
+  }
+  return out + esc(String(line).slice(at));
+}
+
+/** Inline markdown on one line: `code` and **bold**, escaping everything first. */
+function inlineMd(text) {
+  return String(text).split(/(`[^`\n]+`)/).map((part, i) =>
+    i % 2 ? `<code>${esc(part.slice(1, -1))}</code>` : esc(part).replace(/\*\*([^*]+?)\*\*/g, '<b>$1</b>')
+  ).join('');
+}
+
+/** True when a tool title's first line leaves something open (heredoc, trailing `\\`, odd quote, unclosed bracket). */
+function toolTitleContinues(line) {
+  if (/<<-?\s*['"]?\w+/.test(line) || /\\$/.test(line)) return true;
+  const n = (re) => (line.match(re) || []).length;
+  return n(/'/g) % 2 === 1 || n(/"/g) % 2 === 1 || n(/\(/g) > n(/\)/g) || n(/\{/g) > n(/\}/g) || n(/\[/g) > n(/\]/g);
+}
+
+/**
+ * `[tool] <title> (status)`, possibly with a multi-line title: { title, status, end } or null.
+ * The look-ahead only runs when the first line leaves something open, so a status-less row never swallows later prose.
+ */
+function toolCall(lines, i) {
+  if (!/^\[tool\] /.test(lines[i])) return null;
+  const span = TOOL_END.test(lines[i]) || !toolTitleContinues(lines[i].slice(7)) ? 1 : TOOL_SPAN;
+  for (let j = i; j < Math.min(lines.length, i + span); j++) {
+    if (j > i && /^\[tool\] /.test(lines[j])) break;
+    const m = TOOL_END.exec(lines[j]);
+    if (m) {
+      const title = lines.slice(i, j + 1).join('\n').slice(7).replace(TOOL_END, '').replace(/\s+$/, '');
+      return { title, status: m[1], end: j };
+    }
+  }
+  return { title: lines[i].slice(7), status: '', end: i };
+}
+
+function toolRowHtml(t) {
+  const [first, ...rest] = t.title.split('\n');
+  const chip = t.status ? `<i class="lt-st ${TOOL_STATUS[t.status]}">${esc(t.status.replace('_', ' '))}</i>` : '';
+  const more = rest.length ? `<details><summary>+${rest.length} lines</summary><pre>${esc(rest.join('\n'))}</pre></details>` : '';
+  return `<div class="lt-tool"><span class="lt-tt">${esc(first)}</span>${chip}${more}</div>`;
+}
+
+/**
+ * Lane log tail → HTML: a leading `> ` prompt block collapsed behind `▸ prompt (N lines)`, markdown headings,
+ * bullets, **bold**, `code`, fenced code with light highlighting, and `[tool] … (status)` rows with chips.
+ */
+function laneLogHtml(text) {
+  const lines = String(text ?? '').replace(/\r\n?/g, '\n').replace(/\s+$/, '').split('\n');
+  if (lines.length === 1 && !lines[0]) return '<div class="lane-log"><p class="m">(empty log)</p></div>';
+  const out = [];
+  let i = 0;
+  // Leading prompt: quote lines (and blank lines between them) from the top
+  let end = 0;
+  for (let j = 0; j < lines.length; j++) {
+    if (/^>/.test(lines[j])) end = j + 1;
+    else if (lines[j].trim()) break;
+  }
+  if (end) {
+    const body = lines.slice(0, end).map((l) => l.replace(/^> ?/, ''));
+    const n = body.filter((l) => l.trim()).length;
+    out.push(`<details class="lt-prompt"><summary><span class="lt-tw">▸</span> prompt (${n} line${n === 1 ? '' : 's'})</summary>` +
+      `<div class="lt-q">${body.map((l) => `<p>${inlineMd(l) || '&nbsp;'}</p>`).join('')}</div></details>`);
+    i = end;
+  }
+  let list = null;
+  const flush = () => { if (list) { out.push(`<${list.tag}>${list.items.join('')}</${list.tag}>`); list = null; } };
+  while (i < lines.length) {
+    const line = lines[i];
+    const fence = /^\s*```\s*([\w+.-]*)/.exec(line);
+    if (fence) {
+      flush();
+      const lang = fence[1].toLowerCase();
+      const code = [];
+      i++;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) code.push(lines[i++]);
+      i++;
+      out.push(`<pre class="lt-code"${lang ? ` data-lang="${esc(lang)}"` : ''}><code>${code.map((l) => codeLineHtml(l, lang)).join('\n')}</code></pre>`);
+      continue;
+    }
+    const tool = toolCall(lines, i);
+    if (tool) {
+      flush();
+      out.push(toolRowHtml(tool));
+      i = tool.end + 1;
+      continue;
+    }
+    const h = /^(#{1,6})\s+(.*)$/.exec(line);
+    const li = /^\s*(?:([-*+])|(\d+)[.)])\s+(.*)$/.exec(line);
+    if (h) {
+      flush();
+      out.push(`<p class="lt-h h${h[1].length}">${inlineMd(h[2])}</p>`);
+    } else if (li) {
+      const tag = li[1] ? 'ul' : 'ol';
+      if (!list || list.tag !== tag) { flush(); list = { tag, items: [] }; }
+      list.items.push(`<li>${inlineMd(li[3])}</li>`);
+    } else if (/^>/.test(line)) {
+      flush();
+      out.push(`<blockquote>${inlineMd(line.replace(/^> ?/, ''))}</blockquote>`);
+    } else if (!line.trim()) {
+      flush();
+      out.push('<p class="lt-gap"></p>');
+    } else {
+      flush();
+      out.push(`<p>${inlineMd(line)}</p>`);
+    }
+    i++;
+  }
+  flush();
+  return `<div class="lane-log">${out.join('')}</div>`;
 }
 
 // --- pure:begin (DOM-free helpers; scripts/ui.test.mjs imports this block directly)
@@ -147,6 +286,12 @@ function keyAction(e) {
   if (e.key === 's' || e.key === 'S') return { type: 'scene' };
   if (e.key === '/') return { type: 'filter' };
   return null;
+}
+
+/** Whether the board boots into the Scene: `?scene=1` / `?scene=0` (the manifest's Scene shortcut) beat the stored choice. */
+function sceneOpenAt(search, stored) {
+  const v = new URLSearchParams(search || '').get('scene');
+  return v === '1' || v === '0' ? v === '1' : stored === '1';
 }
 
 /** The repo's queued issue numbers in queue order. */
@@ -492,6 +637,8 @@ function shedAccounts(status) {
  * Host and backup health from /api/v1/status: `host` (a name, or `{name, ...facts}`) and `backup` (a state, or
  * `{state|status|ok, last_at|at, error}`, at the top level or under `host`). Null when neither is reported.
  */
+const BACKUP_BAD = /\b(?:fail\w*|err\w*|stale|down|off(?:line)?|missing|broken|unhealthy|degraded|not)\b/i;
+const BACKUP_OK = /\b(?:ok|fresh|stream\w*|healthy|up)\b/i;
 function hostHealth(status) {
   const h = status?.host;
   const hostObj = h && typeof h === 'object' ? h : {};
@@ -506,7 +653,8 @@ function hostHealth(status) {
     const state = String(o.state ?? o.status ?? (o.ok === true ? 'ok' : o.ok === false ? 'failing' : '')).trim();
     const at = Number(o.last_at ?? o.last_sync ?? o.at ?? o.ts) || null;
     const error = String(o.error ?? '').trim();
-    const tone = error || /fail|error|stale|down|off|missing/i.test(state) ? 'bad' : /ok|fresh|stream|healthy|up/i.test(state) ? 'ok' : '';
+    // Whole words only: `unhealthy` or `broken` must not read as `healthy` / `ok`; bad words win over good ones.
+    const tone = error || BACKUP_BAD.test(state) ? 'bad' : BACKUP_OK.test(state) ? 'ok' : '';
     backup = { state, at, error, tone };
   }
   if (!name && !facts.length && !backup) return null;
@@ -2275,7 +2423,7 @@ function renderLanes() {
     <div class="row tap" data-lane-name="${esc(l.name)}" data-mo-key="${esc(`lane:${l.name}`)}${l.repo && l.issue ? ` ${esc(queueKey(l.repo, l.issue))}` : ''}">
       ${spriteIcon(['rev', 'verify', 'architect', 'design'].includes(l.role) ? 'rev' : 'impl', '>')}
       <div class="rm">
-        <span class="rt"><b>${esc(l.name)}</b> ${l.repo && l.issue ? `${esc(l.repo)}#${l.issue}` : ''}</span>
+        <span class="rt"><b>${esc(l.name)}</b> ${l.repo && l.issue ? `${esc(l.repo)}#${esc(l.issue)}` : ''}</span>
         <span class="rs">${stageBadge(laneStage(l))} ${esc(l.role || 'lane')} · ${esc(l.cwd || '')}</span>
       </div>
       <span class="tag ${l.state === 'working' || l.state === 'running' ? 'working' : ''}">${esc(l.state)}</span>
@@ -2564,7 +2712,7 @@ async function openLaneTail(name) {
   openSheet(`lane · ${name}`, '<p class="m">loading log tail…</p>');
   try {
     const res = await api(`/api/v1/lanes/${encodeURIComponent(name)}/tail?lines=140`);
-    $('#sheet-body').innerHTML = `<pre>${esc(res.tail || '(empty log)')}</pre>`;
+    $('#sheet-body').innerHTML = laneLogHtml(res.tail);
   } catch (e) {
     $('#sheet-body').innerHTML = `<p class="msg r">${esc(e.message)}</p>`;
   }
@@ -2773,6 +2921,13 @@ window.addEventListener('hashchange', () => {
 setInterval(syncHeader, 30000);
 if (probeSecs > 0) setInterval(probeBuild, probeSecs * 1000);
 document.addEventListener('visibilitychange', probeBuild);
+
+if (new URLSearchParams(location.search).has('scene')) {
+  localStorage.setItem('drover.scene', state.sceneOpen ? '1' : '0');
+  const u = new URL(location.href);
+  u.searchParams.delete('scene');
+  history.replaceState(null, '', u.pathname + u.search + u.hash);
+}
 
 await applyScheme(state.scheme);
 await applyPack(state.pack);
