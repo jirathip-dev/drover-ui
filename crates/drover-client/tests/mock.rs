@@ -1,0 +1,248 @@
+//! Minimal Axum mock Drover server for `drover-client` integration tests.
+#![allow(clippy::unwrap_used, reason = "integration test mock server fails tests loudly")]
+
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse;
+use axum::response::sse::{Event, Sse};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use futures_util::stream;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::Mutex;
+
+#[derive(Default)]
+pub struct MockState {
+    pub stream_hits: AtomicUsize,
+    pub last_event_ids: Mutex<Vec<Option<String>>>,
+    pub auth_headers: Mutex<Vec<Option<String>>>,
+    pub stream_status: Mutex<Option<StatusCode>>,
+    pub setup_404: AtomicUsize,
+    pub board_tick: AtomicUsize,
+}
+
+pub async fn start_mock() -> (String, Arc<MockState>) {
+    let state = Arc::new(MockState::default());
+    let app = Router::new()
+        .route("/api/v1/health", get(health))
+        .route("/api/v1/status", get(status))
+        .route("/api/v1/stats", get(stats))
+        .route("/api/v1/queue", get(queue).post(queue_add))
+        .route("/api/v1/queue/{repo}/{issue}", delete(queue_remove))
+        .route("/api/v1/queue/{repo}/reorder", post(ok_handler))
+        .route("/api/v1/queue/{repo}/{issue}/blockers", post(ok_handler))
+        .route("/api/v1/queue/{repo}/{issue}/park", post(queue_park))
+        .route("/api/v1/lanes", get(lanes))
+        .route("/api/v1/lanes/{name}/tail", get(lane_tail))
+        .route("/api/v1/lanes/{name}/stop", post(lane_stop))
+        .route("/api/v1/lanes/{name}/kill", post(lane_kill))
+        .route("/api/v1/asks", get(asks))
+        .route("/api/v1/asks/{id}/answer", post(ask_answer))
+        .route("/api/v1/asks/{id}/images/{name}", get(ask_image))
+        .route("/api/v1/events", get(events))
+        .route("/api/v1/issues", get(issues))
+        .route("/api/v1/repos/{repo}/pause", post(repo_pause))
+        .route("/api/v1/repos/{repo}/prs", get(repo_prs))
+        .route("/api/v1/repos/{repo}/prs/{number}/diff", get(pr_diff))
+        .route("/api/v1/drive", post(drive))
+        .route("/api/v1/setup", get(setup))
+        .route("/api/v1/stream", get(sse_stream))
+        .with_state(state.clone());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.ok();
+    });
+    (format!("http://{addr}"), state)
+}
+
+async fn health(State(st): State<Arc<MockState>>, headers: HeaderMap) -> Json<Value> {
+    let auth = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    st.auth_headers.lock().await.push(auth);
+    Json(json!({ "ok": true, "version": "0.9.0", "sha": "abc1234" }))
+}
+
+async fn status(State(st): State<Arc<MockState>>) -> Json<Value> {
+    let tick = st.board_tick.load(Ordering::SeqCst);
+    let now = i64::try_from(tick).unwrap_or(0) * 100 + 1_700_000_000;
+    Json(json!({
+        "now": now,
+        "heavy": { "active": 1, "max": 2, "holders": [{ "repo": "drover-ui", "issue": 49, "lane": "drv-drover-ui-49-impl", "role": "impl" }] },
+        "heavy_in_flight": 1,
+        "heavy_cap": 2,
+        "repos": [{
+            "name": "drover-ui", "provider": "anvil", "slug": "drover-ui", "integration": "staging",
+            "paused": false, "auto_recovery": true, "recovery_active": false,
+            "in_flight": 1, "effective_cap": 2, "configured_cap": 2, "queued": 1, "open_asks": 1,
+            "web_url": "https://anvil.local/drover-ui", "max_rounds": 3, "heavy": true
+        }],
+        "active_lanes": [],
+        "open_asks": [],
+        "recent_events": [],
+        "recent_done": [{ "repo": "drover-ui", "issue": 48, "title": "web parity", "pr_number": 55, "merge_sha": "d8f9943", "merged_at": now - 60 }],
+        "accounts": [{
+            "provider": "claude", "active": "main", "rotation": ["main"],
+            "accounts": [{ "name": "main", "state": "signed_in", "left_pct": 82, "windows": [{ "label": "5h", "used_pct": 18 }] }]
+        }]
+    }))
+}
+
+async fn stats() -> Json<Value> {
+    Json(json!({
+        "merged_7d": 12, "merged_daily": [1, 2, 3, 2, 1, 2, 1], "done_today": 1,
+        "busy": 1, "approval": 0, "owner": 1, "rate_limited": 0, "rounds_per_issue": 1.25,
+        "in_flight": 1, "in_flight_cap": 3, "needs_you": 1, "in_progress": 1, "queued": 2
+    }))
+}
+
+#[derive(Deserialize)]
+struct QueueQ {
+    done_hours: Option<u64>,
+}
+
+async fn queue(Query(q): Query<QueueQ>) -> Json<Value> {
+    let items = json!([{
+        "repo": "drover-ui", "issue": 49, "position": 0, "stage": "impl", "round": 1,
+        "blocked_by": [], "lane": "drv-drover-ui-49-impl", "title": "Wave 1 client+ffi",
+        "failed_heads": [], "updated_at": 1_700_000_000
+    }]);
+    if let Some(hours) = q.done_hours {
+        Json(json!({ "items": items, "recent_done": [], "done_hours": hours }))
+    } else {
+        Json(items)
+    }
+}
+
+async fn queue_add(Json(body): Json<Value>) -> Json<Value> {
+    Json(json!({
+        "repo": body.get("repo"), "issue": body.get("issue"), "position": 1, "stage": "queued", "round": 0
+    }))
+}
+
+async fn queue_remove() -> Json<Value> {
+    Json(json!({ "removed": true }))
+}
+
+async fn queue_park(Json(body): Json<Value>) -> Json<Value> {
+    Json(json!({ "ok": true, "parked": body.get("parked"), "changed": true }))
+}
+
+async fn ok_handler() -> Json<Value> {
+    Json(json!({ "ok": true }))
+}
+
+async fn lanes() -> Json<Value> {
+    Json(json!([{
+        "name": "drv-drover-ui-49-impl", "repo": "drover-ui", "issue": 49, "role": "impl",
+        "state": "working", "cwd": "/tmp/wt", "tok_s": 55, "cpu_pct": 42
+    }]))
+}
+
+async fn lane_tail(Path(name): Path<String>) -> Json<Value> {
+    Json(json!({ "name": name, "tail": "compiling drover-client\n" }))
+}
+
+async fn lane_stop(Path(name): Path<String>) -> Json<Value> {
+    Json(json!({ "ok": true, "name": name, "action": "stop" }))
+}
+
+async fn lane_kill(Path(name): Path<String>) -> Json<Value> {
+    Json(json!({ "ok": true, "name": name, "action": "kill" }))
+}
+
+async fn asks() -> Json<Value> {
+    Json(json!([{
+        "id": "ask-1", "repo": "drover-ui", "issue": 49, "kind": "owner",
+        "question": "Ship Wave 1?", "options": ["Yes", "Hold"], "status": "open", "created_at": 1_700_000_000
+    }]))
+}
+
+async fn ask_answer(Path(id): Path<String>, Json(body): Json<Value>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let choice = body.get("choice").and_then(Value::as_str).unwrap_or_default();
+    if choice.trim().is_empty() {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "choice is required" }))));
+    }
+    Ok(Json(json!({
+        "id": id, "repo": "drover-ui", "issue": 49, "kind": "owner", "question": "Ship Wave 1?",
+        "options": ["Yes", "Hold"], "status": "answered", "answer": choice, "answered_by": "owner",
+        "created_at": 1_700_000_000, "answered_at": 1_700_000_050
+    })))
+}
+
+async fn ask_image() -> impl IntoResponse {
+    (StatusCode::OK, [("content-type", "image/png")], vec![137u8, 80, 78, 71])
+}
+
+async fn events(State(st): State<Arc<MockState>>) -> Json<Value> {
+    let seq = i64::try_from(st.board_tick.load(Ordering::SeqCst)).unwrap_or(0) + 10;
+    Json(json!([{
+        "seq": seq, "ts": 1_700_000_010, "repo": "drover-ui", "issue": 49,
+        "kind": "spawn-impl", "actor": "drover", "data": { "lane": "drv-drover-ui-49-impl" }
+    }]))
+}
+
+async fn issues() -> Json<Value> {
+    Json(json!([{
+        "repo": "drover-ui", "paused": false, "number": 49, "title": "Wave 1", "state": "open", "queued": true
+    }]))
+}
+
+async fn repo_pause(Path(repo): Path<String>, Json(body): Json<Value>) -> Json<Value> {
+    Json(json!({ "name": repo, "paused": body.get("paused") }))
+}
+
+async fn repo_prs() -> Json<Value> {
+    Json(json!([{
+        "number": 61, "issue": 49, "title": "Wave 1", "state": "open", "head_branch": "drover/issue-49", "base_branch": "staging"
+    }]))
+}
+
+async fn pr_diff() -> Json<Value> {
+    Json(json!({ "diff": "diff --git a/Cargo.toml b/Cargo.toml\n" }))
+}
+
+async fn drive() -> Json<Value> {
+    Json(
+        json!([{ "repo": "drover-ui", "actions": ["spawned impl"], "recovery_active": false, "effective_cap": 2, "in_flight": 1 }]),
+    )
+}
+
+async fn setup(State(st): State<Arc<MockState>>) -> impl IntoResponse {
+    if st.setup_404.load(Ordering::SeqCst) > 0 {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response();
+    }
+    Json(json!({ "repos": [{ "repo": "drover-ui", "scanned_at": 1_700_000_000, "gaps": [] }] })).into_response()
+}
+
+async fn sse_stream(State(st): State<Arc<MockState>>, headers: HeaderMap) -> impl IntoResponse {
+    let last_id = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    st.last_event_ids.lock().await.push(last_id);
+    if let Some(status) = *st.stream_status.lock().await {
+        return (status, Json(json!({ "error": "stream refused" }))).into_response();
+    }
+    let hit = st.stream_hits.fetch_add(1, Ordering::SeqCst);
+    st.board_tick.store(hit + 1, Ordering::SeqCst);
+    let payload = if hit == 0 {
+        vec![Ok::<Event, Infallible>(
+            Event::default().id("1").event("update").data("init"),
+        )]
+    } else {
+        vec![Ok::<Event, Infallible>(
+            Event::default().id("2").event("update").data("tick"),
+        )]
+    };
+    Sse::new(stream::iter(payload)).into_response()
+}

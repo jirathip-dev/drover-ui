@@ -1,1 +1,3 @@
 target/
+apple/DroverFFI/DroverFFIRust.xcframework/
+apple/DroverFFI/Sources/DroverFFI/drover_ffi.swift

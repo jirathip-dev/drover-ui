@@ -16,7 +16,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,6 +24,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Setup Rust
+        run: |
+          rustup component add rustfmt clippy
+          rustc --version && cargo --version
+      - uses: Swatinem/rust-cache@v2
       - name: gates
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
