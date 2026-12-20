@@ -58,6 +58,10 @@ const state = {
   })(),
   closedIssues: [],
   closedAt: 0,
+  setupRaw: null,
+  setup: null,
+  setupFilter: 'all',
+  setupBusy: false,
   doneHours: (() => {
     const n = Number(localStorage.getItem('drover.done-hours'));
     return [24, 72, 168].includes(n) ? n : 24;
@@ -1143,6 +1147,194 @@ function foldLive(log = [], fresh = [], windowSize = BOARD_EVENTS) {
   return gap ? fresh.slice() : mergeEvents(log, fresh);
 }
 
+// Setup / Gaps registry normalization (ratchet S3: GET /api/v1/setup, status.setup, or setup-scanned events).
+const GAP_CLOSED_RE = /^(closed|resolved|fixed|ok|pass(?:ed)?|done|absent)$/i;
+const GAP_OPT_RE = /^(listed|optional|info|advisory)$/i;
+const GAP_STATUS_ORDER = { open: 0, filed: 1, optional: 2 };
+
+/** Parse a gap's scope: `"repo"` / `"tool"` or serde enum `{ Tool: { tool, fleet } }` / `{ type: "tool", ... }`. */
+function parseGapScope(raw, g = {}) {
+  const obj = raw && typeof raw === 'object' ? raw : null;
+  const toolObj = obj?.Tool && typeof obj.Tool === 'object' ? obj.Tool
+    : obj?.tool && typeof obj.tool === 'object' ? obj.tool
+    : null;
+  const tag = String(toolObj ? 'tool' : obj ? (obj.type ?? obj.kind ?? obj.scope ?? (obj.Repo != null || obj.repo != null ? 'repo' : '')) : (raw ?? '')).trim().toLowerCase();
+  if (tag !== 'tool') return { scope: 'repo', tool: '', targetFleet: '' };
+  const tool = String(toolObj?.tool ?? obj?.tool ?? g.tool ?? g.feature ?? '').trim();
+  const targetFleet = String(toolObj?.fleet ?? obj?.fleet ?? g.tool_fleet ?? g.target_fleet ?? '').trim();
+  return { scope: 'tool', tool, targetFleet };
+}
+
+/** Resolve a gap's linked issue from explicit API fields or a matching open `setup: <repo> <item>` issue. */
+function parseGapIssue(g, defaultRepo, issues = []) {
+  const raw = g?.issue ?? g?.issue_number ?? g?.linked_issue;
+  let repo = String(g?.issue_repo ?? defaultRepo ?? '').trim();
+  let number = 0;
+  let url = String(g?.issue_url ?? g?.url ?? '').trim();
+  let title = '';
+  let state = 'open';
+  if (raw && typeof raw === 'object') {
+    number = posInt(raw.number ?? raw.issue ?? raw.id);
+    repo = String(raw.repo ?? repo).trim();
+    url = String(raw.url ?? raw.html_url ?? url).trim();
+    title = String(raw.title ?? '').trim();
+    state = String(raw.state ?? 'open').trim();
+  } else if (typeof raw === 'string') {
+    const ref = /^([^#\s]+)#(\d+)$/.exec(raw.trim());
+    if (ref) { repo = ref[1]; number = posInt(ref[2]); }
+    else number = posInt(raw.trim().replace(/^#/, ''));
+  } else {
+    number = posInt(raw);
+  }
+  if (number > 0) return { repo: repo || defaultRepo, number, url, title, state };
+  if (Array.isArray(issues) && issues.length && defaultRepo) {
+    const keys = [g?.id, g?.gap].map((x) => String(x ?? '').trim().toLowerCase()).filter(Boolean);
+    const want = new Set(keys.map((k) => `setup: ${defaultRepo.toLowerCase()} ${k}`));
+    const hit = issues.find((it) => it?.repo === defaultRepo && want.has(String(it.title ?? '').trim().toLowerCase()));
+    if (hit && posInt(hit.number)) {
+      return { repo: hit.repo, number: Number(hit.number), url: String(hit.url || ''), title: String(hit.title || ''), state: String(hit.state || 'open') };
+    }
+  }
+  return null;
+}
+
+/** Normalize one raw setup gap record into a consistent shape; closed/resolved entries get `status: 'closed'`. */
+function normalizeGap(raw, fallbackRepo = '', issues = [], fallbackTs = null) {
+  if (!raw || typeof raw !== 'object') return null;
+  const gap = String(raw.gap ?? raw.message ?? raw.title ?? raw.summary ?? raw.description ?? raw.id ?? '').trim();
+  if (!gap) return null;
+  const id = String(raw.id ?? raw.key ?? gap).trim();
+  const fix = String(raw.fix ?? raw.hint ?? raw.remediation ?? '').trim();
+  const feature = String(raw.feature ?? raw.category ?? raw.kind ?? '').trim();
+  const { scope, tool, targetFleet } = parseGapScope(raw.scope, raw);
+  const repo = String(raw.repo ?? raw.fleet ?? fallbackRepo ?? '').trim()
+    || (scope === 'tool' ? (targetFleet || (tool ? `tool:${tool}` : 'tools')) : 'fleet');
+  const issueRepo = scope === 'tool' && targetFleet ? targetFleet : repo;
+  const issue = parseGapIssue({ ...raw, id, gap }, issueRepo, issues);
+  const rawStatus = String(raw.status ?? raw.state ?? '').trim().toLowerCase();
+  if (GAP_CLOSED_RE.test(rawStatus)) {
+    return { id, gap, fix, feature: feature || tool, scope, tool, targetFleet, repo, required: false, status: 'closed', issue, scannedAt: epochSecs(raw.scanned_at ?? raw.ts ?? raw.at ?? fallbackTs) };
+  }
+  const required = !(raw.required === false || GAP_OPT_RE.test(rawStatus));
+  const status = !required ? 'optional' : (rawStatus === 'filed' || issue != null) ? 'filed' : 'open';
+  const scannedAt = epochSecs(raw.scanned_at ?? raw.ts ?? raw.at ?? fallbackTs);
+  return { id, gap, fix, feature: feature || tool, scope, tool, targetFleet, repo, required, status, issue, scannedAt };
+}
+
+/** Derive a setup payload from the newest `setup-scanned` event per repo when `/api/v1/setup` is absent. */
+function setupFromEvents(events = []) {
+  const latest = new Map();
+  for (const ev of events || []) {
+    if (ev?.kind !== 'setup-scanned' || !ev.repo) continue;
+    const prev = latest.get(ev.repo);
+    const newer = !prev || (Number(ev.seq) || 0) > (Number(prev.seq) || 0)
+      || ((Number(ev.seq) || 0) === (Number(prev.seq) || 0) && (Number(ev.ts) || 0) > (Number(prev.ts) || 0));
+    if (newer) latest.set(ev.repo, ev);
+  }
+  if (!latest.size) return null;
+  return {
+    repos: [...latest.values()].map((ev) => ({
+      repo: ev.repo,
+      scanned_at: ev.ts,
+      gaps: Array.isArray(ev.data?.gaps) ? ev.data.gaps : [],
+    })),
+  };
+}
+
+/**
+ * Normalize Drover's setup / gap registry (`GET /api/v1/setup`, `status.setup`, or `setup-scanned` events)
+ * into repo-grouped open gaps with counts and scan timestamp. Returns `available: false` when absent.
+ */
+function normalizeSetup(raw, { status = null, events = [], issues = [] } = {}) {
+  const src = raw ?? status?.setup ?? setupFromEvents(events);
+  if (!src || typeof src !== 'object') {
+    return { available: false, scannedAt: null, scannedRepos: 0, total: 0, required: 0, optional: 0, toolCount: 0, repoCount: 0, groups: [], gaps: [] };
+  }
+  let scannedAt = epochSecs(src.scanned_at ?? src.ts ?? src.at ?? src.last_scan);
+  const bumpTs = (v) => { const t = epochSecs(v); if (t != null && (scannedAt == null || t > scannedAt)) scannedAt = t; return t; };
+  const scannedRepos = new Set();
+  const repoTs = new Map();
+  const rawList = [];
+  const pushBucket = (name, entry) => {
+    const repo = String(name || entry?.repo || entry?.name || entry?.fleet || '').trim();
+    if (repo) scannedRepos.add(repo);
+    const ts = bumpTs(entry?.scanned_at ?? entry?.ts ?? entry?.at ?? entry?.last_scan);
+    if (repo && ts != null) repoTs.set(repo, Math.max(repoTs.get(repo) || 0, ts));
+    const list = Array.isArray(entry) ? entry : Array.isArray(entry?.gaps) ? entry.gaps : [];
+    for (const item of list) rawList.push({ item, repo, ts });
+  };
+  const ingestCollection = (col) => {
+    if (Array.isArray(col)) {
+      for (const el of col) {
+        if (el && typeof el === 'object' && Array.isArray(el.gaps)) pushBucket('', el);
+        else rawList.push({ item: el, repo: '', ts: null });
+      }
+    } else if (col && typeof col === 'object') {
+      for (const [k, v] of Object.entries(col)) pushBucket(k, v);
+    }
+  };
+  if (Array.isArray(src)) {
+    ingestCollection(src);
+  } else {
+    for (const key of ['repos', 'fleets', 'by_repo']) if (src[key] != null) ingestCollection(src[key]);
+    if (Array.isArray(src.gaps)) ingestCollection(src.gaps);
+    if (Array.isArray(src.tool_gaps)) {
+      for (const el of src.tool_gaps) rawList.push({ item: el && typeof el === 'object' && !el.scope ? { ...el, scope: 'tool' } : el, repo: '', ts: null });
+    }
+  }
+  const seen = new Set();
+  const gaps = [];
+  for (const { item, repo, ts } of rawList) {
+    const g = normalizeGap(item, repo, issues, ts);
+    if (!g || g.status === 'closed') continue;
+    bumpTs(g.scannedAt);
+    const dedupe = `${g.repo}|${g.scope}|${g.tool}|${g.id}|${g.gap}`;
+    if (seen.has(dedupe)) continue;
+    seen.add(dedupe);
+    gaps.push(g);
+  }
+  const byRepo = new Map();
+  for (const g of gaps) {
+    if (!byRepo.has(g.repo)) byRepo.set(g.repo, []);
+    byRepo.get(g.repo).push(g);
+  }
+  const groups = [...byRepo.entries()].map(([repo, list]) => {
+    list.sort((a, b) => (GAP_STATUS_ORDER[a.status] - GAP_STATUS_ORDER[b.status])
+      || ((a.scope === 'tool' ? 1 : 0) - (b.scope === 'tool' ? 1 : 0))
+      || a.feature.localeCompare(b.feature)
+      || a.gap.localeCompare(b.gap));
+    const req = list.filter((x) => x.required).length;
+    const latestTs = list.reduce((m, x) => (x.scannedAt != null && (m == null || x.scannedAt > m) ? x.scannedAt : m), repoTs.get(repo) ?? null);
+    return { repo, scannedAt: latestTs, required: req, optional: list.length - req, gaps: list };
+  }).sort((a, b) => (b.required - a.required) || (b.gaps.length - a.gaps.length) || a.repo.localeCompare(b.repo));
+  const required = gaps.filter((g) => g.required).length;
+  return {
+    available: true,
+    scannedAt,
+    scannedRepos: Math.max(scannedRepos.size, groups.length),
+    total: gaps.length,
+    required,
+    optional: gaps.length - required,
+    toolCount: gaps.filter((g) => g.scope === 'tool').length,
+    repoCount: groups.length,
+    groups,
+    gaps,
+  };
+}
+
+/** Filter normalized setup groups by `'all' | 'required' | 'tool'`, omitting empty groups. */
+function filterSetupGroups(setup, filter = 'all') {
+  const groups = setup?.groups || [];
+  if (filter === 'all') return groups;
+  const keep = filter === 'required' ? (g) => g.required : filter === 'tool' ? (g) => g.scope === 'tool' : () => true;
+  return groups.map((grp) => {
+    const list = grp.gaps.filter(keep);
+    if (!list.length) return null;
+    const req = list.filter((x) => x.required).length;
+    return { ...grp, required: req, optional: list.length - req, gaps: list };
+  }).filter(Boolean);
+}
+
 // ---- #48: rich lane telemetry, recent done (24h/72h/7d), backlog filtering, verdict history ----
 const DONE_WINDOWS = [24, 72, 168];
 const LIVE_CONTROL_STATES = new Set([
@@ -1586,6 +1778,28 @@ function trackMoments() {
 
 let loading = false;
 let doneReqSeq = 0;
+
+async function fetchSetup({ quiet = false } = {}) {
+  try {
+    const r = await fetch('/api/v1/setup', { cache: 'no-store' });
+    builds.seen('x-build', r.headers?.get?.('x-build'));
+    if (r.status === 404 || r.status === 405 || r.status === 501) return null;
+    if (!r.ok) {
+      let txt = `${r.status}`;
+      try { const j = await r.json(); txt = j.error || txt; } catch {}
+      throw new Error(txt);
+    }
+    return await r.json();
+  } catch (e) {
+    if (quiet) return state.setupRaw;
+    throw e;
+  }
+}
+
+function syncSetup() {
+  state.setup = normalizeSetup(state.setupRaw, { status: state.status, events: state.events, issues: state.issues });
+}
+
 async function refresh(silent = false) {
   if (loading) return;
   loading = true;
@@ -1593,13 +1807,14 @@ async function refresh(silent = false) {
   try {
     const doneHours = normalizeDoneHours(state.doneHours);
     const myDoneSeq = ++doneReqSeq;
-    const [status, stats, issues, queueRes, events, lanes] = await Promise.all([
+    const [status, stats, issues, queueRes, events, lanes, setupRaw] = await Promise.all([
       api('/api/v1/status'),
       api('/api/v1/stats'),
       api('/api/v1/issues?open=true'),
       api(`/api/v1/queue?done_hours=${doneHours}`),
       api(`/api/v1/events?limit=${BOARD_EVENTS}`),
       api('/api/v1/lanes'),
+      fetchSetup({ quiet: true }),
     ]);
     builds.seen('ui_build', status?.ui_build);
     state.status = status;
@@ -1636,8 +1851,11 @@ async function refresh(silent = false) {
       if (oldestSeq(state.log.events) !== was) Object.assign(state.log, { done: false, limit: 0 });
     }
     state.lanes = Array.isArray(lanes) ? lanes : [];
+    state.setupRaw = setupRaw;
+    syncSetup();
     state.lastUpdate = Date.now();
     renderAll();
+    if (!$('#sheet').hidden && document.querySelector('#sheet-body [data-setup-sheet]')) openSetupSheet();
     trackMoments();
     refreshEpicClosed().then((changed) => { if (changed) renderAll(); });
   } catch (e) {
@@ -2325,6 +2543,119 @@ function bindHostStrip() {
   document.querySelectorAll('[data-hoststrip]').forEach((b) => b.addEventListener('click', () => openHostSheet()));
 }
 
+const GAP_STATUS_CLASS = { open: 'bad', filed: 'paused', optional: '' };
+
+/** Compact header badge for Setup / Gaps: hidden when unavailable, `0 gaps` when healthy, `setup · N gap(s)` when open. */
+function setupBadgeHtml(setup) {
+  if (!setup?.available) return '';
+  if (setup.total === 0) {
+    return '<button type="button" class="setup-btn ok" data-open-setup data-setup-count="0" aria-haspopup="dialog" aria-label="setup: 0 gaps"><span>0 gaps</span></button>';
+  }
+  const cls = setup.required > 0 ? ' warn' : '';
+  const n = setup.total;
+  const label = `${n} ${n === 1 ? 'gap' : 'gaps'}`;
+  return `<button type="button" class="setup-btn${cls}" data-open-setup data-setup-count="${n}" aria-haspopup="dialog" aria-label="setup: ${esc(label)}"><span>setup · ${esc(label)}</span></button>`;
+}
+
+/** Inline summary for the Settings sheet's [setup] row. */
+function setupSummaryHtml(setup) {
+  if (!setup?.available) return '<span class="m" data-setup-unavailable>unavailable</span>';
+  if (setup.total === 0) return '<span class="g" data-setup-count="0">0 gaps</span>';
+  const n = setup.total;
+  const parts = [`<span class="${setup.required ? 'a' : ''}" data-setup-count="${n}">${n} ${n === 1 ? 'gap' : 'gaps'}</span>`];
+  if (setup.required && setup.optional) parts.push(`<span class="m">${setup.required} req · ${setup.optional} opt</span>`);
+  else if (setup.toolCount) parts.push(`<span class="m">${setup.toolCount} tool</span>`);
+  return parts.join('<span class="m"> · </span>');
+}
+
+/** One gap row inside a repo group: status pill, feature/tool badges, linked issue, gap description and fix hint. */
+function setupGapRowHtml(g) {
+  const stCls = GAP_STATUS_CLASS[g.status] || '';
+  const badges = [
+    `<span class="lbl${stCls ? ` ${stCls}` : ''}" data-gap-status="${esc(g.status)}">${esc(g.status)}</span>`,
+    g.feature ? `<span class="lbl" data-gap-feature="${esc(g.feature)}">${esc(g.feature)}</span>` : '',
+    g.scope === 'tool' ? `<span class="lbl stage s-p" data-gap-scope="tool">${esc(g.tool && g.tool !== g.feature ? `tool:${g.tool}` : 'tool')}</span>` : '',
+  ].filter(Boolean).join(' ');
+  let issHtml = '';
+  let rowAttrs = '';
+  if (g.issue?.number) {
+    const issRepo = g.issue.repo || g.repo;
+    const fullRef = `${issRepo}#${g.issue.number}`;
+    const shortRef = issRepo && issRepo !== g.repo ? fullRef : `#${g.issue.number}`;
+    const href = anvilLink('issues', issRepo, g.issue.number, g.issue.url);
+    issHtml = href
+      ? `<a class="lnk setup-iss" href="${esc(href)}" target="_blank" rel="noopener" data-gap-issue="${esc(fullRef)}">${esc(shortRef)}</a>`
+      : `<span class="lbl setup-iss" data-gap-issue="${esc(fullRef)}">${esc(shortRef)}</span>`;
+    rowAttrs = ` data-gap-open-repo="${esc(issRepo)}" data-gap-open-num="${g.issue.number}"`;
+  }
+  return `<div class="setup-row${rowAttrs ? ' tap' : ''}" data-gap-id="${esc(g.id)}"${rowAttrs}>` +
+    `<div class="setup-top">${badges}${issHtml}</div>` +
+    `<div class="setup-gap">${esc(g.gap)}</div>` +
+    `${g.fix ? `<div class="setup-fix m">fix: ${esc(g.fix)}</div>` : ''}</div>`;
+}
+
+/** The Setup / Gaps sheet body: summary badge, 1-tap refresh, optional scope/required filters, and repo-grouped gaps. */
+function setupSheetHtml(setup, { filter = 'all', busy = false } = {}) {
+  const s = setup && typeof setup === 'object' ? setup : normalizeSetup(null);
+  const age = s.scannedAt ? `${relAge(s.scannedAt)} ago` : '';
+  const metaBits = [];
+  if (!s.available) {
+    metaBits.push('<span class="m">registry unavailable</span>');
+  } else if (s.total === 0) {
+    metaBits.push('<span class="lbl ok" data-setup-badge="ok">0 gaps</span>');
+    if (s.scannedRepos) metaBits.push(`<span class="m">${s.scannedRepos} ${s.scannedRepos === 1 ? 'repo' : 'repos'}</span>`);
+    if (age) metaBits.push(`<span class="m">scanned ${esc(age)}</span>`);
+  } else {
+    metaBits.push(`<span class="lbl${s.required ? ' paused' : ''}" data-setup-badge="gaps">${s.total} ${s.total === 1 ? 'gap' : 'gaps'}</span>`);
+    const breakdown = [
+      s.required ? `${s.required} req` : '',
+      s.optional ? `${s.optional} opt` : '',
+      s.toolCount ? `${s.toolCount} tool` : '',
+    ].filter(Boolean).join(' · ');
+    if (breakdown) metaBits.push(`<span class="m">${esc(breakdown)}</span>`);
+    if (age) metaBits.push(`<span class="m">scanned ${esc(age)}</span>`);
+  }
+  const bar = `<div class="setup-bar"><div class="setup-meta">${metaBits.join('')}</div>` +
+    `<button type="button" data-setup-refresh${busy ? ' aria-busy="true" disabled' : ''}><span>refresh</span></button></div>`;
+  const showFilters = s.available && s.total > 0 && ((s.required > 0 && s.optional > 0) || s.toolCount > 0);
+  const activeFilter = showFilters && (filter === 'required' && s.required > 0 || filter === 'tool' && s.toolCount > 0) ? filter : 'all';
+  const chips = showFilters
+    ? `<div class="chips setup-chips">` +
+      `<button type="button" class="${activeFilter === 'all' ? 'on' : ''}" data-setup-filter="all"><span>all ${s.total}</span></button>` +
+      `${s.required > 0 && s.optional > 0 ? `<button type="button" class="${activeFilter === 'required' ? 'on' : ''}" data-setup-filter="required"><span>required ${s.required}</span></button>` : ''}` +
+      `${s.toolCount > 0 ? `<button type="button" class="${activeFilter === 'tool' ? 'on' : ''}" data-setup-filter="tool"><span>tool ${s.toolCount}</span></button>` : ''}` +
+      `</div>`
+    : '';
+  let body = '';
+  if (!s.available) {
+    body = '<p class="m" data-setup-empty="unavailable">setup gap registry not reported by this drover build (GET /api/v1/setup)</p>';
+  } else if (s.total === 0) {
+    const scopeTxt = s.scannedRepos ? ` (${s.scannedRepos} ${s.scannedRepos === 1 ? 'repo' : 'repos'} scanned)` : '';
+    body = `<div class="setup-ok" data-setup-empty="healthy"><span class="lbl ok">0 gaps</span><span class="m">all repos and tools ready${esc(scopeTxt)}</span></div>`;
+  } else {
+    const groups = filterSetupGroups(s, activeFilter);
+    if (!groups.length) {
+      body = '<p class="m" data-setup-empty="filtered">no gaps match this filter</p>';
+    } else {
+      body = `<div class="setup-grid" data-setup-groups>${groups.map((grp) => {
+        const gAge = grp.scannedAt ? ` <span class="m">· ${esc(relAge(grp.scannedAt))} ago</span>` : '';
+        const cnt = grp.gaps.length;
+        const cntTxt = grp.required && grp.optional ? `${grp.required} req · ${grp.optional} opt` : `${cnt} ${cnt === 1 ? 'gap' : 'gaps'}`;
+        return `<section class="setup-card" data-setup-repo="${esc(grp.repo)}">` +
+          `<div class="setup-h"><span class="setup-rt"><b>${esc(grp.repo)}</b>${gAge}</span>` +
+          `<span class="lbl${grp.required ? ' paused' : ''}" data-repo-gap-count="${cnt}">${esc(cntTxt)}</span></div>` +
+          `${grp.gaps.map(setupGapRowHtml).join('')}</section>`;
+      }).join('')}</div>`;
+    }
+  }
+  return `<div data-setup-sheet>${bar}${chips}${body}</div>`;
+}
+
+/** Taps on any Setup / Gaps badge open the Setup / Gaps sheet. */
+function bindSetupButtons() {
+  document.querySelectorAll('[data-open-setup]').forEach((b) => b.addEventListener('click', () => openSetupSheet()));
+}
+
 /** Per-repo cap (effective vs configured), heavy flag and auto-recovery state. */
 function repoCapsHtml(r) {
   const eff = r.effective_cap ?? r.configured_cap;
@@ -2749,6 +3080,7 @@ function renderQueue() {
   $('#main').innerHTML = `
     <div class="tabh">
       <span class="tw"><b>the paddock</b> <span class="m">· queue</span></span>
+      ${setupBadgeHtml(state.setup)}
       <button id="btn-fleets" type="button"><span>fleets…</span></button>
       <button id="btn-drive" type="button"><span>drive now</span></button>
     </div>
@@ -2796,6 +3128,7 @@ function renderQueue() {
   $('#btn-fleets').addEventListener('click', openFleetsSheet);
   $('#btn-drive').addEventListener('click', () => triggerDrive(state.repoFilter || null));
   bindHostStrip();
+  bindSetupButtons();
   $('#btn-backlog')?.addEventListener('click', () => openBacklogSheet(state.repoFilter || ''));
   $('#btn-new-issue').addEventListener('click', openNewIssueSheet);
   $('#btn-clear-repo')?.addEventListener('click', () => { state.repoFilter = ''; state.issueLimit = 80; renderQueue(); });
@@ -3150,6 +3483,24 @@ function eventSummary(ev) {
       tone: k === 'mirror-failed' ? 'bad' : '',
     };
   }
+  if (k === 'setup-scanned') {
+    const n = Array.isArray(d.gaps) ? d.gaps.length : 0;
+    return {
+      sprite: n ? 'needs' : 'done',
+      ascii: n ? '!' : '✓',
+      title: `setup scan · ${n} ${n === 1 ? 'gap' : 'gaps'}`,
+      sub: `${issueRef}${n ? ` · ${trunc(d.gaps.map((g) => g?.id || g?.gap).filter(Boolean).join(', '), 90)}` : ''}`,
+      tone: n ? 'warn' : '',
+    };
+  }
+  if (k === 'gap-closed') {
+    return {
+      sprite: 'done',
+      ascii: '✓',
+      title: `gap closed${d.item ? ` · ${trunc(d.item, 60)}` : ''}`,
+      sub: `${issueRef}${d.sha ? ` · @${String(d.sha).slice(0, 7)}` : ''}`,
+    };
+  }
   return {
     sprite: 'queued',
     ascii: '·',
@@ -3370,6 +3721,7 @@ function renderLanes() {
   $('#main').innerHTML = `
     <div class="tabh">
       <span class="tw"><b>lanes</b> <span class="m">· shed</span></span>
+      ${setupBadgeHtml(state.setup)}
       <button id="btn-drive-lanes" type="button"><span>drive now</span></button>
     </div>
     ${hostStripHtml(state.status)}
@@ -3393,6 +3745,7 @@ function renderLanes() {
 
   $('#btn-drive-lanes').addEventListener('click', () => triggerDrive(null));
   bindHostStrip();
+  bindSetupButtons();
   $('#btn-toggle-repos').addEventListener('click', () => {
     state.reposExpanded = !state.reposExpanded;
     localStorage.setItem('drover.repos-expanded', state.reposExpanded ? '1' : '0');
@@ -3644,6 +3997,53 @@ function openHostSheet() {
   openSheet('limits & barn', hostSheetHtml(state.status));
 }
 
+function openSetupSheet() {
+  const setup = state.setup || normalizeSetup(state.setupRaw, { status: state.status, events: state.events, issues: state.issues });
+  const title = setup.available
+    ? `setup · ${setup.total} ${setup.total === 1 ? 'gap' : 'gaps'}`
+    : 'setup · gaps';
+  openSheet(title, setupSheetHtml(setup, { filter: state.setupFilter, busy: state.setupBusy }), (root) => {
+    root.querySelector('[data-setup-refresh]')?.addEventListener('click', () => refreshSetup());
+    root.querySelectorAll('[data-setup-filter]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.setupFilter = b.dataset.setupFilter || 'all';
+        openSetupSheet();
+      });
+    });
+    root.querySelectorAll('[data-gap-open-repo]').forEach((row) => {
+      row.addEventListener('click', (e) => {
+        if (e.target instanceof Element && e.target.closest('a[href]')) return;
+        const repo = row.dataset.gapOpenRepo;
+        const num = Number(row.dataset.gapOpenNum);
+        const q = pickQueueEntry(state.queue, repo, num);
+        const it = (state.issues || []).find((x) => x.repo === repo && Number(x.number) === num)
+          || (q ? { repo: q.repo, number: q.issue, title: q.title || `(issue #${q.issue})`, state: 'open', labels: [] } : null);
+        if (it) openIssueSheet(it);
+      });
+    });
+  });
+}
+
+async function refreshSetup() {
+  if (state.setupBusy) return;
+  state.setupBusy = true;
+  const isOpen = () => !$('#sheet').hidden && Boolean(document.querySelector('#sheet-body [data-setup-sheet]'));
+  if (isOpen()) openSetupSheet();
+  try {
+    state.setupRaw = await fetchSetup({ quiet: false });
+    syncSetup();
+    const s = state.setup;
+    if (!s.available) showToast('setup registry unavailable', 'a');
+    else showToast(`setup refreshed · ${s.total} ${s.total === 1 ? 'gap' : 'gaps'}`, s.required ? 'a' : 'g');
+  } catch (e) {
+    showToast(`setup refresh failed: ${e.message}`, 'r');
+  } finally {
+    state.setupBusy = false;
+    if (isOpen()) openSetupSheet();
+    renderAll();
+  }
+}
+
 function openEventSheet(ev) {
   const s = eventSummary(ev);
   const body = ev.data?.body ? `<div class="body-md">${esc(ev.data.body)}</div>` : '';
@@ -3829,6 +4229,7 @@ async function openLaneTail(name) {
 
 function openSettingsSheet() {
   const limParts = stripProviderParts(state.status);
+  const setup = state.setup || normalizeSetup(null);
   const curScheme = SCHEMES.find((s) => s.id === state.scheme) || SCHEMES[0];
   openSheet('settings', `
     ${pushSupported(window) ? `
@@ -3846,6 +4247,11 @@ function openSettingsSheet() {
     <div class="bar lim-entry">
       <button type="button" data-open-limits><span>limits</span></button>
       ${limParts.length ? `<span class="lim-sum" data-settings-limits>${limParts.join('<span class="m"> · </span>')}</span>` : ''}
+    </div>
+    <p class="sh">setup &amp; gaps</p>
+    <div class="bar lim-entry">
+      <button type="button" data-open-setup><span>setup</span></button>
+      <span class="lim-sum" data-settings-setup>${setupSummaryHtml(setup)}</span>
     </div>
     <details class="sch-fold" data-scheme-picker>
       <summary class="row tap sch-sum">
@@ -3869,6 +4275,7 @@ function openSettingsSheet() {
     const pushRow = root.querySelector('[data-push-toggle]');
     if (pushRow) bindPushRow(pushRow);
     root.querySelector('[data-open-limits]')?.addEventListener('click', () => openHostSheet());
+    root.querySelector('[data-open-setup]')?.addEventListener('click', () => openSetupSheet());
     root.querySelectorAll('[data-set-scheme]').forEach((row) => {
       row.addEventListener('click', () => {
         applyScheme(row.dataset.setScheme);

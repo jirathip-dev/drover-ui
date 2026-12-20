@@ -39,7 +39,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, isActiveQueueItem, activeQueueItems, pickQueueEntry, queueMapByKey, queuedKeySet, issueSheetActions, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, shedAccountGroups, providerShort, providerTitle, quotaTone, fmtResetIn, paceLeftPct, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, blockedHtml, dagLayout, dagNeighbors, dagShown, dagGeom, dagWidth, dagPath, dagSvg, DAG, DAG_TIGHT, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive, DONE_WINDOWS, normalizeDoneHours, doneWindowLabel, fmtAge, fmtTokS, fmtBytes, laneTelemetry, recentDoneItems, filterBacklogIssues, verdictBodyMatches, issueVerdicts };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, isActiveQueueItem, activeQueueItems, pickQueueEntry, queueMapByKey, queuedKeySet, issueSheetActions, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, shedAccountGroups, providerShort, providerTitle, quotaTone, fmtResetIn, paceLeftPct, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, blockedHtml, dagLayout, dagNeighbors, dagShown, dagGeom, dagWidth, dagPath, dagSvg, DAG, DAG_TIGHT, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive, parseGapScope, parseGapIssue, normalizeGap, setupFromEvents, normalizeSetup, filterSetupGroups, DONE_WINDOWS, normalizeDoneHours, doneWindowLabel, fmtAge, fmtTokS, fmtBytes, laneTelemetry, recentDoneItems, filterBacklogIssues, verdictBodyMatches, issueVerdicts };",
     )
 );
 
@@ -798,7 +798,7 @@ function sheetSandbox(st = {}) {
   const b = boardSandbox(st);
   vm.runInContext(
     slice(appSrc, "function relAge(", "function dayBucket(") +
-      "globalThis.__g = { gatesHtml, hostStripHtml, hostSheetHtml, repoCapsHtml, prInlineHtml, roundTag, askRoundTag, stepperHtml, ciChipHtml, laneMetaHtml, laneSheetHeaderHtml, doneSectionHtml, verdictsHtml, backlogListHtml };",
+      "globalThis.__g = { gatesHtml, hostStripHtml, hostSheetHtml, setupBadgeHtml, setupSummaryHtml, setupSheetHtml, repoCapsHtml, prInlineHtml, roundTag, askRoundTag, stepperHtml, ciChipHtml, laneMetaHtml, laneSheetHeaderHtml, doneSectionHtml, verdictsHtml, backlogListHtml };",
     b.ctx,
   );
   return { ...b, g: b.ctx.__g };
@@ -2321,6 +2321,300 @@ test("#45: index.html includes responsive 390px-safe CSS for the compact strip a
   assert.match(html, /\.lim-track\{[^}]*position:relative[^}]*overflow:hidden/);
   assert.match(html, /\.lim-pace\{[^}]*position:absolute/);
   assert.match(html, /\.lim-top\{[^}]*flex-wrap:wrap/);
+});
+
+// ---- #53: Ratchet S3 Setup / Gaps screen (GET /api/v1/setup, repo/tool gaps, linked issues, 1-tap refresh) ----
+const NOW53 = Math.floor(Date.now() / 1000);
+const SETUP_PAYLOAD = {
+  scanned_at: NOW53 - 180,
+  repos: [
+    {
+      repo: "drover",
+      scanned_at: NOW53 - 180,
+      gaps: [
+        {
+          id: "gatekeeper-holds",
+          gap: "no [law] gate names a holds file",
+          fix: "add holds = [...] to each [law]",
+          scope: "repo",
+          required: true,
+          feature: "gatekeeper",
+          issue: 97,
+          issue_url: "http://127.0.0.1:7781/api/v1/repos/drover/issues/97",
+        },
+        {
+          id: "speed-app-recipe",
+          gap: "no .drover/ratchet/speed-app.toml recipe",
+          fix: "add .drover/ratchet/speed-app.toml",
+          scope: "repo",
+          required: false,
+          feature: "ratchet",
+        },
+        {
+          id: "already-fixed",
+          gap: "closed gap should be hidden",
+          fix: "none",
+          scope: "repo",
+          required: true,
+          status: "closed",
+        },
+      ],
+    },
+    {
+      repo: "cooee",
+      scanned_at: NOW53 - 300,
+      gaps: [
+        {
+          id: "r2-secret",
+          gap: "missing secret: R2_BACKUP_KEY",
+          fix: "set R2_BACKUP_KEY in drover.toml secrets",
+          scope: "repo",
+          required: true,
+          feature: "secrets",
+        },
+        {
+          id: "gatekeeper:mutants",
+          gap: "cargo-mutants recipe needs `mutants` in setup",
+          fix: "release gatekeeper with it",
+          scope: { Tool: { tool: "gatekeeper", fleet: "gatekeeper" } },
+          required: true,
+          feature: "gatekeeper",
+          issue: { repo: "gatekeeper", number: 14, url: "http://127.0.0.1:7781/api/v1/repos/gatekeeper/issues/14" },
+        },
+      ],
+    },
+    {
+      repo: "drover-ui",
+      scanned_at: NOW53 - 120,
+      gaps: [],
+    },
+  ],
+};
+
+test("#53: normalizeSetup parses repo-grouped, flat, tool-scoped, status.setup and setup-scanned event shapes", () => {
+  // Absent everywhere -> unavailable
+  const none = pure.normalizeSetup(null);
+  assert.deepEqual([none.available, none.total, none.groups.length], [false, 0, 0]);
+
+  // Repo-grouped payload from GET /api/v1/setup
+  const s = pure.normalizeSetup(SETUP_PAYLOAD, {
+    issues: [{ repo: "cooee", number: 41, title: "setup: cooee r2-secret", state: "open", url: "http://127.0.0.1:7781/api/v1/repos/cooee/issues/41" }],
+  });
+  assert.equal(s.available, true);
+  assert.equal(s.scannedRepos, 3, "counts scanned healthy repos too");
+  assert.equal(s.total, 4, "closed gap excluded");
+  assert.equal(s.required, 3);
+  assert.equal(s.optional, 1);
+  assert.equal(s.toolCount, 1);
+  assert.deepEqual(s.groups.map((g) => `${g.repo}:${g.required}/${g.optional}`), ["cooee:2/0", "drover:1/1"]);
+  // Auto-matched open `setup: <repo> <id>` issue when API omits `issue`
+  const r2 = s.groups[0].gaps.find((g) => g.id === "r2-secret");
+  assert.deepEqual([r2.status, r2.issue?.repo, r2.issue?.number], ["filed", "cooee", 41]);
+  // Serde Tool scope keeps targetFleet and cross-repo linked issue
+  const gkTool = s.groups[0].gaps.find((g) => g.id === "gatekeeper:mutants");
+  assert.deepEqual([gkTool.scope, gkTool.tool, gkTool.targetFleet, gkTool.issue?.repo, gkTool.issue?.number], ["tool", "gatekeeper", "gatekeeper", "gatekeeper", 14]);
+  // Optional gap gets status `optional`
+  const opt = s.groups[1].gaps.find((g) => g.id === "speed-app-recipe");
+  assert.deepEqual([opt.required, opt.status, opt.issue], [false, "optional", null]);
+
+  // Flat gaps + tool_gaps + dedupe + string `repo#num` issue
+  const flat = pure.normalizeSetup({
+    gaps: [
+      { repo: "a", id: "hook", gap: "missing post-receive hook", fix: "install hook", feature: "hooks", issue: "a#7" },
+      { repo: "a", id: "hook", gap: "missing post-receive hook", fix: "install hook", feature: "hooks", issue: "a#7" },
+    ],
+    tool_gaps: [{ tool: "shed", gap: "has no setup --json", fix: "add subcommand" }],
+  });
+  assert.equal(flat.total, 2, "duplicate gap deduped");
+  assert.equal(flat.toolCount, 1);
+  assert.deepEqual(flat.groups.map((g) => g.repo), ["a", "tool:shed"]);
+  assert.equal(flat.groups[0].gaps[0].issue?.number, 7);
+
+  // Healthy empty payload -> available: true, 0 gaps
+  const healthy = pure.normalizeSetup({ repos: [{ repo: "drover", gaps: [] }, { repo: "drover-ui", gaps: [] }] });
+  assert.deepEqual([healthy.available, healthy.total, healthy.scannedRepos, healthy.groups.length], [true, 0, 2, 0]);
+
+  // Fallback to status.setup and to newest setup-scanned event per repo
+  const fromStatus = pure.normalizeSetup(null, { status: { setup: { gaps: [{ repo: "x", gap: "g1", fix: "f1" }] } } });
+  assert.deepEqual([fromStatus.available, fromStatus.total, fromStatus.groups[0].repo], [true, 1, "x"]);
+
+  const fromEvents = pure.normalizeSetup(null, {
+    events: [
+      { seq: 1, kind: "setup-scanned", repo: "drover", ts: 100, data: { gaps: [{ id: "old", gap: "old gap" }] } },
+      { seq: 2, kind: "setup-scanned", repo: "drover", ts: 200, data: { gaps: [{ id: "new", gap: "new gap", required: true }] } },
+    ],
+  });
+  assert.deepEqual([fromEvents.available, fromEvents.total, fromEvents.gaps[0].id], [true, 1, "new"]);
+
+  // Filter helper
+  assert.deepEqual(pure.filterSetupGroups(s, "required").map((g) => `${g.repo}:${g.gaps.length}`), ["cooee:2", "drover:1"]);
+  assert.deepEqual(pure.filterSetupGroups(s, "tool").map((g) => `${g.repo}:${g.gaps.length}`), ["cooee:1"]);
+});
+
+test("#53: setupBadgeHtml hides when unavailable, shows clean `0 gaps` when healthy, and renders in Queue + Lanes", () => {
+  const { g, t, host, ctx } = sheetSandbox();
+  assert.equal(g.setupBadgeHtml(null), "");
+  assert.equal(g.setupBadgeHtml(pure.normalizeSetup(null)), "");
+
+  const healthy = pure.normalizeSetup({ repos: [{ repo: "drover", gaps: [] }] });
+  const okBadge = g.setupBadgeHtml(healthy);
+  assert.match(okBadge, /class="setup-btn ok" data-open-setup data-setup-count="0"[^>]*><span>0 gaps<\/span>/);
+
+  const open = pure.normalizeSetup(SETUP_PAYLOAD);
+  const warnBadge = g.setupBadgeHtml(open);
+  assert.match(warnBadge, /class="setup-btn warn" data-open-setup data-setup-count="4"[^>]*><span>setup · 4 gaps<\/span>/);
+
+  const singleOpt = pure.normalizeSetup({ gaps: [{ repo: "a", gap: "opt", required: false }] });
+  assert.match(g.setupBadgeHtml(singleOpt), /class="setup-btn" data-open-setup data-setup-count="1"[^>]*><span>setup · 1 gap<\/span>/);
+
+  // Queue and Lanes tabs render the badge when available
+  ctx.state.setup = open;
+  t.renderQueue();
+  assert.match(host.innerHTML, /data-open-setup data-setup-count="4"[^>]*><span>setup · 4 gaps<\/span>/);
+  t.renderLanes();
+  assert.match(host.innerHTML, /data-open-setup data-setup-count="4"[^>]*><span>setup · 4 gaps<\/span>/);
+
+  ctx.state.setup = healthy;
+  t.renderQueue();
+  assert.match(host.innerHTML, /data-open-setup data-setup-count="0"[^>]*><span>0 gaps<\/span>/);
+});
+
+test("#53: setupSheetHtml renders repo-grouped gaps with status, linked issue, fix, filters, 1-tap refresh, healthy state and XSS escaping", () => {
+  const { g } = sheetSandbox({
+    status: {
+      repos: [
+        { name: "drover", provider: "anvil", slug: "drover", web_url: "http://127.0.0.1:7781/api/v1/repos/drover" },
+        { name: "gatekeeper", provider: "anvil", slug: "gatekeeper", web_url: "http://127.0.0.1:7781/api/v1/repos/gatekeeper" },
+      ],
+      open_asks: [],
+    },
+  });
+  const setup = pure.normalizeSetup(SETUP_PAYLOAD);
+  const html = g.setupSheetHtml(setup);
+  assert.match(html, /data-setup-sheet/);
+  assert.match(html, /data-setup-badge="gaps">4 gaps</);
+  assert.match(html, /<button type="button" data-setup-refresh><span>refresh<\/span><\/button>/);
+  assert.match(html, /data-setup-filter="all"><span>all 4<\/span>/);
+  assert.match(html, /data-setup-filter="required"><span>required 3<\/span>/);
+  assert.match(html, /data-setup-filter="tool"><span>tool 1<\/span>/);
+  // Grouped by repo: cooee card + drover card
+  const cooeeCard = html.split('data-setup-repo="cooee"')[1].split("</section>")[0];
+  assert.match(cooeeCard, /data-gap-status="open">open</);
+  assert.match(cooeeCard, /data-gap-feature="secrets">secrets</);
+  assert.match(cooeeCard, /data-gap-scope="tool">tool</);
+  assert.match(cooeeCard, /<a class="lnk setup-iss" href="https:\/\/localhost:3443\/gatekeeper\/issues\/14" target="_blank" rel="noopener" data-gap-issue="gatekeeper#14">gatekeeper#14<\/a>/);
+  assert.match(cooeeCard, /fix: release gatekeeper with it/);
+
+  const droverCard = html.split('data-setup-repo="drover"')[1].split("</section>")[0];
+  assert.match(droverCard, /data-gap-status="filed">filed</);
+  assert.match(droverCard, /<a class="lnk setup-iss" href="https:\/\/localhost:3443\/drover\/issues\/97" target="_blank" rel="noopener" data-gap-issue="drover#97">#97<\/a>/);
+  assert.match(droverCard, /data-gap-status="optional">optional</);
+
+  // Busy refresh state disables button with aria-busy
+  assert.match(g.setupSheetHtml(setup, { busy: true }), /data-setup-refresh aria-busy="true" disabled/);
+
+  // Tool filter narrows to cooee only
+  const toolOnly = g.setupSheetHtml(setup, { filter: "tool" });
+  assert.ok(toolOnly.includes('data-setup-repo="cooee"') && !toolOnly.includes('data-setup-repo="drover"'));
+
+  // Healthy 0-gaps state
+  const okHtml = g.setupSheetHtml(pure.normalizeSetup({ repos: [{ repo: "drover", gaps: [] }] }));
+  assert.match(okHtml, /data-setup-empty="healthy"[\s\S]*0 gaps[\s\S]*1 repo scanned/);
+
+  // Unavailable state
+  const unavailHtml = g.setupSheetHtml(pure.normalizeSetup(null));
+  assert.match(unavailHtml, /data-setup-empty="unavailable"/);
+
+  // XSS escaping across every API field
+  const xss = pure.normalizeSetup({
+    gaps: [{
+      repo: "<repo>",
+      id: "<id>",
+      gap: "<img src=x onerror=alert(1)>",
+      fix: "<script>bad()</script>",
+      feature: "<feat>",
+      scope: { Tool: { tool: "<tool>", fleet: "" } },
+    }],
+  });
+  const xssHtml = g.setupSheetHtml(xss);
+  assert.ok(!/<repo>|<id>|<img |<script>|<feat>|<tool>/.test(xssHtml), "all gap strings escaped");
+  assert.ok(xssHtml.includes("&lt;img src=x onerror=alert(1)&gt;") && xssHtml.includes("&lt;script&gt;bad()&lt;/script&gt;"));
+});
+
+test("#53: Settings [setup] button and 1-tap refresh inside Setup sheet fetch /api/v1/setup and update view", async () => {
+  const s = sheetSandbox({ status: { repos: [], open_asks: [] } });
+  s.ctx.state.setup = pure.normalizeSetup(SETUP_PAYLOAD);
+  const events = [];
+  const clicks = {};
+  const makeBtn = (key) => ({ addEventListener: (ev, fn) => { clicks[`${key}:${ev}`] = fn; } });
+  const root = {
+    querySelector: (sel) => (sel === "[data-open-setup]" ? makeBtn("settings-setup")
+      : sel === "[data-setup-refresh]" ? makeBtn("refresh") : null),
+    querySelectorAll: () => [],
+  };
+  let opened = null;
+  let rendered = 0;
+  let toasts = [];
+  let fetchCalls = 0;
+  let sheetHidden = false;
+  Object.assign(s.ctx, {
+    PACKS: ["farm"], SCHEMES: [{ id: "clean-dark", label: "Clean dark" }],
+    window: {}, pushSupported: () => false, pushLabel: () => "",
+    builds: { seen() {} },
+    $: (sel) => (sel === "#sheet" ? { hidden: sheetHidden } : null),
+    document: { querySelector: (sel) => (sel === "#sheet-body [data-setup-sheet]" ? {} : null) },
+    fetch: async (url) => {
+      fetchCalls++;
+      assert.equal(url, "/api/v1/setup");
+      return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ repos: [{ repo: "drover", gaps: [] }] }) };
+    },
+    openSheet: (title, html, bind) => { opened = { title, html }; events.push(title); bind?.(root); },
+    openHostSheet() {}, openIssueSheet() {}, closeSheet() {}, applyPack() {}, applyScheme() {},
+    renderAll: () => { rendered++; },
+    showToast: (msg, tone) => { toasts.push(`${tone}:${msg}`); },
+  });
+  vm.runInContext(
+    slice(appSrc, "async function fetchSetup(", "async function refresh(") +
+    slice(appSrc, "function openSetupSheet(", "function openEventSheet(") +
+    slice(appSrc, "function openSettingsSheet(", "// Web Push opt-in"),
+    s.ctx,
+  );
+
+  // Settings sheet shows [setup] entry and opens Setup sheet
+  s.ctx.openSettingsSheet();
+  assert.match(opened.html, /<button type="button" data-open-setup><span>setup<\/span><\/button>/);
+  assert.match(opened.html, /data-settings-setup>[\s\S]*4 gaps/);
+  clicks["settings-setup:click"]();
+  assert.equal(opened.title, "setup · 4 gaps");
+
+  // 1-tap refresh re-fetches /api/v1/setup and updates to healthy 0 gaps
+  await clicks["refresh:click"]();
+  assert.equal(fetchCalls, 1);
+  assert.equal(s.ctx.state.setup.total, 0);
+  assert.equal(opened.title, "setup · 0 gaps");
+  assert.match(opened.html, /data-setup-empty="healthy"[\s\S]*0 gaps/);
+  assert.equal(rendered, 1);
+  assert.deepEqual(toasts, ["g:setup refreshed · 0 gaps"]);
+});
+
+test("#53: eventSummary formats setup-scanned and gap-closed events; index.html has responsive Setup CSS and bumped app.js version", () => {
+  const ctx = { trunc: (s, n) => String(s).slice(0, n), parseGates: pure.parseGates };
+  vm.createContext(ctx);
+  vm.runInContext(slice(appSrc, "function eventSummary(", "/** The logbook for the current filter") + "globalThis.__es = eventSummary;", ctx);
+  const scan = ctx.__es({ kind: "setup-scanned", repo: "drover", data: { gaps: [{ id: "gatekeeper-holds" }, { id: "hooks" }] } });
+  assert.deepEqual([scan.title, scan.tone], ["setup scan · 2 gaps", "warn"]);
+  assert.match(scan.sub, /drover · gatekeeper-holds, hooks/);
+  const clean = ctx.__es({ kind: "setup-scanned", repo: "drover", data: { gaps: [] } });
+  assert.deepEqual([clean.title, clean.tone], ["setup scan · 0 gaps", ""]);
+  const closed = ctx.__es({ kind: "gap-closed", repo: "drover", issue: 97, data: { item: "gatekeeper-holds", sha: "abcdef1234" } });
+  assert.equal(closed.title, "gap closed · gatekeeper-holds");
+  assert.equal(closed.sub, "drover#97 · @abcdef1");
+
+  const html = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  assert.match(html, /\.setup-card\{[^}]*box-sizing:border-box;width:100%/);
+  assert.match(html, /\.setup-bar\{[^}]*flex-wrap:wrap/);
+  assert.match(html, /\.setup-top\{[^}]*flex-wrap:wrap/);
+  assert.match(html, /\/app\.js\?v=24/);
 });
 
 // ---- #48: rich lane telemetry & controls, Queue done 24h, backlog drawer, issue verdict sheet ----

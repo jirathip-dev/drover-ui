@@ -169,6 +169,23 @@
   .verd-prev{padding:var(--s2);margin:var(--s1) 0;border:1px solid var(--line);border-radius:6px;background:var(--card)}
   .bl-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);margin:var(--s2) 0}
   .bl-bar input{flex:1 1 180px;height:var(--ctl);box-sizing:border-box;font-size:var(--fs)}
+  /* Setup / Gaps badge & sheet (ratchet S3) */
+  .setup-btn.ok{color:var(--g)}.setup-btn.warn{color:var(--a)}
+  .setup-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s2);margin:var(--s2) 0}
+  .setup-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);font-size:var(--fs-meta);min-width:0}
+  .setup-chips{margin:var(--s1) 0 var(--s2)}
+  .setup-grid{display:flex;flex-direction:column;gap:var(--s2);margin:var(--s2) 0}
+  .setup-card{box-sizing:border-box;width:100%;border:1px solid var(--edge);border-radius:6px;background:var(--card);padding:var(--s2)}
+  .setup-h{display:flex;align-items:baseline;justify-content:space-between;gap:var(--s2);padding-bottom:var(--s1);border-bottom:1px solid var(--line)}
+  .setup-rt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .setup-row{padding:var(--s2) 0;border-bottom:1px solid var(--line)}
+  .setup-row:last-child{border-bottom:0;padding-bottom:0}
+  .setup-row.tap{cursor:pointer}
+  .setup-top{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1);margin-bottom:var(--s1)}
+  .setup-iss{margin-left:auto;white-space:nowrap}
+  .setup-gap{font-size:var(--fs);line-height:1.4;overflow-wrap:anywhere}
+  .setup-fix{font-size:var(--fs-meta);margin-top:2px;overflow-wrap:anywhere}
+  .setup-ok{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);padding:var(--s3) var(--s2);border:1px solid color-mix(in srgb,var(--g) 45%,var(--edge));border-radius:6px;background:var(--card);margin:var(--s2) 0}
 </style>
 </head>
 <body>
@@ -199,6 +216,6 @@
     <div id="sheet-body" class="sb"></div>
   </div>
 </div>
-<script type="module" src="/app.js?v=23"></script>
+<script type="module" src="/app.js?v=24"></script>
 </body>
 </html>
