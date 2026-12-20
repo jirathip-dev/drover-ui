@@ -14,6 +14,9 @@ allow = [
     "Zlib",
 ]
 exceptions = [
+    { allow = ["MPL-2.0"], crate = "cbindgen" },
+    { allow = ["MPL-2.0"], crate = "dwrote" },
+    { allow = ["MPL-2.0"], crate = "option-ext" },
     { allow = ["MPL-2.0"], crate = "uniffi" },
     { allow = ["MPL-2.0"], crate = "uniffi_bindgen" },
     { allow = ["MPL-2.0"], crate = "uniffi_core" },
@@ -30,7 +33,22 @@ multiple-versions = "deny"
 wildcards = "deny"
 allow-wildcard-paths = true
 skip = [
+    { crate = "foreign-types@0.3.2", reason = "core-text / security-framework pull foreign-types 0.3 while gpui_platform_macos pulls 0.5" },
+    { crate = "foreign-types-shared@0.1.1", reason = "paired with foreign-types 0.3" },
+    { crate = "getrandom@0.3.4", reason = "rand 0.9 inside gpui pulls getrandom 0.3 while uuid/tempfile pull 0.4" },
+    { crate = "hashbrown@0.16.1", reason = "gpui 0.3 pulls hashbrown 0.16 while indexmap/uniffi pull 0.17" },
+    { crate = "heck@0.4.1", reason = "cbindgen/gpui_platform_apple build pulls heck 0.4 while strum/uniffi pull 0.5" },
+    { crate = "miniz_oxide@0.8.9", reason = "fdeflate/png inside gpui pulls miniz_oxide 0.8 while flate2 pulls 0.9" },
+    { crate = "objc2@0.5.3", reason = "accesskit_macos pulls objc2 0.5 while gpui_platform_macos pulls 0.6" },
+    { crate = "objc2-app-kit@0.2.2", reason = "accesskit_macos pulls objc2-app-kit 0.2 while gpui_platform_macos pulls 0.3" },
+    { crate = "objc2-foundation@0.2.2", reason = "accesskit_macos pulls objc2-foundation 0.2 while gpui_platform_macos pulls 0.3" },
+    { crate = "r-efi@5.3.0", reason = "getrandom 0.3 pulls r-efi 5 while getrandom 0.4 pulls 7" },
+    { crate = "serde_spanned@0.6.9", reason = "cbindgen/toml 0.8 pulls serde_spanned 0.6 while workspace toml 1.2 pulls 1.1" },
+    { crate = "spin@0.9.9", reason = "gpui transitive deps pull spin 0.9 alongside gpui's direct spin 0.10" },
     { crate = "syn@2.0.119", reason = "proc-macro dependencies pull both syn 2 and syn 3" },
+    { crate = "toml@0.8.23", reason = "cbindgen (build-dep of gpui_platform_apple) pulls toml 0.8 while workspace uses toml 1.2" },
+    { crate = "toml_datetime@0.6.11", reason = "paired with toml 0.8 via cbindgen" },
+    { crate = "winnow@0.7.15", reason = "paired with toml_edit 0.22 / toml 0.8 via cbindgen" },
 ]
 
 [sources]

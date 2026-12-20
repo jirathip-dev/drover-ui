@@ -3,7 +3,7 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -24,7 +24,17 @@ pub struct MockState {
     pub auth_headers: Mutex<Vec<Option<String>>>,
     pub stream_status: Mutex<Option<StatusCode>>,
     pub setup_404: AtomicUsize,
+    pub setup_status: Mutex<Option<StatusCode>>,
+    pub jobs_status: Mutex<Option<StatusCode>>,
+    pub jobs_body: Mutex<Option<Value>>,
     pub board_tick: AtomicUsize,
+    pub silent_after_first_stream: AtomicBool,
+    pub silent_all_streams: AtomicBool,
+    pub empty_first_stream: AtomicBool,
+    pub events_hits: AtomicUsize,
+    pub events_hit_notify: tokio::sync::Notify,
+    pub events_started: Mutex<Option<tokio::sync::oneshot::Sender<usize>>>,
+    pub events_release: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
 pub async fn start_mock() -> (String, Arc<MockState>) {
@@ -48,10 +58,13 @@ pub async fn start_mock() -> (String, Arc<MockState>) {
         .route("/api/v1/events", get(events))
         .route("/api/v1/issues", get(issues))
         .route("/api/v1/repos/{repo}/pause", post(repo_pause))
+        .route("/api/v1/repos/{repo}/issues", get(repo_issues))
         .route("/api/v1/repos/{repo}/prs", get(repo_prs))
         .route("/api/v1/repos/{repo}/prs/{number}/diff", get(pr_diff))
         .route("/api/v1/drive", post(drive))
         .route("/api/v1/setup", get(setup))
+        .route("/api/v1/jobs", get(jobs))
+        .route("/api/v1/jobs/{repo}/{job}/run", post(job_run))
         .route("/api/v1/stream", get(sse_stream))
         .with_state(state.clone());
 
@@ -183,7 +196,21 @@ async fn ask_image() -> impl IntoResponse {
     (StatusCode::OK, [("content-type", "image/png")], vec![137u8, 80, 78, 71])
 }
 
-async fn events(State(st): State<Arc<MockState>>) -> Json<Value> {
+#[derive(Deserialize)]
+struct EventsQ {
+    limit: Option<usize>,
+}
+
+async fn events(State(st): State<Arc<MockState>>, Query(q): Query<EventsQ>) -> Json<Value> {
+    st.events_hits.fetch_add(1, Ordering::SeqCst);
+    st.events_hit_notify.notify_waiters();
+    if let Some(tx) = st.events_started.lock().await.take()
+        && tx.send(q.limit.unwrap_or(0)).is_err()
+    {}
+    let release = st.events_release.lock().await.take();
+    if let Some(rx) = release {
+        drop(rx.await);
+    }
     let seq = i64::try_from(st.board_tick.load(Ordering::SeqCst)).unwrap_or(0) + 10;
     Json(json!([{
         "seq": seq, "ts": 1_700_000_010, "repo": "drover-ui", "issue": 49,
@@ -218,10 +245,42 @@ async fn drive() -> Json<Value> {
 }
 
 async fn setup(State(st): State<Arc<MockState>>) -> impl IntoResponse {
+    if let Some(status) = *st.setup_status.lock().await {
+        return (
+            status,
+            Json(json!({ "error": format!("setup status {}", status.as_u16()) })),
+        )
+            .into_response();
+    }
     if st.setup_404.load(Ordering::SeqCst) > 0 {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response();
     }
     Json(json!({ "repos": [{ "repo": "drover-ui", "scanned_at": 1_700_000_000, "gaps": [] }] })).into_response()
+}
+
+async fn repo_issues() -> Json<Value> {
+    Json(json!([{ "number": 51, "title": "Backlog item", "state": "open", "labels": ["feat"] }]))
+}
+
+async fn jobs(State(st): State<Arc<MockState>>) -> impl IntoResponse {
+    if let Some(status) = *st.jobs_status.lock().await {
+        return (
+            status,
+            Json(json!({ "error": format!("jobs status {}", status.as_u16()) })),
+        )
+            .into_response();
+    }
+    if let Some(body) = st.jobs_body.lock().await.clone() {
+        return Json(body).into_response();
+    }
+    Json(
+        json!({ "jobs": [{ "repo": "drover-ui", "job": "perf", "enabled": true, "interval_secs": 3600, "status": "ok" }] }),
+    )
+    .into_response()
+}
+
+async fn job_run(Path((repo, job)): Path<(String, String)>) -> Json<Value> {
+    Json(json!({ "started": true, "repo": repo, "job": job }))
 }
 
 async fn sse_stream(State(st): State<Arc<MockState>>, headers: HeaderMap) -> impl IntoResponse {
@@ -235,6 +294,13 @@ async fn sse_stream(State(st): State<Arc<MockState>>, headers: HeaderMap) -> imp
     }
     let hit = st.stream_hits.fetch_add(1, Ordering::SeqCst);
     st.board_tick.store(hit + 1, Ordering::SeqCst);
+    if st.silent_all_streams.load(Ordering::SeqCst) || (hit >= 1 && st.silent_after_first_stream.load(Ordering::SeqCst))
+    {
+        return Sse::new(stream::pending::<Result<Event, Infallible>>()).into_response();
+    }
+    if hit == 0 && st.empty_first_stream.load(Ordering::SeqCst) {
+        return Sse::new(stream::empty::<Result<Event, Infallible>>()).into_response();
+    }
     let payload = if hit == 0 {
         vec![Ok::<Event, Infallible>(
             Event::default().id("1").event("update").data("init"),

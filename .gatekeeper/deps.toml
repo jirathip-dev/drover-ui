@@ -1,12 +1,14 @@
 growth = 10
 
 [cargo]
-axum = "local mock Drover HTTP/SSE server for integration tests in drover-client and drover-ffi"
+axum = "local mock Drover HTTP/SSE server for integration tests in drover-client, drover-ffi, and drover-desktop"
 futures-util = "stream combinators for mock Axum SSE integration tests"
+gpui = "GPU-accelerated desktop UI framework for crates/drover-desktop on macOS"
+gpui_platform_macos = "macOS AppKit/Metal platform backend for gpui in crates/drover-desktop"
 reqwest = "async HTTP and SSE transport in drover-client (native-tls on Apple platforms)"
-serde = "typed serialization across Drover API v1 wire models and offline snapshot cache"
-serde_json = "JSON encoding/decoding for Drover REST payloads, event data, and snapshot cache"
+serde = "typed serialization across Drover API v1 wire models, desktop prefs, and offline snapshot cache"
+serde_json = "JSON encoding/decoding for Drover REST payloads, event data, desktop prefs, and snapshot cache"
 thiserror = "typed ClientError and UniFFI FfiError error enums"
-tokio = "async runtime and timers for HTTP/SSE streams and the drover-ffi bridge executor"
+tokio = "async runtime and timers for HTTP/SSE streams, drover-ffi executor, and drover-desktop background I/O"
 toml = "Cargo manifest lint-parity verification in drover-ffi tests"
 uniffi = "UniFFI 0.33 Swift 6 scaffolding and bindgen CLI for drover-ffi"

@@ -159,3 +159,69 @@ fn sse_decoder_tracks_cursor_across_chunks() {
     );
     assert_eq!(decoder.last_id(), "9");
 }
+
+struct ReenteringListener {
+    client: Arc<DroverFfiClient>,
+    tx: mpsc::UnboundedSender<(Option<FfiConnectionState>, bool, i64)>,
+}
+
+impl BoardListener for ReenteringListener {
+    fn on_state(&self, state: FfiBoardState) {
+        // Direct re-entrant read on the callback thread.
+        let direct = self.client.state();
+        // Synchronous cross-thread read simulating a Swift main-thread hop from inside on_state.
+        let client_ref = Arc::clone(&self.client);
+        let hopped = std::thread::spawn(move || client_ref.state()).join().unwrap();
+        assert_eq!(direct.snapshot.fetched_at, hopped.snapshot.fetched_at);
+        self.tx.send((None, state.stale, direct.snapshot.fetched_at)).ok();
+    }
+
+    fn on_connection(&self, conn: FfiConnectionState) {
+        let cur = self.client.state();
+        self.tx.send((Some(conn), cur.stale, cur.snapshot.fetched_at)).ok();
+    }
+
+    fn on_event(&self, _: FfiStreamEvent) {}
+    fn on_end(&self, _: Option<FfiError>) {}
+}
+
+#[tokio::test]
+async fn ffi_listener_reading_client_state_inside_on_state_does_not_deadlock() {
+    let url = spawn_tiny_drover().await;
+    let client = Arc::new(
+        DroverFfiClient::new(FfiServerConfig {
+            base_url: url,
+            bearer_token: None,
+            retry_ms: 100,
+            timeout_secs: 15,
+            cache_path: None,
+        })
+        .unwrap(),
+    );
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let listener = Arc::new(ReenteringListener {
+        client: Arc::clone(&client),
+        tx,
+    });
+    let sub = client.subscribe(24, 50, listener).unwrap();
+    let mut saw_live = false;
+    let mut saw_fresh_state = false;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some((conn, stale, fetched_at)) = rx.recv().await {
+            if conn == Some(FfiConnectionState::Live) {
+                saw_live = true;
+            }
+            if conn.is_none() && !stale && fetched_at == 500 {
+                saw_fresh_state = true;
+            }
+            if saw_live && saw_fresh_state {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("listener reading client.state() from inside on_state/on_connection must not deadlock");
+    sub.cancel();
+    assert!(saw_live && saw_fresh_state);
+}

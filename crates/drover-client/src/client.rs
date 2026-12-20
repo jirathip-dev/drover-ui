@@ -10,10 +10,10 @@ use serde_json::Value;
 use crate::error::ClientError;
 use crate::models::{
     AskAnswerRequest, AskCreateRequest, AskRecord, DashboardStats, DriveReport, DriveRequest, EventRecord, EventsQuery,
-    FleetIssue, HealthResponse, HostIssue, HostPr, IssueCreateRequest, LaneActionResult, LaneControlRequest, LaneInfo,
-    LaneTail, OkResult, OpsRepoRequest, PrDiff, QueueAddRequest, QueueBlockersRequest, QueueEntry, QueueParkRequest,
-    QueueParkResult, QueueRemoveResult, QueueReorderRequest, QueueResponse, QueueWire, RepoPauseRequest, RepoStatus,
-    SetupSnapshot, StatusSnapshot,
+    FleetIssue, HealthResponse, HostIssue, HostPr, IssueCreateRequest, JobInfo, JobsWire, LaneActionResult,
+    LaneControlRequest, LaneInfo, LaneTail, OkResult, OpsRepoRequest, PrDiff, QueueAddRequest, QueueBlockersRequest,
+    QueueEntry, QueueParkRequest, QueueParkResult, QueueRemoveResult, QueueReorderRequest, QueueResponse, QueueWire,
+    RepoPauseRequest, RepoStatus, SetupSnapshot, StatusSnapshot,
 };
 use crate::state::BoardSnapshot;
 
@@ -236,6 +236,12 @@ impl DroverClient {
         self.get_json(&query_path("/issues", &params)).await
     }
 
+    /// `GET /api/v1/repos/{repo}/issues`.
+    pub async fn repo_issues(&self, repo: &str) -> Result<Vec<HostIssue>, ClientError> {
+        let seg = safe_segment(repo, "/repos")?;
+        self.get_json(&format!("/repos/{seg}/issues")).await
+    }
+
     /// `GET /api/v1/repos/{repo}/prs`.
     pub async fn repo_prs(&self, repo: &str, open: bool) -> Result<Vec<HostPr>, ClientError> {
         let seg = safe_segment(repo, "/repos")?;
@@ -254,9 +260,31 @@ impl DroverClient {
         self.get_json(&path).await
     }
 
+    /// `GET /api/v1/jobs`, normalized whether the server returns a bare array or `{ jobs: [...] }`.
+    pub async fn jobs(&self, repo: Option<&str>) -> Result<Vec<JobInfo>, ClientError> {
+        let path = repo_query_path("/jobs", repo);
+        let wire: JobsWire = self.get_json(&path).await?;
+        Ok(wire.into())
+    }
+
+    /// `POST /api/v1/jobs/{repo}/{job}/run`.
+    pub async fn job_run(&self, repo: &str, job: &str, force: bool) -> Result<Value, ClientError> {
+        let repo_seg = safe_segment(repo, "/jobs")?;
+        let job_seg = safe_segment(job, "/jobs")?;
+        self.post_json(
+            &format!("/jobs/{repo_seg}/{job_seg}/run"),
+            &serde_json::json!({ "force": force }),
+        )
+        .await
+    }
+
     /// Fetches a full [`BoardSnapshot`] concurrently across Drover's core read endpoints.
     ///
-    /// Matches the Web UI's `refresh()` behavior: `setup` degrades softly to `None` on older Drover servers.
+    /// Matches the Web UI's `refresh()` behavior: `/setup` and `/jobs` never fail the rest of the board
+    /// refresh. `404`/`405`/`501` degrades softly to `None` with no error, while transient failures
+    /// (`5xx`, timeout, network) record `setup_error`/`jobs_error` so [`crate::BoardState::reduce`]
+    /// preserves any previously loaded `setup`/`jobs` while still updating status, queue, lanes, asks,
+    /// and events.
     pub async fn fetch_board_snapshot(
         &self,
         done_hours: u64,
@@ -275,7 +303,9 @@ impl DroverClient {
             self.events(&events_query),
             self.issues(None, true),
         )?;
-        let setup = self.setup(None).await.ok();
+        let (setup_res, jobs_res) = tokio::join!(self.setup(None), self.jobs(None));
+        let (setup, setup_error) = soft_optional_endpoint(setup_res);
+        let (jobs, jobs_error) = soft_optional_endpoint(jobs_res);
         let recent_done = if queue_res.recent_done.is_empty() {
             status.recent_done.clone()
         } else {
@@ -293,6 +323,9 @@ impl DroverClient {
             events,
             issues,
             setup,
+            setup_error,
+            jobs,
+            jobs_error,
         })
     }
 
@@ -489,6 +522,26 @@ pub(crate) fn validate_base_url(raw: &str) -> Result<String, ClientError> {
     Ok(raw.trim_end_matches('/').to_owned())
 }
 
+/// Returns the canonical `scheme://host[:port]` origin for a valid `http`/`https` Drover server URL.
+#[must_use]
+pub fn server_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    validate_base_url(trimmed).ok()?;
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    let origin = parsed.origin();
+    origin.is_tuple().then(|| origin.ascii_serialization())
+}
+
+/// Returns `true` when both URLs are valid Drover server URLs sharing the exact same origin
+/// (scheme, normalized host, and effective port).
+#[must_use]
+pub fn same_server_origin(lhs: &str, rhs: &str) -> bool {
+    match (server_origin(lhs), server_origin(rhs)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// Validates a single URL path segment against traversal or injection.
 pub(crate) fn safe_segment(segment: &str, context: &str) -> Result<String, ClientError> {
     let valid_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
@@ -588,6 +641,17 @@ pub(crate) fn extract_error_message(body: &[u8]) -> String {
     truncate_chars(text.trim(), MAX_ERROR_TEXT)
 }
 
+fn soft_optional_endpoint<T>(res: Result<T, ClientError>) -> (Option<T>, Option<String>) {
+    match res {
+        Ok(val) => (Some(val), None),
+        Err(ClientError::Http {
+            status: 404 | 405 | 501,
+            ..
+        }) => (None, None),
+        Err(err) => (None, Some(err.to_string())),
+    }
+}
+
 fn truncate_chars(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
         return text.to_owned();
@@ -636,5 +700,28 @@ mod tests {
         cfg.retry_ms = 0;
         let client = DroverClient::new(cfg).unwrap();
         assert_eq!(client.retry_delay(), Duration::from_millis(MIN_RETRY_MS));
+    }
+
+    #[test]
+    fn server_origin_and_same_origin_comparison() {
+        assert_eq!(
+            server_origin("https://Example.COM:443/sub/").as_deref(),
+            Some("https://example.com")
+        );
+        assert_eq!(
+            server_origin("http://127.0.0.1:7780/").as_deref(),
+            Some("http://127.0.0.1:7780")
+        );
+        assert_eq!(server_origin("http://[::1]:7780").as_deref(), Some("http://[::1]:7780"));
+        assert!(same_server_origin("http://127.0.0.1:7780", "http://127.0.0.1:7780/"));
+        assert!(same_server_origin("https://Example.COM:443", "https://example.com"));
+        assert!(!same_server_origin("http://127.0.0.1:7780", "http://127.0.0.1:7781"));
+        assert!(!same_server_origin("https://example.com", "http://example.com"));
+        assert!(!same_server_origin("http://127.0.0.1:7780", "http://localhost:7780"));
+        assert!(!same_server_origin("http://127.0.0.1:7780", "not-a-url"));
+        assert!(!same_server_origin(
+            "http://127.0.0.1:7780",
+            "http://user:pass@127.0.0.1:7780"
+        ));
     }
 }

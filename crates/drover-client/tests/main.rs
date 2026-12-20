@@ -2,15 +2,17 @@
 
 mod mock;
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::StatusCode;
 use drover_client::{
-    BoardState, ClientConfig, ClientError, ConnectionState, DroverClient, EventsQuery, QueueAddRequest, SnapshotCache,
-    SseEvent, StreamCallbacks, WatchOptions, watch_board,
+    BoardState, ClientConfig, ClientError, ConnectionState, DroverClient, EventsQuery, QueueAddRequest, SetupClock,
+    SnapshotCache, SseEvent, StreamCallbacks, WatchOptions, refresh_into_state, refresh_into_state_with_clocks,
+    watch_board, watch_board_with, watch_board_with_generation,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 #[tokio::test]
 async fn typed_reads_roundtrip() {
@@ -53,6 +55,12 @@ async fn typed_reads_roundtrip() {
     assert_eq!(
         client.ask_image("ask-1", "mockup.png").await.unwrap(),
         vec![137, 80, 78, 71]
+    );
+    assert_eq!(client.repo_issues("drover-ui").await.unwrap().len(), 1);
+    assert_eq!(client.jobs(Some("drover-ui")).await.unwrap().len(), 1);
+    assert_eq!(
+        client.job_run("drover-ui", "perf", true).await.unwrap().get("started"),
+        Some(&serde_json::json!(true))
     );
     assert_eq!(client.repo_prs("drover-ui", true).await.unwrap().len(), 1);
     let diff = client.pr_diff("drover-ui", 61).await.unwrap();
@@ -131,26 +139,37 @@ impl StreamCallbacks for ChannelSink {
     }
 }
 
-#[tokio::test]
-async fn watch_board_reconnects_resumes_with_last_event_id_and_caches_snapshot() {
-    let (url, mock_state) = mock::start_mock().await;
-    let mut cfg = ClientConfig::new(&url);
-    cfg.retry_ms = 100;
+fn spawn_watch_board_task(
+    url: &str,
+    retry_ms: u64,
+    cache: Option<SnapshotCache>,
+) -> (
+    Arc<Mutex<BoardState>>,
+    mpsc::UnboundedReceiver<Signal>,
+    tokio::task::JoinHandle<()>,
+) {
+    let mut cfg = ClientConfig::new(url);
+    cfg.retry_ms = retry_ms;
     let client = DroverClient::new(cfg).unwrap();
-
-    let cache_dir = std::env::temp_dir().join(format!("drover-client-it-{}", std::process::id()));
-    let cache_path = cache_dir.join("snapshot.json");
-    let cache = SnapshotCache::new(&cache_path);
     let state = Arc::new(Mutex::new(BoardState::default()));
-    let (tx, mut rx) = mpsc::unbounded_channel();
-
+    let (tx, rx) = mpsc::unbounded_channel();
     let handle = tokio::spawn(watch_board(
         client,
         state.clone(),
-        Some(cache.clone()),
+        cache,
         WatchOptions::default(),
         Arc::new(ChannelSink(tx)),
     ));
+    (state, rx, handle)
+}
+
+#[tokio::test]
+async fn watch_board_reconnects_resumes_with_last_event_id_and_caches_snapshot() {
+    let (url, mock_state) = mock::start_mock().await;
+    let cache_dir = std::env::temp_dir().join(format!("drover-client-it-{}", std::process::id()));
+    let cache_path = cache_dir.join("snapshot.json");
+    let cache = SnapshotCache::new(&cache_path);
+    let (_state, mut rx, handle) = spawn_watch_board_task(&url, 100, Some(cache.clone()));
 
     let mut saw_reconnect = false;
     let mut saw_tick_event = false;
@@ -162,9 +181,11 @@ async fn watch_board_reconnects_resumes_with_last_event_id_and_caches_snapshot()
                 Signal::Event(SseEvent::Update { reason, .. }) if reason == "tick" => saw_tick_event = true,
                 Signal::State(st) if saw_reconnect && !st.stale && st.snapshot.fetched_at >= 1_700_000_200 => {
                     saw_second_snapshot = true;
-                    break;
                 }
                 _ => {}
+            }
+            if saw_reconnect && saw_tick_event && saw_second_snapshot {
+                break;
             }
         }
     })
@@ -184,6 +205,47 @@ async fn watch_board_reconnects_resumes_with_last_event_id_and_caches_snapshot()
 }
 
 #[tokio::test]
+async fn watch_board_refreshes_on_reconnect_even_when_stream_is_silent() {
+    let (url, mock_state) = mock::start_mock().await;
+    mock_state.silent_after_first_stream.store(true, Ordering::SeqCst);
+    let (state, mut rx, handle) = spawn_watch_board_task(&url, 50, None);
+
+    let mut saw_reconnect = false;
+    let mut saw_live_after_reconnect = false;
+    let mut events_after_reconnect = 0_usize;
+    let mut saw_fresh_snapshot = false;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(sig) = rx.recv().await {
+            match sig {
+                Signal::Conn(ConnectionState::Reconnecting) => saw_reconnect = true,
+                Signal::Conn(ConnectionState::Live) if saw_reconnect => saw_live_after_reconnect = true,
+                Signal::Event(_) if saw_reconnect => events_after_reconnect += 1,
+                Signal::State(st)
+                    if saw_reconnect && !st.stale && !st.refresh_needed && st.snapshot.fetched_at >= 1_700_000_200 =>
+                {
+                    saw_fresh_snapshot = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("reconnected silent SSE stream must refresh board without waiting for another event");
+    handle.abort();
+
+    assert!(saw_reconnect && saw_live_after_reconnect && saw_fresh_snapshot);
+    assert_eq!(
+        events_after_reconnect, 0,
+        "refresh must occur even though the reconnected stream emitted zero events"
+    );
+    let final_state = state.lock().unwrap().clone();
+    assert_eq!(final_state.connection, ConnectionState::Live);
+    assert!(!final_state.stale && !final_state.refresh_needed);
+    assert!(final_state.snapshot.fetched_at >= 1_700_000_200);
+}
+
+#[tokio::test]
 async fn watch_board_stops_permanently_on_401() {
     let (url, mock_state) = mock::start_mock().await;
     *mock_state.stream_status.lock().await = Some(StatusCode::UNAUTHORIZED);
@@ -200,4 +262,517 @@ async fn watch_board_stops_permanently_on_401() {
         }
     }
     assert!(matches!(end_err, Some(ClientError::Http { status: 401, .. })));
+}
+
+#[tokio::test]
+async fn watch_board_refreshes_on_initial_connect_even_when_stream_is_silent() {
+    let (url, mock_state) = mock::start_mock().await;
+    mock_state.silent_all_streams.store(true, Ordering::SeqCst);
+    let (state, mut rx, handle) = spawn_watch_board_task(&url, 50, None);
+
+    let mut saw_live = false;
+    let mut events_seen = 0_usize;
+    let mut saw_fresh_snapshot = false;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(sig) = rx.recv().await {
+            match sig {
+                Signal::Conn(ConnectionState::Live) => saw_live = true,
+                Signal::Event(_) => events_seen += 1,
+                Signal::State(st) if !st.stale && !st.refresh_needed && st.snapshot.fetched_at >= 1_700_000_100 => {
+                    saw_fresh_snapshot = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("initial silent SSE stream must refresh board on Connecting -> Live");
+    handle.abort();
+
+    assert!(saw_live && saw_fresh_snapshot);
+    assert_eq!(
+        events_seen, 0,
+        "initial snapshot refresh must not depend on receiving an SSE event"
+    );
+    let final_state = state.lock().unwrap().clone();
+    assert_eq!(final_state.connection, ConnectionState::Live);
+    assert!(!final_state.stale && !final_state.refresh_needed);
+    assert!(final_state.snapshot.fetched_at >= 1_700_000_100);
+}
+
+fn make_pausing_options_fn(
+    done_hours: Arc<AtomicU64>,
+    paused_tx: tokio::sync::oneshot::Sender<()>,
+    resume_rx: std::sync::mpsc::Receiver<()>,
+) -> impl Fn() -> WatchOptions + Send + Sync + 'static {
+    let injected = Arc::new(AtomicBool::new(false));
+    let paused_slot = Mutex::new(Some(paused_tx));
+    let resume_slot = Mutex::new(Some(resume_rx));
+    move || {
+        let current = WatchOptions {
+            done_hours: done_hours.load(Ordering::SeqCst),
+            events_limit: 50,
+        };
+        if !injected.swap(true, Ordering::SeqCst) {
+            if let Some(tx) = paused_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                tx.send(()).ok();
+            }
+            if let Some(rx) = resume_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                rx.recv_timeout(Duration::from_secs(5)).ok();
+            }
+        }
+        current
+    }
+}
+
+fn spawn_manual_lookback_refresh(
+    client: DroverClient,
+    state: Arc<Mutex<BoardState>>,
+    refresh_gen: Arc<AtomicU64>,
+    done_hours: Arc<AtomicU64>,
+    sink: Arc<dyn StreamCallbacks>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let setup_clock = SetupClock::default();
+        refresh_into_state_with_clocks(
+            &client,
+            &state,
+            None,
+            || WatchOptions {
+                done_hours: done_hours.load(Ordering::SeqCst),
+                events_limit: 50,
+            },
+            &refresh_gen,
+            &setup_clock,
+            || true,
+            &*sink,
+        )
+        .await;
+    })
+}
+
+async fn wait_for_done_hours_snapshot(rx: &mut mpsc::UnboundedReceiver<Signal>, expected_hours: u64) -> bool {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(sig) = rx.recv().await {
+            if let Signal::State(st) = sig
+                && st.snapshot.fetched_at >= 1_700_000_100
+                && st.snapshot.done_hours == expected_hours
+            {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_refresh_and_lookback_change_do_not_discard_both_results() {
+    let (url, mock_state) = mock::start_mock().await;
+    mock_state.silent_all_streams.store(true, Ordering::SeqCst);
+    let client = DroverClient::new(ClientConfig::new(&url)).unwrap();
+    let state = Arc::new(Mutex::new(BoardState::default()));
+    let refresh_gen = Arc::new(AtomicU64::new(0));
+    let done_hours = Arc::new(AtomicU64::new(24));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn StreamCallbacks> = Arc::new(ChannelSink(tx));
+
+    let (paused_tx, paused_rx) = tokio::sync::oneshot::channel::<()>();
+    let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+    let opts_fn = make_pausing_options_fn(Arc::clone(&done_hours), paused_tx, resume_rx);
+    let handle = tokio::spawn(watch_board_with_generation(
+        client.clone(),
+        Arc::clone(&state),
+        None,
+        opts_fn,
+        Arc::clone(&refresh_gen),
+        Arc::clone(&sink),
+    ));
+
+    tokio::time::timeout(Duration::from_secs(5), paused_rx)
+        .await
+        .expect("stream refresh entered options()")
+        .expect("paused signal");
+
+    let (t2_started_tx, t2_started_rx) = tokio::sync::oneshot::channel();
+    let (t2_release_tx, t2_release_rx) = tokio::sync::oneshot::channel();
+    *mock_state.events_started.lock().await = Some(t2_started_tx);
+    *mock_state.events_release.lock().await = Some(t2_release_rx);
+
+    done_hours.store(168, Ordering::SeqCst);
+    let t2 = spawn_manual_lookback_refresh(
+        client,
+        Arc::clone(&state),
+        Arc::clone(&refresh_gen),
+        Arc::clone(&done_hours),
+        Arc::clone(&sink),
+    );
+    tokio::time::timeout(Duration::from_secs(5), t2_started_rx)
+        .await
+        .expect("168h refresh entered /api/v1/events")
+        .expect("168h events signal");
+
+    resume_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while mock_state.events_hits.load(Ordering::SeqCst) < 2 {
+            mock_state.events_hit_notify.notified().await;
+        }
+    })
+    .await
+    .expect("older stream refresh issued /api/v1/events while 168h refresh was paused");
+
+    t2_release_tx.send(()).unwrap();
+    t2.await.unwrap();
+    assert!(
+        wait_for_done_hours_snapshot(&mut rx, 168).await,
+        "newer 168h refresh must be applied instead of discarding both concurrent refreshes"
+    );
+    handle.abort();
+
+    let final_state = state.lock().unwrap().clone();
+    assert_eq!(final_state.snapshot.done_hours, 168);
+    assert!(final_state.snapshot.fetched_at >= 1_700_000_100);
+}
+
+#[tokio::test]
+async fn watch_board_with_discards_stale_refresh_when_events_limit_changes() {
+    let (url, mock_state) = mock::start_mock().await;
+    mock_state.empty_first_stream.store(true, Ordering::SeqCst);
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    *mock_state.events_started.lock().await = Some(started_tx);
+    *mock_state.events_release.lock().await = Some(release_rx);
+
+    let mut cfg = ClientConfig::new(&url);
+    cfg.retry_ms = 5_000;
+    let client = DroverClient::new(cfg).unwrap();
+    let state = Arc::new(Mutex::new(BoardState::default()));
+    let opts = Arc::new(Mutex::new(WatchOptions {
+        done_hours: 24,
+        events_limit: 50,
+    }));
+    let opts_reader = opts.clone();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    let handle = tokio::spawn(watch_board_with(
+        client,
+        state.clone(),
+        None,
+        move || *opts_reader.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+        Arc::new(ChannelSink(tx)),
+    ));
+
+    // Wait until the live refresh hits GET /api/v1/events with limit=50.
+    let requested_limit = tokio::time::timeout(Duration::from_secs(5), started_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(requested_limit, 50);
+
+    // Change only events_limit (keeping done_hours identical) before releasing the in-flight refresh.
+    opts.lock().unwrap().events_limit = 200;
+    release_tx.send(()).unwrap();
+
+    // Wait for stream_attempt to finish and enter Reconnecting; the stale snapshot must have been discarded.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(sig) = rx.recv().await {
+            if let Signal::Conn(ConnectionState::Reconnecting) = sig {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    handle.abort();
+
+    let final_state = state.lock().unwrap().clone();
+    assert_eq!(
+        final_state.snapshot.fetched_at, 0,
+        "stale snapshot fetched with old events_limit must be discarded"
+    );
+    assert_eq!(final_state.snapshot.events, Vec::new());
+}
+
+struct DelayedFirstSink {
+    first_paused: AtomicBool,
+    first_entered: Arc<Notify>,
+    release_first: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    delivered: Mutex<Vec<i64>>,
+}
+
+impl StreamCallbacks for DelayedFirstSink {
+    fn on_state(&self, state: BoardState) {
+        if !self.first_paused.swap(true, Ordering::SeqCst) {
+            self.first_entered.notify_one();
+            if let Some(rx) = self
+                .release_first
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                let _released = rx.recv_timeout(Duration::from_secs(5)).is_ok();
+            }
+        }
+        self.delivered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(state.snapshot.fetched_at);
+    }
+
+    fn on_connection(&self, _: ConnectionState) {}
+    fn on_event(&self, _: SseEvent) {}
+    fn on_end(&self, _: Option<ClientError>) {}
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_refreshes_deliver_states_in_strict_reduction_order() {
+    let (url, mock_state) = mock::start_mock().await;
+    mock_state.board_tick.store(1, Ordering::SeqCst);
+    let client = DroverClient::new(ClientConfig::new(&url)).unwrap();
+    let state = Arc::new(Mutex::new(BoardState::default()));
+    let first_entered = Arc::new(Notify::new());
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let sink = Arc::new(DelayedFirstSink {
+        first_paused: AtomicBool::new(false),
+        first_entered: first_entered.clone(),
+        release_first: Mutex::new(Some(release_rx)),
+        delivered: Mutex::new(Vec::new()),
+    });
+
+    let c1 = client.clone();
+    let s1 = state.clone();
+    let cb1 = sink.clone();
+    let t1 = tokio::spawn(async move {
+        refresh_into_state(&c1, &s1, None, WatchOptions::default(), &*cb1).await;
+    });
+
+    // Wait until refresh #1 has reduced tick=1 and entered on_state (state lock released, serialized by ticket).
+    tokio::time::timeout(Duration::from_secs(5), first_entered.notified())
+        .await
+        .unwrap();
+
+    // Advance server tick to 2 and run refresh #2 concurrently while refresh #1 is parked inside on_state.
+    let (t2_started_tx, t2_started_rx) = tokio::sync::oneshot::channel();
+    *mock_state.events_started.lock().await = Some(t2_started_tx);
+    mock_state.board_tick.store(2, Ordering::SeqCst);
+    let c2 = client.clone();
+    let s2 = state.clone();
+    let cb2 = sink.clone();
+    let t2 = tokio::spawn(async move {
+        refresh_into_state(&c2, &s2, None, WatchOptions::default(), &*cb2).await;
+    });
+    tokio::time::timeout(Duration::from_secs(5), t2_started_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        sink.delivered.lock().unwrap().is_empty(),
+        "refresh #2 must not overtake refresh #1 while refresh #1 is delivering on_state"
+    );
+
+    release_tx.send(()).unwrap();
+    t1.await.unwrap();
+    t2.await.unwrap();
+
+    let delivered = sink.delivered.lock().unwrap().clone();
+    let final_fetched = state.lock().unwrap().snapshot.fetched_at;
+    assert_eq!(
+        delivered,
+        vec![1_700_000_100, 1_700_000_200],
+        "on_state notifications must never overtake each other out of lock order"
+    );
+    assert_eq!(delivered.last().copied(), Some(final_fetched));
+}
+
+struct ReenteringStateLockSink {
+    state: Arc<Mutex<BoardState>>,
+    tx: mpsc::UnboundedSender<(Option<ConnectionState>, i64)>,
+}
+
+impl StreamCallbacks for ReenteringStateLockSink {
+    fn on_state(&self, delivered: BoardState) {
+        let locked = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(locked.snapshot.fetched_at, delivered.snapshot.fetched_at);
+        self.tx.send((None, locked.snapshot.fetched_at)).ok();
+    }
+
+    fn on_connection(&self, conn: ConnectionState) {
+        let fetched_at = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .snapshot
+            .fetched_at;
+        self.tx.send((Some(conn), fetched_at)).ok();
+    }
+
+    fn on_event(&self, _: SseEvent) {}
+    fn on_end(&self, _: Option<ClientError>) {}
+}
+
+#[tokio::test]
+async fn on_state_and_on_connection_can_lock_board_state_without_deadlock() {
+    let (url, mock_state) = mock::start_mock().await;
+    mock_state.board_tick.store(1, Ordering::SeqCst);
+    let client = DroverClient::new(ClientConfig::new(&url)).unwrap();
+    let state = Arc::new(Mutex::new(BoardState::default()));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink = ReenteringStateLockSink {
+        state: Arc::clone(&state),
+        tx,
+    };
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        refresh_into_state(&client, &state, None, WatchOptions::default(), &sink).await;
+    })
+    .await
+    .expect("refresh_into_state must release BoardState lock before calling on_state");
+
+    let mut saw_refresh = false;
+    while let Ok((_, fetched_at)) = rx.try_recv() {
+        if fetched_at == 1_700_000_100 {
+            saw_refresh = true;
+        }
+    }
+    assert!(saw_refresh, "expected on_state callback with tick=1 snapshot");
+
+    let (watch_tx, mut watch_rx) = mpsc::unbounded_channel();
+    let handle = tokio::spawn(watch_board(
+        client,
+        Arc::clone(&state),
+        None,
+        WatchOptions::default(),
+        Arc::new(ReenteringStateLockSink {
+            state: Arc::clone(&state),
+            tx: watch_tx,
+        }),
+    ));
+    let mut saw_live = false;
+    let mut saw_state = false;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some((conn, fetched_at)) = watch_rx.recv().await {
+            if conn == Some(ConnectionState::Live) {
+                saw_live = true;
+            }
+            if conn.is_none() && fetched_at == 1_700_000_100 {
+                saw_state = true;
+            }
+            if saw_live && saw_state {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("watch_board callbacks must not deadlock when locking BoardState");
+    handle.abort();
+}
+
+#[tokio::test]
+async fn refresh_preserves_previous_setup_and_jobs_on_transient_error_while_updating_board() {
+    let (url, mock_state) = mock::start_mock().await;
+    let client = DroverClient::new(ClientConfig::new(&url)).unwrap();
+    let state = Arc::new(Mutex::new(BoardState::default()));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let sink = ChannelSink(tx);
+
+    // Initial refresh succeeds and populates setup and jobs.
+    refresh_into_state(&client, &state, None, WatchOptions::default(), &sink).await;
+    let snap0 = state.lock().unwrap().snapshot.clone();
+    assert_eq!(snap0.fetched_at, 1_700_000_000);
+    assert!(snap0.setup.is_some() && snap0.setup_error.is_none());
+    assert_eq!(snap0.jobs.as_deref().map(<[_]>::len), Some(1));
+    assert!(snap0.jobs_error.is_none());
+
+    // Transient 500 on /setup and 502 on /jobs must NOT block refreshing status/queue/lanes/events,
+    // and must preserve previously loaded setup and jobs instead of wiping them.
+    mock_state.board_tick.store(1, Ordering::SeqCst);
+    *mock_state.setup_status.lock().await = Some(StatusCode::INTERNAL_SERVER_ERROR);
+    *mock_state.jobs_status.lock().await = Some(StatusCode::BAD_GATEWAY);
+
+    let raw_snap = client.fetch_board_snapshot(24, 50).await.unwrap();
+    assert_eq!(raw_snap.fetched_at, 1_700_000_100);
+    assert!(raw_snap.setup.is_none() && raw_snap.setup_error.as_deref().is_some_and(|m| m.contains("500")));
+    assert!(raw_snap.jobs.is_none() && raw_snap.jobs_error.as_deref().is_some_and(|m| m.contains("502")));
+
+    refresh_into_state(&client, &state, None, WatchOptions::default(), &sink).await;
+    let (snap1, last_err1) = {
+        let g = state.lock().unwrap();
+        (g.snapshot.clone(), g.last_error.clone())
+    };
+    assert_eq!(snap1.fetched_at, 1_700_000_100);
+    assert!(snap1.setup.is_some() && snap1.setup_error.as_deref().is_some_and(|m| m.contains("500")));
+    assert_eq!(snap1.jobs.as_deref().map(<[_]>::len), Some(1));
+    assert!(snap1.jobs_error.as_deref().is_some_and(|m| m.contains("502")));
+    assert!(last_err1.is_none());
+
+    // Recovery clears setup_error/jobs_error and keeps data populated.
+    mock_state.board_tick.store(2, Ordering::SeqCst);
+    *mock_state.setup_status.lock().await = None;
+    *mock_state.jobs_status.lock().await = None;
+    refresh_into_state(&client, &state, None, WatchOptions::default(), &sink).await;
+    let snap2 = state.lock().unwrap().snapshot.clone();
+    assert_eq!(snap2.fetched_at, 1_700_000_200);
+    assert!(snap2.setup.is_some() && snap2.setup_error.is_none());
+    assert_eq!(snap2.jobs.as_deref().map(<[_]>::len), Some(1));
+    assert!(snap2.jobs_error.is_none());
+
+    // 404 on /setup and /jobs degrades softly to None with no error for older servers.
+    *mock_state.setup_status.lock().await = Some(StatusCode::NOT_FOUND);
+    *mock_state.jobs_status.lock().await = Some(StatusCode::NOT_FOUND);
+    refresh_into_state(&client, &state, None, WatchOptions::default(), &sink).await;
+    let snap3 = state.lock().unwrap().snapshot.clone();
+    assert!(snap3.setup.is_none() && snap3.setup_error.is_none());
+    assert!(snap3.jobs.is_none() && snap3.jobs_error.is_none());
+}
+
+#[tokio::test]
+async fn jobs_endpoint_rejects_object_without_jobs_key_and_preserves_prior_jobs() {
+    let (url, mock_state) = mock::start_mock().await;
+    let client = DroverClient::new(ClientConfig::new(&url)).unwrap();
+    let state = Arc::new(Mutex::new(BoardState::default()));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let sink = ChannelSink(tx);
+
+    // Bare array responses still parse cleanly.
+    *mock_state.jobs_body.lock().await = Some(serde_json::json!([
+        { "repo": "drover-ui", "job": "perf", "enabled": true, "interval_secs": 3600, "status": "ok" }
+    ]));
+    refresh_into_state(&client, &state, None, WatchOptions::default(), &sink).await;
+    assert_eq!(state.lock().unwrap().snapshot.jobs.as_deref().map(<[_]>::len), Some(1));
+    assert!(state.lock().unwrap().snapshot.jobs_error.is_none());
+
+    // An arbitrary JSON object without a `jobs` key (for example `{}` or a proxy error payload)
+    // must fail deserialization instead of silently wiping the Jobs tab to an empty list.
+    for malformed in [serde_json::json!({}), serde_json::json!({ "error": "bad gateway" })] {
+        *mock_state.jobs_body.lock().await = Some(malformed);
+        assert!(
+            matches!(client.jobs(None).await, Err(ClientError::Decode { .. })),
+            "expected Decode error for object missing `jobs` key"
+        );
+        refresh_into_state(&client, &state, None, WatchOptions::default(), &sink).await;
+        let snap = state.lock().unwrap().snapshot.clone();
+        assert_eq!(
+            snap.jobs.as_deref().map(<[_]>::len),
+            Some(1),
+            "prior jobs must be preserved when /jobs returns a malformed object"
+        );
+        assert!(snap.jobs_error.is_some(), "malformed /jobs object must set jobs_error");
+    }
 }
