@@ -5297,3 +5297,173 @@ test("#56: index.html includes 390px-safe Events drawer CSS and bumps app.js cac
   const m = html.match(/\/app\.js\?v=(\d+)/);
   assert.ok(m && Number(m[1]) >= 25, `app.js cache buster bumped (got ${m?.[0]})`);
 });
+
+const NOW64 = 1797753600;
+const DUAL_WINDOW_STATUS = {
+  accounts: [
+    {
+      provider: "antigravity-acp",
+      active: "acct-a",
+      accounts: [{
+        name: "acct-a",
+        state: "signed_in",
+        runs: 3,
+        used_pct: 19,
+        resets_at: NOW64 + 2 * 3600 + 30 * 60,
+        windows: [
+          { id: "5h", used_pct: 19, resets_at: NOW64 + 2 * 3600 + 30 * 60 },
+          { id: "7d", used_pct: 5, resets_at: NOW64 + 5 * 86400 + 4 * 3600 },
+        ],
+      }],
+    },
+    {
+      provider: "claude",
+      active: "acct-b",
+      accounts: [{
+        name: "acct-b",
+        state: "signed_in",
+        runs: 6,
+        used_pct: 95,
+        windows: [
+          { id: "7d", used_pct: 40, resets_at: NOW64 + 4 * 86400 },
+          { id: "5h", used_pct: 95, resets_at: NOW64 + 90 * 60 },
+        ],
+      }],
+    },
+    {
+      provider: "codex",
+      active: "acct-c",
+      accounts: [{
+        name: "acct-c",
+        state: "signed_in",
+        runs: 1,
+        windows: [
+          { id: "5h", used_pct: 10, resets_at: NOW64 + 3 * 3600 },
+          { id: "7d", used_pct: 88, resets_at: NOW64 + 2 * 86400 + 6 * 3600 },
+        ],
+      }],
+    },
+  ],
+};
+
+test("#64: tightest (binding) window drives leftPct and one-line compact strip across 5h + 7d payloads", () => {
+  const groups = pure.shedAccountGroups(DUAL_WINDOW_STATUS);
+  assert.deepEqual(
+    groups.map((g) => `${g.short}:${g.lead.leftPct}:7d=${g.lead.used7d}:wins=${g.lead.windows.map((w) => w.id).join(",")}`),
+    [
+      "agy:81:7d=5:wins=5h,7d",
+      "claude:5:7d=40:wins=5h,7d",
+      "codex:12:7d=88:wins=5h,7d",
+    ],
+    "5h precedes 7d canonically and leftPct always reflects the tightest window",
+  );
+
+  // Compact top strip stays one line with binding % left per provider
+  const { g } = sheetSandbox();
+  const strip = g.hostStripHtml(DUAL_WINDOW_STATUS);
+  assert.ok(!strip.includes("\n"), "compact strip remains a single line");
+  assert.match(strip, /class="g" data-strip-provider="agy" data-strip-left="81">agy 81%</);
+  assert.match(strip, /class="r" data-strip-provider="claude" data-strip-left="5">claude 5%</);
+  assert.match(strip, /class="r" data-strip-provider="codex" data-strip-left="12">codex 12%</);
+
+  // Nested usage.windows fallback when top-level windows is empty, left_pct support, and blank string safety
+  const alt = pure.shedAccounts({
+    accounts: [{
+      provider: "claude",
+      name: "acct-alt",
+      state: "signed_in",
+      used_pct: "",
+      windows: [],
+      usage: {
+        windows: [
+          { id: "7d-sonnet", left_pct: "72%", resets_at: NOW64 + 3 * 86400 },
+          { id: "5h", left_pct: 18, resets_at: NOW64 + 2 * 3600 },
+        ],
+      },
+    }],
+  })[0];
+  assert.equal(alt.leftPct, 18);
+  assert.deepEqual(alt.windows.map((w) => [w.id, w.leftPct, w.durationSecs]), [
+    ["5h", 18, 5 * 3600],
+    ["7d-sonnet", 72, 7 * 86400],
+  ]);
+});
+
+test("#64: Limits & Barn sheet renders stacked 5h and 7d quota bars with reset timers, pace ticks, and binding markers", () => {
+  const { g } = sheetSandbox();
+  const html = g.hostSheetHtml(DUAL_WINDOW_STATUS, NOW64);
+  const card = (p) => html.split(`data-lim-provider="${p}"`)[1].split("</section>")[0];
+
+  // Antigravity: 5h (81% left, binding, pace 50%) stacked above 7d (95% left, pace 74%)
+  const agy = card("agy");
+  assert.match(agy, /data-lim-summary="81">81% left</);
+  assert.ok(agy.includes("data-lim-wins"), "dual-window account uses stacked .lim-wins container");
+  assert.ok(agy.indexOf('data-lim-win="5h"') < agy.indexOf('data-lim-win="7d"'), "5h stacked above 7d");
+  assert.match(agy, /data-lim-win="5h" data-lim-binding[\s\S]*resets in 2h 30m[\s\S]*data-win-left="81">81% left<[\s\S]*class="lim-fill g" style="width:81%"[\s\S]*data-lim-pace="50"/);
+  assert.match(agy, /data-lim-win="7d">[\s\S]*resets in 5d 4h[\s\S]*data-win-left="95">95% left<[\s\S]*class="lim-fill g" style="width:95%"[\s\S]*data-lim-pace="74"/);
+
+  // Claude: API sent [7d, 5h] reversed; UI still stacks 5h (5% red, binding) above 7d (60% green)
+  const claude = card("claude");
+  assert.match(claude, /data-lim-summary="5">5% left</);
+  assert.ok(claude.indexOf('data-lim-win="5h"') < claude.indexOf('data-lim-win="7d"'), "reversed [7d, 5h] normalized to 5h above 7d");
+  assert.match(claude, /data-lim-win="5h" data-lim-binding[\s\S]*resets in 1h 30m[\s\S]*class="lim-val r" data-win-left="5">5% left<[\s\S]*class="lim-fill r" style="width:5%"/);
+  assert.match(claude, /data-lim-win="7d">[\s\S]*resets in 4d[\s\S]*class="lim-val g" data-win-left="60">60% left<[\s\S]*class="lim-fill g" style="width:60%"/);
+
+  // Codex: 7d is tighter (12% red, binding) while 5h has 90% green
+  const codex = card("codex");
+  assert.match(codex, /data-lim-summary="12">12% left</);
+  assert.match(codex, /data-lim-win="5h">[\s\S]*resets in 3h[\s\S]*class="lim-val g" data-win-left="90">90% left</);
+  assert.match(codex, /data-lim-win="7d" data-lim-binding[\s\S]*resets in 2d 6h[\s\S]*class="lim-val r" data-win-left="12">12% left</);
+
+  // Tied windows omit data-lim-binding; extraState, n/a window and XSS payloads render safely
+  const edge = g.hostSheetHtml({
+    accounts: [{
+      provider: "claude",
+      active: "acct-edge",
+      accounts: [{
+        name: "acct-edge",
+        state: "cooling",
+        windows: [
+          { id: "5h", used_pct: 20, resets_at: NOW64 + 3600 },
+          { id: "7d", used_pct: 20, resets_at: NOW64 + 86400 },
+          { id: "<bad>", resets_at: NOW64 + 1800 },
+        ],
+      }],
+    }],
+  }, NOW64);
+  assert.ok(!edge.includes("data-lim-binding"), "tied windows do not mark a single binding window");
+  assert.ok(!edge.includes("<bad>"), "window id escaped");
+  assert.match(edge, /data-lim-win="&lt;bad&gt;"[\s\S]*resets in 30m[\s\S]*class="lim-val m" data-win-left="">n\/a</);
+  assert.match(edge, /<div class="lim-meta"><span>cooling<\/span><\/div>/);
+});
+
+test("#64: Limits & Barn sheet falls back to single-bar view when windows has 1 item or is omitted", () => {
+  const { g } = sheetSandbox();
+  const html = g.hostSheetHtml({
+    accounts: [{
+      provider: "claude",
+      active: "one-win",
+      accounts: [
+        { name: "one-win", state: "signed_in", windows: [{ id: "7d", used_pct: 60, resets_at: NOW64 + 3 * 86400 }] },
+        { name: "no-wins", state: "signed_in", used_pct: 25, resets_at: NOW64 + 2 * 3600 + 15 * 60 },
+        { name: "empty-wins", state: "signed_in", max_used_pct: 50, windows: [] },
+      ],
+    }],
+  }, NOW64);
+
+  assert.ok(!html.includes("data-lim-wins"), "0-1 window accounts do not render multi-window stack");
+  const acct = (n) => html.split(`data-acct="claude/${n}"`)[1].split("data-acct=")[0];
+  assert.match(acct("one-win"), /data-acct-left="40">40% left<[\s\S]*class="lim-fill a" style="width:40%"[\s\S]*<span>7d<\/span><span class="m"> · <\/span><span data-lim-reset>resets in 3d<\/span>/);
+  assert.match(acct("no-wins"), /data-acct-left="75">75% left<[\s\S]*class="lim-fill g" style="width:75%"[\s\S]*<span data-lim-reset>resets in 2h 15m<\/span>/);
+  assert.match(acct("empty-wins"), /data-acct-left="50">50% left<[\s\S]*class="lim-fill g" style="width:50%"/);
+});
+
+test("#64: index.html includes stacked window CSS and bumps app.js cache buster", () => {
+  const html = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  assert.match(html, /\.lim-wins\{[^}]*flex-direction:column/);
+  assert.match(html, /\.lim-wh\{[^}]*flex-wrap:wrap/);
+  assert.match(html, /\.lim-wid\{[^}]*min-width:2\.5ch/);
+  const m = html.match(/\/app\.js\?v=(\d+)/);
+  assert.ok(m && Number(m[1]) >= 27, `app.js cache buster bumped (got ${m?.[0]})`);
+});
+

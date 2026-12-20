@@ -103,10 +103,11 @@
   .lim-fill.g{background:var(--g)}.lim-fill.a{background:var(--a)}.lim-fill.r{background:var(--r)}
   .lim-pace{position:absolute;top:0;bottom:0;z-index:2;width:2px;margin-left:-1px;background:var(--fg);opacity:.85;box-shadow:0 0 0 1px var(--bg);pointer-events:none}
   .lim-meta{display:flex;flex-wrap:wrap;align-items:center;gap:0 .6ch;margin-top:var(--s1);font-size:var(--fs-meta);color:var(--mute)}
-  .lim-win{margin-top:var(--s1)}
-  .lim-wh{display:flex;align-items:baseline;gap:var(--s2);font-size:var(--fs-meta);margin-bottom:2px}
+  .lim-wins{display:flex;flex-direction:column;gap:var(--s2);margin-top:var(--s1)}
+  .lim-win{min-width:0}
+  .lim-wh{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px var(--s2);font-size:var(--fs-meta);margin-bottom:2px}
   .lim-wh .lim-val{margin-left:auto}
-  .lim-wid{color:var(--fg);font-weight:700}
+  .lim-wid{flex:none;min-width:2.5ch;color:var(--fg);font-weight:700}
   .lim-empty{font-size:var(--fs-meta);margin:var(--s2) 0 0}
   .lim-out{margin-top:var(--s1);padding-top:var(--s1);border-top:1px solid var(--line)}
   .lim-out>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:.6ch;color:var(--mute);font-size:var(--fs-meta);user-select:none}
@@ -307,6 +308,6 @@
     <div id="sheet-body" class="sb"></div>
   </div>
 </div>
-<script type="module" src="/app.js?v=26"></script>
+<script type="module" src="/app.js?v=27"></script>
 </body>
 </html>
