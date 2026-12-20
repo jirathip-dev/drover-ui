@@ -10,6 +10,7 @@ test("app.js defines required view renderers and pause/resume controls", () => {
     "function renderQueue(",
     "function renderEvents(",
     "function renderLanes(",
+    "function renderJobs(",
     "async function toggleRepoPause(",
     "function bindPauseButtons(",
     "function esc(",
@@ -39,7 +40,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, shedAccountGroups, providerShort, providerTitle, quotaTone, fmtResetIn, paceLeftPct, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, blockedHtml, dagLayout, dagNeighbors, dagShown, dagGeom, dagWidth, dagPath, dagSvg, DAG, DAG_TIGHT, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, isActiveQueueItem, activeQueueItems, pickQueueEntry, queueMapByKey, queuedKeySet, issueSheetActions, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, eventDrawerKind, extractVerdict, isActiveLane, heavySlots, shedAccounts, shedAccountGroups, providerShort, providerTitle, quotaTone, fmtResetIn, paceLeftPct, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, blockedHtml, dagLayout, dagNeighbors, dagShown, dagGeom, dagWidth, dagPath, dagSvg, DAG, DAG_TIGHT, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive, FLEET_OPS, JOB_RUN_HOLD_MS, isJobLaneLive, hasLiveJobLane, savedJobStatus, normalizeJobsPayload, fmtCadence, fmtCompactDur, jobTiming, effectiveJobStatus, jobToneTag, fmtMetricValue, metricTrend, jobOpenIssue, groupJobsByRepo, opsSummary, jobEventsFor, parseGapScope, parseGapIssue, normalizeGap, setupFromEvents, normalizeSetup, filterSetupGroups, DONE_WINDOWS, normalizeDoneHours, doneWindowLabel, fmtAge, fmtTokS, fmtBytes, laneTelemetry, recentDoneItems, filterBacklogIssues, verdictBodyMatches, issueVerdicts };",
     )
 );
 
@@ -83,15 +84,16 @@ test("moments: new merged / FAIL verdict / ask events since the last seq play", 
   assert.deepEqual(pure.uniqueMoments([{ key: "a", k: "fail" }, { key: "a", k: "merged" }]), [{ key: "a", k: "merged" }]);
 });
 
-test("keyboard: 1-3 tabs, s scene, / filter, Esc close; ignored while typing or with modifiers", () => {
+test("keyboard: 1-4 tabs, s scene, / filter, Esc close; ignored while typing or with modifiers", () => {
   assert.deepEqual(pure.keyAction({ key: "1" }), { type: "tab", tab: "queue" });
   assert.deepEqual(pure.keyAction({ key: "2" }), { type: "tab", tab: "events" });
   assert.deepEqual(pure.keyAction({ key: "3" }), { type: "tab", tab: "lanes" });
-  assert.equal(pure.keyAction({ key: "4" }), null, "no fourth tab (threads stays removed)");
+  assert.deepEqual(pure.keyAction({ key: "4" }), { type: "tab", tab: "jobs" });
+  assert.equal(pure.keyAction({ key: "5" }), null, "no fifth tab (threads stays removed)");
   assert.deepEqual(pure.keyAction({ key: "s" }), { type: "scene" });
   assert.deepEqual(pure.keyAction({ key: "/" }), { type: "filter" });
   assert.deepEqual(pure.keyAction({ key: "Escape" }), { type: "escape" });
-  for (const key of ["1", "s", "/"]) assert.equal(pure.keyAction({ key, typing: true }), null, `typing ${key}`);
+  for (const key of ["1", "4", "s", "/"]) assert.equal(pure.keyAction({ key, typing: true }), null, `typing ${key}`);
   assert.deepEqual(pure.keyAction({ key: "Escape", typing: true }), { type: "blur" });
   assert.equal(pure.keyAction({ key: "1", metaKey: true }), null);
   assert.equal(pure.keyAction({ key: "s", ctrlKey: true }), null);
@@ -798,7 +800,7 @@ function sheetSandbox(st = {}) {
   const b = boardSandbox(st);
   vm.runInContext(
     slice(appSrc, "function relAge(", "function dayBucket(") +
-      "globalThis.__g = { gatesHtml, hostStripHtml, hostSheetHtml, repoCapsHtml, prInlineHtml, roundTag, askRoundTag, stepperHtml, ciChipHtml };",
+      "globalThis.__g = { gatesHtml, hostStripHtml, hostSheetHtml, setupBadgeHtml, setupSummaryHtml, setupSheetHtml, repoCapsHtml, prInlineHtml, roundTag, askRoundTag, stepperHtml, ciChipHtml, laneMetaHtml, laneSheetHeaderHtml, doneSectionHtml, verdictsHtml, backlogListHtml };",
     b.ctx,
   );
   return { ...b, g: b.ctx.__g };
@@ -989,7 +991,7 @@ test("issue and event sheets wire the gate breakdown and anvil-ui issue link; ro
     "${gatesHtml(checks)}",
     "loadIssueGates(root.querySelector('[data-gates-host]'), it.repo, it.number)",
     "anvilLink('issues', it.repo, it.number, q?.issue_url || it.url)",
-    "ev.kind === 'checks-pass' || ev.kind === 'checks-fail' ? gatesHtml(ev) : ''",
+    "if (cat === 'checks-pass') return gatesHtml(ev);",
     "e.target.closest('a[href]')) return;",
   ]) assert.ok(appSrc.includes(s), `missing ${s}`);
 });
@@ -1366,7 +1368,8 @@ test("lane log: every untrusted string is escaped (no XSS through markdown, code
 });
 
 test("lane sheet renders the tail through laneLogHtml, styled in board.css", () => {
-  assert.ok(appSrc.includes("$('#sheet-body').innerHTML = laneLogHtml(res.tail);"));
+  assert.ok(appSrc.includes("laneSheetHeaderHtml(lane, q)"));
+  assert.ok(appSrc.includes("logHost.innerHTML = laneLogHtml(res.tail);"));
   const css = fs.readFileSync(path.join(process.cwd(), "dist/board.css"), "utf8");
   for (const sel of [".lt-prompt", ".lt-tool", ".lt-st.g", ".lt-st.r", ".lt-st.a", ".lt-code", ".tk-k", ".hs .hrm"]) {
     assert.ok(css.includes(sel), `board.css missing ${sel}`);
@@ -2322,6 +2325,1402 @@ test("#45: index.html includes responsive 390px-safe CSS for the compact strip a
   assert.match(html, /\.lim-top\{[^}]*flex-wrap:wrap/);
 });
 
+// ---- #53: Ratchet S3 Setup / Gaps screen (GET /api/v1/setup, repo/tool gaps, linked issues, 1-tap refresh) ----
+const NOW53 = Math.floor(Date.now() / 1000);
+const SETUP_PAYLOAD = {
+  scanned_at: NOW53 - 180,
+  repos: [
+    {
+      repo: "drover",
+      scanned_at: NOW53 - 180,
+      gaps: [
+        {
+          id: "gatekeeper-holds",
+          gap: "no [law] gate names a holds file",
+          fix: "add holds = [...] to each [law]",
+          scope: "repo",
+          required: true,
+          feature: "gatekeeper",
+          issue: 97,
+          issue_url: "http://127.0.0.1:7781/api/v1/repos/drover/issues/97",
+        },
+        {
+          id: "speed-app-recipe",
+          gap: "no .drover/ratchet/speed-app.toml recipe",
+          fix: "add .drover/ratchet/speed-app.toml",
+          scope: "repo",
+          required: false,
+          feature: "ratchet",
+        },
+        {
+          id: "already-fixed",
+          gap: "closed gap should be hidden",
+          fix: "none",
+          scope: "repo",
+          required: true,
+          status: "closed",
+        },
+      ],
+    },
+    {
+      repo: "cooee",
+      scanned_at: NOW53 - 300,
+      gaps: [
+        {
+          id: "r2-secret",
+          gap: "missing secret: R2_BACKUP_KEY",
+          fix: "set R2_BACKUP_KEY in drover.toml secrets",
+          scope: "repo",
+          required: true,
+          feature: "secrets",
+        },
+        {
+          id: "gatekeeper:mutants",
+          gap: "cargo-mutants recipe needs `mutants` in setup",
+          fix: "release gatekeeper with it",
+          scope: { Tool: { tool: "gatekeeper", fleet: "gatekeeper" } },
+          required: true,
+          feature: "gatekeeper",
+          issue: { repo: "gatekeeper", number: 14, url: "http://127.0.0.1:7781/api/v1/repos/gatekeeper/issues/14" },
+        },
+      ],
+    },
+    {
+      repo: "drover-ui",
+      scanned_at: NOW53 - 120,
+      gaps: [],
+    },
+  ],
+};
+
+test("#53: normalizeSetup parses repo-grouped, flat, tool-scoped, status.setup and setup-scanned event shapes", () => {
+  // Absent everywhere -> unavailable
+  const none = pure.normalizeSetup(null);
+  assert.deepEqual([none.available, none.total, none.groups.length], [false, 0, 0]);
+
+  // Repo-grouped payload from GET /api/v1/setup
+  const s = pure.normalizeSetup(SETUP_PAYLOAD, {
+    issues: [{ repo: "cooee", number: 41, title: "setup: cooee r2-secret", state: "open", url: "http://127.0.0.1:7781/api/v1/repos/cooee/issues/41" }],
+  });
+  assert.equal(s.available, true);
+  assert.equal(s.scannedRepos, 3, "counts scanned healthy repos too");
+  assert.equal(s.total, 4, "closed gap excluded");
+  assert.equal(s.required, 3);
+  assert.equal(s.optional, 1);
+  assert.equal(s.toolCount, 1);
+  assert.deepEqual(s.groups.map((g) => `${g.repo}:${g.required}/${g.optional}`), ["cooee:2/0", "drover:1/1"]);
+  // Auto-matched open `setup: <repo> <id>` issue when API omits `issue`
+  const r2 = s.groups[0].gaps.find((g) => g.id === "r2-secret");
+  assert.deepEqual([r2.status, r2.issue?.repo, r2.issue?.number], ["filed", "cooee", 41]);
+  // Serde Tool scope keeps targetFleet and cross-repo linked issue
+  const gkTool = s.groups[0].gaps.find((g) => g.id === "gatekeeper:mutants");
+  assert.deepEqual([gkTool.scope, gkTool.tool, gkTool.targetFleet, gkTool.issue?.repo, gkTool.issue?.number], ["tool", "gatekeeper", "gatekeeper", "gatekeeper", 14]);
+  // Optional gap gets status `optional`
+  const opt = s.groups[1].gaps.find((g) => g.id === "speed-app-recipe");
+  assert.deepEqual([opt.required, opt.status, opt.issue], [false, "optional", null]);
+
+  // Flat gaps + tool_gaps + dedupe + string `repo#num` issue
+  const flat = pure.normalizeSetup({
+    gaps: [
+      { repo: "a", id: "hook", gap: "missing post-receive hook", fix: "install hook", feature: "hooks", issue: "a#7" },
+      { repo: "a", id: "hook", gap: "missing post-receive hook", fix: "install hook", feature: "hooks", issue: "a#7" },
+    ],
+    tool_gaps: [{ tool: "shed", gap: "has no setup --json", fix: "add subcommand" }],
+  });
+  assert.equal(flat.total, 2, "duplicate gap deduped");
+  assert.equal(flat.toolCount, 1);
+  assert.deepEqual(flat.groups.map((g) => g.repo), ["a", "tool:shed"]);
+  assert.equal(flat.groups[0].gaps[0].issue?.number, 7);
+
+  // Healthy empty payload -> available: true, 0 gaps
+  const healthy = pure.normalizeSetup({ repos: [{ repo: "drover", gaps: [] }, { repo: "drover-ui", gaps: [] }] });
+  assert.deepEqual([healthy.available, healthy.total, healthy.scannedRepos, healthy.groups.length], [true, 0, 2, 0]);
+
+  // Fallback to status.setup and to newest setup-scanned event per repo
+  const fromStatus = pure.normalizeSetup(null, { status: { setup: { gaps: [{ repo: "x", gap: "g1", fix: "f1" }] } } });
+  assert.deepEqual([fromStatus.available, fromStatus.total, fromStatus.groups[0].repo], [true, 1, "x"]);
+
+  const fromEvents = pure.normalizeSetup(null, {
+    events: [
+      { seq: 1, kind: "setup-scanned", repo: "drover", ts: 100, data: { gaps: [{ id: "old", gap: "old gap" }] } },
+      { seq: 2, kind: "setup-scanned", repo: "drover", ts: 200, data: { gaps: [{ id: "new", gap: "new gap", required: true }] } },
+    ],
+  });
+  assert.deepEqual([fromEvents.available, fromEvents.total, fromEvents.gaps[0].id], [true, 1, "new"]);
+
+  // Filter helper
+  assert.deepEqual(pure.filterSetupGroups(s, "required").map((g) => `${g.repo}:${g.gaps.length}`), ["cooee:2", "drover:1"]);
+  assert.deepEqual(pure.filterSetupGroups(s, "tool").map((g) => `${g.repo}:${g.gaps.length}`), ["cooee:1"]);
+});
+
+test("#53: setupBadgeHtml hides when unavailable, shows clean `0 gaps` when healthy, and renders in Queue + Lanes", () => {
+  const { g, t, host, ctx } = sheetSandbox();
+  assert.equal(g.setupBadgeHtml(null), "");
+  assert.equal(g.setupBadgeHtml(pure.normalizeSetup(null)), "");
+
+  const healthy = pure.normalizeSetup({ repos: [{ repo: "drover", gaps: [] }] });
+  const okBadge = g.setupBadgeHtml(healthy);
+  assert.match(okBadge, /class="setup-btn ok" data-open-setup data-setup-count="0"[^>]*><span>0 gaps<\/span>/);
+
+  const open = pure.normalizeSetup(SETUP_PAYLOAD);
+  const warnBadge = g.setupBadgeHtml(open);
+  assert.match(warnBadge, /class="setup-btn warn" data-open-setup data-setup-count="4"[^>]*><span>setup · 4 gaps<\/span>/);
+
+  const singleOpt = pure.normalizeSetup({ gaps: [{ repo: "a", gap: "opt", required: false }] });
+  assert.match(g.setupBadgeHtml(singleOpt), /class="setup-btn" data-open-setup data-setup-count="1"[^>]*><span>setup · 1 gap<\/span>/);
+
+  // Queue and Lanes tabs render the badge when available
+  ctx.state.setup = open;
+  t.renderQueue();
+  assert.match(host.innerHTML, /data-open-setup data-setup-count="4"[^>]*><span>setup · 4 gaps<\/span>/);
+  t.renderLanes();
+  assert.match(host.innerHTML, /data-open-setup data-setup-count="4"[^>]*><span>setup · 4 gaps<\/span>/);
+
+  ctx.state.setup = healthy;
+  t.renderQueue();
+  assert.match(host.innerHTML, /data-open-setup data-setup-count="0"[^>]*><span>0 gaps<\/span>/);
+});
+
+test("#53: setupSheetHtml renders repo-grouped gaps with status, linked issue, fix, filters, 1-tap refresh, healthy state and XSS escaping", () => {
+  const { g } = sheetSandbox({
+    status: {
+      repos: [
+        { name: "drover", provider: "anvil", slug: "drover", web_url: "http://127.0.0.1:7781/api/v1/repos/drover" },
+        { name: "gatekeeper", provider: "anvil", slug: "gatekeeper", web_url: "http://127.0.0.1:7781/api/v1/repos/gatekeeper" },
+      ],
+      open_asks: [],
+    },
+  });
+  const setup = pure.normalizeSetup(SETUP_PAYLOAD);
+  const html = g.setupSheetHtml(setup);
+  assert.match(html, /data-setup-sheet/);
+  assert.match(html, /data-setup-badge="gaps">4 gaps</);
+  assert.match(html, /<button type="button" data-setup-refresh><span>refresh<\/span><\/button>/);
+  assert.match(html, /data-setup-filter="all"><span>all 4<\/span>/);
+  assert.match(html, /data-setup-filter="required"><span>required 3<\/span>/);
+  assert.match(html, /data-setup-filter="tool"><span>tool 1<\/span>/);
+  // Grouped by repo: cooee card + drover card
+  const cooeeCard = html.split('data-setup-repo="cooee"')[1].split("</section>")[0];
+  assert.match(cooeeCard, /data-gap-status="open">open</);
+  assert.match(cooeeCard, /data-gap-feature="secrets">secrets</);
+  assert.match(cooeeCard, /data-gap-scope="tool">tool</);
+  assert.match(cooeeCard, /<a class="lnk setup-iss" href="https:\/\/localhost:3443\/gatekeeper\/issues\/14" target="_blank" rel="noopener" data-gap-issue="gatekeeper#14">gatekeeper#14<\/a>/);
+  assert.match(cooeeCard, /fix: release gatekeeper with it/);
+
+  const droverCard = html.split('data-setup-repo="drover"')[1].split("</section>")[0];
+  assert.match(droverCard, /data-gap-status="filed">filed</);
+  assert.match(droverCard, /<a class="lnk setup-iss" href="https:\/\/localhost:3443\/drover\/issues\/97" target="_blank" rel="noopener" data-gap-issue="drover#97">#97<\/a>/);
+  assert.match(droverCard, /data-gap-status="optional">optional</);
+
+  // Busy refresh state disables button with aria-busy
+  assert.match(g.setupSheetHtml(setup, { busy: true }), /data-setup-refresh aria-busy="true" disabled/);
+
+  // Tool filter narrows to cooee only
+  const toolOnly = g.setupSheetHtml(setup, { filter: "tool" });
+  assert.ok(toolOnly.includes('data-setup-repo="cooee"') && !toolOnly.includes('data-setup-repo="drover"'));
+
+  // Healthy 0-gaps state
+  const okHtml = g.setupSheetHtml(pure.normalizeSetup({ repos: [{ repo: "drover", gaps: [] }] }));
+  assert.match(okHtml, /data-setup-empty="healthy"[\s\S]*0 gaps[\s\S]*1 repo scanned/);
+
+  // Unavailable state
+  const unavailHtml = g.setupSheetHtml(pure.normalizeSetup(null));
+  assert.match(unavailHtml, /data-setup-empty="unavailable"/);
+
+  // XSS escaping across every API field
+  const xss = pure.normalizeSetup({
+    gaps: [{
+      repo: "<repo>",
+      id: "<id>",
+      gap: "<img src=x onerror=alert(1)>",
+      fix: "<script>bad()</script>",
+      feature: "<feat>",
+      scope: { Tool: { tool: "<tool>", fleet: "" } },
+    }],
+  });
+  const xssHtml = g.setupSheetHtml(xss);
+  assert.ok(!/<repo>|<id>|<img |<script>|<feat>|<tool>/.test(xssHtml), "all gap strings escaped");
+  assert.ok(xssHtml.includes("&lt;img src=x onerror=alert(1)&gt;") && xssHtml.includes("&lt;script&gt;bad()&lt;/script&gt;"));
+});
+
+test("#53: Settings [setup] button and 1-tap refresh inside Setup sheet fetch /api/v1/setup and update view", async () => {
+  const s = sheetSandbox({ status: { repos: [], open_asks: [] } });
+  s.ctx.state.setup = pure.normalizeSetup(SETUP_PAYLOAD);
+  const events = [];
+  const clicks = {};
+  const makeBtn = (key) => ({ addEventListener: (ev, fn) => { clicks[`${key}:${ev}`] = fn; } });
+  const root = {
+    querySelector: (sel) => (sel === "[data-open-setup]" ? makeBtn("settings-setup")
+      : sel === "[data-setup-refresh]" ? makeBtn("refresh") : null),
+    querySelectorAll: () => [],
+  };
+  let opened = null;
+  let rendered = 0;
+  let toasts = [];
+  let fetchCalls = 0;
+  let sheetHidden = false;
+  Object.assign(s.ctx, {
+    PACKS: ["farm"], SCHEMES: [{ id: "clean-dark", label: "Clean dark" }],
+    window: {}, pushSupported: () => false, pushLabel: () => "",
+    builds: { seen() {} },
+    $: (sel) => (sel === "#sheet" ? { hidden: sheetHidden } : null),
+    document: { querySelector: (sel) => (sel === "#sheet-body [data-setup-sheet]" ? {} : null) },
+    fetch: async (url) => {
+      fetchCalls++;
+      assert.equal(url, "/api/v1/setup");
+      return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ repos: [{ repo: "drover", gaps: [] }] }) };
+    },
+    openSheet: (title, html, bind) => { opened = { title, html }; events.push(title); bind?.(root); },
+    openHostSheet() {}, openIssueSheet() {}, closeSheet() {}, applyPack() {}, applyScheme() {},
+    renderAll: () => { rendered++; },
+    showToast: (msg, tone) => { toasts.push(`${tone}:${msg}`); },
+  });
+  vm.runInContext(
+    slice(appSrc, "async function fetchSetup(", "async function refresh(") +
+    slice(appSrc, "function openSetupSheet(", "function openEventSheet(") +
+    slice(appSrc, "function openSettingsSheet(", "// Web Push opt-in"),
+    s.ctx,
+  );
+
+  // Settings sheet shows [setup] entry and opens Setup sheet
+  s.ctx.openSettingsSheet();
+  assert.match(opened.html, /<button type="button" data-open-setup><span>setup<\/span><\/button>/);
+  assert.match(opened.html, /data-settings-setup>[\s\S]*4 gaps/);
+  clicks["settings-setup:click"]();
+  assert.equal(opened.title, "setup · 4 gaps");
+
+  // 1-tap refresh re-fetches /api/v1/setup and updates to healthy 0 gaps
+  await clicks["refresh:click"]();
+  assert.equal(fetchCalls, 1);
+  assert.equal(s.ctx.state.setup.total, 0);
+  assert.equal(opened.title, "setup · 0 gaps");
+  assert.match(opened.html, /data-setup-empty="healthy"[\s\S]*0 gaps/);
+  assert.equal(rendered, 1);
+  assert.deepEqual(toasts, ["g:setup refreshed · 0 gaps"]);
+});
+
+test("#53: eventSummary formats setup-scanned and gap-closed events; index.html has responsive Setup CSS and bumped app.js version", () => {
+  const ctx = { trunc: (s, n) => String(s).slice(0, n), parseGates: pure.parseGates };
+  vm.createContext(ctx);
+  vm.runInContext(slice(appSrc, "function eventSummary(", "/** The logbook for the current filter") + "globalThis.__es = eventSummary;", ctx);
+  const scan = ctx.__es({ kind: "setup-scanned", repo: "drover", data: { gaps: [{ id: "gatekeeper-holds" }, { id: "hooks" }] } });
+  assert.deepEqual([scan.title, scan.tone], ["setup scan · 2 gaps", "warn"]);
+  assert.match(scan.sub, /drover · gatekeeper-holds, hooks/);
+  const clean = ctx.__es({ kind: "setup-scanned", repo: "drover", data: { gaps: [] } });
+  assert.deepEqual([clean.title, clean.tone], ["setup scan · 0 gaps", ""]);
+  const closed = ctx.__es({ kind: "gap-closed", repo: "drover", issue: 97, data: { item: "gatekeeper-holds", sha: "abcdef1234" } });
+  assert.equal(closed.title, "gap closed · gatekeeper-holds");
+  assert.equal(closed.sub, "drover#97 · @abcdef1");
+
+  const html = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  assert.match(html, /\.setup-card\{[^}]*box-sizing:border-box;width:100%/);
+  assert.match(html, /\.setup-bar\{[^}]*flex-wrap:wrap/);
+  assert.match(html, /\.setup-top\{[^}]*flex-wrap:wrap/);
+  const m = html.match(/\/app\.js\?v=(\d+)/);
+  assert.ok(m && Number(m[1]) >= 24, `app.js cache buster >= 24 (got ${m?.[0]})`);
+});
+
+// ---- #48: rich lane telemetry & controls, Queue done 24h, backlog drawer, issue verdict sheet ----
+const NOW48 = 1_800_100_000;
+
+test("#48: formatting and laneTelemetry normalize rich LaneInfo fields and fall back gracefully", () => {
+  assert.deepEqual([...pure.DONE_WINDOWS], [24, 72, 168]);
+  assert.equal(pure.normalizeDoneHours(24), 24);
+  assert.equal(pure.normalizeDoneHours("72"), 72);
+  assert.equal(pure.normalizeDoneHours(168), 168);
+  assert.equal(pure.normalizeDoneHours(999), 24);
+  assert.equal(pure.doneWindowLabel(24), "24h");
+  assert.equal(pure.doneWindowLabel(72), "72h");
+  assert.equal(pure.doneWindowLabel(168), "7d");
+
+  assert.equal(pure.fmtAge(NOW48 - 45, NOW48), "45s");
+  assert.equal(pure.fmtAge(NOW48 - 12 * 60, NOW48), "12m");
+  assert.equal(pure.fmtAge(NOW48 - (2 * 3600 + 15 * 60), NOW48), "2h 15m");
+  assert.equal(pure.fmtAge(NOW48 - 3 * 3600, NOW48), "3h");
+  assert.equal(pure.fmtAge(NOW48 - 2 * 86400, NOW48), "2d");
+  assert.equal(pure.fmtAge(null, NOW48), "");
+
+  assert.equal(pure.fmtTokS(42), "42 tok/s");
+  assert.equal(pure.fmtTokS(8.54), "8.5 tok/s");
+  assert.equal(pure.fmtTokS(123.7), "124 tok/s");
+  assert.equal(pure.fmtTokS(0), "");
+  assert.equal(pure.fmtTokS(null), "");
+
+  assert.equal(pure.fmtBytes(512 * 1024 * 1024), "512M");
+  assert.equal(pure.fmtBytes(1.5 * 1024 ** 3), "1.5G");
+  assert.equal(pure.fmtBytes(64 * 1024), "64K");
+  assert.equal(pure.fmtBytes(0), "");
+
+  const full = pure.laneTelemetry({
+    name: "drover-ui-48",
+    repo: "drover-ui",
+    issue: 48,
+    role: "impl",
+    state: "working",
+    acp: "antigravity-acp",
+    account: "work",
+    model: "claude-opus-4-6",
+    effort: "high",
+    since: NOW48 - 780,
+    tok_s: 36.4,
+    rss_bytes: 640 * 1024 * 1024,
+    cpu_pct: 47.6,
+    branch: "drover/issue-48",
+    pr_number: 52,
+  }, null, NOW48);
+  assert.deepEqual({ ...full }, {
+    provider: "agy",
+    account: "work",
+    providerAccount: "agy/work",
+    model: "claude-opus-4-6",
+    effort: "high",
+    tokS: "36.4 tok/s",
+    age: "13m",
+    prNumber: 52,
+    prUrl: "",
+    branch: "drover/issue-48",
+    rss: "640M",
+    cpu: "48% cpu",
+    role: "impl",
+    exit: null,
+    state: "working",
+    live: true,
+  });
+
+  // Account already prefixed with provider + fallback PR from queue entry + exited state.
+  const partial = pure.laneTelemetry({
+    name: "l2",
+    state: "exited",
+    account: "claude/guyjrt",
+    exit: 1,
+  }, { pr_number: 19, pr_url: "http://127.0.0.1:7781/api/v1/repos/a/pulls/19" }, NOW48);
+  assert.equal(partial.providerAccount, "claude/guyjrt");
+  assert.equal(partial.prNumber, 19);
+  assert.equal(partial.live, false);
+  assert.equal(partial.exit, 1);
+  assert.equal(partial.model, "");
+  assert.equal(partial.tokS, "");
+});
+
+test("#48: [lanes] rows show compact telemetry badges and PR link without raw cwd clutter, escaping XSS", () => {
+  const { t, host } = sheetSandbox({
+    status: {
+      repos: [{ name: "drover-ui", provider: "anvil", slug: "drover-ui", web_url: "http://127.0.0.1:7781/api/v1/repos/drover-ui" }],
+      open_asks: [],
+    },
+    queue: [{ repo: "drover-ui", issue: 48, stage: "impl", pr_number: 52 }],
+    lanes: [
+      {
+        name: "drover-ui-48",
+        repo: "drover-ui",
+        issue: 48,
+        role: "impl",
+        state: "working",
+        cwd: "/Users/secret/very/long/worktree/path/should/not/render",
+        provider: "claude",
+        account: "guyjrt",
+        model: "claude-sonnet-4-6",
+        effort: "medium",
+        tok_s: 28,
+        since: Math.floor(Date.now() / 1000) - 300,
+      },
+      {
+        name: "legacy-lane",
+        repo: "drover-ui",
+        issue: 49,
+        role: "review",
+        state: "exited",
+        exit: 0,
+        cwd: "/tmp/old/path",
+        account: "<img onerror=alert(1)>",
+        model: "<script>bad()</script>",
+      },
+    ],
+  });
+  t.renderLanes();
+  const html = host.innerHTML;
+  assert.ok(!html.includes("/Users/secret/very/long/worktree"), "raw cwd path must not clutter lane rows");
+  assert.ok(!html.includes("/tmp/old/path"), "raw cwd omitted on legacy lanes too");
+  assert.match(html, /data-lane-acct>claude\/guyjrt</);
+  assert.match(html, /data-lane-model[^>]*>claude-sonnet-4-6</);
+  assert.match(html, /data-lane-effort>medium</);
+  assert.match(html, /data-lane-toks>28 tok\/s</);
+  assert.match(html, /data-lane-age>5m</);
+  assert.match(html, /href="https:\/\/localhost:3443\/drover-ui\/pulls\/52"[^>]*data-pr-link>PR #52<\/a>/);
+  assert.match(html, /data-lane-exit>exit 0</);
+  assert.ok(!html.includes("<img onerror") && !html.includes("<script>bad"), "untrusted telemetry fields escaped");
+});
+
+test("#48: lane detail drawer shows telemetry, stop, and confirmed kill controls above laneLogHtml", async () => {
+  const s = sheetSandbox({
+    status: { repos: [{ name: "a", provider: "anvil", slug: "a" }], open_asks: [] },
+    queue: [{ repo: "a", issue: 48, stage: "impl", pr_number: 7 }],
+    lanes: [{
+      name: "lane-a-48",
+      repo: "a",
+      issue: 48,
+      role: "impl",
+      state: "working",
+      provider: "codex",
+      account: "work",
+      model: "o3",
+      effort: "high",
+      tok_s: 55,
+      since: Math.floor(Date.now() / 1000) - 120,
+      cpu_pct: 22,
+      rss_bytes: 256 * 1024 * 1024,
+      branch: "drover/issue-48",
+    }],
+  });
+
+  const apiCalls = [];
+  const toasts = [];
+  let closed = 0;
+  let refreshed = 0;
+  const makeEl = (id, init = {}) => {
+    const handlers = {};
+    return {
+      id,
+      hidden: Boolean(init.hidden),
+      disabled: false,
+      isConnected: true,
+      innerHTML: "",
+      attrs: {},
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      removeAttribute(k) { delete this.attrs[k]; },
+      addEventListener(ev, fn) { handlers[ev] = fn; },
+      click() { return handlers.click?.({ preventDefault() {}, stopPropagation() {} }); },
+    };
+  };
+  let els = {};
+  let openedHtml = "";
+  Object.assign(s.ctx, {
+    api: async (url, opts) => {
+      apiCalls.push([url, opts?.method || "GET", opts?.body ? JSON.parse(opts.body) : null]);
+      if (url.includes("/tail")) return { tail: "[tool] npm test (completed)\nall green" };
+      return { ok: true };
+    },
+    showToast: (m, c) => toasts.push([m, c]),
+    closeSheet: () => { closed++; },
+    refresh: () => { refreshed++; },
+    laneLogHtml: laneLog(),
+    openIssueSheet: () => {},
+    openSheet: (_title, html, bind) => {
+      openedHtml = html;
+      els = {
+        "[data-lane-log]": makeEl("log"),
+        "#lane-stop": makeEl("lane-stop"),
+        "#lane-kill": makeEl("lane-kill"),
+        "#lane-kill-confirm": makeEl("lane-kill-confirm", { hidden: true }),
+        "#lane-kill-yes": makeEl("lane-kill-yes"),
+        "#lane-kill-no": makeEl("lane-kill-no"),
+        "#lane-issue": makeEl("lane-issue"),
+        "#lane-refresh": makeEl("lane-refresh"),
+      };
+      bind?.({ querySelector: (sel) => els[sel] || null });
+    },
+  });
+  vm.runInContext(
+    slice(appSrc, "async function laneAction(", "function openSettingsSheet("),
+    s.ctx,
+  );
+
+  await s.ctx.openLaneTail("lane-a-48");
+  await new Promise((r) => setImmediate(r));
+  assert.match(openedHtml, /data-lane-hdr="lane-a-48"/);
+  assert.match(openedHtml, /data-lane-acct>codex\/work</);
+  assert.match(openedHtml, /data-lane-model[^>]*>o3</);
+  assert.match(openedHtml, /data-lane-cpu>22% cpu</);
+  assert.match(openedHtml, /data-lane-rss>256M</);
+  assert.match(openedHtml, /data-lane-branch[^>]*>drover\/issue-48</);
+  assert.match(openedHtml, /id="lane-stop"[^>]*data-lane-act="stop"/);
+  assert.match(openedHtml, /id="lane-kill"[^>]*data-lane-act="kill"/);
+  assert.match(openedHtml, /id="lane-kill-confirm"[^>]*hidden/);
+  assert.match(els["[data-lane-log]"].innerHTML, /lt-tool[\s\S]*npm test[\s\S]*all green/);
+
+  // [kill] opens inline confirmation; [cancel] hides it without posting.
+  els["#lane-kill"].click();
+  assert.equal(els["#lane-kill-confirm"].hidden, false);
+  els["#lane-kill-no"].click();
+  assert.equal(els["#lane-kill-confirm"].hidden, true);
+  assert.equal(apiCalls.filter((c) => c[1] === "POST").length, 0);
+
+  // [confirm kill] posts /kill and closes the sheet.
+  els["#lane-kill"].click();
+  await els["#lane-kill-yes"].click();
+  assert.deepEqual(apiCalls[1], ["/api/v1/lanes/lane-a-48/kill", "POST", { actor: "ui" }]);
+  assert.equal(closed, 1);
+  assert.equal(refreshed, 1);
+
+  // [stop] posts /stop and closes.
+  await els["#lane-stop"].click();
+  assert.deepEqual(apiCalls[2], ["/api/v1/lanes/lane-a-48/stop", "POST", { actor: "ui" }]);
+  assert.equal(closed, 2);
+
+  // Exited lanes hide stop/kill controls and display exit code.
+  const deadHdr = s.g.laneSheetHeaderHtml({ name: "done-lane", state: "exited", exit: 2 }, null, NOW48);
+  assert.ok(!deadHdr.includes("lane-stop") && !deadHdr.includes("lane-kill"), "exited lane omits stop/kill");
+  assert.match(deadHdr, /data-lane-exit>exit 2</);
+});
+
+test("#48: recentDoneItems and Queue done · 24h/72h/7d collapsible section merge, filter and render", () => {
+  const items = pure.recentDoneItems({
+    recentDone: [
+      { repo: "a", issue: 10, title: "recent fix", pr_number: 21, merge_sha: "abcdef1234567", merged_at: NOW48 - 3600 },
+      { repo: "a", issue: 9, title: "two days ago", pr_number: 20, merge_sha: "1122334455", merged_at: NOW48 - 48 * 3600 },
+    ],
+    status: {
+      recent_done: [
+        { repo: "b", issue: 5, title: "other repo", pr_number: 8, merge_sha: "99887766", merged_at: NOW48 - 7200 },
+      ],
+    },
+    events: [
+      { kind: "merged", repo: "a", issue: 10, ts: NOW48 - 3600, data: { title: "dup", pr: 21 } },
+      { kind: "merged", repo: "a", issue: 8, ts: NOW48 - 5 * 86400, data: { title: "five days", pr_number: 18, merge_sha: "deadbeef00" } },
+      { kind: "merged", repo: "a", issue: 7, ts: NOW48 - 9 * 86400, data: { title: "too old" } },
+    ],
+    hours: 24,
+    nowSec: NOW48,
+  });
+  assert.deepEqual(items.map((x) => `${x.repo}#${x.issue}`), ["a#10", "b#5"], "24h window dedupes and sorts newest first");
+
+  const items72 = pure.recentDoneItems({
+    recentDone: [
+      { repo: "a", issue: 10, title: "recent", merged_at: NOW48 - 3600 },
+      { repo: "a", issue: 9, title: "48h", merged_at: NOW48 - 48 * 3600 },
+    ],
+    hours: 72,
+    nowSec: NOW48,
+  });
+  assert.deepEqual(items72.map((x) => x.issue), [10, 9]);
+
+  const items7dRepoA = pure.recentDoneItems({
+    recentDone: [{ repo: "b", issue: 1, title: "b", merged_at: NOW48 - 100 }],
+    events: [{ kind: "merged", repo: "a", issue: 8, ts: NOW48 - 5 * 86400, data: { title: "five days", merge_sha: "deadbeef00" } }],
+    repoFilter: "a",
+    search: "deadbee",
+    hours: 168,
+    nowSec: NOW48,
+  });
+  assert.deepEqual(items7dRepoA.map((x) => x.issue), [8]);
+
+  // Collapsed vs expanded rendering in Queue tab
+  const { t, g, host } = sheetSandbox({
+    status: { repos: [{ name: "a", provider: "anvil", slug: "a" }], open_asks: [] },
+    queueFilter: "queued",
+    queue: [],
+    doneHours: 24,
+    doneExpanded: false,
+    recentDone: [
+      { repo: "a", issue: 10, title: "Ship <parity>", pr_number: 21, merge_sha: "abcdef1234567", merged_at: Math.floor(Date.now() / 1000) - 1800 },
+    ],
+  });
+  t.renderQueue();
+  assert.match(host.innerHTML, /id="btn-backlog"[^>]*data-open-backlog><span>backlog<\/span>/);
+  assert.match(host.innerHTML, /<details class="done-sec" data-done-sec><summary[^>]*>[\s\S]*done · 24h \(1\)/);
+  assert.ok(!host.innerHTML.includes("data-done-windows"), "collapsed done section omits expanded pills");
+
+  const exp = g.doneSectionHtml(
+    [{ repo: "a", issue: 10, title: "Ship <parity>", pr_number: 21, merge_sha: "abcdef1234567", merged_at: NOW48 - 1800 }],
+    { hours: 168, expanded: true, nowSec: NOW48 },
+  );
+  assert.match(exp, /<details class="done-sec" data-done-sec open>/);
+  assert.match(exp, /done · 7d \(1\)/);
+  assert.match(exp, /data-done-win="24"[\s\S]*24h[\s\S]*data-done-win="72"[\s\S]*72h[\s\S]*class="on" data-done-win="168"><span>7d<\/span>/);
+  assert.match(exp, /<b>a#10<\/b> Ship &lt;parity&gt;/);
+  assert.match(exp, /data-pr-link>PR #21</);
+  assert.match(exp, /data-done-sha title="abcdef1234567">abcdef1</);
+  assert.match(exp, /data-done-age>30m</);
+});
+
+test("#48: filterBacklogIssues and openBacklogSheet fetch repo issues and 1-tap [+ queue]", async () => {
+  const raw = [
+    { number: 1, title: "Already queued", state: "open", labels: ["ui"] },
+    { number: 2, title: "Closed item", state: "closed", labels: [] },
+    { number: 3, title: "Dark mode", state: "open", labels: ["theme", "ux"] },
+    { number: 4, title: "Backlog API", state: "open", labels: ["api"] },
+  ];
+  const q = [{ repo: "drover-ui", issue: 1, stage: "queued" }, { repo: "drover-ui", issue: 99, stage: "merged" }];
+  assert.deepEqual(pure.filterBacklogIssues(raw, q, "drover-ui").map((x) => x.number), [3, 4]);
+  assert.deepEqual(pure.filterBacklogIssues(raw, q, "drover-ui", "theme").map((x) => x.number), [3]);
+  assert.deepEqual(pure.filterBacklogIssues(raw, q, "drover-ui", "#4").map((x) => x.number), [4]);
+
+  const s = sheetSandbox({
+    status: { repos: [{ name: "drover-ui", paused: false }, { name: "drover", paused: false }], open_asks: [] },
+    queue: q,
+  });
+  const apiCalls = [];
+  const toasts = [];
+  let refreshed = 0;
+  let queuedBtns = [];
+  const host = {
+    isConnected: true,
+    _html: "",
+    get innerHTML() { return this._html; },
+    set innerHTML(v) {
+      this._html = v;
+      queuedBtns = [...v.matchAll(/data-backlog-queue="(\d+)"/g)].map((m) => {
+        const h = {};
+        return {
+          dataset: { backlogQueue: m[1] },
+          disabled: false,
+          setAttribute() {},
+          removeAttribute() {},
+          addEventListener(ev, fn) { h[ev] = fn; },
+          click() { return h.click?.({ stopPropagation() {} }); },
+        };
+      });
+    },
+    querySelectorAll(sel) {
+      if (sel === "[data-backlog-queue]") return queuedBtns;
+      return [];
+    },
+  };
+  const selHandlers = {};
+  const inpHandlers = {};
+  const selEl = { value: "drover-ui", addEventListener: (e, f) => { selHandlers[e] = f; } };
+  const inpEl = { value: "", addEventListener: (e, f) => { inpHandlers[e] = f; } };
+  const titleEl = { textContent: "" };
+  Object.assign(s.ctx, {
+    $: (id) => (id === "#sheet-title" ? titleEl : null),
+    Element: Object,
+    api: async (url, opts) => {
+      apiCalls.push([url, opts?.method || "GET", opts?.body ? JSON.parse(opts.body) : null]);
+      if (url === "/api/v1/repos/drover-ui/issues") return raw;
+      if (url === "/api/v1/repos/drover/issues") return [{ number: 10, title: "Core task", state: "open" }];
+      return { ok: true };
+    },
+    showToast: (m, c) => toasts.push([m, c]),
+    refresh: () => { refreshed++; },
+    openIssueSheet: () => {},
+    openSheet: (_t, _h, bind) => {
+      bind?.({
+        querySelector: (qSel) =>
+          qSel === "[data-backlog-host]" ? host : qSel === "#bl-repo" ? selEl : qSel === "#bl-search" ? inpEl : null,
+      });
+    },
+  });
+  vm.runInContext(slice(appSrc, "async function openBacklogSheet(", "async function laneAction("), s.ctx);
+
+  await s.ctx.openBacklogSheet("drover-ui");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(apiCalls[0][0], "/api/v1/repos/drover-ui/issues");
+  assert.match(host.innerHTML, /<b>#3<\/b> Dark mode[\s\S]*<b>#4<\/b> Backlog API/);
+  assert.ok(!host.innerHTML.includes("Already queued") && !host.innerHTML.includes("Closed item"));
+
+  // 1-tap [+ queue] posts POST /api/v1/queue and removes #3 from backlog list
+  await queuedBtns[0].click();
+  assert.deepEqual(apiCalls[1], ["/api/v1/queue", "POST", { repo: "drover-ui", issue: 3, actor: "ui" }]);
+  assert.ok(!host.innerHTML.includes("Dark mode"), "queued issue removed immediately from backlog list");
+  assert.match(host.innerHTML, /Backlog API/);
+  assert.equal(refreshed, 1);
+
+  // Switching repo fetches the selected repo's issues
+  selEl.value = "drover";
+  selHandlers.change();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(apiCalls[2][0], "/api/v1/repos/drover/issues");
+  assert.equal(titleEl.textContent, "backlog · drover");
+  assert.match(host.innerHTML, /<b>#10<\/b> Core task/);
+});
+
+test("#48: issueVerdicts and issue detail sheet show last verdict, history, conflict banner, and merged meta", () => {
+  const q = {
+    repo: "a",
+    issue: 2,
+    stage: "fix",
+    round: 2,
+    head_sha: "abc1234567",
+    pr_number: 7,
+    last_verdict: "FAIL: unit tests failed on <edge>",
+    workflow: { update_conflict: { files: ["web/src/app.js"] } },
+  };
+  const evs = [
+    { seq: 10, kind: "verdict", repo: "a", issue: 2, ts: NOW48 - 600, data: { body: "FAIL: lint error", head_sha: "0001111", pr: 7 } },
+    { seq: 12, kind: "verdict", repo: "a", issue: 2, ts: NOW48 - 120, data: { body: "FAIL: unit tests failed on <edge>", head_sha: "abc1234567", pr: 7 } },
+    { seq: 13, kind: "verdict", repo: "a", issue: 99, ts: NOW48 - 60, data: { body: "PASS: other issue" } },
+  ];
+  const vs = pure.issueVerdicts(q, evs);
+  assert.equal(vs.length, 2, "dedupes last_verdict against newest verdict event");
+  assert.equal(vs[0].fail, true);
+  assert.equal(vs[0].body, "FAIL: unit tests failed on <edge>");
+  assert.equal(vs[1].body, "FAIL: lint error");
+
+  const sb = issueSheetSandbox({
+    status: { repos: [{ name: "a", max_rounds: 3 }], open_asks: [] },
+    queue: [q],
+    events: evs,
+  });
+  const { html } = sb.open({ repo: "a", number: 2, title: "Fix issue", body: "Detailed description" });
+  assert.match(html, /data-update-conflict><b>update conflict<\/b>: web\/src\/app\.js</);
+  assert.match(html, /data-verdicts>[\s\S]*verdict · FAIL \(2\)/);
+  assert.match(html, /data-last-verdict>FAIL: unit tests failed on &lt;edge&gt;</);
+  assert.match(html, /data-verdict-history><summary>previous verdicts \(1\)<\/summary>[\s\S]*FAIL: lint error/);
+  assert.match(html, /Detailed description/);
+
+  // Merged issue detail sheet displays merge SHA and hides [enqueue]
+  const doneOpen = sb.open({ repo: "a", number: 55, title: "Done PR", state: "closed", merge_sha: "fedcba9876", merged_at: NOW48 - 3600 });
+  assert.match(doneOpen.html, /data-merge-sha title="fedcba9876">merged fedcba9</);
+  assert.ok(!doneOpen.html.includes('id="iss-enqueue"'), "closed/merged issues do not show enqueue button");
+});
+
+test("#48: recentDoneItems excludes undated merged items unless another source supplies a timestamp", () => {
+  const res24 = pure.recentDoneItems({
+    recentDone: [
+      { repo: "a", issue: 1, title: "undated recent_done" },
+      { repo: "a", issue: 2, title: "dated recent", merged_at: NOW48 - 1800 },
+    ],
+    queue: [
+      { repo: "a", issue: 3, stage: "merged", title: "undated queue merged" },
+      { repo: "a", issue: 4, stage: "merged", title: "queue merged backed by event" },
+    ],
+    events: [
+      { kind: "merged", repo: "a", issue: 4, ts: NOW48 - 3600, data: { merge_sha: "1234567" } },
+      { kind: "merged", repo: "a", issue: 5, data: { title: "undated event" } },
+    ],
+    hours: 24,
+    nowSec: NOW48,
+  });
+  assert.deepEqual(res24.map((x) => x.issue), [2, 4], "undated items never inflate 24h count; dated event enriches undated queue item");
+
+  const res7d = pure.recentDoneItems({
+    recentDone: [{ repo: "a", issue: 1, title: "still undated" }],
+    hours: 168,
+    nowSec: NOW48,
+  });
+  assert.deepEqual(res7d, [], "undated items are excluded from 7d window too");
+});
+
+test("#48: 72h and 7d done windows survive periodic refresh polls and ignore stale out-of-order responses", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const oldMerged = { seq: 10, kind: "merged", repo: "a", issue: 41, ts: nowSec - 50 * 3600, data: { title: "fifty hours ago", pr: 90, merge_sha: "aaaa1111" } };
+  const weekMerged = { seq: 5, kind: "merged", repo: "a", issue: 40, ts: nowSec - 5 * 86400, data: { title: "five days ago", pr: 88, merge_sha: "bbbb2222" } };
+  const freshEv = { seq: 200, kind: "lane-ended", repo: "a", issue: 99, ts: nowSec - 60, data: {} };
+
+  const s = sheetSandbox({
+    tab: "queue",
+    queueFilter: "queued",
+    status: { repos: [{ name: "a", provider: "anvil", slug: "a" }], open_asks: [] },
+    doneHours: 24,
+    doneExpanded: true,
+    events: [],
+    log: { key: "", events: [] },
+    doneEvents: [],
+    recentDone: [],
+  });
+  let failMergedFetch = false;
+  let releaseStaleQueue = null;
+  const fetched = [];
+  const ldEl = { hidden: true };
+  const orig$ = s.ctx.$;
+  Object.assign(s.ctx, {
+    $: (sel) => (sel === "#ld" ? ldEl : orig$(sel)),
+    builds: { seen() {} },
+    renderAll: () => s.t.renderQueue(),
+    renderQueue: () => s.t.renderQueue(),
+    trackMoments() {},
+    refreshEpicClosed: async () => false,
+    showToast() {},
+    syncHeader() {},
+    api: async (url) => {
+      fetched.push(url);
+      if (url === "/api/v1/status") return { repos: [{ name: "a", provider: "anvil", slug: "a" }], open_asks: [] };
+      if (url === "/api/v1/stats") return {};
+      if (url === "/api/v1/issues?open=true") return [];
+      if (url === "/api/v1/lanes") return [];
+      if (url.startsWith("/api/v1/events?kind=merged")) {
+        if (failMergedFetch) throw new Error("timeout");
+        return [oldMerged, weekMerged];
+      }
+      if (url.startsWith("/api/v1/events?limit=")) return [freshEv];
+      if (url === "/api/v1/queue?done_hours=24") {
+        if (releaseStaleQueue) {
+          await new Promise((r) => { releaseStaleQueue = r; });
+        }
+        return { items: [], recent_done: [] };
+      }
+      if (url.startsWith("/api/v1/queue?done_hours=")) return []; // older server returning plain array
+      return [];
+    },
+  });
+  vm.runInContext(
+    slice(appSrc, "let loading = false;", "// Closed epic members feed"),
+    s.ctx,
+  );
+
+  // Switch to 72h, load extended merged events, then run a poll refresh().
+  s.ctx.state.doneHours = 72;
+  await s.ctx.refreshDone(72);
+  assert.match(s.host.innerHTML, /done · 72h \(1\)/);
+  assert.match(s.host.innerHTML, /<b>a#41<\/b> fifty hours ago/);
+
+  await s.ctx.refresh(true);
+  assert.ok(fetched.includes("/api/v1/queue?done_hours=72"), "poll sends current done_hours=72");
+  assert.ok(fetched.includes("/api/v1/events?kind=merged&limit=250"), "poll refreshes extended merged events for >24h");
+  assert.equal(s.ctx.state.events.length, 1, "live state.events stays unpolluted by 72h/7d merged history");
+  assert.match(s.host.innerHTML, /done · 72h \(1\)/);
+  assert.match(s.host.innerHTML, /<b>a#41<\/b> fifty hours ago/, "72h merged item survives poll");
+
+  // Switch to 7d and survive a poll even if the optional kind=merged fetch fails transiently.
+  s.ctx.state.doneHours = 168;
+  await s.ctx.refreshDone(168);
+  assert.match(s.host.innerHTML, /done · 7d \(2\)/);
+  assert.match(s.host.innerHTML, /<b>a#40<\/b> five days ago/);
+  failMergedFetch = true;
+  await s.ctx.refresh(true);
+  assert.match(s.host.innerHTML, /done · 7d \(2\)/, "transient merged-events fetch failure keeps previous 7d doneEvents");
+  assert.match(s.host.innerHTML, /<b>a#40<\/b> five days ago/);
+  failMergedFetch = false;
+
+  // Switching 24h -> 7d while a 24h refresh() is still in flight must not clobber the 7d data.
+  s.ctx.state.doneHours = 24;
+  releaseStaleQueue = true;
+  const inFlightRefresh = s.ctx.refresh(true);
+  await new Promise((r) => setImmediate(r));
+  s.ctx.state.doneHours = 168;
+  await s.ctx.refreshDone(168);
+  assert.equal(s.ctx.state.doneEvents.length, 2);
+  const unblock = releaseStaleQueue;
+  releaseStaleQueue = null;
+  unblock();
+  await inFlightRefresh;
+  assert.equal(s.ctx.state.doneEvents.length, 2, "stale 24h refresh cannot wipe 7d doneEvents");
+  assert.match(s.host.innerHTML, /done · 7d \(2\)/);
+});
+
+test("#48: failed, error, crashed, unknown, and exited lanes are non-live and hide stop/kill controls", () => {
+  const { g, ctx } = sheetSandbox();
+  for (const st of ["failed", "error", "crashed", "dead", "exited", "done", "stopped", "killed", "", "mystery"]) {
+    const t = pure.laneTelemetry({ name: "l", state: st }, null, NOW48);
+    assert.equal(t.live, false, `state "${st}" must not count as live`);
+    const hdr = g.laneSheetHeaderHtml({ name: "l", state: st }, null, NOW48);
+    assert.ok(!hdr.includes("lane-stop") && !hdr.includes("lane-kill"), `state "${st}" must omit stop/kill buttons`);
+  }
+  for (const st of ["failed", "error", "crashed", "dead"]) {
+    assert.equal(ctx.laneStateTone(st), "bad", `laneStateTone treats "${st}" as bad, matching live=false`);
+  }
+  // Contradictory exited lane with numeric exit code is also non-live.
+  assert.equal(pure.laneTelemetry({ name: "l", state: "working", exit: 1 }, null, NOW48).live, false);
+  // Active and waiting states remain live.
+  for (const st of ["starting", "running", "working", "idle", "asleep", "blocked", "needs", "waiting-ask", "waiting-approval", "rate-limited"]) {
+    assert.equal(pure.laneTelemetry({ name: "l", state: st }, null, NOW48).live, true, `state "${st}" should be live`);
+  }
+});
+
+test("#48: openIssueSheet hides queue mutation actions when a merged item still has a merged queue entry, and queuedOnlyItems omits merged", () => {
+  const mergedQ = {
+    repo: "a",
+    issue: 55,
+    stage: "merged",
+    position: 1,
+    pr_number: 70,
+    head_sha: "fedcba9876",
+    updated_at: Math.floor(Date.now() / 1000) - 600,
+    blocked_by: [],
+  };
+  const openQ = { repo: "a", issue: 56, stage: "queued", position: 2 };
+  const sb = issueSheetSandbox({
+    status: { repos: [{ name: "a", max_rounds: 3 }], open_asks: [] },
+    queue: [mergedQ, openQ],
+    events: [],
+  });
+  const { html } = sb.open({
+    repo: "a",
+    number: 55,
+    title: "Done PR still in queue",
+    state: "closed",
+    stage: "merged",
+    merge_sha: "fedcba9876",
+    merged_at: NOW48 - 600,
+  });
+  for (const id of ["iss-top", "iss-park", "iss-block", "iss-unqueue", "iss-blk", "iss-enqueue"]) {
+    assert.ok(!html.includes(`id="${id}"`), `merged issue sheet must not offer ${id}`);
+  }
+  assert.match(html, /id="iss-filter-repo"/, "filter button stays available");
+
+  // Queue tab: merged entry appears in done section only, never duplicated in queued section or queueRanks.
+  const b = sheetSandbox({
+    status: { repos: [{ name: "a", provider: "anvil", slug: "a" }], open_asks: [] },
+    queueFilter: "queued",
+    queue: [mergedQ, openQ],
+    doneHours: 24,
+    doneExpanded: true,
+  });
+  assert.deepEqual([...b.t.queueRanks([mergedQ, openQ]).entries()], [["a#56", 1]], "queueRanks skips merged entries");
+  b.t.renderQueue();
+  const [queuedPart, donePart] = b.host.innerHTML.split("data-done-sec");
+  assert.ok(queuedPart.includes("a#56") && !queuedPart.includes("a#55"), "merged issue does not render in queued section");
+  assert.ok(donePart.includes("a#55"), "merged issue renders in done section");
+});
+
+test("#48: issueVerdicts dedupes last_verdict against older events and keeps undated fallback last even after updated_at bumps", () => {
+  const evs = [
+    { seq: 10, kind: "verdict", repo: "a", issue: 2, ts: NOW48 - 600, data: { body: "FAIL: older lint failure", head_sha: "1111111", pr: 7 } },
+    { seq: 15, kind: "verdict", repo: "a", issue: 2, ts: NOW48 - 60, data: { body: "PASS: all fixed", head_sha: "2222222", pr: 7 } },
+  ];
+  // Case 1: stale q.last_verdict matches an OLDER event (not list[0]) -> must not duplicate or become latest.
+  const dupOld = pure.issueVerdicts(
+    { repo: "a", issue: 2, last_verdict: "FAIL: older lint failure", updated_at: NOW48 - 5, head_sha: "1111111", pr_number: 7 },
+    evs,
+  );
+  assert.deepEqual(dupOld.map((v) => v.body), ["PASS: all fixed", "FAIL: older lint failure"]);
+
+  // Case 2: a stage change bumps q.updated_at newer than all verdict events while q.last_verdict is a stale/unmatched FAIL ->
+  // fallback carries no timestamp (ts: null) so it sorts LAST and never shows as the latest verdict.
+  const bumpedStage = pure.issueVerdicts(
+    { repo: "a", issue: 2, stage: "ready-to-merge", last_verdict: "FAIL: stale summary", updated_at: NOW48 - 5, head_sha: "2222222", pr_number: 7 },
+    evs,
+  );
+  assert.deepEqual(bumpedStage.map((v) => v.body), ["PASS: all fixed", "FAIL: older lint failure", "FAIL: stale summary"]);
+  assert.equal(bumpedStage[0].pass, true, "latest verdict stays the real PASS event");
+  assert.equal(bumpedStage[2].ts, null, "last_verdict fallback has no date");
+
+  // Case 3: no verdict events exist at all -> last_verdict fallback renders alone with ts: null.
+  const onlyFallback = pure.issueVerdicts(
+    { repo: "a", issue: 2, last_verdict: "FAIL: no events in window", updated_at: NOW48 - 5, head_sha: "3333333", pr_number: 7 },
+    [],
+  );
+  assert.deepEqual(onlyFallback.map((v) => v.body), ["FAIL: no events in window"]);
+  assert.equal(onlyFallback[0].ts, null);
+});
+
+test("#48: merged and closed queue entries are excluded from queued chip, search placeholder, repoOrder, toTopOrder, and isFirstInRepo", async () => {
+  const queue = [
+    { repo: "a", issue: 1, stage: "merged", position: 1, updated_at: NOW48 - 300 },
+    { repo: "a", issue: 2, stage: "closed", position: 2, updated_at: NOW48 - 200 },
+    { repo: "a", issue: 10, stage: "queued", position: 10 },
+    { repo: "a", issue: 20, stage: "impl", position: 20 },
+  ];
+  assert.equal(pure.isActiveQueueItem(queue[0]), false);
+  assert.equal(pure.isActiveQueueItem(queue[1]), false);
+  assert.equal(pure.isActiveQueueItem(queue[2]), true);
+  assert.deepEqual(pure.activeQueueItems(queue).map((q) => q.issue), [10, 20]);
+  assert.deepEqual(pure.repoOrder(queue, "a"), [10, 20], "repoOrder omits merged and closed entries");
+  assert.deepEqual(pure.toTopOrder(queue, "a", 20), [20, 10], "toTopOrder reorder payload omits merged and closed entries");
+
+  // Queue tab: chip says "queued 2" (not 4) and placeholder says "filter 2 queued issues"
+  const b = sheetSandbox({
+    status: { repos: [{ name: "a", provider: "anvil", slug: "a", configured_cap: 2, in_flight: 1 }], open_asks: [] },
+    queueFilter: "queued",
+    queue,
+    doneHours: 24,
+    doneExpanded: false,
+  });
+  b.t.renderQueue();
+  assert.match(b.host.innerHTML, /data-qf="queued"><span>queued 2<\/span>/, "queued chip counts only active queue entries");
+  assert.match(b.host.innerHTML, /placeholder="filter 2 queued issues/, "search placeholder counts only active queue entries");
+  assert.match(b.host.innerHTML, /data-active-repo="a"><span>● a 1\/2 · 2<\/span>/, "repo pill counts only active queue entries");
+
+  // Issue sheet: #10 is first active issue even though merged #1 has position 1 -> must NOT show "move to top"
+  const sb = issueSheetSandbox({
+    status: { repos: [{ name: "a", max_rounds: 3 }], open_asks: [] },
+    queue,
+    events: [],
+  });
+  const firstActive = sb.open({ repo: "a", number: 10, title: "First active" });
+  assert.ok(!firstActive.html.includes('id="iss-top"'), "first active issue hides move-to-top despite lower-position merged entry");
+
+  // Second active issue #20 shows move-to-top and reorder sends [20, 10] (never #1 or #2)
+  const secondActive = sb.open({ repo: "a", number: 20, title: "Second active" });
+  assert.ok(secondActive.html.includes('id="iss-top"'), "second active issue shows move-to-top");
+  const reorderPosts = [];
+  const actCtx = sheetSandbox({ queue });
+  Object.assign(actCtx.ctx, {
+    api: async (url, opts) => { reorderPosts.push([url, JSON.parse(opts.body)]); return {}; },
+    showToast() {},
+    refresh() {},
+  });
+  vm.runInContext(slice(appSrc, "async function queueAction(", "function classifyEvent("), actCtx.ctx);
+  await actCtx.ctx.queueAction("top", "a", 20);
+  assert.deepEqual(reorderPosts, [["/api/v1/queue/a/reorder", { order: [20, 10], actor: "ui" }]]);
+});
+
+test("#48: backlog drawer + queue captures targetRepo before async request so repo switch mid-request does not corrupt toast or new repo list", async () => {
+  const s = sheetSandbox({
+    status: { repos: [{ name: "drover-ui", paused: false }, { name: "drover", paused: false }], open_asks: [] },
+    queue: [],
+  });
+  const toasts = [];
+  const apiCalls = [];
+  let releaseQueuePost = null;
+  let queuedBtns = [];
+  const host = {
+    isConnected: true,
+    _html: "",
+    get innerHTML() { return this._html; },
+    set innerHTML(v) {
+      this._html = v;
+      queuedBtns = [...v.matchAll(/data-backlog-queue="(\d+)"/g)].map((m) => {
+        const h = {};
+        return {
+          isConnected: true,
+          dataset: { backlogQueue: m[1] },
+          disabled: false,
+          setAttribute() {},
+          removeAttribute() {},
+          addEventListener(ev, fn) { h[ev] = fn; },
+          click() { return h.click?.({ stopPropagation() {} }); },
+        };
+      });
+    },
+    querySelectorAll(sel) {
+      if (sel === "[data-backlog-queue]") return queuedBtns;
+      return [];
+    },
+  };
+  const selHandlers = {};
+  const selEl = { value: "drover-ui", addEventListener: (e, f) => { selHandlers[e] = f; } };
+  const inpEl = { value: "", addEventListener() {} };
+  const titleEl = { textContent: "" };
+  Object.assign(s.ctx, {
+    $: (id) => (id === "#sheet-title" ? titleEl : null),
+    Element: Object,
+    api: async (url, opts) => {
+      apiCalls.push([url, opts?.method || "GET", opts?.body ? JSON.parse(opts.body) : null]);
+      if (url === "/api/v1/repos/drover-ui/issues") return [{ number: 12, title: "UI twelve", state: "open" }];
+      if (url === "/api/v1/repos/drover/issues") return [{ number: 12, title: "Drover twelve", state: "open" }];
+      if (url === "/api/v1/queue") {
+        await new Promise((r) => { releaseQueuePost = r; });
+        return { ok: true };
+      }
+      return {};
+    },
+    showToast: (m, c) => toasts.push([m, c]),
+    refresh: () => {},
+    openIssueSheet: () => {},
+    openSheet: (_t, _h, bind) => {
+      bind?.({
+        querySelector: (qSel) =>
+          qSel === "[data-backlog-host]" ? host : qSel === "#bl-repo" ? selEl : qSel === "#bl-search" ? inpEl : null,
+      });
+    },
+  });
+  vm.runInContext(slice(appSrc, "async function openBacklogSheet(", "async function laneAction("), s.ctx);
+
+  await s.ctx.openBacklogSheet("drover-ui");
+  await new Promise((r) => setImmediate(r));
+  assert.match(host.innerHTML, /<b>#12<\/b> UI twelve/);
+
+  // Start queuing drover-ui#12, then immediately switch dropdown to drover before POST finishes.
+  const queueClick = queuedBtns[0].click();
+  await new Promise((r) => setImmediate(r));
+  selEl.value = "drover";
+  selHandlers.change();
+  await new Promise((r) => setImmediate(r));
+  assert.match(host.innerHTML, /<b>#12<\/b> Drover twelve/, "switched to drover backlog showing drover#12");
+
+  // Finish the in-flight POST for drover-ui#12.
+  releaseQueuePost();
+  await queueClick;
+  assert.deepEqual(toasts, [["queued drover-ui#12", "g"]], "toast names original repo drover-ui#12, not switched repo drover");
+  assert.match(host.innerHTML, /<b>#12<\/b> Drover twelve/, "drover#12 stays visible in drover backlog list");
+
+  // Switching back to drover-ui before refresh() still remembers drover-ui#12 was queued.
+  selEl.value = "drover-ui";
+  selHandlers.change();
+  await new Promise((r) => setImmediate(r));
+  assert.ok(!host.innerHTML.includes("UI twelve"), "drover-ui#12 stays removed when switching back to drover-ui");
+});
+
+test("#48: refreshDone surfaces fetch failures via toast instead of silently swallowing them", async () => {
+  const s = sheetSandbox({
+    tab: "queue",
+    queueFilter: "queued",
+    status: { repos: [{ name: "a", provider: "anvil", slug: "a" }], open_asks: [] },
+    doneHours: 168,
+    doneExpanded: true,
+    events: [],
+    log: { key: "", events: [] },
+    doneEvents: [],
+    recentDone: [],
+  });
+  const toasts = [];
+  Object.assign(s.ctx, {
+    renderQueue: () => s.t.renderQueue(),
+    showToast: (m, c) => toasts.push([m, c]),
+    api: async () => { throw new Error("network down"); },
+  });
+  vm.runInContext(
+    slice(appSrc, "let loading = false;", "// Closed epic members feed"),
+    s.ctx,
+  );
+  await s.ctx.refreshDone(168);
+  assert.deepEqual(toasts, [["done 7d fetch failed: network down", "r"]]);
+});
+
+test("#48: switching repo in backlog while old list is loaded never renders old issues under new repo during load or error", async () => {
+  const s = sheetSandbox({
+    status: { repos: [{ name: "alpha", paused: false }, { name: "beta", paused: false }, { name: "gamma", paused: false }], open_asks: [] },
+    queue: [],
+  });
+  let releaseBeta = null;
+  let hostHtml = "";
+  const host = {
+    isConnected: true,
+    get innerHTML() { return hostHtml; },
+    set innerHTML(v) { hostHtml = v; },
+    querySelectorAll() { return []; },
+  };
+  let onRepoChange = null;
+  let onSearchInput = null;
+  const selEl = { value: "alpha", addEventListener: (e, f) => { if (e === "change") onRepoChange = f; } };
+  const inpEl = { value: "", addEventListener: (e, f) => { if (e === "input") onSearchInput = f; } };
+  const titleEl = { textContent: "" };
+  Object.assign(s.ctx, {
+    $: (id) => (id === "#sheet-title" ? titleEl : null),
+    Element: Object,
+    api: async (url) => {
+      if (url === "/api/v1/repos/alpha/issues") return [{ number: 5, title: "Alpha old item", state: "open" }];
+      if (url === "/api/v1/repos/beta/issues") {
+        await new Promise((r) => { releaseBeta = r; });
+        return [{ number: 8, title: "Beta fresh item", state: "open" }, { number: 9, title: "Beta other", state: "open" }];
+      }
+      if (url === "/api/v1/repos/gamma/issues") throw new Error("gamma offline");
+      return [];
+    },
+    showToast() {},
+    refresh() {},
+    openIssueSheet() {},
+    openSheet: (_t, _h, bind) => {
+      bind?.({
+        querySelector: (sel) =>
+          sel === "[data-backlog-host]" ? host : sel === "#bl-repo" ? selEl : sel === "#bl-search" ? inpEl : null,
+      });
+    },
+  });
+  vm.runInContext(slice(appSrc, "async function openBacklogSheet(", "async function laneAction("), s.ctx);
+
+  await s.ctx.openBacklogSheet("alpha");
+  await new Promise((r) => setImmediate(r));
+  assert.match(hostHtml, /<b>#5<\/b> Alpha old item/);
+
+  // Switch to beta while beta's fetch is still pending, then type into search.
+  selEl.value = "beta";
+  const betaLoad = onRepoChange();
+  assert.match(hostHtml, /loading open issues for beta/);
+  inpEl.value = "fresh";
+  onSearchInput();
+  assert.ok(!hostHtml.includes("Alpha old item"), "typing while new repo loads must not render old repo issues");
+  assert.match(hostHtml, /loading open issues for beta/, "typing while loading keeps loading state");
+
+  // Once beta resolves, the typed search filters beta's issues.
+  releaseBeta();
+  await betaLoad;
+  assert.match(hostHtml, /<b>#8<\/b> Beta fresh item/);
+  assert.ok(!hostHtml.includes("Beta other") && !hostHtml.includes("Alpha old item"));
+
+  // Switch to gamma whose fetch fails, then type in search -> must keep error and never re-show beta issues.
+  selEl.value = "gamma";
+  await onRepoChange();
+  assert.match(hostHtml, /gamma offline/);
+  inpEl.value = "Beta";
+  onSearchInput();
+  assert.match(hostHtml, /gamma offline/, "typing after failed repo load keeps error message");
+  assert.ok(!hostHtml.includes("Beta fresh item"), "failed repo load never falls back to previous repo issues");
+});
+
+test("#48: merged-but-open issue stays out of both Queue open-issues backlog and [backlog] drawer while excluded from active counts", () => {
+  const queue = [
+    { repo: "a", issue: 42, stage: "merged", position: 1, merged_at: NOW48 - 1200, merge_sha: "abc1234", pr_number: 99 },
+    { repo: "a", issue: 43, stage: "queued", position: 2 },
+  ];
+  const openIssues = [
+    { repo: "a", number: 42, title: "Merged to staging still open", state: "open", labels: [] },
+    { repo: "a", number: 43, title: "Actively queued", state: "open", labels: [] },
+    { repo: "a", number: 44, title: "Real unqueued backlog", state: "open", labels: [] },
+  ];
+  assert.deepEqual([...pure.queuedKeySet(queue)], ["a#42", "a#43"]);
+  assert.deepEqual(
+    pure.filterBacklogIssues(openIssues, queue, "a").map((x) => x.number),
+    [44],
+    "filterBacklogIssues excludes merged-but-open #42 and active #43",
+  );
+
+  const b = sheetSandbox({
+    status: { repos: [{ name: "a", provider: "anvil", slug: "a", configured_cap: 2, in_flight: 0 }], open_asks: [] },
+    queueFilter: "all",
+    issues: openIssues,
+    queue,
+    doneHours: 24,
+    doneExpanded: true,
+  });
+  b.t.renderQueue();
+  const [beforeOpen, openSection] = b.host.innerHTML.split('<p class="sh">open issues (');
+  assert.ok(openSection, "open issues backlog section rendered");
+  assert.match(openSection, /^1\)/, "only #44 counts as unqueued open backlog");
+  assert.ok(openSection.includes("Real unqueued backlog"), "real backlog issue is shown");
+  assert.ok(!openSection.includes("Merged to staging still open"), "merged-but-open issue stays out of open issues backlog");
+  assert.match(beforeOpen, /data-qf="queued"><span>queued 1<\/span>/, "queued chip still counts only active #43");
+});
+
+test("#48: closed issue that is still actively queued keeps remove-from-queue button in openIssueSheet", () => {
+  assert.deepEqual(
+    pure.issueSheetActions({ repo: "a", issue: 7, stage: "queued" }, { state: "closed" }),
+    { canQueueAct: false, canRemove: true, canEnqueue: false },
+  );
+  assert.deepEqual(
+    pure.issueSheetActions({ repo: "a", issue: 7, stage: "queued" }, { state: "open" }),
+    { canQueueAct: true, canRemove: true, canEnqueue: false },
+  );
+  assert.deepEqual(
+    pure.issueSheetActions({ repo: "a", issue: 7, stage: "merged" }, { state: "closed" }),
+    { canQueueAct: false, canRemove: false, canEnqueue: false },
+  );
+  assert.deepEqual(
+    pure.issueSheetActions(null, { state: "open" }),
+    { canQueueAct: false, canRemove: false, canEnqueue: true },
+  );
+  assert.deepEqual(
+    pure.issueSheetActions(null, { state: "open", stage: "merged" }),
+    { canQueueAct: false, canRemove: false, canEnqueue: false },
+  );
+
+  const sb = issueSheetSandbox({
+    status: { repos: [{ name: "a", max_rounds: 3 }], open_asks: [] },
+    queue: [{ repo: "a", issue: 7, stage: "queued", position: 1, blocked_by: [] }],
+    events: [],
+  });
+  const { html } = sb.open({ repo: "a", number: 7, title: "Closed upstream while queued", state: "closed" });
+  assert.ok(html.includes('id="iss-unqueue"'), "closed issue still in queue keeps remove-from-queue button");
+  for (const id of ["iss-top", "iss-park", "iss-block", "iss-blk", "iss-enqueue"]) {
+    assert.ok(!html.includes(`id="${id}"`), `closed issue omits ${id}`);
+  }
+});
+
+test("#48: pickQueueEntry, queueMapByKey, openIssueSheet, groupLanes, and renderLanes prefer active entry over stale merged entry", () => {
+  const staleMerged = { repo: "a", issue: 15, stage: "merged", pr_number: 30, updated_at: NOW48 - 72 * 3600 };
+  const liveActive = { repo: "a", issue: 15, stage: "review", pr_number: 95, round: 2, updated_at: NOW48 - 60, blocked_by: [] };
+
+  // Active beats stale merged regardless of array order.
+  assert.equal(pure.pickQueueEntry([staleMerged, liveActive], "a", 15).stage, "review");
+  assert.equal(pure.pickQueueEntry([liveActive, staleMerged], "a", 15).stage, "review");
+  assert.equal(pure.queueMapByKey([staleMerged, liveActive]).get("a#15").pr_number, 95);
+  assert.equal(pure.queueMapByKey([liveActive, staleMerged]).get("a#15").pr_number, 95);
+
+  // openIssueSheet treats the re-queued issue as live (shows park, block, remove controls, and PR #95).
+  const sb = issueSheetSandbox({
+    status: { repos: [{ name: "a", max_rounds: 3 }], open_asks: [] },
+    queue: [staleMerged, liveActive],
+    events: [],
+  });
+  const opened = sb.open({ repo: "a", number: 15, title: "Re-opened issue", state: "open" });
+  assert.ok(opened.html.includes('id="iss-park"'), "re-queued issue shows live park control");
+  assert.ok(opened.html.includes('id="iss-unqueue"'), "re-queued issue shows remove control");
+  assert.match(opened.html, /PR #95/, "re-queued issue displays active PR #95 instead of stale PR #30");
+
+  // groupLanes and renderLanes use the active entry even when stale merged entry comes last.
+  const lane = { name: "drv-a-15-rev", repo: "a", issue: 15, state: "working", role: "impl", provider: "codex", model: "gpt-5.4" };
+  const s = sheetSandbox({
+    status: { repos: [{ name: "a", provider: "anvil", slug: "a", configured_cap: 1, in_flight: 1 }], open_asks: [] },
+    lanes: [lane],
+    queue: [liveActive, staleMerged],
+  });
+  const grouped = s.t.groupLanes([lane], [liveActive, staleMerged], []);
+  assert.equal(grouped.gate.length, 1, "lane with active review stage lands in gate group");
+  assert.equal(grouped.gate[0].stage, "review");
+  s.t.renderLanes();
+  assert.match(s.host.innerHTML, /PR #95/, "lane row links active PR #95 instead of stale PR #30");
+});
+
+test("#48: refresh and refreshDone skip extra merged-events fetch when server supplies queue.recent_done", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const fetched = [];
+  const s = sheetSandbox({
+    tab: "queue",
+    queueFilter: "queued",
+    status: { repos: [{ name: "a", provider: "anvil", slug: "a" }], open_asks: [] },
+    doneHours: 168,
+    doneExpanded: true,
+    events: [],
+    log: { key: "", events: [] },
+    doneEvents: [],
+    recentDone: [],
+  });
+  const ldEl = { hidden: true };
+  const orig$ = s.ctx.$;
+  Object.assign(s.ctx, {
+    $: (sel) => (sel === "#ld" ? ldEl : orig$(sel)),
+    builds: { seen() {} },
+    renderAll: () => s.t.renderQueue(),
+    renderQueue: () => s.t.renderQueue(),
+    trackMoments() {},
+    refreshEpicClosed: async () => false,
+    showToast() {},
+    syncHeader() {},
+    api: async (url) => {
+      fetched.push(url);
+      if (url === "/api/v1/status") return { repos: [{ name: "a", provider: "anvil", slug: "a" }], open_asks: [] };
+      if (url === "/api/v1/stats") return {};
+      if (url === "/api/v1/issues?open=true") return [];
+      if (url === "/api/v1/lanes") return [];
+      if (url.startsWith("/api/v1/events?limit=")) return [];
+      if (url === "/api/v1/queue?done_hours=168") {
+        return {
+          items: [],
+          recent_done: [{ repo: "a", issue: 61, title: "Server 7d merge", pr_number: 80, merge_sha: "1234567", merged_at: nowSec - 4 * 86400 }],
+        };
+      }
+      return [];
+    },
+  });
+  vm.runInContext(slice(appSrc, "let loading = false;", "// Closed epic members feed"), s.ctx);
+
+  await s.ctx.refresh(true);
+  await s.ctx.refreshDone(168);
+  assert.ok(!fetched.some((u) => u.includes("kind=merged")), "server recent_done avoids extra /api/v1/events?kind=merged fetches");
+  assert.match(s.host.innerHTML, /done · 7d \(1\)/);
+  assert.match(s.host.innerHTML, /<b>a#61<\/b> Server 7d merge/);
+});
+
+test("#48: issueVerdicts dedupes shortened, whitespace-normalized, and bare-SHA last_verdict without inflating count", () => {
+  const evs = [
+    {
+      seq: 20,
+      kind: "verdict",
+      repo: "a",
+      issue: 3,
+      ts: NOW48 - 120,
+      data: { body: "FAIL: unit tests failed on edge case\nsecond line of details", head_sha: "abc1234", pr: 11 },
+    },
+  ];
+  // Truncated with ellipsis -> deduped
+  const truncEllipsis = pure.issueVerdicts(
+    { repo: "a", issue: 3, last_verdict: "FAIL: unit tests failed on edge…", head_sha: "abc1234", pr_number: 11 },
+    evs,
+  );
+  assert.equal(truncEllipsis.length, 1, "ellipsis-truncated last_verdict does not duplicate event");
+
+  // Whitespace-normalized first-line summary -> deduped
+  const firstLine = pure.issueVerdicts(
+    { repo: "a", issue: 3, last_verdict: "FAIL:  unit tests failed on edge case", head_sha: "abc1234", pr_number: 11 },
+    evs,
+  );
+  assert.equal(firstLine.length, 1, "whitespace-normalized prefix last_verdict does not duplicate event");
+
+  // Bare FAIL matching same head_sha -> deduped
+  const bareSameSha = pure.issueVerdicts(
+    { repo: "a", issue: 3, last_verdict: "FAIL", head_sha: "abc1234", pr_number: 11 },
+    evs,
+  );
+  assert.equal(bareSameSha.length, 1, "bare FAIL matching same head_sha does not duplicate event");
+});
+
+test("#48: index.html includes responsive 390px-safe CSS for lane telemetry, done section, verdicts, and backlog", () => {
+  const html = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  for (const pat of [
+    /\.lane-meta\{[^}]*flex-wrap:wrap[^}]*max-width:100%/,
+    /\.lane-meta \.lbl,\.lane-meta-row \.lbl\{[^}]*max-width:100%[^}]*text-overflow:ellipsis/,
+    /\.lane-hdr\{/,
+    /\.lane-confirm\{[^}]*flex-wrap:wrap/,
+    /\.done-sec\{/,
+    /\.done-sum\{/,
+    /\.verd-body\.bad\{/,
+    /\.bl-bar\{[^}]*flex-wrap:wrap/,
+  ]) {
+    assert.match(html, pat, `index.html missing ${pat}`);
+  }
+});
+
 // ---- #47: Settings order (push alerts & limits first), collapsed colour schemes, push timeout & retry ----
 function fakeTimers() {
   let nextId = 1;
@@ -2602,4 +4001,1299 @@ test("#47: index.html includes 390px-safe CSS for the collapsible colour scheme 
   assert.match(html, /\.sch-fold\[open\] \.sch-tw\{transform:rotate\(90deg\)\}/);
 });
 
+// ---- #58: 4th bottom tab [jobs] with schedule/ratchet rows, metrics, fleet ops, and 1-tap async [run] ----
+const NOW_58 = 1_700_100_000;
+const SAMPLE_JOBS_58 = [
+  {
+    repo: "drover",
+    job: "nightly",
+    kind: "builtin",
+    builtin: true,
+    ratchet: false,
+    enabled: true,
+    repo_paused: false,
+    interval_secs: 86400,
+    last_run_at: NOW_58 - 4 * 3600,
+    next_run_at: NOW_58 + 20 * 3600,
+    due: false,
+    status: "ok",
+    last_summary: "all nightly checks green",
+  },
+  {
+    repo: "drover",
+    job: "speed-app",
+    kind: "ratchet",
+    builtin: false,
+    ratchet: true,
+    enabled: true,
+    repo_paused: false,
+    interval_secs: 604800,
+    last_run_at: NOW_58 - 2 * 86400,
+    next_run_at: NOW_58 + 5 * 86400,
+    due: false,
+    status: "ok",
+    open_issue: 42,
+    metrics: [
+      { name: "status-ms", value: 14, prev_value: 22, unit: "ms", better: "lower", slipped: false, history: [25, 22, 14] },
+      { name: "bundle-kb", value: 58, prev_value: 49, unit: "KB", better: "lower", slipped: true },
+    ],
+  },
+  {
+    repo: "drover",
+    job: "invariants",
+    kind: "ratchet",
+    builtin: false,
+    ratchet: true,
+    enabled: true,
+    repo_paused: false,
+    interval_secs: 604800,
+    last_run_at: NOW_58 - 8 * 86400,
+    next_run_at: NOW_58 - 3600,
+    due: true,
+    status: "skipped",
+    skip_reason: "no recipe",
+    metrics: [],
+  },
+  {
+    repo: "drover",
+    job: "hotspots",
+    kind: "builtin",
+    builtin: true,
+    ratchet: false,
+    enabled: true,
+    repo_paused: false,
+    interval_secs: 86400,
+    last_run_at: NOW_58 - 300,
+    next_run_at: NOW_58 + 86100,
+    due: false,
+    status: "running",
+    active_lane: "drv-drover-job-hotspots",
+  },
+  {
+    repo: "archived-repo",
+    job: "nightly",
+    kind: "builtin",
+    builtin: true,
+    ratchet: false,
+    enabled: true,
+    repo_paused: true,
+    interval_secs: 86400,
+    last_run_at: NOW_58 - 10 * 86400,
+    next_run_at: NOW_58,
+    due: true,
+    status: "error",
+    last_summary: "exit code 1",
+  },
+];
 
+test("#58: index.html has 4 bottom tabs including [jobs] and 390px-safe responsive nav + jobs CSS", () => {
+  const html = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  const navMatch = html.match(/<nav id="nav"[^>]*>([\s\S]*?)<\/nav>/);
+  assert.ok(navMatch, "#nav exists in index.html");
+  const tabs = [...navMatch[1].matchAll(/data-tab="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(tabs, ["queue", "events", "lanes", "jobs"]);
+  assert.ok(!tabs.includes("threads"), "threads tab stays removed");
+  assert.match(navMatch[1], /id="nav-jobs"/);
+  assert.match(html, /#nav a\{[^}]*min-width:0/);
+  assert.match(html, /@media \(max-width:430px\)\{#nav a>span\{[^}]*font-size:12px/);
+  assert.match(html, /\.jobs-ops\{[^}]*display:flex[^}]*flex-wrap:wrap/);
+  assert.match(html, /\.job-meta\{[^}]*flex-wrap:wrap/);
+  const m = html.match(/\/app\.js\?v=(\d+)/);
+  assert.ok(m && Number(m[1]) >= 26, `app.js cache buster bumped (got ${m?.[0]})`);
+});
+
+test("#58: pure cadence, timing, status reconciliation, metric trends, open_issue and repo grouping", () => {
+  assert.deepEqual(pure.TABS, ["queue", "events", "lanes", "jobs"]);
+  assert.deepEqual(pure.FLEET_OPS.map((o) => [o.id, o.path]), [
+    ["housekeep", "/api/v1/ops/housekeep"],
+    ["mirror", "/api/v1/ops/mirror-sync"],
+    ["watch", "/api/v1/ops/mirror-watch"],
+    ["run-due", "/api/v1/ops/jobs-run"],
+  ]);
+  assert.deepEqual(pure.normalizeJobsPayload([{ repo: "a", job: "nightly" }]), [{ repo: "a", job: "nightly" }]);
+  assert.deepEqual(pure.normalizeJobsPayload({ jobs: [{ repo: "a", job: "nightly" }] }), [{ repo: "a", job: "nightly" }]);
+  assert.deepEqual(pure.normalizeJobsPayload(null), []);
+
+  assert.equal(pure.fmtCadence(86400), "24h");
+  assert.equal(pure.fmtCadence(604800), "7d");
+  assert.equal(pure.fmtCadence(43200), "12h");
+  assert.equal(pure.fmtCadence(1800), "30m");
+  assert.equal(pure.fmtCadence(5400), "1h30m", "90-minute cadence does not round up to 2h");
+  assert.equal(pure.fmtCadence(129600), "1d12h", "36-hour cadence does not round up to 2d");
+  assert.equal(pure.fmtCadence(90), "1m30s", "90-second cadence does not round up to 2m");
+  assert.equal(pure.fmtCadence(0), "");
+
+  assert.deepEqual(pure.jobTiming(SAMPLE_JOBS_58[0], NOW_58), { lastText: "last 4h", nextText: "next 20h", due: false });
+  assert.deepEqual(pure.jobTiming(SAMPLE_JOBS_58[2], NOW_58), { lastText: "last 8d", nextText: "due now", due: true });
+  assert.deepEqual(pure.jobTiming(SAMPLE_JOBS_58[3], NOW_58, true), { lastText: "last 5m", nextText: "running now", due: false });
+  assert.deepEqual(pure.jobTiming(SAMPLE_JOBS_58[3], NOW_58, false), { lastText: "last 5m", nextText: "next 23h", due: false }, "reconciled non-running overrides stale status/active_lane");
+  assert.deepEqual(pure.jobTiming(SAMPLE_JOBS_58[4], NOW_58), { lastText: "last 10d", nextText: "paused", due: false });
+  assert.deepEqual(pure.jobTiming({ enabled: false }, NOW_58), { lastText: "never run", nextText: "disabled", due: false });
+
+  // Manual / one-shot jobs without interval_secs or next_run_at must never show "due now" forever
+  assert.deepEqual(pure.jobTiming({ repo: "drover", job: "oneshot", enabled: true }, NOW_58), { lastText: "never run", nextText: "manual", due: false });
+  assert.deepEqual(pure.jobTiming({ repo: "drover", job: "oneshot", enabled: true, interval_secs: 0, last_run_at: NOW_58 - 7200 }, NOW_58), { lastText: "last 2h", nextText: "manual", due: false });
+  assert.deepEqual(pure.jobTiming({ repo: "drover", job: "scheduled-new", enabled: true, interval_secs: 86400 }, NOW_58), { lastText: "never run", nextText: "due now", due: true });
+  assert.deepEqual(pure.jobTiming({ repo: "drover", job: "scheduled-new", enabled: true, interval_secs: 86400, due: false }, NOW_58), { lastText: "never run", nextText: "scheduled", due: false });
+
+  // idle / asleep lanes do NOT count as live for one-shot job lanes
+  assert.equal(pure.isJobLaneLive({ name: "drv-drover-job-x", state: "running" }), true);
+  assert.equal(pure.isJobLaneLive({ name: "drv-drover-job-x", state: "working" }), true);
+  assert.equal(pure.isJobLaneLive({ name: "drv-drover-job-x", state: "idle" }), false);
+  assert.equal(pure.isJobLaneLive({ name: "drv-drover-job-x", state: "asleep" }), false);
+  assert.equal(pure.isJobLaneLive({ name: "drv-drover-job-x", state: "running", exit: 0 }), false);
+
+  // Live lane reconciles running status even if job.status hasn't flipped yet
+  const effFromLane = pure.effectiveJobStatus(
+    { repo: "drover", job: "nightly", status: "ok" },
+    [{ name: "drv-drover-job-nightly", state: "running" }],
+  );
+  assert.deepEqual(effFromLane, { status: "running", activeLane: "drv-drover-job-nightly", isRunning: true });
+  const effOptimistic = pure.effectiveJobStatus(
+    { repo: "drover", job: "nightly", status: "ok" },
+    [],
+    new Set(["drover/nightly"]),
+  );
+  assert.equal(effOptimistic.status, "running");
+  assert.equal(effOptimistic.isRunning, true);
+
+  // Dead / exited / idle / asleep / stale lanes must NOT keep a job stuck as running (so it can be re-run)
+  const effDead = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running", active_lane: "drv-drover-job-hotspots" },
+    [{ name: "drv-drover-job-hotspots", state: "dead" }],
+  );
+  assert.deepEqual(effDead, { status: "error", activeLane: "", isRunning: false });
+
+  // Named dead lane takes precedence over previous saved "ok" status
+  const effDeadNamedOverridesSaved = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "ok", active_lane: "drv-drover-job-hotspots" },
+    [{ name: "drv-drover-job-hotspots", state: "dead" }],
+  );
+  assert.deepEqual(effDeadNamedOverridesSaved, { status: "error", activeLane: "", isRunning: false });
+
+  // Named exited-0 lane also takes precedence over previous saved "error" status
+  const effCleanNamedOverridesError = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "error", active_lane: "drv-drover-job-hotspots" },
+    [{ name: "drv-drover-job-hotspots", state: "exited", exit: 0 }],
+  );
+  assert.deepEqual(effCleanNamedOverridesError, { status: "ok", activeLane: "", isRunning: false });
+
+  // Completed job without active_lane keeps its saved status even if an old dead expected-name lane lingers
+  const effCompletedSavedKept = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "ok" },
+    [{ name: "drv-drover-job-hotspots", state: "dead" }],
+  );
+  assert.deepEqual(effCompletedSavedKept, { status: "ok", activeLane: "", isRunning: false });
+
+  // Idle / asleep job lanes are not live and clear "running"
+  const effIdleLane = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running", active_lane: "drv-drover-job-hotspots" },
+    [{ name: "drv-drover-job-hotspots", state: "idle" }],
+  );
+  assert.deepEqual(effIdleLane, { status: "ok", activeLane: "", isRunning: false });
+
+  const effAsleepLane = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running", active_lane: "drv-drover-job-hotspots" },
+    [{ name: "drv-drover-job-hotspots", state: "asleep" }],
+  );
+  assert.deepEqual(effAsleepLane, { status: "ok", activeLane: "", isRunning: false });
+
+  const effIdleFailedExit = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "ok", active_lane: "drv-drover-job-hotspots" },
+    [{ name: "drv-drover-job-hotspots", state: "idle", exit: 1 }],
+  );
+  assert.deepEqual(effIdleFailedExit, { status: "error", activeLane: "", isRunning: false });
+
+  const effExitedFail = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running", active_lane: "drv-drover-job-hotspots" },
+    [{ name: "drv-drover-job-hotspots", state: "working", exit: 1 }],
+  );
+  assert.deepEqual(effExitedFail, { status: "error", activeLane: "", isRunning: false });
+
+  const effExitedClean = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running", active_lane: "drv-drover-job-hotspots" },
+    [{ name: "drv-drover-job-hotspots", state: "exited", exit: 0 }],
+  );
+  assert.deepEqual(effExitedClean, { status: "ok", activeLane: "", isRunning: false });
+
+  const effExpectedDead = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running" },
+    [{ name: "drv-drover-job-hotspots", state: "failed" }],
+  );
+  assert.deepEqual(effExpectedDead, { status: "error", activeLane: "", isRunning: false });
+
+  // Multiple matching dead lanes: pick active_lane first, otherwise the newest (old exit-0 must not hide a newer crash)
+  const effMultiNewestCrash = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running" },
+    [
+      { name: "drv-drover-job-hotspots", state: "exited", exit: 0, since: NOW_58 - 7200 },
+      { name: "drv-drover-job-hotspots", state: "dead", since: NOW_58 - 60 },
+    ],
+  );
+  assert.deepEqual(effMultiNewestCrash, { status: "error", activeLane: "", isRunning: false });
+
+  const effMultiNamedWins = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running", active_lane: "drv-drover-job-hotspots-2" },
+    [
+      { name: "drv-drover-job-hotspots", state: "exited", exit: 0, since: NOW_58 - 10 },
+      { name: "drv-drover-job-hotspots-2", state: "dead", since: NOW_58 - 60 },
+    ],
+  );
+  assert.deepEqual(effMultiNamedWins, { status: "error", activeLane: "", isRunning: false });
+
+  const effStaleReaped = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running", active_lane: "drv-drover-job-hotspots" },
+    [],
+  );
+  assert.deepEqual(effStaleReaped, { status: "error", activeLane: "", isRunning: false });
+
+  const effRerunDead = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running", active_lane: "drv-drover-job-hotspots" },
+    [{ name: "drv-drover-job-hotspots", state: "dead" }],
+    new Set(["drover/hotspots"]),
+  );
+  assert.deepEqual(effRerunDead, { status: "running", activeLane: "", isRunning: true });
+
+  // When lane list is available and has no live lane for the job, treat status:"running" as stale
+  const effStaleRunningNoLane = pure.effectiveJobStatus(
+    { repo: "drover", job: "prune", status: "running" },
+    [],
+  );
+  assert.deepEqual(effStaleRunningNoLane, { status: "error", activeLane: "", isRunning: false });
+
+  const effNoLanesArg = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running", active_lane: "drv-drover-job-hotspots" },
+  );
+  assert.deepEqual(effNoLanesArg, { status: "running", activeLane: "drv-drover-job-hotspots", isRunning: true });
+
+  assert.deepEqual(pure.jobToneTag({ ratchet: true }), { text: "ratchet", cls: "jtag-ratchet" });
+  assert.deepEqual(pure.jobToneTag({ builtin: true }), { text: "built-in", cls: "jtag-builtin" });
+  assert.equal(pure.jobToneTag({ kind: "agent" }), null);
+
+  // Ratchet metric trends: improved sage ↓, slipped terracotta ↑, higher-is-better, steady muted
+  const imp = pure.metricTrend({ name: "status-ms", value: 14, prev_value: 22, unit: "ms", better: "lower", slipped: false });
+  assert.equal(imp.tone, "g");
+  assert.equal(imp.label, "status-ms 14ms ↓");
+  const reg = pure.metricTrend({ name: "status-ms", value: 28, prev_value: 14, unit: "ms", better: "lower", slipped: true });
+  assert.equal(reg.tone, "r");
+  assert.equal(reg.label, "status-ms 28ms slipped ↑");
+  const cov = pure.metricTrend({ name: "mut-score", value: 88, prev_value: 80, unit: "%", better: "higher", slipped: false });
+  assert.equal(cov.tone, "g");
+  assert.equal(cov.label, "mut-score 88% ↑");
+  const steady = pure.metricTrend({ name: "src-lines", value: 420, unit: "lines" });
+  assert.equal(steady.tone, "m");
+  assert.equal(steady.label, "src-lines 420 lines");
+
+  assert.deepEqual(pure.jobOpenIssue({ open_issue: 42 }), { number: 42, title: "", url: "" });
+  assert.deepEqual(pure.jobOpenIssue({ open_issue: { number: 7, title: "speed up", url: "https://x/7" } }), { number: 7, title: "speed up", url: "https://x/7" });
+  assert.equal(pure.jobOpenIssue({ open_issue: null }), null);
+
+  const grouped = pure.groupJobsByRepo(
+    [
+      ...SAMPLE_JOBS_58,
+      { repo: "drover", job: "oneshot-manual", enabled: true, status: "ok", last_run_at: NOW_58 - 3600 },
+    ],
+    [{ name: "drover", paused: false }, { name: "archived-repo", paused: true }],
+    [{ name: "drv-drover-job-hotspots", state: "running" }],
+    null,
+    NOW_58,
+  );
+  assert.deepEqual(grouped.active.map((g) => g.repo), ["drover"]);
+  assert.equal(grouped.active[0].running, 1);
+  assert.equal(grouped.active[0].due, 1, "manual one-shot job without next_run_at does not inflate due count");
+  assert.deepEqual(grouped.paused.map((g) => g.repo), ["archived-repo"]);
+
+  assert.equal(pure.opsSummary("housekeep", { pruned: 3 }), "housekeep: 3 pruned");
+  assert.equal(pure.opsSummary("run due", { started: ["a", "b"] }), "run due: 2 started");
+  assert.equal(pure.opsSummary("mirror", { summary: "all synced" }), "mirror: all synced");
+  assert.equal(pure.opsSummary("watch", {}), "watch: done");
+});
+
+test("#58: fetchJobs degrades gracefully on 404/501 and unwraps array or {jobs} payloads", async () => {
+  const ctx = vm.createContext({
+    builds: { seen() {} },
+    normalizeJobsPayload: pure.normalizeJobsPayload,
+  });
+  vm.runInContext(slice(appSrc, "/** Soft-failing GET /api/v1/jobs", "function syncSetup()"), ctx);
+
+  const r404 = await ctx.fetchJobs(async () => ({ status: 404, ok: false, headers: { get: () => null } }));
+  assert.deepEqual(JSON.parse(JSON.stringify(r404)), { status: "unsupported", jobs: [], error: "" });
+
+  const r501 = await ctx.fetchJobs(async () => ({ status: 501, ok: false, headers: { get: () => null } }));
+  assert.deepEqual(JSON.parse(JSON.stringify(r501)), { status: "unsupported", jobs: [], error: "" });
+
+  const r500 = await ctx.fetchJobs(async () => ({ status: 500, ok: false, headers: { get: () => null }, json: async () => ({ error: "db busy" }) }));
+  assert.deepEqual(JSON.parse(JSON.stringify(r500)), { status: "error", jobs: null, error: "db busy" });
+
+  const rOk = await ctx.fetchJobs(async () => ({ status: 200, ok: true, headers: { get: () => null }, json: async () => ({ jobs: SAMPLE_JOBS_58 }) }));
+  assert.equal(rOk.status, "ok");
+  assert.equal(rOk.jobs.length, SAMPLE_JOBS_58.length);
+});
+
+function jobsSandbox(overrides = {}) {
+  const main = { innerHTML: "" };
+  const sheet = overrides.sheet || { hidden: true };
+  const sheetBody = overrides.sheetBody || { scrollTop: 0 };
+  const clicks = {};
+  const timers = new Map();
+  let nextTimerId = 1;
+  const makeEl = (sel, dataset = {}) => {
+    const ls = {};
+    return {
+      dataset,
+      addEventListener: (k, f) => { ls[k] = f; },
+      click: (ev = { stopPropagation() {} }) => ls.click?.(ev),
+    };
+  };
+  const state = {
+    tab: "jobs",
+    repoFilter: "",
+    status: { repos: [{ name: "drover", paused: false }, { name: "archived-repo", paused: true }] },
+    issues: [{ repo: "drover", number: 42, title: "ratchet: speed-app" }],
+    events: [
+      { seq: 99, ts: NOW_58 - 120, repo: "drover", kind: "job-nightly", actor: "daemon", data: { status: "ok", detail: "nightly green tail" } },
+    ],
+    lanes: [{ name: "drv-drover-job-hotspots", state: "running" }],
+    jobs: SAMPLE_JOBS_58,
+    jobsStatus: "ok",
+    jobsError: "",
+    jobsPausedExpanded: false,
+    jobRunning: new Set(),
+    opsBusy: new Set(),
+    ...overrides.state,
+  };
+  const calls = { laneTail: [], jobSheet: [], issueSheet: [], toasts: [], refresh: 0, api: [], storage: {} };
+  const localStorage = {
+    setItem: (k, v) => { calls.storage[k] = v; },
+    getItem: (k) => calls.storage[k] ?? null,
+  };
+  const ctx = vm.createContext({
+    state,
+    ...pure,
+    localStorage,
+    builds: { seen() {} },
+    Date,
+    setTimeout: (fn, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout: (id) => { timers.delete(id); },
+    esc: (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
+    trunc: (s, n) => (String(s ?? "").length > n ? String(s).slice(0, n - 1) + "…" : String(s ?? "")),
+    relAge: (ts) => pure.fmtAge(ts, NOW_58),
+    sparkSvg: () => "<svg class=\"spark\"></svg>",
+    laneLogHtml: (t) => `<div class="lane-log">${String(t).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]))}</div>`,
+    $: (sel) => (sel === "#main" ? main : sel === "#sheet" ? sheet : sel === "#sheet-body" ? sheetBody : null),
+    document: {
+      querySelector: (sel) => {
+        if (overrides.querySelector) {
+          const hit = overrides.querySelector(sel);
+          if (hit !== undefined) return hit;
+        }
+        const el = makeEl(sel);
+        clicks[sel] = el;
+        return el;
+      },
+      querySelectorAll: (sel) => {
+        const list = overrides.elements?.[sel] || [];
+        clicks[sel] = list;
+        return list;
+      },
+    },
+    api: async (p, o) => {
+      calls.api.push([p, o]);
+      if (overrides.api) return overrides.api(p, o);
+      return { ok: true, pruned: 2 };
+    },
+    showToast: (msg, tone) => calls.toasts.push([msg, tone]),
+    refresh: async (...args) => {
+      calls.refresh++;
+      if (overrides.refresh) return overrides.refresh(...args);
+    },
+    syncHeader: () => {},
+    openLaneTail: (name) => calls.laneTail.push(name),
+    openIssueSheet: (it) => calls.issueSheet.push(it),
+    openSheet: (title, html, bind) => { calls.jobSheet.push({ title, html, bind }); },
+    closeSheet: () => {},
+  });
+  vm.runInContext(slice(appSrc, "function jobDotTone(", "function openSheet("), ctx);
+  const flushTimers = () => {
+    for (const [id, t] of [...timers.entries()]) {
+      timers.delete(id);
+      t.fn();
+    }
+  };
+  return { ctx, state, main, sheet, sheetBody, clicks, calls, timers, flushTimers, makeEl };
+}
+
+test("#58: renderJobs renders fleet ops, active repo pills, collapsed paused repos, metrics, issues and 1-tap [run]", () => {
+  const { ctx, state, main, clicks, calls } = jobsSandbox();
+  ctx.renderJobs(NOW_58);
+
+  // 1. Top fleet-ops strip
+  for (const [id, label] of [["housekeep", "housekeep"], ["mirror", "mirror"], ["watch", "watch"], ["run-due", "run due"]]) {
+    assert.match(main.innerHTML, new RegExp(`data-fleet-op="${id}"[^>]*><span>${label}<\\/span>`));
+  }
+  // 2. Active repo pills + collapsed paused repos disclosure
+  assert.match(main.innerHTML, /data-job-repo="drover"[^>]*><span>● drover 4 · 1▶<\/span>/);
+  assert.ok(!main.innerHTML.includes('data-job-repo="archived-repo"'), "paused repo hidden from active filter pills");
+  assert.match(main.innerHTML, /data-jobs-paused-toggle aria-expanded="false"[\s\S]*paused repos \(1\) ▸/);
+  assert.ok(!main.innerHTML.includes('data-jobs-paused-list'), "paused repos list collapsed by default");
+
+  // 3. Compact 1-row-per-job details: tone tags, cadence, last/next/due, metrics, open_issue, [run]
+  assert.match(main.innerHTML, /<b>nightly<\/b>[\s\S]*jtag-builtin">built-in<\/span>[\s\S]*jcad">24h<\/span>[\s\S]*jst-ok">ok<\/span>[\s\S]*last 4h · next 20h/);
+  assert.match(main.innerHTML, /<b>speed-app<\/b>[\s\S]*jtag-ratchet">ratchet<\/span>[\s\S]*jcad">7d<\/span>[\s\S]*data-job-issue-num="42"[^>]*>#42<\/button>/);
+  assert.match(main.innerHTML, /class="jmet g">status-ms 14ms ↓<\/span>/);
+  assert.match(main.innerHTML, /class="jmet r">bundle-kb 58KB slipped ↑<\/span>/);
+  assert.match(main.innerHTML, /<b>invariants<\/b>[\s\S]*class="jdue">due now<\/span>[\s\S]*class="jmet m">skip: no recipe<\/span>/);
+  assert.match(main.innerHTML, /data-job-run-repo="drover" data-job-run-name="nightly"><span>run<\/span>/);
+  assert.match(main.innerHTML, /data-job-run-repo="drover" data-job-run-name="hotspots" aria-busy="true" disabled><span>running<\/span>/);
+
+  // Expanding [paused repos (1) ▸] reveals archived-repo and persists state
+  clicks["[data-jobs-paused-toggle]"].click();
+  assert.equal(state.jobsPausedExpanded, true);
+  assert.equal(calls.storage["drover.jobs-paused-expanded"], "1");
+  assert.match(main.innerHTML, /data-jobs-paused-toggle aria-expanded="true"[\s\S]*paused repos \(1\) ▾/);
+  assert.match(main.innerHTML, /data-jobs-paused-list[\s\S]*archived-repo \(1\)/);
+});
+
+test("#58: tapping a running job opens its lane log drawer; non-running opens the job detail sheet", () => {
+  const rowRunning = { dataset: { jobRepoRow: "drover", jobName: "hotspots" }, addEventListener(k, f) { this[k] = f; } };
+  const rowIdle = { dataset: { jobRepoRow: "drover", jobName: "speed-app" }, addEventListener(k, f) { this[k] = f; } };
+  const issBtn = { dataset: { jobIssueRepo: "drover", jobIssueNum: "42" }, addEventListener(k, f) { this[k] = f; } };
+  const { ctx, calls } = jobsSandbox({
+    elements: {
+      "[data-job-name]": [rowRunning, rowIdle],
+      "[data-job-issue-num]": [issBtn],
+    },
+  });
+  ctx.renderJobs(NOW_58);
+
+  rowRunning.click();
+  assert.deepEqual(calls.laneTail, ["drv-drover-job-hotspots"], "running job row opens its lane log drawer");
+  assert.equal(calls.jobSheet.length, 0);
+
+  rowIdle.click();
+  assert.equal(calls.jobSheet.length, 1, "non-running job row opens the job detail sheet");
+  assert.equal(calls.jobSheet[0].title, "drover · speed-app");
+  assert.match(calls.jobSheet[0].html, /ratchet metrics \(2\)/);
+  assert.match(calls.jobSheet[0].html, /status-ms[\s\S]*14ms ↓/);
+  assert.match(calls.jobSheet[0].html, /bundle-kb[\s\S]*58KB slipped ↑/);
+  assert.match(calls.jobSheet[0].html, /<svg class="spark"><\/svg>/);
+  assert.match(calls.jobSheet[0].html, /data-sheet-job-issue="42"/);
+
+  let stopped = false;
+  issBtn.click({ stopPropagation: () => { stopped = true; } });
+  assert.equal(stopped, true, "tapping #42 stops propagation");
+  assert.equal(calls.issueSheet.length, 1);
+  assert.equal(calls.issueSheet[0].number, 42);
+});
+
+test("#58: dead lane clears running state so job can be re-run; empty repoFilter still shows clear chip", () => {
+  const rowHotspots = { dataset: { jobRepoRow: "drover", jobName: "hotspots" }, addEventListener(k, f) { this[k] = f; } };
+  const { ctx, state, main, calls } = jobsSandbox({
+    state: { lanes: [{ name: "drv-drover-job-hotspots", state: "dead" }] },
+    elements: { "[data-job-name]": [rowHotspots] },
+  });
+  ctx.renderJobs(NOW_58);
+
+  assert.match(main.innerHTML, /data-job-repo="drover"[^>]*><span>● drover 4 · 1 due<\/span>/, "dead lane is not counted as running");
+  assert.match(main.innerHTML, /<b>hotspots<\/b>[\s\S]*jst-error">error<\/span>[\s\S]*last 5m · next 23h/);
+  assert.match(main.innerHTML, /data-job-run-repo="drover" data-job-run-name="hotspots"><span>run<\/span>/, "[run] button enabled so dead-lane job can be re-run");
+  assert.ok(!main.innerHTML.includes('data-job-lane="drv-drover-job-hotspots"'), "dead lane not attached as active data-job-lane");
+
+  rowHotspots.click();
+  assert.deepEqual(calls.laneTail, [], "tapping dead-lane job does not jump to dead lane tail");
+  assert.equal(calls.jobSheet.length, 1, "tapping dead-lane job opens detail sheet");
+  assert.match(calls.jobSheet[0].html, /data-sheet-job-run="drover" data-sheet-job-name="hotspots"><span>run now<\/span>/, "sheet [run now] button is enabled");
+
+  state.repoFilter = "no-jobs-repo";
+  ctx.renderJobs(NOW_58);
+  assert.match(main.innerHTML, /data-job-repo=""><span>repo:no-jobs-repo ×<\/span>/, "filtered repo with 0 scheduled jobs still renders clear chip");
+});
+
+test("#58: job detail drawer shows skip reason, ISO metric history ages, last output tail, live refresh, and escapes XSS", () => {
+  const iso2h = new Date((NOW_58 - 7200) * 1000).toISOString();
+  const iso3m = new Date((NOW_58 - 180) * 1000).toISOString();
+  const { ctx } = jobsSandbox();
+  const skipHtml = ctx.jobSheetHtml(SAMPLE_JOBS_58[2], { events: [], lanes: [], nowSec: NOW_58 });
+  assert.match(skipHtml, /skip reason[\s\S]*no recipe/);
+
+  const nightlyWithHist = {
+    ...SAMPLE_JOBS_58[0],
+    metric_history: [
+      { ts: iso2h, value: 14, unit: "ms" },
+      { at: iso3m, value: 18, unit: "ms" },
+    ],
+  };
+  const nightlyHtml = ctx.jobSheetHtml(nightlyWithHist, {
+    events: [{ seq: 10, ts: NOW_58 - 60, repo: "drover", kind: "job-nightly", actor: "daemon", data: { status: "ok", detail: "nightly green tail" } }],
+    lanes: [],
+    nowSec: NOW_58,
+  });
+  assert.match(nightlyHtml, /data-job-sheet data-job-sheet-repo="drover" data-job-sheet-name="nightly"/);
+  assert.match(nightlyHtml, /metric history \(2\)[\s\S]*>2h<[\s\S]*14ms[\s\S]*>3m<[\s\S]*18ms/);
+  assert.ok(!nightlyHtml.includes("NaN"), "ISO timestamps in metric history never produce NaN");
+  assert.match(nightlyHtml, /last summary[\s\S]*all nightly checks green/);
+  assert.match(nightlyHtml, /last output tail[\s\S]*nightly green tail/);
+
+  // Open job sheet refreshes live when state changes (and skips when hidden)
+  const marker = { dataset: { jobSheetRepo: "drover", jobSheetName: "nightly" } };
+  const liveBox = jobsSandbox({
+    sheet: { hidden: false },
+    sheetBody: { scrollTop: 42 },
+    querySelector: (sel) => (sel === "#sheet-body [data-job-sheet]" ? marker : undefined),
+  });
+  liveBox.state.lanes = [{ name: "drv-drover-job-nightly", state: "running" }];
+  liveBox.ctx.refreshOpenJobSheet();
+  assert.equal(liveBox.calls.jobSheet.length, 1, "open job sheet re-renders on refresh");
+  assert.match(liveBox.calls.jobSheet[0].html, /jst-running">running<\/span>/);
+  assert.match(liveBox.calls.jobSheet[0].html, /data-sheet-job-lane="drv-drover-job-nightly"/);
+  assert.equal(liveBox.sheetBody.scrollTop, 42, "preserves sheet scroll position");
+
+  liveBox.sheet.hidden = true;
+  liveBox.ctx.refreshOpenJobSheet();
+  assert.equal(liveBox.calls.jobSheet.length, 1, "hidden sheet does not re-render");
+
+  // XSS check across both jobRowHtml and jobSheetHtml
+  const evilJob = {
+    repo: "<img src=x onerror=alert(1)>",
+    job: "<script>evil()</script>",
+    kind: "<b>k</b>",
+    ratchet: true,
+    enabled: true,
+    interval_secs: 86400,
+    status: "skipped",
+    skip_reason: "<svg onload=x>",
+    last_summary: "<script>sum()</script>",
+    last_tail: "<img src=y onerror=z>",
+    active_lane: "",
+    metrics: [{ name: "<b>m</b>", value: 10, prev_value: 20, unit: "<script>", better: "lower" }],
+  };
+  const rowHtml = ctx.jobRowHtml(evilJob, { nowSec: NOW_58 });
+  const sheetHtml = ctx.jobSheetHtml(evilJob, { nowSec: NOW_58 });
+  for (const out of [rowHtml, sheetHtml]) {
+    assert.ok(!out.includes("<script>"), "no unescaped <script>");
+    assert.ok(!out.includes("<img "), "no unescaped <img>");
+    assert.ok(!out.includes("<svg onload"), "no unescaped <svg onload>");
+  }
+});
+
+test("#58: sparkSvg scales small decimals without a floor of 1 and expands tight ratchet ranges", () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(slice(appSrc, "function sparkSvg(", "// 1-based scheduling rank"), ctx);
+
+  const tight = ctx.sparkSvg([0.81, 0.85, 0.92], { tight: true });
+  const ptsTight = tight.match(/<polyline points="([^"]+)"/)[1].split(" ").map((p) => Number(p.split(",")[1]));
+  assert.equal(ptsTight[0], 16, "lowest decimal maps to bottom of sparkline");
+  assert.equal(ptsTight[2], 2, "highest decimal maps to top of sparkline");
+  assert.ok(ptsTight[1] > 2 && ptsTight[1] < 16, "middle decimal sits between min and max");
+
+  const small = ctx.sparkSvg([0.02, 0.05, 0.1]);
+  const ptsSmall = small.match(/<polyline points="([^"]+)"/)[1].split(" ").map((p) => Number(p.split(",")[1]));
+  assert.equal(ptsSmall[2], 2, "small decimals scale to their max rather than floor 1");
+
+  const zeros = ctx.sparkSvg([0, 0, 0, 0, 0, 0, 0]);
+  assert.ok(!zeros.includes("NaN"), "all-zero series never produces NaN");
+});
+
+test("#58: renderJobs degrades gracefully when server does not expose /api/v1/jobs (keeps fleet ops usable)", () => {
+  const { ctx, main } = jobsSandbox({ state: { jobsStatus: "unsupported", jobs: [] } });
+  ctx.renderJobs(NOW_58);
+  assert.match(main.innerHTML, /data-jobs-ops[\s\S]*housekeep[\s\S]*mirror[\s\S]*watch[\s\S]*run due/);
+  assert.match(main.innerHTML, /data-jobs-unsupported/);
+  assert.ok(!main.innerHTML.includes("data-jobs-repos"), "repo filter pills hidden when /api/v1/jobs unsupported");
+});
+
+test("#58: triggerJobRun holds running mark until live lane or timeout, blocks duplicate runs, and clears on errors", async () => {
+  const { ctx, state, calls, timers, flushTimers } = jobsSandbox();
+  const seen = [];
+  await ctx.triggerJobRun("drover", "nightly", async (url, opts) => {
+    seen.push([url, opts.method, opts.body]);
+    assert.equal(state.jobRunning.has("drover/nightly"), true, "marks jobRunning while POST is in flight");
+    return { status: 202, ok: true, headers: { get: () => null }, json: async () => ({ ok: true, started: true }) };
+  });
+  assert.deepEqual(seen[0], ["/api/v1/jobs/drover/nightly/run", "POST", JSON.stringify({ force: true })]);
+  assert.equal(calls.refresh, 1);
+  assert.deepEqual(calls.toasts.at(-1), ["started drover/nightly", "g"]);
+  assert.equal(state.jobRunning.has("drover/nightly"), true, "keeps running mark when refresh has not shown live lane yet");
+  assert.equal(timers.size, 1, "schedules fallback timeout while waiting for live lane");
+
+  // Second tap before live lane arrives must NOT send a duplicate POST
+  await ctx.triggerJobRun("drover", "nightly", async () => {
+    seen.push(["DUPLICATE"]);
+    return { status: 202, ok: true, headers: { get: () => null } };
+  });
+  assert.equal(seen.length, 1, "blocks duplicate trigger while waiting for live lane");
+
+  // Once refresh delivers the live lane, reconcileJobRunning clears the optimistic mark and cancels the timer
+  state.lanes.push({ name: "drv-drover-job-nightly", state: "running" });
+  assert.equal(ctx.reconcileJobRunning(), true);
+  assert.equal(state.jobRunning.has("drover/nightly"), false, "clears optimistic mark once live lane appears");
+  assert.equal(timers.size, 0, "cancels hold timer once live lane appears");
+  assert.equal(pure.effectiveJobStatus(SAMPLE_JOBS_58[0], state.lanes, state.jobRunning).isRunning, true, "real live lane keeps job running");
+
+  // If no live lane ever appears, the fallback timeout clears the running mark
+  await ctx.triggerJobRun("drover", "speed-app", async () => ({ status: 202, ok: true, headers: { get: () => null } }));
+  assert.equal(state.jobRunning.has("drover/speed-app"), true, "holds running mark for speed-app");
+  flushTimers();
+  assert.equal(state.jobRunning.has("drover/speed-app"), false, "timeout releases running mark when lane never appears");
+
+  // 409 already running holds until live lane or timeout
+  await ctx.triggerJobRun("drover", "speed-app", async () => ({ status: 409, ok: false, headers: { get: () => null } }));
+  assert.deepEqual(calls.toasts.at(-1), ["drover/speed-app is already running", "a"]);
+  assert.equal(state.jobRunning.has("drover/speed-app"), true, "409 keeps running mark until lane or timeout");
+  flushTimers();
+  assert.equal(state.jobRunning.has("drover/speed-app"), false);
+
+  // 404 unsupported server clears immediately
+  await ctx.triggerJobRun("drover", "speed-app", async () => ({ status: 404, ok: false, headers: { get: () => null } }));
+  assert.deepEqual(calls.toasts.at(-1), ["single-job run not available on this drover server yet", "a"]);
+  assert.equal(state.jobRunning.has("drover/speed-app"), false, "404 clears running mark immediately");
+
+  // 500 failure clears immediately
+  await ctx.triggerJobRun("drover", "speed-app", async () => ({ status: 500, ok: false, headers: { get: () => null }, json: async () => ({ error: "boom" }) }));
+  assert.deepEqual(calls.toasts.at(-1), ["run speed-app failed: boom", "r"]);
+  assert.equal(state.jobRunning.has("drover/speed-app"), false, "500 clears running mark immediately");
+});
+
+test("#58: triggerFleetOp sets inline busy spinner, calls exact ops endpoints, and toasts results", async () => {
+  let busyDuringCall = false;
+  const { ctx, state, main, calls } = jobsSandbox({
+    api: async () => {
+      busyDuringCall = state.opsBusy.has("housekeep") && main.innerHTML.includes('data-fleet-op="housekeep" aria-busy="true" disabled');
+      return { pruned: 4 };
+    },
+  });
+  await ctx.triggerFleetOp("housekeep");
+  assert.equal(busyDuringCall, true, "fleet op button renders aria-busy spinner while running");
+  assert.equal(state.opsBusy.has("housekeep"), false, "busy flag clears after completion");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.api[0])), ["/api/v1/ops/housekeep", { method: "POST" }]);
+  assert.deepEqual(calls.toasts.at(-1), ["housekeep: 4 pruned", "g"]);
+
+  await ctx.triggerFleetOp("mirror");
+  await ctx.triggerFleetOp("watch");
+  await ctx.triggerFleetOp("run-due");
+  assert.deepEqual(calls.api.slice(1).map((c) => c[0]), [
+    "/api/v1/ops/mirror-sync",
+    "/api/v1/ops/mirror-watch",
+    "/api/v1/ops/jobs-run",
+  ]);
+});
+
+// ---- #56: Structured Events drawer with Anvil PR/Diff/Issue links, inline PR summary & diff viewer, collapsed raw JSON ----
+function eventDrawerSandbox(extra = {}) {
+  const ctx = {
+    state: {
+      status: {
+        repos: [
+          { name: "anvil", provider: "anvil", slug: "anvil", web_url: "https://mini.tail.ts.net:3443/anvil" },
+          { name: "drover-ui", provider: "anvil", slug: "drover-ui", web_url: "https://forge.example.com/drover-ui" },
+        ],
+        active_lanes: [],
+      },
+      lanes: [],
+      queue: [],
+      events: [],
+      asks: [],
+    },
+    localStorage: { getItem: () => "" },
+    location: { hostname: "mini.tail.ts.net" },
+    showToast() {},
+    renderAskCards() {},
+    findAsk: () => null,
+    openLaneTail() {},
+    setTimeout: (fn) => { fn(); return 1; },
+    ...extra,
+  };
+  vm.createContext(ctx);
+  const code =
+    slice(appSrc, "function esc(", "// --- pure:begin") +
+    slice(appSrc, "// --- pure:begin", "// --- pure:end") +
+    slice(appSrc, "function relAge(", "function dayBucket(") +
+    slice(appSrc, "function anvilLink(", "function prInlineHtml(") +
+    slice(appSrc, "const PILL_CLASS", "const holderLabel") +
+    slice(appSrc, "function classifyEvent(", "function logbook(") +
+    slice(appSrc, "function evStr(", "async function openLaneTail(");
+  vm.runInContext(code, ctx);
+  return ctx;
+}
+
+test("#56: anvilUiUrl builds PR, Diff (/files), and Issue URLs from repo web_url and anvil API URLs", () => {
+  const web = "https://mini.tail.ts.net:3443/anvil";
+  assert.equal(pure.anvilUiUrl("pulls", "anvil", 38, { url: web, provider: "anvil" }), "https://mini.tail.ts.net:3443/anvil/pulls/38");
+  assert.equal(pure.anvilUiUrl("pulls", "anvil", 38, { url: web, provider: "anvil", sub: "files" }), "https://mini.tail.ts.net:3443/anvil/pulls/38/files");
+  assert.equal(pure.anvilUiUrl("issues", "anvil", 37, { url: web, provider: "anvil" }), "https://mini.tail.ts.net:3443/anvil/issues/37");
+  assert.equal(pure.anvilUiUrl("issues", "anvil", 37, { url: web, provider: "anvil", sub: "files" }), "https://mini.tail.ts.net:3443/anvil/issues/37", "files sub-path ignored for issues");
+
+  const proxy = "https://forge.example.com/drover-ui/";
+  assert.equal(pure.anvilUiUrl("pulls", "drover-ui", 56, { url: proxy, provider: "anvil" }), "https://forge.example.com/drover-ui/pulls/56");
+  assert.equal(pure.anvilUiUrl("pulls", "drover-ui", 56, { url: proxy, provider: "anvil", sub: "files" }), "https://forge.example.com/drover-ui/pulls/56/files");
+  assert.equal(pure.anvilUiUrl("issues", "drover-ui", 56, { url: proxy, provider: "anvil" }), "https://forge.example.com/drover-ui/issues/56");
+
+  // drover.anvilUi base overrides Anvil repos, never external forges
+  const override = "https://custom-anvil.example:3443/";
+  assert.equal(pure.anvilUiUrl("pulls", "anvil", 38, { url: web, provider: "anvil", base: override, sub: "files" }), "https://custom-anvil.example:3443/anvil/pulls/38/files");
+  assert.equal(pure.anvilUiUrl("pulls", "drover-ui", 56, { url: proxy, provider: "anvil", base: override }), "https://custom-anvil.example:3443/drover-ui/pulls/56");
+
+  const apiUrl = "http://127.0.0.1:7781/api/v1/repos/drover-ui/pulls/14";
+  assert.equal(pure.anvilUiUrl("pulls", "drover-ui", 14, { url: apiUrl, pageHost: "mini.tail.ts.net", sub: "files" }), "https://mini.tail.ts.net:3443/drover-ui/pulls/14/files");
+
+  // GitHub: works with and without drover.anvilUi base set
+  assert.equal(pure.anvilUiUrl("pulls", "r", 3, { url: "https://github.com/o/r", provider: "github", sub: "files" }), "https://github.com/o/r/pull/3/files");
+  assert.equal(pure.anvilUiUrl("pulls", "r", 3, { url: "https://github.com/o/r", provider: "github", base: override }), "https://github.com/o/r/pull/3", "drover.anvilUi must not break GitHub PR links");
+  assert.equal(pure.anvilUiUrl("pulls", "r", 3, { url: "https://github.com/o/r", provider: "github", base: override, sub: "files" }), "https://github.com/o/r/pull/3/files", "drover.anvilUi must not produce github.com/o/r/files");
+  assert.equal(pure.anvilUiUrl("issues", "r", 3, { url: "https://github.com/o/r", provider: "github", base: override }), "https://github.com/o/r/issues/3");
+  assert.equal(pure.anvilUiUrl("pulls", "r", 3, { url: "https://github.com/o/r/pull/3", provider: "github", base: override, sub: "files" }), "https://github.com/o/r/pull/3/files");
+  assert.equal(pure.anvilUiUrl("pulls", "r", 3, { url: "https://github.com/o/r/pull/3/commits", provider: "github", sub: "files" }), "https://github.com/o/r/pull/3/files");
+
+  // GitLab (gitlab.com, nested groups, self-hosted, and already-resolved MR/issue URLs)
+  assert.equal(pure.anvilUiUrl("pulls", "r", 12, { url: "https://gitlab.com/o/r", provider: "gitlab" }), "https://gitlab.com/o/r/-/merge_requests/12");
+  assert.equal(pure.anvilUiUrl("pulls", "r", 12, { url: "https://gitlab.com/o/r", provider: "gitlab", sub: "files" }), "https://gitlab.com/o/r/-/merge_requests/12/diffs");
+  assert.equal(pure.anvilUiUrl("issues", "r", 12, { url: "https://gitlab.com/o/r", provider: "gitlab" }), "https://gitlab.com/o/r/-/issues/12");
+  assert.equal(pure.anvilUiUrl("issues", "r", 12, { url: "https://gitlab.com/o/r", provider: "gitlab", sub: "files" }), "https://gitlab.com/o/r/-/issues/12", "diff suffix ignored for GitLab issues");
+  assert.equal(pure.anvilUiUrl("pulls", "r", 12, { url: "https://gitlab.com/group/sub/repo/" }), "https://gitlab.com/group/sub/repo/-/merge_requests/12", "gitlab.com host detected even without provider");
+  assert.equal(pure.anvilUiUrl("pulls", "r", 12, { url: "https://git.corp.internal/g/r", provider: "gitlab", base: override, sub: "files" }), "https://git.corp.internal/g/r/-/merge_requests/12/diffs", "self-hosted GitLab ignores drover.anvilUi");
+  assert.equal(pure.anvilUiUrl("pulls", "r", 12, { url: "https://gitlab.com/o/r/-/merge_requests/12", base: override }), "https://gitlab.com/o/r/-/merge_requests/12");
+  assert.equal(pure.anvilUiUrl("pulls", "r", 12, { url: "https://gitlab.com/o/r/-/merge_requests/12", base: override, sub: "files" }), "https://gitlab.com/o/r/-/merge_requests/12/diffs");
+  assert.equal(pure.anvilUiUrl("pulls", "r", 12, { url: "https://gitlab.com/o/r/-/merge_requests/12/diffs", sub: "files" }), "https://gitlab.com/o/r/-/merge_requests/12/diffs");
+  assert.equal(pure.anvilUiUrl("issues", "r", 12, { url: "https://gitlab.com/o/r/-/issues/12" }), "https://gitlab.com/o/r/-/issues/12");
+
+  // Forgejo with drover.anvilUi base set
+  assert.equal(pure.anvilUiUrl("pulls", "r", 7, { url: "https://codeberg.org/o/r", provider: "forgejo", base: override, sub: "files" }), "https://codeberg.org/o/r/pulls/7/files");
+  assert.equal(pure.anvilUiUrl("pulls", "r", 3, { url: "javascript:alert(1)", sub: "files" }), "");
+
+  // End-to-end Events drawer action bar for GitHub & GitLab repos while drover.anvilUi is set
+  const ctx = eventDrawerSandbox({
+    localStorage: { getItem: (k) => (k === "drover.anvilUi" ? override : "") },
+  });
+  ctx.state.status.repos.push(
+    { name: "gh-repo", provider: "github", slug: "o/r", web_url: "https://github.com/o/r" },
+    { name: "gl-repo", provider: "gitlab", slug: "g/r", web_url: "https://gitlab.com/g/r" },
+  );
+  const ghHtml = ctx.eventSheetHtml({ seq: 1, ts: 1797731515, kind: "merged", repo: "gh-repo", issue: 4, data: { pr: 9 } });
+  assert.ok(ghHtml.includes('href="https://github.com/o/r/pull/9"'), "GitHub PR link intact when drover.anvilUi is set");
+  assert.ok(ghHtml.includes('href="https://github.com/o/r/pull/9/files"'), "GitHub Diff link points to /pull/9/files when drover.anvilUi is set");
+  assert.ok(ghHtml.includes('href="https://github.com/o/r/issues/4"'), "GitHub Issue link intact when drover.anvilUi is set");
+
+  const glHtml = ctx.eventSheetHtml({ seq: 2, ts: 1797731515, kind: "merged", repo: "gl-repo", issue: 5, data: { pr: 11 } });
+  assert.ok(glHtml.includes('href="https://gitlab.com/g/r/-/merge_requests/11"'), "GitLab PR link uses /-/merge_requests/11");
+  assert.ok(glHtml.includes('href="https://gitlab.com/g/r/-/merge_requests/11/diffs"'), "GitLab Diff link uses /-/merge_requests/11/diffs");
+  assert.ok(glHtml.includes('href="https://gitlab.com/g/r/-/issues/5"'), "GitLab Issue link uses /-/issues/5");
+});
+
+test("#56: eventDrawerKind, extractVerdict, and isActiveLane classify event payloads accurately", () => {
+  for (const [kind, want] of [
+    ["merged", "pr"],
+    ["pr-opened", "pr"],
+    ["pr-edit", "pr"],
+    ["checks-pass", "checks-pass"],
+    ["checks-fail", "error"],
+    ["drive-error", "error"],
+    ["update-failed", "error"],
+    ["mirror-failed", "error"],
+    ["verdict", "verdict"],
+    ["review-verdict", "verdict"],
+    ["review", "verdict"],
+    ["review-requested", "other"],
+    ["ask-opened", "ask"],
+    ["ask-answered", "ask"],
+    ["needs-decision", "ask"],
+    ["lane-ended", "lane"],
+    ["spawn-impl", "lane"],
+    ["spawn-review", "lane"],
+    ["spawn-fix", "lane"],
+    ["queued", "other"],
+    ["mirror-pushed", "other"],
+  ]) {
+    assert.equal(pure.eventDrawerKind(kind), want, `kind ${kind}`);
+  }
+
+  assert.deepEqual({ ...pure.extractVerdict({ verdict: "PASS" }) }, { label: "PASS", tone: "ok" });
+  assert.deepEqual({ ...pure.extractVerdict({ verdict: "FAIL" }) }, { label: "FAIL", tone: "bad" });
+  assert.deepEqual({ ...pure.extractVerdict({ body: "FAIL: missing test" }) }, { label: "FAIL", tone: "bad" });
+  assert.deepEqual({ ...pure.extractVerdict({ tail: "reviewed commit\n\nVERDICT: PASS\nLooks good" }) }, { label: "PASS", tone: "ok" });
+  assert.deepEqual({ ...pure.extractVerdict({ tail: "no decision" }) }, { label: "REVIEW", tone: "neutral" });
+
+  assert.equal(pure.isActiveLane("drv-a-1-impl", [{ name: "drv-a-1-impl", state: "running" }]), true);
+  assert.equal(pure.isActiveLane("drv-a-1-impl", [{ name: "drv-a-1-impl", state: "exited" }]), false);
+  assert.equal(pure.isActiveLane("drv-a-1-impl", [], [{ name: "drv-a-1-impl", state: "working" }]), true);
+  assert.equal(pure.isActiveLane("drv-missing", [{ name: "drv-a-1-impl", state: "running" }]), false);
+});
+
+test("#56: mdHtml and diffHtml render formatted markdown and syntax-tinted unified diffs with full XSS escaping", () => {
+  const ctx = eventDrawerSandbox();
+  const evil = "<img src=x onerror=alert(1)>";
+  const md = ctx.mdHtml(`## Summary\n- Fixed **bug** in \`app.js\`\n- See [Anvil](https://mini:3443/anvil) and [bad](javascript:alert(1))\n> quote ${evil}\n---\n\`\`\`js\nconst x = 1;\n\`\`\``);
+  assert.ok(md.includes('<p class="lt-h h2">Summary</p>'));
+  assert.ok(md.includes("<b>bug</b>"));
+  assert.ok(md.includes("<code>app.js</code>"));
+  assert.ok(md.includes('<a class="lnk" href="https://mini:3443/anvil" target="_blank" rel="noopener">Anvil</a>'));
+  assert.ok(!md.includes('href="javascript:'), "javascript: links must never render as anchors");
+  assert.ok(!md.includes("<img"), "HTML tags must be escaped");
+  assert.ok(md.includes('<hr class="ev-hr">'));
+  assert.ok(md.includes('<pre class="lt-code" data-lang="js">'));
+
+  const diffSample = [
+    "diff --git a/src/a.js b/src/a.js",
+    "index 111..222 100644",
+    "--- a/src/a.js",
+    "+++ b/src/a.js",
+    "@@ -1,2 +1,3 @@",
+    " const a = 1;",
+    "-const b = 2;",
+    `+const b = "${evil}";`,
+    "+const c = 3;",
+  ].join("\n");
+  const diff = ctx.diffHtml(diffSample);
+  assert.ok(diff.includes("<span>1 file</span>"));
+  assert.ok(diff.includes('<span class="df-stat-add">+2</span>'));
+  assert.ok(diff.includes('<span class="df-stat-del">-1</span>'));
+  assert.ok(diff.includes('class="df-l df-file"'));
+  assert.ok(diff.includes('class="df-l df-meta"'));
+  assert.ok(diff.includes('class="df-l df-hunk"'));
+  assert.ok(diff.includes('class="df-l df-add"'));
+  assert.ok(diff.includes('class="df-l df-del"'));
+  assert.ok(diff.includes('class="df-l df-ctx"'));
+  assert.ok(!diff.includes("<img"), "diff lines must be escaped");
+
+  const capped = ctx.diffHtml("+a\n+b\n+c\n+d", { maxLines: 2 });
+  assert.ok(capped.includes("… 2 more lines"), "truncates huge diffs with a footer note");
+  assert.equal(ctx.diffHtml("   "), '<p class="m">(empty diff)</p>');
+});
+
+test("#56: merged / pr-opened / pr-edit events render Anvil links, copyable SHA, merge metadata, lazy PR host & diff fold, and collapsed raw JSON", () => {
+  const ctx = eventDrawerSandbox();
+  const merged = {
+    seq: 100,
+    ts: 1797731515,
+    kind: "merged",
+    repo: "anvil",
+    issue: 37,
+    actor: "kick",
+    data: {
+      pr: 38,
+      integration: "staging",
+      branch: "drover/issue-37",
+      head_sha: "68e977433d533ae9aa0f6f0cfeb8d78dba7cad2a",
+    },
+  };
+  const html = ctx.eventSheetHtml(merged);
+  assert.ok(html.includes('href="https://mini.tail.ts.net:3443/anvil/pulls/38"'), "Open PR link uses repo web_url");
+  assert.ok(html.includes("<span>Open PR #38 ↗</span>"));
+  assert.ok(html.includes('href="https://mini.tail.ts.net:3443/anvil/pulls/38/files"'), "Diff link points to /pulls/<N>/files");
+  assert.ok(html.includes("<span>Diff ↗</span>"));
+  assert.ok(html.includes('href="https://mini.tail.ts.net:3443/anvil/issues/37"'), "Issue link points to /issues/<N>");
+  assert.ok(html.includes("<span>Issue #37 ↗</span>"));
+  assert.ok(html.includes('data-copy-sha="68e977433d533ae9aa0f6f0cfeb8d78dba7cad2a"'));
+  assert.ok(html.includes(">68e9774</span>"), "SHA badge shows 7 chars");
+  assert.ok(html.includes("drover/issue-37 → staging"), "structured branch -> target summary");
+  assert.ok(html.includes('data-ev-pr-host="38"'), "lazy PR summary placeholder present");
+  assert.match(html, /<details class="ev-fold ev-diff-fold" data-ev-diff="38">/, "view diff starts collapsed");
+  assert.ok(!/<details[^>]*data-ev-diff[^>]*\bopen\b/.test(html), "diff viewer must not be open by default");
+  assert.match(html, /<details class="ev-fold ev-raw" data-raw-json>/, "raw json starts collapsed");
+  assert.ok(!/<details[^>]*data-raw-json[^>]*\bopen\b/.test(html), "raw json must not be open by default");
+
+  // pr-edit with boolean title: false must not print "false" as title
+  const editHtml = ctx.eventSheetHtml({
+    seq: 101, ts: 1797731271, kind: "pr-edit", repo: "drover-ui", issue: 56, actor: "cli",
+    data: { pr: 57, title: false, body: true },
+  });
+  assert.ok(!editHtml.includes("<p class=\"ev-title\">"), "boolean title flag is not treated as title string");
+  assert.ok(editHtml.includes("body"), "edited field flag shown in summary");
+});
+
+test("#56: checks-fail / drive-error / update-failed / mirror-failed render error banner and readable unescaped multiline logs", () => {
+  const ctx = eventDrawerSandbox();
+  const checksFail = {
+    seq: 200, ts: 1797731000, kind: "checks-fail", repo: "anvil", issue: 12, actor: "daemon",
+    data: {
+      pr: 15,
+      head_sha: "7da606047f4e1b77c8dd6ba3388e01fa6aa94dca",
+      tail: "ok    core/docs      0.1s / 10s\nFAIL  rust/clippy   15.1s / 600s\n      error: unused variable `x`",
+    },
+  };
+  const cfHtml = ctx.eventSheetHtml(checksFail);
+  assert.ok(cfHtml.includes('data-ev-error-banner'), "error banner present");
+  assert.ok(cfHtml.includes("checks failed: rust/clippy"), "banner names failed gate");
+  assert.ok(cfHtml.includes('data-gate="fail"'), "failed gate pill rendered");
+  const logMatch = cfHtml.match(/<pre class="ev-log" data-ev-log>([\s\S]*?)<\/pre>/);
+  assert.ok(logMatch, "visible scrollable log tail rendered");
+  assert.ok(logMatch[1].includes("ok    core/docs      0.1s / 10s\nFAIL  rust/clippy"), "newlines preserved cleanly, not escaped \\n");
+  assert.ok(!logMatch[1].includes("\\n"), "log block does not show JSON-escaped \\n");
+  assert.ok(!/<details[^>]*data-raw-json[^>]*\bopen\b/.test(cfHtml), "raw json collapsed");
+
+  const driveErr = {
+    seq: 201, ts: 1797731165, kind: "drive-error", repo: "anvil", issue: null, actor: "daemon",
+    data: { error: "spawning lane failed\nline two: ACCOUNT_SETUP\nline three: <script>x</script>" },
+  };
+  const deHtml = ctx.eventSheetHtml(driveErr);
+  assert.ok(deHtml.includes("spawning lane failed"), "first line in error banner");
+  const deLog = deHtml.match(/<pre class="ev-log" data-ev-log>([\s\S]*?)<\/pre>/);
+  assert.ok(deLog && deLog[1].includes("spawning lane failed\nline two: ACCOUNT_SETUP"), "multiline error preserves real newlines");
+  assert.ok(!deHtml.includes("<script>x</script>"), "error text is XSS-escaped");
+});
+
+test("#56: verdict, ask, lane, and fallback events each render structured views with collapsed raw JSON", () => {
+  const ctx = eventDrawerSandbox();
+
+  // Verdict PASS & FAIL
+  const vFail = ctx.eventSheetHtml({
+    seq: 300, ts: 1797731000, kind: "review-verdict", repo: "anvil", issue: 7, actor: "kick",
+    data: { verdict: "FAIL", head_sha: "5d0859d5df870e4dea628b7988b72a914cc5a820", tail: "## Findings\n- Fix `db.rs:42`\n\nVERDICT: FAIL" },
+  });
+  assert.ok(vFail.includes('class="ev-verdict bad" data-ev-verdict="fail">FAIL</span>'));
+  assert.ok(vFail.includes("<code>db.rs:42</code>"));
+
+  const vPass = ctx.eventSheetHtml({
+    seq: 301, ts: 1797731001, kind: "verdict", repo: "anvil", issue: 7, actor: "kick",
+    data: { body: "PASS\n\nAll tests verified." },
+  });
+  assert.ok(vPass.includes('class="ev-verdict ok" data-ev-verdict="pass">PASS</span>'));
+
+  // Ask opened & answered
+  const askOpen = ctx.eventSheetHtml({
+    seq: 302, ts: 1797731002, kind: "ask-opened", repo: "anvil", issue: 9, actor: "cli",
+    data: { id: "q42", kind: "owner", question: "Pick **one** strategy?", options: ["Option A", "Option B"] },
+  });
+  assert.ok(askOpen.includes("data-ev-question"));
+  assert.ok(askOpen.includes("<b>one</b>"));
+  assert.ok(askOpen.includes("<ol class=\"ev-opts\"><li>Option A</li><li>Option B</li></ol>"));
+
+  const askAns = ctx.eventSheetHtml({
+    seq: 303, ts: 1797731003, kind: "ask-answered", repo: "anvil", issue: 9, actor: "guy",
+    data: { id: "q42", answer: "Use Option A" },
+  });
+  assert.ok(askAns.includes('data-ev-answer'));
+  assert.ok(askAns.includes("answered by <b>guy</b>"));
+  assert.ok(askAns.includes("Use Option A"));
+
+  // Lane ended: active lane gets jump button; inactive lane omits it
+  const laneActive = ctx.eventSheetHtml({
+    seq: 304, ts: 1797731004, kind: "spawn-fix", repo: "anvil", issue: 9, actor: "daemon",
+    data: { lane: "drv-anvil-9-fix", pr: 11, round: 2, reason: "checks failed", tail: "[tool] cargo test (completed)\ndone" },
+  }, { activeLanes: [{ name: "drv-anvil-9-fix", state: "running" }] });
+  assert.ok(laneActive.includes('data-jump-lane="drv-anvil-9-fix"'), "active lane shows 1-tap jump to lane log");
+  assert.ok(laneActive.includes("<dt>role</dt><dd>fix</dd>"));
+  assert.ok(laneActive.includes("<dt>round</dt><dd>2</dd>"));
+  assert.ok(laneActive.includes("data-ev-lane-tail"));
+
+  const laneInactive = ctx.eventSheetHtml({
+    seq: 305, ts: 1797731005, kind: "lane-ended", repo: "anvil", issue: 9, actor: "kick",
+    data: { lane: "drv-anvil-9-impl", stage: "impl", has_open_pr: true },
+  }, { activeLanes: [{ name: "drv-anvil-9-impl", state: "exited" }] });
+  assert.ok(!laneInactive.includes("data-jump-lane"), "inactive lane does not show active jump button");
+  assert.ok(laneInactive.includes("<dt>open pr</dt><dd><span class=\"lbl\">yes</span></dd>"));
+
+  // Fallback KV table
+  const fallback = ctx.eventSheetHtml({
+    seq: 306, ts: 1797731006, kind: "queued", repo: "drover-ui", issue: 56, actor: "cli",
+    data: { position: 240, title: "Structured events drawer", docs_url: "https://example.com/spec" },
+  });
+  assert.ok(fallback.includes('data-ev-view="other"'));
+  assert.ok(fallback.includes("<dt>position</dt><dd>240</dd>"));
+  assert.ok(fallback.includes('href="https://example.com/spec"'));
+  assert.ok(!/<details[^>]*data-raw-json[^>]*\bopen\b/.test(fallback));
+});
+
+test("#56: openEventSheet lazily fetches PR summary, lazily loads diff on toggle, copies SHA, and jumps to active lane log", async () => {
+  const apiCalls = [];
+  const diffCalls = [];
+  const copied = [];
+  const toasts = [];
+  const jumped = [];
+  let opened = null;
+
+  const shaListeners = {};
+  const shaClasses = new Set();
+  const shaBtn = {
+    dataset: { copySha: "68e977433d533ae9aa0f6f0cfeb8d78dba7cad2a" },
+    classList: { add: (c) => shaClasses.add(c), remove: (c) => shaClasses.delete(c) },
+    addEventListener: (k, f) => { shaListeners[k] = f; },
+  };
+  const prHost = { dataset: { evPrHost: "38" }, isConnected: true, innerHTML: "" };
+  const branchEl = { textContent: "into staging" };
+  const diffHost = { isConnected: true, innerHTML: "" };
+  const diffListeners = {};
+  const diffFold = {
+    dataset: { evDiff: "38" },
+    open: false,
+    querySelector: (sel) => (sel === "[data-ev-diff-host]" ? diffHost : null),
+    addEventListener: (k, f) => { diffListeners[k] = f; },
+  };
+  const jumpListeners = {};
+  const jumpBtn = { dataset: { jumpLane: "drv-anvil-37-impl" }, addEventListener: (k, f) => { jumpListeners[k] = f; } };
+
+  const root = {
+    querySelectorAll: (sel) => (sel === "[data-copy-sha]" ? [shaBtn] : []),
+    querySelector: (sel) => ({
+      "[data-ev-pr-host]": prHost,
+      "[data-ev-branch]": branchEl,
+      "[data-ev-diff]": diffFold,
+      "[data-jump-lane]": jumpBtn,
+    }[sel] || null),
+  };
+
+  const ctx = eventDrawerSandbox({
+    openSheet: (title, html, bind) => { opened = { title, html }; bind?.(root); },
+    showToast: (m, t) => toasts.push([m, t]),
+    copyText: async (txt) => { copied.push(txt); return true; },
+    openLaneTail: (name) => jumped.push(name),
+    api: async (p) => {
+      apiCalls.push(p);
+      // Mirror Drover's /prs endpoint: merged PRs are only returned with ?open=false.
+      if (!p.includes("open=false")) return [];
+      return [{ number: 38, state: "merged", title: "Add migration helper", head_branch: "drover/issue-37", base_branch: "staging", body: "Fixes #37\n- **clean** diff" }];
+    },
+    fetchPrDiff: async (repo, num) => {
+      diffCalls.push([repo, num]);
+      return "diff --git a/x.rs b/x.rs\n@@ -1 +1 @@\n-old\n+new";
+    },
+  });
+
+  ctx.openEventSheet({
+    seq: 400, ts: 1797731515, kind: "merged", repo: "anvil", issue: 37, actor: "kick",
+    data: { pr: 38, integration: "staging", head_sha: "68e977433d533ae9aa0f6f0cfeb8d78dba7cad2a" },
+  });
+  await new Promise((r) => setImmediate(r));
+
+  assert.ok(opened, "sheet opened");
+  assert.deepEqual(apiCalls, ["/api/v1/repos/anvil/prs?open=false"], "PR list fetched lazily with ?open=false so merged PRs are included");
+  assert.ok(prHost.innerHTML.includes('data-ev-pr-state>merged</span>'), "merged PR state rendered inline");
+  assert.ok(prHost.innerHTML.includes("Add migration helper"), "PR title rendered inline");
+  assert.ok(prHost.innerHTML.includes("<b>clean</b> diff"), "PR markdown body rendered inline");
+  assert.equal(branchEl.textContent, "drover/issue-37 → staging", "branch arrow upgraded from PR metadata");
+  assert.deepEqual(diffCalls, [], "diff NOT fetched while [view diff] is collapsed");
+
+  // Expanding [view diff ▸] triggers lazy diff fetch once
+  diffFold.open = true;
+  await diffListeners.toggle();
+  assert.deepEqual(diffCalls, [["anvil", 38]], "diff fetched on first expand");
+  assert.ok(diffHost.innerHTML.includes('class="df-l df-add">+new</div>'));
+  assert.ok(diffHost.innerHTML.includes('class="df-l df-del">-old</div>'));
+
+  // Re-toggling does not re-fetch once loaded
+  await diffListeners.toggle();
+  assert.equal(diffCalls.length, 1, "cached diff is not fetched twice");
+
+  // Clicking SHA copies full 40-char SHA and toasts
+  await shaListeners.click();
+  assert.deepEqual(copied, ["68e977433d533ae9aa0f6f0cfeb8d78dba7cad2a"]);
+  assert.deepEqual(toasts.at(-1), ["copied 68e9774", "g"]);
+
+  // Clicking jump-to-lane calls openLaneTail
+  jumpListeners.click();
+  assert.deepEqual(jumped, ["drv-anvil-37-impl"]);
+});
+
+test("#56: copyText falls back cleanly, cleans up textarea, and openEventSheet shows copy failed when copyText returns false", async () => {
+  // Test real copyText implementation directly in a VM sandbox
+  const makeCopyCtx = (navigatorObj, documentObj) => {
+    const c = { navigator: navigatorObj, document: documentObj };
+    vm.createContext(c);
+    vm.runInContext(slice(appSrc, "async function copyText(", "async function applyScheme("), c);
+    return c;
+  };
+
+  // 1) navigator.clipboard.writeText succeeds
+  const written = [];
+  const c1 = makeCopyCtx({ clipboard: { writeText: async (t) => { written.push(t); } } }, undefined);
+  assert.equal(await c1.copyText("abc1234"), true);
+  assert.deepEqual(written, ["abc1234"]);
+
+  // 2) clipboard rejects -> falls back to textarea + execCommand('copy') returning false -> returns false and removes textarea
+  let appended = 0;
+  let removed = 0;
+  let selected = false;
+  const makeDoc = (execImpl) => ({
+    body: { appendChild: () => { appended++; } },
+    createElement: () => ({
+      value: "",
+      style: {},
+      setAttribute() {},
+      select() { selected = true; },
+      remove() { removed++; },
+    }),
+    execCommand: execImpl,
+  });
+  const c2 = makeCopyCtx(
+    { clipboard: { writeText: async () => { throw new Error("NotAllowedError"); } } },
+    makeDoc(() => false),
+  );
+  assert.equal(await c2.copyText("deadbeef"), false, "false execCommand must return false");
+  assert.equal(selected, true);
+  assert.equal(appended, 1);
+  assert.equal(removed, 1, "temporary textarea must be removed");
+
+  // 3) execCommand throws -> still removes textarea and returns false
+  appended = 0;
+  removed = 0;
+  const c3 = makeCopyCtx(undefined, makeDoc(() => { throw new Error("blocked"); }));
+  assert.equal(await c3.copyText("deadbeef"), false);
+  assert.equal(appended, 1);
+  assert.equal(removed, 1, "textarea removed even when execCommand throws");
+
+  // 4) execCommand returns true -> succeeds
+  const c4 = makeCopyCtx(undefined, makeDoc(() => true));
+  assert.equal(await c4.copyText("deadbeef"), true);
+
+  // 5) openEventSheet must NOT show green "copied" toast or add .ok when copyText returns false
+  const toasts = [];
+  const shaClasses = new Set();
+  const shaListeners = {};
+  const shaBtn = {
+    dataset: { copySha: "68e977433d533ae9aa0f6f0cfeb8d78dba7cad2a" },
+    classList: { add: (c) => shaClasses.add(c), remove: (c) => shaClasses.delete(c) },
+    addEventListener: (k, f) => { shaListeners[k] = f; },
+  };
+  const root = {
+    querySelectorAll: (sel) => (sel === "[data-copy-sha]" ? [shaBtn] : []),
+    querySelector: () => null,
+  };
+  const ctx = eventDrawerSandbox({
+    openSheet: (_title, _html, bind) => { bind?.(root); },
+    showToast: (m, t) => toasts.push([m, t]),
+    copyText: async () => false,
+    api: async () => [],
+  });
+  ctx.openEventSheet({
+    seq: 410, ts: 1797731515, kind: "checks-fail", repo: "anvil", issue: 37, actor: "daemon",
+    data: { pr: 38, head_sha: "68e977433d533ae9aa0f6f0cfeb8d78dba7cad2a", tail: "FAIL test" },
+  });
+  await shaListeners.click();
+  assert.deepEqual(toasts, [["copy failed", "r"]], "false copyText must toast red 'copy failed', never green 'copied'");
+  assert.equal(shaClasses.has("ok"), false, "failed copy must not add .ok class");
+});
+
+test("#56: openEventSheet guards non-drawer ask events and stale ask-answered without null-DOM crash", async () => {
+  const renderAskCalls = [];
+  const copied = [];
+  const toasts = [];
+  const shaListeners = {};
+  const shaBtn = {
+    dataset: { copySha: "abcdef1234567890abcdef1234567890abcdef12" },
+    classList: { add() {}, remove() {} },
+    addEventListener: (k, f) => { shaListeners[k] = f; },
+  };
+  const root = {
+    querySelectorAll: (sel) => (sel === "[data-copy-sha]" ? [shaBtn] : []),
+    querySelector: () => null, // simulates no [data-ask-sheet] rendered
+  };
+  let openedHtml = "";
+  const ctx = eventDrawerSandbox({
+    openSheet: (_title, html, bind) => { openedHtml = html; bind?.(root); },
+    findAsk: (id) => ({ id, question: "Still open?" }),
+    renderAskCards: (host, asks) => {
+      if (!host) throw new TypeError("Cannot read properties of null (reading 'dataset')");
+      renderAskCalls.push([host, asks]);
+    },
+    copyText: async (s) => { copied.push(s); return true; },
+    showToast: (m, t) => toasts.push([m, t]),
+  });
+
+  // ask-failed is classified as 'asks' by classifyEvent but rendered as 'error' by eventDrawerKind
+  assert.doesNotThrow(() => {
+    ctx.openEventSheet({
+      seq: 420, ts: 1797731515, kind: "ask-failed", repo: "anvil", issue: 9, actor: "daemon",
+      data: { id: "q42", error: "notification failed", head_sha: "abcdef1234567890abcdef1234567890abcdef12" },
+    });
+  }, "ask-failed with open ask id must not crash on missing [data-ask-sheet]");
+  assert.equal(renderAskCalls.length, 0);
+  await shaListeners.click();
+  assert.deepEqual(copied, ["abcdef1234567890abcdef1234567890abcdef12"], "subsequent SHA copy handler still bound");
+  assert.deepEqual(toasts.at(-1), ["copied abcdef1", "g"]);
+
+  // ask-answered with stale open ask in findAsk must still render answered view, including numeric choice 0
+  ctx.openEventSheet({
+    seq: 421, ts: 1797731516, kind: "ask-answered", repo: "anvil", issue: 9, actor: "guy",
+    data: { id: "q42", choice: 0 },
+  });
+  assert.ok(openedHtml.includes("data-ev-answer"), "ask-answered renders answered summary even if findAsk is stale");
+  assert.ok(openedHtml.includes("<p>0</p>"), "numeric choice 0 is preserved");
+  assert.equal(renderAskCalls.length, 0);
+});
+
+test("#56: evActionsHtml ignores non-PR d.url and anvilUiUrl handles cross-kind item URLs, dead lanes, hunk diffs, and update-conflict files", () => {
+  // Cross-kind and mismatched-number item URLs in anvilUiUrl
+  assert.equal(pure.anvilUiUrl("pulls", "r", 9, { url: "https://github.com/o/r/issues/4", provider: "github" }), "https://github.com/o/r/pull/9");
+  assert.equal(pure.anvilUiUrl("pulls", "r", 9, { url: "https://github.com/o/r/issues/4", provider: "github", sub: "files" }), "https://github.com/o/r/pull/9/files");
+  assert.equal(pure.anvilUiUrl("pulls", "r", 9, { url: "https://github.com/o/r/pull/3", provider: "github" }), "https://github.com/o/r/pull/9");
+  assert.equal(pure.anvilUiUrl("issues", "r", 37, { url: "https://forge.example.com/drover-ui/pulls/38", provider: "anvil" }), "https://forge.example.com/drover-ui/issues/37");
+  assert.equal(pure.anvilUiUrl("pulls", "r", 15, { url: "https://gitlab.com/o/r/-/issues/12", provider: "gitlab", sub: "files" }), "https://gitlab.com/o/r/-/merge_requests/15/diffs");
+  assert.equal(pure.anvilUiUrl("pulls", "r", 7, { url: "https://gitlab.internal/o/r", provider: "forgejo", sub: "files" }), "https://gitlab.internal/o/r/pulls/7/files", "explicit forgejo provider wins over gitlab.* host heuristic");
+
+  // Non-PR d.url (e.g. GitHub Actions run URL on checks-fail) must not corrupt Open PR / Diff links
+  const ctx = eventDrawerSandbox();
+  ctx.state.status.repos.push({ name: "gh-repo", provider: "github", slug: "o/r", web_url: "https://github.com/o/r" });
+  const ciFailHtml = ctx.eventSheetHtml({
+    seq: 430, ts: 1797731515, kind: "checks-fail", repo: "gh-repo", issue: 4, actor: "daemon",
+    data: { pr: 9, url: "https://github.com/o/r/actions/runs/999", tail: "FAIL core/lint" },
+  });
+  assert.ok(ciFailHtml.includes('href="https://github.com/o/r/pull/9"'), "Open PR link ignores CI run d.url");
+  assert.ok(ciFailHtml.includes('href="https://github.com/o/r/pull/9/files"'), "Diff link ignores CI run d.url");
+
+  // Dead / failed / exited lanes are NOT active
+  assert.equal(pure.isActiveLane("l1", [{ name: "l1", state: "failed" }]), false);
+  assert.equal(pure.isActiveLane("l1", [{ name: "l1", state: "crashed" }]), false);
+  assert.equal(pure.isActiveLane("l1", [{ name: "l1", state: "errored" }]), false);
+  assert.equal(pure.isActiveLane("l1", [{ name: "l1", state: "working", exit: 0 }]), false);
+  assert.equal(pure.isActiveLane("l1", [{ name: "l1", state: "running", exit: null }]), true);
+
+  // extractVerdict prefers the final VERDICT line over an earlier mention
+  assert.deepEqual(
+    { ...pure.extractVerdict({ tail: "Respond with VERDICT: PASS or VERDICT: FAIL.\n\nFound a bug.\nVERDICT: FAIL" }) },
+    { label: "FAIL", tone: "bad" },
+  );
+
+  // diffHtml counts and highlights deleted --- / added +++ lines inside hunks
+  const hunkDiff = ctx.diffHtml([
+    "diff --git a/doc.md b/doc.md",
+    "--- a/doc.md",
+    "+++ b/doc.md",
+    "@@ -1,2 +1,2 @@",
+    "----",
+    "--- sql comment",
+    "+++counter;",
+  ].join("\n"));
+  assert.ok(hunkDiff.includes('<span class="df-stat-add">+1</span>'), "+++counter counted as addition");
+  assert.ok(hunkDiff.includes('<span class="df-stat-del">-2</span>'), "---- and --- comment counted as deletions");
+  assert.ok(hunkDiff.includes('class="df-l df-del">----</div>'));
+  assert.ok(hunkDiff.includes('class="df-l df-del">--- sql comment</div>'));
+  assert.ok(hunkDiff.includes('class="df-l df-add">+++counter;</div>'));
+
+  // update-conflict displays conflicting files in structured drawer; pure-digit timestamps are not truncated as SHAs
+  const conflictHtml = ctx.eventSheetHtml({
+    seq: 431, ts: 1797731515, kind: "update-conflict", repo: "drover-ui", issue: 56, actor: "daemon",
+    data: { pr: 57, files: ["dist/app.js", "web/src/app.js"], head_sha: "c145ee9a5ddd339dbc108b8470467f76f6034a9c" },
+  });
+  assert.ok(conflictHtml.includes("update conflict (2 files)"), "conflict headline includes file count");
+  assert.ok(conflictHtml.includes("dist/app.js, web/src/app.js"), "conflicting files rendered in KV");
+
+  const tsVal = ctx.evValHtml("1797731515000");
+  assert.ok(!tsVal.includes("data-copy-sha"), "pure-digit timestamp is not truncated into a SHA button");
+  assert.equal(tsVal, "1797731515000");
+
+  // prSummaryHtml avoids duplicating identical title and body already rendered from event payload
+  const deduped = ctx.prSummaryHtml(
+    { state: "open", title: "Same title", body: "Same body", head_branch: "a", base_branch: "b" },
+    { hadBody: true, eventTitle: "Same title", eventBody: "Same body" },
+  );
+  assert.ok(!deduped.includes("Same title"), "identical PR title not duplicated");
+  assert.ok(!deduped.includes("Same body"), "identical PR body not duplicated");
+});
+
+test("#56: index.html includes 390px-safe Events drawer CSS and bumps app.js cache buster", () => {
+  const html = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  assert.match(html, /#sheet>\.sp\{[^}]*box-sizing:border-box;max-width:100%;overflow-x:hidden/);
+  assert.match(html, /\.ev-act\{[^}]*flex-wrap:wrap/);
+  assert.match(html, /\.ev-sha-inline::after\{[^}]*padding-right:var\(--s1\)/);
+  assert.match(html, /\.ev-kv dt\{[^}]*overflow-wrap:anywhere/);
+  assert.match(html, /\.ev-log\{[^}]*max-width:100%[^}]*overflow:auto/);
+  assert.match(html, /\.ev-diff-code\{[^}]*max-width:100%[^}]*overflow:auto/);
+  assert.match(html, /\.df-add\{[^}]*var\(--g\)/);
+  assert.match(html, /\.df-del\{[^}]*var\(--r\)/);
+  assert.match(html, /\.df-hunk\{[^}]*var\(--c\)/);
+  const m = html.match(/\/app\.js\?v=(\d+)/);
+  assert.ok(m && Number(m[1]) >= 25, `app.js cache buster bumped (got ${m?.[0]})`);
+});

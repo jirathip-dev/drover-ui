@@ -58,6 +58,23 @@ const state = {
   })(),
   closedIssues: [],
   closedAt: 0,
+  setupRaw: null,
+  setup: null,
+  setupFilter: 'all',
+  setupBusy: false,
+  doneHours: (() => {
+    const n = Number(localStorage.getItem('drover.done-hours'));
+    return [24, 72, 168].includes(n) ? n : 24;
+  })(),
+  doneExpanded: localStorage.getItem('drover.done-expanded') === '1',
+  recentDone: [],
+  doneEvents: [],
+  jobs: [],
+  jobsStatus: 'idle',
+  jobsError: '',
+  jobsPausedExpanded: localStorage.getItem('drover.jobs-paused-expanded') === '1',
+  jobRunning: new Set(),
+  opsBusy: new Set(),
 };
 
 function esc(s) {
@@ -102,11 +119,20 @@ function codeLineHtml(line, lang = '') {
   return out + esc(String(line).slice(at));
 }
 
-/** Inline markdown on one line: `code` and **bold**, escaping everything first. */
+/** Inline markdown on one line: `code`, safe [links](https://…), and **bold**, escaping everything first. */
 function inlineMd(text) {
-  return String(text).split(/(`[^`\n]+`)/).map((part, i) =>
-    i % 2 ? `<code>${esc(part.slice(1, -1))}</code>` : esc(part).replace(/\*\*([^*]+?)\*\*/g, '<b>$1</b>')
-  ).join('');
+  const linkRe = /\[([^\]\n]+)\]\((https?:\/\/[^\s)<>"]+)\)/g;
+  return String(text).split(/(`[^`\n]+`)/).map((part, i) => {
+    if (i % 2) return `<code>${esc(part.slice(1, -1))}</code>`;
+    let out = '';
+    let at = 0;
+    for (const m of part.matchAll(linkRe)) {
+      out += esc(part.slice(at, m.index)).replace(/\*\*([^*]+?)\*\*/g, '<b>$1</b>');
+      out += `<a class="lnk" href="${esc(m[2])}" target="_blank" rel="noopener">${esc(m[1])}</a>`;
+      at = m.index + m[0].length;
+    }
+    return out + esc(part.slice(at)).replace(/\*\*([^*]+?)\*\*/g, '<b>$1</b>');
+  }).join('');
 }
 
 /** True when a tool title's first line leaves something open (heredoc, trailing `\\`, odd quote, unclosed bracket). */
@@ -141,28 +167,10 @@ function toolRowHtml(t) {
   return `<div class="lt-tool"><span class="lt-tt">${esc(first)}</span>${chip}${more}</div>`;
 }
 
-/**
- * Lane log tail → HTML: a leading `> ` prompt block collapsed behind `▸ prompt (N lines)`, markdown headings,
- * bullets, **bold**, `code`, fenced code with light highlighting, and `[tool] … (status)` rows with chips.
- */
-function laneLogHtml(text) {
-  const lines = String(text ?? '').replace(/\r\n?/g, '\n').replace(/\s+$/, '').split('\n');
-  if (lines.length === 1 && !lines[0]) return '<div class="lane-log"><p class="m">(empty log)</p></div>';
+/** Render markdown lines (fenced code, optional [tool] rows, headings, lists, blockquotes, paragraphs) into HTML fragments. */
+function renderMdBlocks(lines, start = 0, { tools = false } = {}) {
   const out = [];
-  let i = 0;
-  // Leading prompt: quote lines (and blank lines between them) from the top
-  let end = 0;
-  for (let j = 0; j < lines.length; j++) {
-    if (/^>/.test(lines[j])) end = j + 1;
-    else if (lines[j].trim()) break;
-  }
-  if (end) {
-    const body = lines.slice(0, end).map((l) => l.replace(/^> ?/, ''));
-    const n = body.filter((l) => l.trim()).length;
-    out.push(`<details class="lt-prompt"><summary><span class="lt-tw">▸</span> prompt (${n} line${n === 1 ? '' : 's'})</summary>` +
-      `<div class="lt-q">${body.map((l) => `<p>${inlineMd(l) || '&nbsp;'}</p>`).join('')}</div></details>`);
-    i = end;
-  }
+  let i = start;
   let list = null;
   const flush = () => { if (list) { out.push(`<${list.tag}>${list.items.join('')}</${list.tag}>`); list = null; } };
   while (i < lines.length) {
@@ -178,16 +186,21 @@ function laneLogHtml(text) {
       out.push(`<pre class="lt-code"${lang ? ` data-lang="${esc(lang)}"` : ''}><code>${code.map((l) => codeLineHtml(l, lang)).join('\n')}</code></pre>`);
       continue;
     }
-    const tool = toolCall(lines, i);
-    if (tool) {
-      flush();
-      out.push(toolRowHtml(tool));
-      i = tool.end + 1;
-      continue;
+    if (tools) {
+      const tool = toolCall(lines, i);
+      if (tool) {
+        flush();
+        out.push(toolRowHtml(tool));
+        i = tool.end + 1;
+        continue;
+      }
     }
     const h = /^(#{1,6})\s+(.*)$/.exec(line);
     const li = /^\s*(?:([-*+])|(\d+)[.)])\s+(.*)$/.exec(line);
-    if (h) {
+    if (!tools && /^\s*(?:---+|\*\*\*+)\s*$/.test(line)) {
+      flush();
+      out.push('<hr class="ev-hr">');
+    } else if (h) {
       flush();
       out.push(`<p class="lt-h h${h[1].length}">${inlineMd(h[2])}</p>`);
     } else if (li) {
@@ -207,11 +220,90 @@ function laneLogHtml(text) {
     i++;
   }
   flush();
-  return `<div class="lane-log">${out.join('')}</div>`;
+  return out.join('');
+}
+
+/**
+ * Lane log tail → HTML: a leading `> ` prompt block collapsed behind `▸ prompt (N lines)`, markdown headings,
+ * bullets, **bold**, `code`, fenced code with light highlighting, and `[tool] … (status)` rows with chips.
+ */
+function laneLogHtml(text) {
+  const lines = String(text ?? '').replace(/\r\n?/g, '\n').replace(/\s+$/, '').split('\n');
+  if (lines.length === 1 && !lines[0]) return '<div class="lane-log"><p class="m">(empty log)</p></div>';
+  let prefix = '';
+  let i = 0;
+  // Leading prompt: quote lines (and blank lines between them) from the top
+  let end = 0;
+  for (let j = 0; j < lines.length; j++) {
+    if (/^>/.test(lines[j])) end = j + 1;
+    else if (lines[j].trim()) break;
+  }
+  if (end) {
+    const body = lines.slice(0, end).map((l) => l.replace(/^> ?/, ''));
+    const n = body.filter((l) => l.trim()).length;
+    prefix = `<details class="lt-prompt"><summary><span class="lt-tw">▸</span> prompt (${n} line${n === 1 ? '' : 's'})</summary>` +
+      `<div class="lt-q">${body.map((l) => `<p>${inlineMd(l) || '&nbsp;'}</p>`).join('')}</div></details>`;
+    i = end;
+  }
+  return `<div class="lane-log">${prefix}${renderMdBlocks(lines, i, { tools: true })}</div>`;
+}
+
+/** Safe escaped markdown renderer for PR bodies, review findings, and ask questions. */
+function mdHtml(text) {
+  const clean = String(text ?? '').replace(/\r\n?/g, '\n').replace(/\s+$/, '');
+  if (!clean.trim()) return '';
+  return `<div class="ev-md lane-log">${renderMdBlocks(clean.split('\n'), 0, { tools: false })}</div>`;
+}
+
+/** Syntax-tinted unified diff renderer (`+`/`-`/`@@`/file headers) with safe escaping and line cap. */
+function diffHtml(diffText, { maxLines = 1500 } = {}) {
+  const clean = String(diffText ?? '').replace(/\r\n?/g, '\n').replace(/\s+$/, '');
+  if (!clean.trim()) return '<p class="m">(empty diff)</p>';
+  const all = clean.split('\n');
+  let files = 0;
+  let adds = 0;
+  let dels = 0;
+  let inHunk = false;
+  const lineClasses = all.map((line) => {
+    if (line.startsWith('diff --git ')) {
+      files++;
+      inHunk = false;
+      return 'df-file';
+    }
+    if (line.startsWith('@@ ')) {
+      inHunk = true;
+      return 'df-hunk';
+    }
+    if (!inHunk && /^(index |new file |deleted file |old mode |new mode |rename |similarity |---[ \t]|\+\+\+[ \t]|Binary files )/.test(line)) {
+      return 'df-meta';
+    }
+    if (line.startsWith('+')) {
+      adds++;
+      return 'df-add';
+    }
+    if (line.startsWith('-')) {
+      dels++;
+      return 'df-del';
+    }
+    return 'df-ctx';
+  });
+  if (!files && all.some((l) => l.startsWith('+++ '))) files = all.filter((l) => l.startsWith('+++ ')).length;
+  const shown = all.slice(0, maxLines);
+  const more = all.length - shown.length;
+  const rows = shown.map((line, i) => `<div class="df-l ${lineClasses[i]}">${line ? esc(line) : '&nbsp;'}</div>`).join('');
+  const statBits = [
+    files ? `<span>${files} file${files === 1 ? '' : 's'}</span>` : '',
+    `<span class="df-stat-add">+${adds}</span>`,
+    `<span class="df-stat-del">-${dels}</span>`,
+  ].filter(Boolean).join(' ');
+  const truncNote = more > 0
+    ? `<p class="m ev-diff-more">… ${more} more line${more === 1 ? '' : 's'} — open Diff ↗ for full diff</p>`
+    : '';
+  return `<div class="ev-diff" data-diff-rendered><div class="ev-diff-stat">${statBits}</div><div class="ev-diff-code" role="region" aria-label="unified diff">${rows}</div>${truncNote}</div>`;
 }
 
 // --- pure:begin (DOM-free helpers; scripts/ui.test.mjs imports this block directly)
-const TABS = ['queue', 'events', 'lanes'];
+const TABS = ['queue', 'events', 'lanes', 'jobs'];
 const MOMENT_MS = 2400;
 const MOMENT_WORD = { merged: 'merged', fail: 'fail', 'needs-you': 'needs' };
 
@@ -275,7 +367,7 @@ function uniqueMoments(list) {
   return [...new Map(list.map((m) => [m.key, m])).values()];
 }
 
-/** The shortcut a keypress means: `1`-`3` tabs, `s` scene, `/` filter, `Esc` close; nothing while typing or with a modifier. */
+/** The shortcut a keypress means: `1`-`4` tabs, `s` scene, `/` filter, `Esc` close; nothing while typing or with a modifier. */
 function keyAction(e) {
   if (!e || e.altKey || e.ctrlKey || e.metaKey) return null;
   if (e.typing) return e.key === 'Escape' ? { type: 'blur' } : null;
@@ -295,15 +387,78 @@ function sceneOpenAt(search, stored) {
   return v === '1' || v === '0' ? v === '1' : stored === '1';
 }
 
-/** The repo's queued issue numbers in queue order. */
+/** Whether a queue entry is still active (not merged or closed). */
+function isActiveQueueItem(q) {
+  const stage = String(q?.stage || 'queued').toLowerCase();
+  return stage !== 'merged' && stage !== 'closed';
+}
+
+/** Active (non-merged, non-closed) queue entries. */
+function activeQueueItems(queue) {
+  return (Array.isArray(queue) ? queue : []).filter(isActiveQueueItem);
+}
+
+/** Whether queue entry `next` should replace `prev` for the same repo#issue (active beats merged/closed; newer wins ties). */
+function preferQueueEntry(prev, next) {
+  if (!prev) return true;
+  const nextActive = isActiveQueueItem(next);
+  const prevActive = isActiveQueueItem(prev);
+  if (nextActive !== prevActive) return nextActive;
+  return (epochSecs(next?.updated_at ?? next?.merged_at) ?? 0) >= (epochSecs(prev?.updated_at ?? prev?.merged_at) ?? 0);
+}
+
+/** Picks the best queue entry for `repo#issue`, preferring active over merged/closed (and newest on ties). */
+function pickQueueEntry(queue, repo, issue) {
+  const num = Number(issue);
+  let best = null;
+  for (const q of Array.isArray(queue) ? queue : []) {
+    if (q?.repo === repo && Number(q?.issue) === num && preferQueueEntry(best, q)) best = q;
+  }
+  return best;
+}
+
+/** Map of `repo#issue` -> best queue entry (preferring active over merged/closed, newest on ties). */
+function queueMapByKey(queue) {
+  const byKey = new Map();
+  for (const q of Array.isArray(queue) ? queue : []) {
+    if (!q?.repo || q?.issue == null) continue;
+    const key = queueKey(q.repo, q.issue);
+    if (preferQueueEntry(byKey.get(key), q)) byKey.set(key, q);
+  }
+  return byKey;
+}
+
+/** Set of `repo#issue` keys across the entire queue (including merged/closed) for backlog exclusion. */
+function queuedKeySet(queue) {
+  const keys = new Set();
+  for (const q of Array.isArray(queue) ? queue : []) {
+    if (q?.repo && q?.issue != null) keys.add(queueKey(q.repo, q.issue));
+  }
+  return keys;
+}
+
+/** Which queue action buttons an issue sheet should offer. */
+function issueSheetActions(q, it = {}) {
+  const active = Boolean(q && isActiveQueueItem(q));
+  const stage = String(q?.stage || it?.stage || 'queued').toLowerCase();
+  const isTerminalStage = stage === 'merged' || stage === 'closed';
+  const isClosedIssue = String(it?.state || 'open').toLowerCase() === 'closed';
+  return {
+    canQueueAct: active && !isClosedIssue,
+    canRemove: active,
+    canEnqueue: !q && !isClosedIssue && !isTerminalStage,
+  };
+}
+
+/** The repo's active (non-merged, non-closed) queued issue numbers in queue order. */
 function repoOrder(queue, repo) {
-  return queue
+  return activeQueueItems(queue)
     .filter((q) => q.repo === repo)
     .sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || a.issue - b.issue)
     .map((q) => Number(q.issue));
 }
 
-/** The repo's queue order with `issue` moved to the front. */
+/** The repo's active queue order with `issue` moved to the front. */
 function toTopOrder(queue, repo, issue) {
   return [Number(issue), ...repoOrder(queue, repo).filter((n) => n !== Number(issue))];
 }
@@ -562,27 +717,112 @@ const ANVIL_UI_PORT = 3443;
 const LOOPBACK = /^(localhost|127(\.\d+){3}|0\.0\.0\.0|\[?::1\]?)$/i;
 
 /**
- * The anvil-ui page for an issue or PR: `https://<host>:3443/<repo>/(issues|pulls)/<n>`. drover hands out the
- * anvil API URL (`http://127.0.0.1:7781/api/v1/repos/<repo>/pulls/<n>`) unless the repo sets `web_url`, so the
- * repo name and host come from that URL; a loopback host becomes the page's host (the board is often opened from
- * a phone), and `base` (`drover.anvilUi` in localStorage) overrides the origin. Non-anvil http(s) URLs pass
- * through; anything else gives ''.
+ * Build the web UI URL for an issue or PR (`issues` / `pulls`, with optional `sub: 'files'` for PR diffs).
+ * For non-Anvil forges (GitHub, GitLab, Forgejo/Gitea, etc.), maps repo `web_url`s onto each forge's
+ * native paths (`/pull/<n>[/files]`, `/-/merge_requests/<n>[/diffs]`, `/-/issues/<n>`, `/pulls/<n>[/files]`)
+ * and passes through already-resolved item URLs without letting `base` (`drover.anvilUi`) override them.
+ * For Anvil repos, maps API URLs (`:7781` / `/api/v1/repos/<repo>`) and loopback hosts onto `https://<host>:3443`
+ * (or `base` when set), and preserves non-loopback repo `web_url`s (e.g. reverse-proxied Anvil UI) when `base`
+ * is unset. Non-http(s) URLs return ''.
  */
-function anvilUiUrl(kind, repo, n, { url = '', provider = '', slug = '', base = '', pageHost = '' } = {}) {
+function anvilUiUrl(kind, repo, n, { url = '', provider = '', slug = '', base = '', pageHost = '', sub = '' } = {}) {
   const num = posInt(n);
   if (!num || (kind !== 'issues' && kind !== 'pulls')) return '';
-  const raw = String(url || '');
-  const isAnvil = provider === 'anvil' || /\/api\/v1\/repos\//.test(raw) || new RegExp(`:(7781|${ANVIL_UI_PORT})/`).test(raw);
-  if (!isAnvil) return /^https?:\/\//i.test(raw) ? raw : '';
+  const raw = String(url || '').trim();
+  const isHttp = /^https?:\/\//i.test(raw);
+  const b = String(base || '').trim().replace(/\/+$/, '');
+  const hasBase = /^https?:\/\//i.test(b);
+  const prov = String(provider || '').trim().toLowerCase();
+  const host = /^https?:\/\/(\[[^\]]+\]|[^/:?#]+)/i.exec(raw)?.[1] || '';
+  const isAnvilApi = /\/api\/v1\/repos\//.test(raw) || /:7781(?:\/|$)/.test(raw);
+  const isAnvil = prov === 'anvil' || (!prov && (isAnvilApi || new RegExp(`:${ANVIL_UI_PORT}(?:\\/|$)`).test(raw)));
+  const isGithub = !isAnvil && (prov === 'github' || (!prov && /(?:^|\.)github\.com$/i.test(host)));
+  const isGitlab = !isAnvil && (prov === 'gitlab' || (!prov && (/(?:^|\.)gitlab\.com$|^gitlab\./i.test(host) || /\/merge_requests\/\d+(?:[/?#]|$)/i.test(raw))));
+  const diffSuffix = kind === 'pulls' && sub === 'files' ? (isGitlab ? '/diffs' : '/files') : '';
+  const sameKindRe = kind === 'pulls' ? /\/(?:pulls?|merge_requests)\/(\d+)(?:[/?#]|$)/i : /\/issues\/(\d+)(?:[/?#]|$)/i;
+  const sameKindMatch = sameKindRe.exec(raw);
+  const isSameItem = Boolean(sameKindMatch && Number(sameKindMatch[1]) === num);
+  const stripItemTail = (u) => u.replace(/(?:\/-)?\/(?:issues|pulls?|merge_requests)\/\d+(?:\/.*)?$/i, '');
+
+  if (!isAnvil) {
+    if (!isHttp) return '';
+    const clean = raw.split(/[?#]/)[0].replace(/\/+$/, '');
+    if (isSameItem) {
+      if (!diffSuffix) return raw;
+      const m = /^(https?:\/\/.+?\/(?:pulls?|merge_requests)\/\d+)/i.exec(clean);
+      return m ? m[1] + diffSuffix : '';
+    }
+    const repoBase = stripItemTail(clean);
+    const seg = isGitlab
+      ? (kind === 'pulls' ? '-/merge_requests' : '-/issues')
+      : (isGithub && kind === 'pulls' ? 'pull' : kind);
+    return `${repoBase}/${seg}/${num}${diffSuffix}`;
+  }
+
+  if (!hasBase && isHttp && !isAnvilApi && host && !LOOPBACK.test(host)) {
+    const clean = raw.split(/[?#]/)[0].replace(/\/+$/, '');
+    if (isSameItem) {
+      if (!diffSuffix) return raw;
+      const m = /^(https?:\/\/.+?\/pulls?\/\d+)/i.exec(clean);
+      return m ? m[1] + diffSuffix : '';
+    }
+    return `${stripItemTail(clean)}/${kind}/${num}${diffSuffix}`;
+  }
+
   const fromUrl = /\/api\/v1\/repos\/([^/?#]+)/.exec(raw) || new RegExp(`:${ANVIL_UI_PORT}/([^/?#]+)`).exec(raw);
   const name = (fromUrl ? decodeURIComponent(fromUrl[1]) : '') || String(slug || '').split('/').pop() || String(repo || '');
   if (!name) return '';
-  const path = `/${encodeURIComponent(name)}/${kind}/${num}`;
-  const b = String(base || '').trim().replace(/\/+$/, '');
-  if (/^https?:\/\//i.test(b)) return b + path;
-  const host = /^https?:\/\/(\[[^\]]+\]|[^/:?#]+)/i.exec(raw)?.[1] || '';
+  const path = `/${encodeURIComponent(name)}/${kind}/${num}${diffSuffix}`;
+  if (hasBase) return b + path;
   const h = host && !LOOPBACK.test(host) ? host : (String(pageHost || '').trim() || 'localhost');
   return `https://${h.includes(':') && !h.startsWith('[') ? `[${h}]` : h}:${ANVIL_UI_PORT}${path}`;
+}
+
+/** Map an event kind to its structured drawer layout category. */
+function eventDrawerKind(kind) {
+  const k = String(kind || '').trim().toLowerCase();
+  if (k === 'merged' || k === 'pr-opened' || k === 'pr-edit') return 'pr';
+  if (k === 'checks-pass') return 'checks-pass';
+  if (k === 'checks-fail' || k === 'drive-error' || k === 'update-failed' || k === 'mirror-failed' || k === 'update-conflict' || /(?:^|-)(?:fail|failed|error)$/.test(k)) return 'error';
+  if (k === 'ask-opened' || k === 'ask-answered' || k === 'needs-decision') return 'ask';
+  if (k === 'lane-ended' || k === 'lane-stalled' || k === 'lane-spawned' || k === 'run-done' || k.startsWith('spawn-')) return 'lane';
+  if (k === 'verdict' || k === 'review' || k.includes('verdict')) return 'verdict';
+  return 'other';
+}
+
+/** Extract PASS / FAIL verdict tone and label from verdict or review-verdict event data. */
+function extractVerdict(data = {}) {
+  const d = data && typeof data === 'object' ? data : {};
+  const direct = String(d.verdict ?? d.status ?? d.result ?? '').trim().toUpperCase();
+  if (direct.startsWith('PASS')) return { label: 'PASS', tone: 'ok' };
+  if (direct.startsWith('FAIL')) return { label: 'FAIL', tone: 'bad' };
+  const body = String(d.body ?? '').trim();
+  if (/^PASS\b/i.test(body)) return { label: 'PASS', tone: 'ok' };
+  if (/^FAIL\b/i.test(body)) return { label: 'FAIL', tone: 'bad' };
+  const joined = `${body}\n${String(d.tail ?? '')}\n${String(d.reason ?? '')}`;
+  const matches = [...joined.matchAll(/\bVERDICT:\s*(PASS|FAIL)\b/gi)];
+  if (matches.length) {
+    const label = matches[matches.length - 1][1].toUpperCase();
+    return { label, tone: label === 'PASS' ? 'ok' : 'bad' };
+  }
+  return { label: 'REVIEW', tone: 'neutral' };
+}
+
+/** True when `laneName` appears as an active lane in `lanes` or `status.active_lanes`. */
+function isActiveLane(laneName, lanes = [], activeLanes = []) {
+  const name = String(laneName || '').trim();
+  if (!name) return false;
+  const closed = new Set(['dead', 'done', 'exited', 'stopped', 'failed', 'errored', 'crashed', 'killed', 'completed', 'closed']);
+  for (const list of [lanes, activeLanes]) {
+    if (!Array.isArray(list)) continue;
+    const hit = list.find((l) => String(l?.name ?? l?.lane ?? '').trim() === name);
+    if (hit) {
+      const exitRaw = hit.exit ?? hit.exit_code;
+      if (exitRaw != null && exitRaw !== '' && Number.isFinite(Number(exitRaw))) return false;
+      return !closed.has(String(hit.state || '').trim().toLowerCase());
+    }
+  }
+  return false;
 }
 
 /**
@@ -1072,21 +1312,755 @@ function foldLive(log = [], fresh = [], windowSize = BOARD_EVENTS) {
   const gap = fresh.length >= windowSize && (oldestSeq(fresh) ?? 0) > newest + 1;
   return gap ? fresh.slice() : mergeEvents(log, fresh);
 }
-// --- pure:end
 
-if (!TABS.includes(state.tab)) state.tab = 'queue';
+// ---- [jobs] tab (#58): fleet ops, schedule/ratchet formatting, status reconciliation, metric trends ----
+const FLEET_OPS = [
+  { id: 'housekeep', label: 'housekeep', path: '/api/v1/ops/housekeep', body: false },
+  { id: 'mirror', label: 'mirror', path: '/api/v1/ops/mirror-sync', body: true },
+  { id: 'watch', label: 'watch', path: '/api/v1/ops/mirror-watch', body: true },
+  { id: 'run-due', label: 'run due', path: '/api/v1/ops/jobs-run', body: true },
+];
+const JOB_DORMANT_LANE_STATES = new Set(['idle', 'asleep']);
+const JOB_RUN_HOLD_MS = 15_000;
 
-function relAge(tsSec) {
-  if (!tsSec) return '';
-  const diff = Math.max(0, Math.floor(Date.now() / 1000) - Number(tsSec));
+function laneNameOf(lane) {
+  return String(lane?.name ?? lane?.lane ?? '').trim();
+}
+
+function isJobLaneLive(lane) {
+  if (!lane || typeof lane !== 'object') return false;
+  const exitRaw = lane.exit ?? lane.exit_code;
+  if (exitRaw != null && exitRaw !== '' && Number.isFinite(Number(exitRaw))) return false;
+  const st = String(lane.state || '').trim().toLowerCase();
+  return LIVE_CONTROL_STATES.has(st) && !JOB_DORMANT_LANE_STATES.has(st);
+}
+
+function laneTimestamp(lane) {
+  let best = 0;
+  for (const v of [lane?.ended_at, lane?.finished_at, lane?.updated_at, lane?.since, lane?.started_at, lane?.created_at]) {
+    const ts = epochSecs(v);
+    if (ts != null && ts > best) best = ts;
+  }
+  return best;
+}
+
+function matchingJobLanes(job, lanes) {
+  if (!Array.isArray(lanes)) return [];
+  const expectedLane = `drv-${job?.repo || ''}-job-${job?.job || ''}`;
+  const jobLaneName = String(job?.active_lane || '').trim();
+  return lanes.filter((l) => {
+    const n = laneNameOf(l);
+    return Boolean(n) && (n === jobLaneName || n === expectedLane);
+  });
+}
+
+function pickJobLane(candidates, preferredName = '') {
+  if (!candidates.length) return null;
+  const named = preferredName ? candidates.filter((l) => laneNameOf(l) === preferredName) : [];
+  const pool = named.length ? named : candidates;
+  let best = pool[0];
+  let bestTs = laneTimestamp(best);
+  for (let i = 1; i < pool.length; i++) {
+    const ts = laneTimestamp(pool[i]);
+    if (ts > bestTs) {
+      best = pool[i];
+      bestTs = ts;
+    }
+  }
+  return best;
+}
+
+function hasLiveJobLane(job, lanes = null) {
+  return matchingJobLanes(job, lanes).some(isJobLaneLive);
+}
+
+function savedJobStatus(raw) {
+  if (raw === 'ok' || raw === 'pass' || raw === 'success') return 'ok';
+  if (raw === 'error' || raw === 'err' || raw === 'fail' || raw === 'failed') return 'error';
+  if (raw === 'skipped' || raw === 'skip') return 'skipped';
+  return '';
+}
+
+function deadJobLaneStatus(lane) {
+  const exitRaw = lane.exit ?? lane.exit_code;
+  const hasExit = exitRaw != null && exitRaw !== '' && Number.isFinite(Number(exitRaw));
+  const st = String(lane.state || '').trim().toLowerCase();
+  const failedState = /fail|dead|error|crash|kill/i.test(st);
+  if (failedState) return 'error';
+  if (hasExit) return Number(exitRaw) === 0 ? 'ok' : 'error';
+  if (st === 'done' || st === 'completed') return 'ok';
+  if (JOB_DORMANT_LANE_STATES.has(st)) return null;
+  return 'error';
+}
+
+/** Unwrap GET /api/v1/jobs whether the server returns a bare array or `{ jobs: [...] }`. */
+function normalizeJobsPayload(data) {
+  if (Array.isArray(data)) return data;
+  if (data && Array.isArray(data.jobs)) return data.jobs;
+  return [];
+}
+
+/** Compact schedule cadence label (`24h`, `7d`, `12h`, `30m`, `1h30m`, `1d12h`). */
+function fmtCadence(intervalSecs) {
+  const s = Number(intervalSecs);
+  if (!Number.isFinite(s) || s <= 0) return '';
+  const sec = Math.round(s);
+  if (sec < 60) return `${sec}s`;
+  if (sec < 3600) {
+    const m = Math.floor(sec / 60);
+    const remS = sec % 60;
+    return remS ? `${m}m${remS}s` : `${m}m`;
+  }
+  if (sec <= 86400) {
+    const h = Math.floor(sec / 3600);
+    const remM = Math.floor((sec % 3600) / 60);
+    return remM ? `${h}h${remM}m` : `${h}h`;
+  }
+  const d = Math.floor(sec / 86400);
+  const remH = Math.floor((sec % 86400) / 3600);
+  return remH ? `${d}d${remH}h` : `${d}d`;
+}
+
+/** Compact duration for last/next run (`45s`, `12m`, `4h`, `20h`, `3d`). */
+function fmtCompactDur(secs) {
+  const d = Math.max(0, Math.floor(Number(secs) || 0));
+  if (d < 60) return `${d}s`;
+  if (d < 3600) return `${Math.floor(d / 60)}m`;
+  if (d < 86400) return `${Math.floor(d / 3600)}h`;
+  return `${Math.floor(d / 86400)}d`;
+}
+
+/** `{ lastText, nextText, due }` for a scheduled/ratchet job row. */
+function jobTiming(job, nowSec = Math.floor(Date.now() / 1000), isRunning = null) {
+  const hasLast = job?.last_run_at != null && Number(job.last_run_at) > 0;
+  const lastText = hasLast ? `last ${fmtCompactDur(Math.max(0, nowSec - Number(job.last_run_at)))}` : 'never run';
+  const running = isRunning === true
+    || (isRunning == null && (String(job?.status || '').toLowerCase() === 'running' || Boolean(job?.active_lane)));
+  if (running) {
+    return { lastText, nextText: 'running now', due: false };
+  }
+  if (job?.enabled === false) return { lastText, nextText: 'disabled', due: false };
+  if (job?.repo_paused) return { lastText, nextText: 'paused', due: false };
+  if (job?.due === true) return { lastText, nextText: 'due now', due: true };
+  if (job?.next_run_at != null && Number(job.next_run_at) > 0) {
+    const rem = Number(job.next_run_at) - nowSec;
+    return rem <= 0
+      ? { lastText, nextText: 'due now', due: true }
+      : { lastText, nextText: `next ${fmtCompactDur(rem)}`, due: false };
+  }
+  const hasInterval = Number(job?.interval_secs) > 0;
+  if (hasLast && hasInterval) {
+    const rem = Number(job.last_run_at) + Number(job.interval_secs) - nowSec;
+    return rem <= 0
+      ? { lastText, nextText: 'due now', due: true }
+      : { lastText, nextText: `next ${fmtCompactDur(rem)}`, due: false };
+  }
+  if (hasInterval) {
+    return job?.due === false
+      ? { lastText, nextText: 'scheduled', due: false }
+      : { lastText, nextText: 'due now', due: true };
+  }
+  return { lastText, nextText: 'manual', due: false };
+}
+
+/** Reconcile a job's live status against active lanes and optimistic in-flight runs. */
+function effectiveJobStatus(job, lanes = null, runningKeys = null) {
+  const key = `${job?.repo || ''}/${job?.job || ''}`;
+  const jobLaneName = String(job?.active_lane || '').trim();
+  const hasLanes = Array.isArray(lanes);
+  const matchingLanes = hasLanes ? matchingJobLanes(job, lanes) : [];
+  const liveLane = pickJobLane(matchingLanes.filter(isJobLaneLive), jobLaneName);
+  const deadLane = !liveLane ? pickJobLane(matchingLanes, jobLaneName) : null;
+  const namedDeadLane = Boolean(deadLane && jobLaneName && laneNameOf(deadLane) === jobLaneName);
+  const optimistic = Boolean(runningKeys?.has(key));
+  const activeLane = liveLane
+    ? laneNameOf(liveLane)
+    : (!hasLanes ? jobLaneName : '');
+  const raw = String(job?.status || '').trim().toLowerCase();
+  const isRunning = optimistic || Boolean(liveLane) || (!hasLanes && (raw === 'running' || Boolean(jobLaneName)));
+  const saved = savedJobStatus(raw);
+
+  let status = 'never';
+  if (isRunning) {
+    status = 'running';
+  } else if (namedDeadLane) {
+    const laneRes = deadJobLaneStatus(deadLane);
+    status = laneRes ?? (saved || 'ok');
+  } else if (saved) {
+    status = saved;
+  } else if (deadLane) {
+    status = deadJobLaneStatus(deadLane) ?? 'ok';
+  } else if (hasLanes && raw === 'running') {
+    status = 'error';
+  }
+  return { status, activeLane, isRunning };
+}
+
+/** Tiny tone tag (`ratchet` / `built-in` / custom kind) beside the job name. */
+function jobToneTag(job) {
+  if (job?.ratchet || job?.kind === 'ratchet') return { text: 'ratchet', cls: 'jtag-ratchet' };
+  if (job?.builtin || job?.kind === 'builtin') return { text: 'built-in', cls: 'jtag-builtin' };
+  const kind = String(job?.kind || '').trim();
+  if (kind && kind !== 'agent' && kind !== 'scheduled') return { text: kind, cls: 'jtag-kind' };
+  return null;
+}
+
+/** Format a ratchet metric value + unit (`14ms`, `1.5s`, `92%`, `420 lines`). */
+function fmtMetricValue(value, unit = '') {
+  if (value == null || value === '') return '';
+  const n = Number(value);
+  const numStr = Number.isFinite(n)
+    ? (Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2))))
+    : String(value);
+  const u = String(unit || '').trim();
+  if (!u) return numStr;
+  const tight = /^(%|ms|s|us|ns|b|kb|mb|gb|kib|mib)$/i.test(u);
+  return tight ? `${numStr}${u}` : `${numStr} ${u}`;
+}
+
+/**
+ * Trend summary for a held ratchet metric `{ name, value, prev_value, unit, better, slipped }`:
+ * sage (`g`) when improved (`status-ms 14ms ↓`), terracotta (`r`) when regressed (`status-ms 28ms slipped ↑`),
+ * muted (`m`) when unchanged or first sample.
+ */
+function metricTrend(m) {
+  const name = String(m?.name || 'metric');
+  const val = Number(m?.value);
+  const hasPrev = m?.prev_value != null && m.prev_value !== '' && Number.isFinite(Number(m.prev_value));
+  const prev = hasPrev ? Number(m.prev_value) : null;
+  const higherBetter = /^(high|up|more|max|gt)/i.test(String(m?.better || ''));
+  const valText = fmtMetricValue(m?.value, m?.unit);
+  const prevText = hasPrev ? fmtMetricValue(m.prev_value, m?.unit) : '';
+  let arrow = '';
+  let state = 'steady';
+  if (hasPrev && Number.isFinite(val) && val !== prev) {
+    arrow = val < prev ? '↓' : '↑';
+    const improved = higherBetter ? val > prev : val < prev;
+    state = m?.slipped === true ? 'slipped' : (improved ? 'improved' : 'slipped');
+  } else if (m?.slipped === true) {
+    state = 'slipped';
+    arrow = higherBetter ? '↓' : '↑';
+  }
+  const tone = state === 'improved' ? 'g' : state === 'slipped' ? 'r' : 'm';
+  const label = state === 'slipped'
+    ? `${name} ${valText} slipped${arrow ? ` ${arrow}` : ''}`.trim()
+    : `${name} ${valText}${arrow ? ` ${arrow}` : ''}`.trim();
+  return { name, valText, prevText, arrow, state, tone, label };
+}
+
+/** Extract `{ number, title, url }` from a job's `open_issue` field (number or object), or null. */
+function jobOpenIssue(job) {
+  const oi = job?.open_issue;
+  if (oi == null || oi === '' || oi === 0) return null;
+  if (typeof oi === 'object') {
+    const n = Number(oi.number ?? oi.issue);
+    if (!Number.isInteger(n) || n <= 0) return null;
+    return { number: n, title: String(oi.title || ''), url: String(oi.url || '') };
+  }
+  const n = Number(oi);
+  if (!Number.isInteger(n) || n <= 0) return null;
+  return { number: n, title: '', url: '' };
+}
+
+/**
+ * Group jobs by repo in deterministic order (status repos first, then extra repos sorted alphabetically),
+ * splitting active repos from paused/disabled repos for the `[paused repos (N) ▸]` disclosure.
+ */
+function groupJobsByRepo(jobs = [], statusRepos = [], lanes = null, runningKeys = null, nowSec = Math.floor(Date.now() / 1000)) {
+  const statusByName = new Map((statusRepos || []).map((r) => [r.name, r]));
+  const byRepo = new Map();
+  for (const j of jobs || []) {
+    const repo = String(j?.repo || '');
+    if (!repo) continue;
+    if (!byRepo.has(repo)) byRepo.set(repo, []);
+    byRepo.get(repo).push(j);
+  }
+  const order = [];
+  for (const r of statusRepos || []) {
+    if (byRepo.has(r.name)) order.push(r.name);
+  }
+  for (const name of [...byRepo.keys()].sort()) {
+    if (!order.includes(name)) order.push(name);
+  }
+  const active = [];
+  const paused = [];
+  for (const repo of order) {
+    const list = byRepo.get(repo) || [];
+    const sr = statusByName.get(repo);
+    const isPaused = Boolean(sr?.paused) ||
+      (list.length > 0 && list.every((j) => j.repo_paused === true)) ||
+      (list.length > 0 && list.every((j) => j.enabled === false));
+    let running = 0;
+    let due = 0;
+    for (const j of list) {
+      const eff = effectiveJobStatus(j, lanes, runningKeys);
+      if (eff.isRunning) running++;
+      else if (jobTiming(j, nowSec, false).due) due++;
+    }
+    const group = { repo, paused: isPaused, jobs: list, running, due };
+    (isPaused ? paused : active).push(group);
+  }
+  return { active, paused };
+}
+
+/** Concise toast summary from a `/api/v1/ops/*` response payload. */
+function opsSummary(label, res) {
+  if (!res || typeof res !== 'object') return `${label}: done`;
+  if (typeof res.summary === 'string' && res.summary.trim()) return `${label}: ${res.summary.trim()}`;
+  if (typeof res.message === 'string' && res.message.trim()) return `${label}: ${res.message.trim()}`;
+  const parts = [];
+  for (const [k, word] of [
+    ['started', 'started'], ['ran', 'ran'], ['queued', 'queued'],
+    ['pruned', 'pruned'], ['removed', 'removed'], ['synced', 'synced'],
+    ['pushed', 'pushed'], ['filed', 'filed'], ['published', 'published'],
+  ]) {
+    if (typeof res[k] === 'number') parts.push(`${res[k]} ${word}`);
+    else if (Array.isArray(res[k])) parts.push(`${res[k].length} ${word}`);
+  }
+  return parts.length ? `${label}: ${parts.join(', ')}` : `${label}: done`;
+}
+
+/** Recent `job-<name>` events for `(repo, jobName)`, newest first. */
+function jobEventsFor(events = [], repo, jobName) {
+  const target = `job-${jobName}`;
+  return (events || [])
+    .filter((ev) => ev?.repo === repo && ev?.kind === target)
+    .sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0) || (Number(b.seq) || 0) - (Number(a.seq) || 0));
+}
+
+// Setup / Gaps registry normalization (ratchet S3: GET /api/v1/setup, status.setup, or setup-scanned events).
+const GAP_CLOSED_RE = /^(closed|resolved|fixed|ok|pass(?:ed)?|done|absent)$/i;
+const GAP_OPT_RE = /^(listed|optional|info|advisory)$/i;
+const GAP_STATUS_ORDER = { open: 0, filed: 1, optional: 2 };
+
+/** Parse a gap's scope: `"repo"` / `"tool"` or serde enum `{ Tool: { tool, fleet } }` / `{ type: "tool", ... }`. */
+function parseGapScope(raw, g = {}) {
+  const obj = raw && typeof raw === 'object' ? raw : null;
+  const toolObj = obj?.Tool && typeof obj.Tool === 'object' ? obj.Tool
+    : obj?.tool && typeof obj.tool === 'object' ? obj.tool
+    : null;
+  const tag = String(toolObj ? 'tool' : obj ? (obj.type ?? obj.kind ?? obj.scope ?? (obj.Repo != null || obj.repo != null ? 'repo' : '')) : (raw ?? '')).trim().toLowerCase();
+  if (tag !== 'tool') return { scope: 'repo', tool: '', targetFleet: '' };
+  const tool = String(toolObj?.tool ?? obj?.tool ?? g.tool ?? g.feature ?? '').trim();
+  const targetFleet = String(toolObj?.fleet ?? obj?.fleet ?? g.tool_fleet ?? g.target_fleet ?? '').trim();
+  return { scope: 'tool', tool, targetFleet };
+}
+
+/** Resolve a gap's linked issue from explicit API fields or a matching open `setup: <repo> <item>` issue. */
+function parseGapIssue(g, defaultRepo, issues = []) {
+  const raw = g?.issue ?? g?.issue_number ?? g?.linked_issue;
+  let repo = String(g?.issue_repo ?? defaultRepo ?? '').trim();
+  let number = 0;
+  let url = String(g?.issue_url ?? g?.url ?? '').trim();
+  let title = '';
+  let state = 'open';
+  if (raw && typeof raw === 'object') {
+    number = posInt(raw.number ?? raw.issue ?? raw.id);
+    repo = String(raw.repo ?? repo).trim();
+    url = String(raw.url ?? raw.html_url ?? url).trim();
+    title = String(raw.title ?? '').trim();
+    state = String(raw.state ?? 'open').trim();
+  } else if (typeof raw === 'string') {
+    const ref = /^([^#\s]+)#(\d+)$/.exec(raw.trim());
+    if (ref) { repo = ref[1]; number = posInt(ref[2]); }
+    else number = posInt(raw.trim().replace(/^#/, ''));
+  } else {
+    number = posInt(raw);
+  }
+  if (number > 0) return { repo: repo || defaultRepo, number, url, title, state };
+  if (Array.isArray(issues) && issues.length && defaultRepo) {
+    const keys = [g?.id, g?.gap].map((x) => String(x ?? '').trim().toLowerCase()).filter(Boolean);
+    const want = new Set(keys.map((k) => `setup: ${defaultRepo.toLowerCase()} ${k}`));
+    const hit = issues.find((it) => it?.repo === defaultRepo && want.has(String(it.title ?? '').trim().toLowerCase()));
+    if (hit && posInt(hit.number)) {
+      return { repo: hit.repo, number: Number(hit.number), url: String(hit.url || ''), title: String(hit.title || ''), state: String(hit.state || 'open') };
+    }
+  }
+  return null;
+}
+
+/** Normalize one raw setup gap record into a consistent shape; closed/resolved entries get `status: 'closed'`. */
+function normalizeGap(raw, fallbackRepo = '', issues = [], fallbackTs = null) {
+  if (!raw || typeof raw !== 'object') return null;
+  const gap = String(raw.gap ?? raw.message ?? raw.title ?? raw.summary ?? raw.description ?? raw.id ?? '').trim();
+  if (!gap) return null;
+  const id = String(raw.id ?? raw.key ?? gap).trim();
+  const fix = String(raw.fix ?? raw.hint ?? raw.remediation ?? '').trim();
+  const feature = String(raw.feature ?? raw.category ?? raw.kind ?? '').trim();
+  const { scope, tool, targetFleet } = parseGapScope(raw.scope, raw);
+  const repo = String(raw.repo ?? raw.fleet ?? fallbackRepo ?? '').trim()
+    || (scope === 'tool' ? (targetFleet || (tool ? `tool:${tool}` : 'tools')) : 'fleet');
+  const issueRepo = scope === 'tool' && targetFleet ? targetFleet : repo;
+  const issue = parseGapIssue({ ...raw, id, gap }, issueRepo, issues);
+  const rawStatus = String(raw.status ?? raw.state ?? '').trim().toLowerCase();
+  if (GAP_CLOSED_RE.test(rawStatus)) {
+    return { id, gap, fix, feature: feature || tool, scope, tool, targetFleet, repo, required: false, status: 'closed', issue, scannedAt: epochSecs(raw.scanned_at ?? raw.ts ?? raw.at ?? fallbackTs) };
+  }
+  const required = !(raw.required === false || GAP_OPT_RE.test(rawStatus));
+  const status = !required ? 'optional' : (rawStatus === 'filed' || issue != null) ? 'filed' : 'open';
+  const scannedAt = epochSecs(raw.scanned_at ?? raw.ts ?? raw.at ?? fallbackTs);
+  return { id, gap, fix, feature: feature || tool, scope, tool, targetFleet, repo, required, status, issue, scannedAt };
+}
+
+/** Derive a setup payload from the newest `setup-scanned` event per repo when `/api/v1/setup` is absent. */
+function setupFromEvents(events = []) {
+  const latest = new Map();
+  for (const ev of events || []) {
+    if (ev?.kind !== 'setup-scanned' || !ev.repo) continue;
+    const prev = latest.get(ev.repo);
+    const newer = !prev || (Number(ev.seq) || 0) > (Number(prev.seq) || 0)
+      || ((Number(ev.seq) || 0) === (Number(prev.seq) || 0) && (Number(ev.ts) || 0) > (Number(prev.ts) || 0));
+    if (newer) latest.set(ev.repo, ev);
+  }
+  if (!latest.size) return null;
+  return {
+    repos: [...latest.values()].map((ev) => ({
+      repo: ev.repo,
+      scanned_at: ev.ts,
+      gaps: Array.isArray(ev.data?.gaps) ? ev.data.gaps : [],
+    })),
+  };
+}
+
+/**
+ * Normalize Drover's setup / gap registry (`GET /api/v1/setup`, `status.setup`, or `setup-scanned` events)
+ * into repo-grouped open gaps with counts and scan timestamp. Returns `available: false` when absent.
+ */
+function normalizeSetup(raw, { status = null, events = [], issues = [] } = {}) {
+  const src = raw ?? status?.setup ?? setupFromEvents(events);
+  if (!src || typeof src !== 'object') {
+    return { available: false, scannedAt: null, scannedRepos: 0, total: 0, required: 0, optional: 0, toolCount: 0, repoCount: 0, groups: [], gaps: [] };
+  }
+  let scannedAt = epochSecs(src.scanned_at ?? src.ts ?? src.at ?? src.last_scan);
+  const bumpTs = (v) => { const t = epochSecs(v); if (t != null && (scannedAt == null || t > scannedAt)) scannedAt = t; return t; };
+  const scannedRepos = new Set();
+  const repoTs = new Map();
+  const rawList = [];
+  const pushBucket = (name, entry) => {
+    const repo = String(name || entry?.repo || entry?.name || entry?.fleet || '').trim();
+    if (repo) scannedRepos.add(repo);
+    const ts = bumpTs(entry?.scanned_at ?? entry?.ts ?? entry?.at ?? entry?.last_scan);
+    if (repo && ts != null) repoTs.set(repo, Math.max(repoTs.get(repo) || 0, ts));
+    const list = Array.isArray(entry) ? entry : Array.isArray(entry?.gaps) ? entry.gaps : [];
+    for (const item of list) rawList.push({ item, repo, ts });
+  };
+  const ingestCollection = (col) => {
+    if (Array.isArray(col)) {
+      for (const el of col) {
+        if (el && typeof el === 'object' && Array.isArray(el.gaps)) pushBucket('', el);
+        else rawList.push({ item: el, repo: '', ts: null });
+      }
+    } else if (col && typeof col === 'object') {
+      for (const [k, v] of Object.entries(col)) pushBucket(k, v);
+    }
+  };
+  if (Array.isArray(src)) {
+    ingestCollection(src);
+  } else {
+    for (const key of ['repos', 'fleets', 'by_repo']) if (src[key] != null) ingestCollection(src[key]);
+    if (Array.isArray(src.gaps)) ingestCollection(src.gaps);
+    if (Array.isArray(src.tool_gaps)) {
+      for (const el of src.tool_gaps) rawList.push({ item: el && typeof el === 'object' && !el.scope ? { ...el, scope: 'tool' } : el, repo: '', ts: null });
+    }
+  }
+  const seen = new Set();
+  const gaps = [];
+  for (const { item, repo, ts } of rawList) {
+    const g = normalizeGap(item, repo, issues, ts);
+    if (!g || g.status === 'closed') continue;
+    bumpTs(g.scannedAt);
+    const dedupe = `${g.repo}|${g.scope}|${g.tool}|${g.id}|${g.gap}`;
+    if (seen.has(dedupe)) continue;
+    seen.add(dedupe);
+    gaps.push(g);
+  }
+  const byRepo = new Map();
+  for (const g of gaps) {
+    if (!byRepo.has(g.repo)) byRepo.set(g.repo, []);
+    byRepo.get(g.repo).push(g);
+  }
+  const groups = [...byRepo.entries()].map(([repo, list]) => {
+    list.sort((a, b) => (GAP_STATUS_ORDER[a.status] - GAP_STATUS_ORDER[b.status])
+      || ((a.scope === 'tool' ? 1 : 0) - (b.scope === 'tool' ? 1 : 0))
+      || a.feature.localeCompare(b.feature)
+      || a.gap.localeCompare(b.gap));
+    const req = list.filter((x) => x.required).length;
+    const latestTs = list.reduce((m, x) => (x.scannedAt != null && (m == null || x.scannedAt > m) ? x.scannedAt : m), repoTs.get(repo) ?? null);
+    return { repo, scannedAt: latestTs, required: req, optional: list.length - req, gaps: list };
+  }).sort((a, b) => (b.required - a.required) || (b.gaps.length - a.gaps.length) || a.repo.localeCompare(b.repo));
+  const required = gaps.filter((g) => g.required).length;
+  return {
+    available: true,
+    scannedAt,
+    scannedRepos: Math.max(scannedRepos.size, groups.length),
+    total: gaps.length,
+    required,
+    optional: gaps.length - required,
+    toolCount: gaps.filter((g) => g.scope === 'tool').length,
+    repoCount: groups.length,
+    groups,
+    gaps,
+  };
+}
+
+/** Filter normalized setup groups by `'all' | 'required' | 'tool'`, omitting empty groups. */
+function filterSetupGroups(setup, filter = 'all') {
+  const groups = setup?.groups || [];
+  if (filter === 'all') return groups;
+  const keep = filter === 'required' ? (g) => g.required : filter === 'tool' ? (g) => g.scope === 'tool' : () => true;
+  return groups.map((grp) => {
+    const list = grp.gaps.filter(keep);
+    if (!list.length) return null;
+    const req = list.filter((x) => x.required).length;
+    return { ...grp, required: req, optional: list.length - req, gaps: list };
+  }).filter(Boolean);
+}
+
+// ---- #48: rich lane telemetry, recent done (24h/72h/7d), backlog filtering, verdict history ----
+const DONE_WINDOWS = [24, 72, 168];
+const LIVE_CONTROL_STATES = new Set([
+  'starting', 'running', 'working', 'idle', 'asleep',
+  'blocked', 'needs', 'waiting-ask', 'waiting-approval', 'rate-limited',
+]);
+
+function normalizeDoneHours(v) {
+  const n = Number(v);
+  return DONE_WINDOWS.includes(n) ? n : 24;
+}
+
+function doneWindowLabel(hours) {
+  const h = normalizeDoneHours(hours);
+  return h === 168 ? '7d' : `${h}h`;
+}
+
+/** Compact relative age from Unix s / ms / ISO timestamp: `45s`, `12m`, `2h 15m`, `3d`, else ''. */
+function fmtAge(tsSec, nowSec = Math.floor(Date.now() / 1000)) {
+  const ts = epochSecs(tsSec);
+  if (ts == null) return '';
+  const diff = Math.max(0, nowSec - ts);
   if (diff < 60) return `${diff}s`;
   const m = Math.floor(diff / 60);
   if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);
   const remM = m % 60;
   if (h < 24) return remM > 0 ? `${h}h ${remM}m` : `${h}h`;
-  const d = Math.floor(h / 24);
-  return `${d}d`;
+  return `${Math.floor(h / 24)}d`;
+}
+
+/** Tokens/sec telemetry badge text (`42 tok/s`, `8.5 tok/s`), else ''. */
+function fmtTokS(v) {
+  if (v == null || v === '') return '';
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  return n >= 100 || Number.isInteger(n) ? `${Math.round(n)} tok/s` : `${n.toFixed(1)} tok/s`;
+}
+
+/** Memory usage from bytes (`512M`, `1.4G`), else ''. */
+function fmtBytes(v) {
+  if (v == null || v === '') return '';
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n >= 1024 ** 3) return `${(n / (1024 ** 3)).toFixed(1)}G`;
+  if (n >= 1024 ** 2) return `${Math.round(n / (1024 ** 2))}M`;
+  if (n >= 1024) return `${Math.round(n / 1024)}K`;
+  return `${Math.round(n)}B`;
+}
+
+/** Normalize LaneInfo telemetry + matching queue row (gracefully handles missing fields). */
+function laneTelemetry(lane, q = null, nowSec = Math.floor(Date.now() / 1000)) {
+  const rawProv = String(lane?.provider || lane?.acp || lane?.agent || '').trim();
+  const prov = providerShort(rawProv);
+  const rawAcct = String(lane?.account || '').trim();
+  let providerAccount = '';
+  if (rawAcct.includes('/')) {
+    const i = rawAcct.indexOf('/');
+    providerAccount = `${providerShort(rawAcct.slice(0, i))}/${rawAcct.slice(i + 1)}`;
+  } else if (prov && rawAcct) {
+    providerAccount = `${prov}/${rawAcct}`;
+  } else {
+    providerAccount = prov || rawAcct;
+  }
+  const state = String(lane?.state || '').trim();
+  const cpuRaw = lane?.cpu_pct;
+  const cpuNum = cpuRaw != null && cpuRaw !== '' ? Number(cpuRaw) : NaN;
+  const exitRaw = lane?.exit;
+  const exitNum = exitRaw != null && exitRaw !== '' ? Number(exitRaw) : NaN;
+  return {
+    provider: prov,
+    account: rawAcct,
+    providerAccount,
+    model: String(lane?.model || '').trim(),
+    effort: String(lane?.effort || lane?.reasoning_effort || '').trim(),
+    tokS: fmtTokS(lane?.tok_s ?? lane?.toks_per_sec),
+    age: fmtAge(lane?.since ?? lane?.started_at, nowSec),
+    prNumber: posInt(lane?.pr_number ?? q?.pr_number),
+    prUrl: String(lane?.pr_url || q?.pr_url || '').trim(),
+    branch: String(lane?.branch || '').trim(),
+    rss: fmtBytes(lane?.rss_bytes),
+    cpu: Number.isFinite(cpuNum) && cpuNum >= 0 ? `${Math.round(cpuNum)}% cpu` : '',
+    role: String(lane?.role || 'lane').trim(),
+    exit: Number.isFinite(exitNum) ? exitNum : null,
+    state,
+    live: LIVE_CONTROL_STATES.has(state.toLowerCase()) && !Number.isFinite(exitNum),
+  };
+}
+
+/**
+ * Recently merged issues within `hours` (default 24h), newest first. Reads `recentDone` / `status.recent_done`,
+ * merged queue entries, and `merged` events (deduped by repo#issue) so it works with both drover#96 and older servers.
+ */
+function recentDoneItems({ recentDone = [], status = null, queue = [], events = [], repoFilter = '', search = '', hours = 24, nowSec = Math.floor(Date.now() / 1000) } = {}) {
+  const byKey = new Map();
+  const add = (raw) => {
+    const repo = String(raw?.repo || '').trim();
+    const issue = posInt(raw?.issue ?? raw?.number);
+    if (!repo || !issue) return;
+    const item = {
+      repo,
+      issue,
+      title: String(raw?.title || '').trim(),
+      pr_number: posInt(raw?.pr_number ?? raw?.pr),
+      pr_url: String(raw?.pr_url || '').trim(),
+      issue_url: String(raw?.issue_url || raw?.url || '').trim(),
+      merge_sha: String(raw?.merge_sha ?? raw?.sha ?? raw?.head_sha ?? '').trim(),
+      merged_at: epochSecs(raw?.merged_at ?? raw?.ts ?? raw?.updated_at),
+    };
+    const key = queueKey(repo, issue);
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, item);
+      return;
+    }
+    const newer = (item.merged_at || 0) >= (prev.merged_at || 0);
+    const primary = newer ? item : prev;
+    const fallback = newer ? prev : item;
+    byKey.set(key, {
+      repo,
+      issue,
+      title: primary.title || fallback.title,
+      pr_number: primary.pr_number || fallback.pr_number,
+      pr_url: primary.pr_url || fallback.pr_url,
+      issue_url: primary.issue_url || fallback.issue_url,
+      merge_sha: primary.merge_sha || fallback.merge_sha,
+      merged_at: primary.merged_at ?? fallback.merged_at,
+    });
+  };
+  for (const x of Array.isArray(recentDone) ? recentDone : []) add(x);
+  for (const x of Array.isArray(status?.recent_done) ? status.recent_done : []) add(x);
+  for (const q of Array.isArray(queue) ? queue : []) {
+    if (q?.stage === 'merged') add(q);
+  }
+  for (const ev of Array.isArray(events) ? events : []) {
+    if (ev?.kind !== 'merged') continue;
+    const d = ev.data || {};
+    add({
+      repo: ev.repo,
+      issue: ev.issue,
+      title: d.title,
+      pr_number: d.pr_number ?? d.pr,
+      pr_url: d.pr_url,
+      merge_sha: d.merge_sha ?? d.sha ?? d.head_sha,
+      merged_at: ev.ts,
+    });
+  }
+  const h = normalizeDoneHours(hours);
+  const cutoff = nowSec - h * 3600;
+  const qLower = String(search || '').trim().toLowerCase();
+  return [...byKey.values()]
+    .filter((d) => {
+      if (repoFilter && d.repo !== repoFilter) return false;
+      if (d.merged_at == null || d.merged_at < cutoff) return false;
+      if (qLower) {
+        const hay = `${d.repo}#${d.issue} ${d.title} ${d.pr_number ? `pr #${d.pr_number}` : ''} ${d.merge_sha}`.toLowerCase();
+        if (!hay.includes(qLower)) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => (b.merged_at || 0) - (a.merged_at || 0) || b.issue - a.issue);
+}
+
+/** Unqueued open issues for `repo` (for the [backlog] drawer), filtered by optional search text. */
+function filterBacklogIssues(issues = [], queue = [], repo = '', search = '') {
+  const excluded = queuedKeySet(queue);
+  const excludedNums = repo ? null : new Set((Array.isArray(queue) ? queue : []).map((q) => Number(q?.issue)));
+  const qLower = String(search || '').trim().toLowerCase();
+  return (Array.isArray(issues) ? issues : []).filter((it) => {
+    if (String(it.state || 'open').toLowerCase() === 'closed') return false;
+    const num = Number(it.number);
+    const itRepo = it.repo || repo;
+    if (it.queued || (itRepo ? excluded.has(queueKey(itRepo, num)) : excludedNums.has(num))) return false;
+    if (qLower) {
+      const hay = `#${num} ${it.title || ''} ${(it.labels || []).join(' ')}`.toLowerCase();
+      if (!hay.includes(qLower)) return false;
+    }
+    return true;
+  });
+}
+
+/** Whether two verdict bodies represent the same review verdict (exact, whitespace-normalized, or shortened prefix). */
+function verdictBodyMatches(a, b) {
+  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const na = norm(a);
+  const nb = norm(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const trimEllipsis = (s) => s.replace(/(?:\.{3}|…)\s*$/, '').trim();
+  const ba = trimEllipsis(na);
+  const bb = trimEllipsis(nb);
+  return (ba.length >= 8 && nb.startsWith(ba)) || (bb.length >= 8 && na.startsWith(bb));
+}
+
+/** Verdict history for repo#issue (newest first), combining `verdict` events with `q.last_verdict`. */
+function issueVerdicts(q, events = [], repo = q?.repo, issue = q?.issue) {
+  const num = Number(issue);
+  const list = (Array.isArray(events) ? events : [])
+    .filter((ev) => ev?.kind === 'verdict' && ev.repo === repo && Number(ev.issue) === num)
+    .map((ev) => {
+      const d = ev.data || {};
+      const body = String(d.body ?? d.verdict ?? d.reason ?? '').trim();
+      return {
+        seq: Number(ev.seq) || 0,
+        ts: epochSecs(ev.ts),
+        actor: String(ev.actor || 'review'),
+        body,
+        pass: /^PASS\b/i.test(body),
+        fail: /^FAIL\b/i.test(body),
+        sha: String(d.head_sha || d.sha || '').trim(),
+        pr: posInt(d.pr ?? d.pr_number),
+      };
+    })
+    .filter((v) => v.body);
+  const lv = String(q?.last_verdict || '').trim();
+  if (lv) {
+    const lvNorm = lv.replace(/\s+/g, ' ').trim();
+    const lvIsBare = /^(?:PASS|FAIL)$/i.test(lvNorm);
+    const qSha = String(q?.head_sha || '').trim();
+    const dup = list.some((v) =>
+      verdictBodyMatches(v.body, lv) ||
+      (lvIsBare && qSha && v.sha === qSha && ((/^PASS$/i.test(lvNorm) && v.pass) || (/^FAIL$/i.test(lvNorm) && v.fail)))
+    );
+    if (!dup) {
+      list.push({
+        seq: 0,
+        ts: null,
+        actor: 'review',
+        body: lv,
+        pass: /^PASS\b/i.test(lv),
+        fail: /^FAIL\b/i.test(lv),
+        sha: qSha,
+        pr: posInt(q?.pr_number),
+      });
+    }
+  }
+  list.sort((a, b) => (b.ts || 0) - (a.ts || 0) || (b.seq || 0) - (a.seq || 0));
+  return list;
+}
+// --- pure:end
+
+if (!TABS.includes(state.tab)) state.tab = 'queue';
+
+function relAge(tsSec) {
+  return fmtAge(tsSec);
 }
 
 function dayBucket(tsSec) {
@@ -1129,19 +2103,62 @@ async function probeBuild() {
   } catch {}
 }
 
-async function api(path, opts = {}) {
-  const r = await fetch(path, {
-    cache: 'no-store',
-    headers: opts.body ? { 'content-type': 'application/json' } : undefined,
-    ...opts,
-  });
+async function checkOk(r) {
   builds.seen('x-build', r.headers.get('x-build'));
   if (!r.ok) {
     let txt = `${r.status}`;
     try { const j = await r.json(); txt = j.error || txt; } catch {}
     throw new Error(txt);
   }
+  return r;
+}
+
+async function api(path, opts = {}) {
+  const r = await checkOk(await fetch(path, {
+    cache: 'no-store',
+    headers: opts.body ? { 'content-type': 'application/json' } : undefined,
+    ...opts,
+  }));
   return r.json();
+}
+
+async function fetchPrDiff(repo, prNum) {
+  const r = await checkOk(await fetch(`/api/v1/repos/${encodeURIComponent(repo)}/prs/${prNum}/diff`, { cache: 'no-store' }));
+  const ct = r.headers.get('content-type') || '';
+  if (ct.includes('json')) {
+    const j = await r.json();
+    return typeof j === 'string' ? j : String(j?.diff ?? '');
+  }
+  const txt = await r.text();
+  try {
+    const j = JSON.parse(txt);
+    if (j && typeof j === 'object' && 'diff' in j) return String(j.diff ?? '');
+  } catch {}
+  return txt;
+}
+
+async function copyText(text) {
+  if (typeof navigator !== 'undefined' && navigator?.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {}
+  }
+  if (typeof document === 'undefined' || !document?.body) return false;
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  try {
+    ta.select();
+    return Boolean(document.execCommand?.('copy'));
+  } catch {
+    return false;
+  } finally {
+    ta.remove();
+  }
 }
 
 async function applyScheme(id) {
@@ -1275,24 +2292,95 @@ function trackMoments() {
 }
 
 let loading = false;
+let doneReqSeq = 0;
+
+async function fetchSetup({ quiet = false } = {}) {
+  try {
+    const r = await fetch('/api/v1/setup', { cache: 'no-store' });
+    builds.seen('x-build', r.headers?.get?.('x-build'));
+    if (r.status === 404 || r.status === 405 || r.status === 501) return null;
+    if (!r.ok) {
+      let txt = `${r.status}`;
+      try { const j = await r.json(); txt = j.error || txt; } catch {}
+      throw new Error(txt);
+    }
+    return await r.json();
+  } catch (e) {
+    if (quiet) return state.setupRaw;
+    throw e;
+  }
+}
+
+/** Soft-failing GET /api/v1/jobs so servers without the endpoint degrade gracefully without breaking refresh(). */
+async function fetchJobs(fetchFn) {
+  try {
+    const fn = fetchFn || fetch;
+    const r = await fn('/api/v1/jobs', { cache: 'no-store' });
+    builds?.seen?.('x-build', r.headers?.get?.('x-build'));
+    if (r.status === 404 || r.status === 405 || r.status === 501) {
+      return { status: 'unsupported', jobs: [], error: '' };
+    }
+    if (!r.ok) {
+      let txt = `${r.status}`;
+      try { const j = await r.json(); txt = j.error || txt; } catch {}
+      return { status: 'error', jobs: null, error: txt };
+    }
+    const data = await r.json();
+    return { status: 'ok', jobs: normalizeJobsPayload(data), error: '' };
+  } catch (e) {
+    return { status: 'error', jobs: null, error: e?.message || 'unavailable' };
+  }
+}
+
+function syncSetup() {
+  state.setup = normalizeSetup(state.setupRaw, { status: state.status, events: state.events, issues: state.issues });
+}
+
 async function refresh(silent = false) {
   if (loading) return;
   loading = true;
   if (!silent) $('#ld').hidden = false;
   try {
-    const [status, stats, issues, queue, events, lanes] = await Promise.all([
+    const doneHours = normalizeDoneHours(state.doneHours);
+    const myDoneSeq = ++doneReqSeq;
+    const [status, stats, issues, queueRes, events, lanes, setupRaw, jobsRes] = await Promise.all([
       api('/api/v1/status'),
       api('/api/v1/stats'),
       api('/api/v1/issues?open=true'),
-      api('/api/v1/queue'),
+      api(`/api/v1/queue?done_hours=${doneHours}`),
       api(`/api/v1/events?limit=${BOARD_EVENTS}`),
       api('/api/v1/lanes'),
+      fetchSetup({ quiet: true }),
+      fetchJobs(),
     ]);
     builds.seen('ui_build', status?.ui_build);
     state.status = status;
     state.stats = stats;
     state.issues = Array.isArray(issues) ? issues : [];
-    state.queue = Array.isArray(queue) ? queue : [];
+    let nextRecentDone = Array.isArray(status?.recent_done) ? status.recent_done : [];
+    const hasServerRecent = Boolean(queueRes && !Array.isArray(queueRes) && Array.isArray(queueRes.recent_done));
+    if (Array.isArray(queueRes)) {
+      state.queue = queueRes;
+    } else if (queueRes && typeof queueRes === 'object') {
+      state.queue = Array.isArray(queueRes.items) ? queueRes.items
+        : Array.isArray(queueRes.queue) ? queueRes.queue : [];
+      if (hasServerRecent) nextRecentDone = queueRes.recent_done;
+    } else {
+      state.queue = [];
+    }
+    const doneStillCurrent = () => myDoneSeq === doneReqSeq && normalizeDoneHours(state.doneHours) === doneHours;
+    let doneEvs = null;
+    if (doneHours > 24 && !hasServerRecent && doneStillCurrent()) {
+      doneEvs = await api('/api/v1/events?kind=merged&limit=250').catch(() => null);
+    }
+    if (doneStillCurrent()) {
+      state.recentDone = nextRecentDone;
+      if (doneHours > 24 && !hasServerRecent) {
+        if (Array.isArray(doneEvs)) state.doneEvents = doneEvs;
+      } else {
+        state.doneEvents = [];
+      }
+    }
     state.events = Array.isArray(events) ? events : [];
     if (state.log.key) {
       const was = oldestSeq(state.log.events);
@@ -1300,8 +2388,18 @@ async function refresh(silent = false) {
       if (oldestSeq(state.log.events) !== was) Object.assign(state.log, { done: false, limit: 0 });
     }
     state.lanes = Array.isArray(lanes) ? lanes : [];
+    state.setupRaw = setupRaw;
+    syncSetup();
+    if (jobsRes) {
+      state.jobsStatus = jobsRes.status;
+      state.jobsError = jobsRes.error || '';
+      if (Array.isArray(jobsRes.jobs)) state.jobs = jobsRes.jobs;
+    }
+    if (typeof reconcileJobRunning === 'function') reconcileJobRunning();
     state.lastUpdate = Date.now();
     renderAll();
+    if (!$('#sheet').hidden && document.querySelector('#sheet-body [data-setup-sheet]')) openSetupSheet();
+    if (typeof refreshOpenJobSheet === 'function') refreshOpenJobSheet();
     trackMoments();
     refreshEpicClosed().then((changed) => { if (changed) renderAll(); });
   } catch (e) {
@@ -1311,6 +2409,31 @@ async function refresh(silent = false) {
     $('#ld').hidden = true;
     syncHeader();
   }
+}
+
+async function refreshDone(hours) {
+  const h = normalizeDoneHours(hours);
+  const mySeq = ++doneReqSeq;
+  let err = null;
+  const qRes = await api(`/api/v1/queue?done_hours=${h}`).catch((e) => { err = err || e; return null; });
+  if (mySeq !== doneReqSeq || normalizeDoneHours(state.doneHours) !== h) return;
+  const hasServerRecent = Boolean(qRes && !Array.isArray(qRes) && Array.isArray(qRes.recent_done));
+  let evs = null;
+  if (h > 24 && !hasServerRecent) {
+    evs = await api('/api/v1/events?kind=merged&limit=250').catch((e) => { err = err || e; return null; });
+    if (mySeq !== doneReqSeq || normalizeDoneHours(state.doneHours) !== h) return;
+  }
+  if (hasServerRecent) state.recentDone = qRes.recent_done;
+  if (h > 24 && !hasServerRecent) {
+    if (Array.isArray(evs)) state.doneEvents = evs;
+  } else {
+    state.doneEvents = [];
+  }
+  const missingDoneData = qRes === null || (h > 24 && !Array.isArray(evs) && !hasServerRecent);
+  if (err && missingDoneData) {
+    showToast(`done ${doneWindowLabel(h)} fetch failed: ${err.message}`, 'r');
+  }
+  if (state.tab === 'queue') renderQueue();
 }
 
 // Closed epic members feed the `n/m merged` header count. Fetched only while some open issue carries
@@ -1353,6 +2476,13 @@ function syncHeader() {
   $('#nav-queue').innerHTML = openAsks > 0
     ? `queue<span class="n">·${openAsks}</span>`
     : 'queue';
+  const navJobs = $('#nav-jobs');
+  if (navJobs) {
+    const runningJobs = (state.jobs || []).filter((j) => effectiveJobStatus(j, state.lanes, state.jobRunning).isRunning).length;
+    navJobs.innerHTML = runningJobs > 0
+      ? `jobs<span class="jrun">·${runningJobs}</span>`
+      : 'jobs';
+  }
   document.querySelectorAll('#nav a').forEach((a) => {
     a.classList.toggle('on', a.dataset.tab === state.tab);
   });
@@ -1682,17 +2812,17 @@ function roundTag(q) {
 
 function askRoundTag(a) {
   if (a.issue == null) return '';
-  const tag = roundTag((state.queue || []).find((q) => q.repo === a.repo && Number(q.issue) === Number(a.issue)));
+  const tag = roundTag(pickQueueEntry(state.queue, a.repo, a.issue));
   return tag ? `${tag} ` : '';
 }
 
-function anvilLink(kind, repo, n, url) {
+function anvilLink(kind, repo, n, url, sub = '') {
   let base = '';
   let pageHost = '';
   try { base = localStorage.getItem('drover.anvilUi') || ''; } catch {}
   try { pageHost = location.hostname || ''; } catch {}
   const r = (state.status?.repos || []).find((x) => x.name === repo);
-  return anvilUiUrl(kind, repo, n, { url: url || r?.web_url || '', provider: r?.provider, slug: r?.slug, base, pageHost });
+  return anvilUiUrl(kind, repo, n, { url: url || r?.web_url || '', provider: r?.provider, slug: r?.slug, base, pageHost, sub });
 }
 
 function verdictBadge(v) {
@@ -1964,6 +3094,119 @@ function bindHostStrip() {
   document.querySelectorAll('[data-hoststrip]').forEach((b) => b.addEventListener('click', () => openHostSheet()));
 }
 
+const GAP_STATUS_CLASS = { open: 'bad', filed: 'paused', optional: '' };
+
+/** Compact header badge for Setup / Gaps: hidden when unavailable, `0 gaps` when healthy, `setup · N gap(s)` when open. */
+function setupBadgeHtml(setup) {
+  if (!setup?.available) return '';
+  if (setup.total === 0) {
+    return '<button type="button" class="setup-btn ok" data-open-setup data-setup-count="0" aria-haspopup="dialog" aria-label="setup: 0 gaps"><span>0 gaps</span></button>';
+  }
+  const cls = setup.required > 0 ? ' warn' : '';
+  const n = setup.total;
+  const label = `${n} ${n === 1 ? 'gap' : 'gaps'}`;
+  return `<button type="button" class="setup-btn${cls}" data-open-setup data-setup-count="${n}" aria-haspopup="dialog" aria-label="setup: ${esc(label)}"><span>setup · ${esc(label)}</span></button>`;
+}
+
+/** Inline summary for the Settings sheet's [setup] row. */
+function setupSummaryHtml(setup) {
+  if (!setup?.available) return '<span class="m" data-setup-unavailable>unavailable</span>';
+  if (setup.total === 0) return '<span class="g" data-setup-count="0">0 gaps</span>';
+  const n = setup.total;
+  const parts = [`<span class="${setup.required ? 'a' : ''}" data-setup-count="${n}">${n} ${n === 1 ? 'gap' : 'gaps'}</span>`];
+  if (setup.required && setup.optional) parts.push(`<span class="m">${setup.required} req · ${setup.optional} opt</span>`);
+  else if (setup.toolCount) parts.push(`<span class="m">${setup.toolCount} tool</span>`);
+  return parts.join('<span class="m"> · </span>');
+}
+
+/** One gap row inside a repo group: status pill, feature/tool badges, linked issue, gap description and fix hint. */
+function setupGapRowHtml(g) {
+  const stCls = GAP_STATUS_CLASS[g.status] || '';
+  const badges = [
+    `<span class="lbl${stCls ? ` ${stCls}` : ''}" data-gap-status="${esc(g.status)}">${esc(g.status)}</span>`,
+    g.feature ? `<span class="lbl" data-gap-feature="${esc(g.feature)}">${esc(g.feature)}</span>` : '',
+    g.scope === 'tool' ? `<span class="lbl stage s-p" data-gap-scope="tool">${esc(g.tool && g.tool !== g.feature ? `tool:${g.tool}` : 'tool')}</span>` : '',
+  ].filter(Boolean).join(' ');
+  let issHtml = '';
+  let rowAttrs = '';
+  if (g.issue?.number) {
+    const issRepo = g.issue.repo || g.repo;
+    const fullRef = `${issRepo}#${g.issue.number}`;
+    const shortRef = issRepo && issRepo !== g.repo ? fullRef : `#${g.issue.number}`;
+    const href = anvilLink('issues', issRepo, g.issue.number, g.issue.url);
+    issHtml = href
+      ? `<a class="lnk setup-iss" href="${esc(href)}" target="_blank" rel="noopener" data-gap-issue="${esc(fullRef)}">${esc(shortRef)}</a>`
+      : `<span class="lbl setup-iss" data-gap-issue="${esc(fullRef)}">${esc(shortRef)}</span>`;
+    rowAttrs = ` data-gap-open-repo="${esc(issRepo)}" data-gap-open-num="${g.issue.number}"`;
+  }
+  return `<div class="setup-row${rowAttrs ? ' tap' : ''}" data-gap-id="${esc(g.id)}"${rowAttrs}>` +
+    `<div class="setup-top">${badges}${issHtml}</div>` +
+    `<div class="setup-gap">${esc(g.gap)}</div>` +
+    `${g.fix ? `<div class="setup-fix m">fix: ${esc(g.fix)}</div>` : ''}</div>`;
+}
+
+/** The Setup / Gaps sheet body: summary badge, 1-tap refresh, optional scope/required filters, and repo-grouped gaps. */
+function setupSheetHtml(setup, { filter = 'all', busy = false } = {}) {
+  const s = setup && typeof setup === 'object' ? setup : normalizeSetup(null);
+  const age = s.scannedAt ? `${relAge(s.scannedAt)} ago` : '';
+  const metaBits = [];
+  if (!s.available) {
+    metaBits.push('<span class="m">registry unavailable</span>');
+  } else if (s.total === 0) {
+    metaBits.push('<span class="lbl ok" data-setup-badge="ok">0 gaps</span>');
+    if (s.scannedRepos) metaBits.push(`<span class="m">${s.scannedRepos} ${s.scannedRepos === 1 ? 'repo' : 'repos'}</span>`);
+    if (age) metaBits.push(`<span class="m">scanned ${esc(age)}</span>`);
+  } else {
+    metaBits.push(`<span class="lbl${s.required ? ' paused' : ''}" data-setup-badge="gaps">${s.total} ${s.total === 1 ? 'gap' : 'gaps'}</span>`);
+    const breakdown = [
+      s.required ? `${s.required} req` : '',
+      s.optional ? `${s.optional} opt` : '',
+      s.toolCount ? `${s.toolCount} tool` : '',
+    ].filter(Boolean).join(' · ');
+    if (breakdown) metaBits.push(`<span class="m">${esc(breakdown)}</span>`);
+    if (age) metaBits.push(`<span class="m">scanned ${esc(age)}</span>`);
+  }
+  const bar = `<div class="setup-bar"><div class="setup-meta">${metaBits.join('')}</div>` +
+    `<button type="button" data-setup-refresh${busy ? ' aria-busy="true" disabled' : ''}><span>refresh</span></button></div>`;
+  const showFilters = s.available && s.total > 0 && ((s.required > 0 && s.optional > 0) || s.toolCount > 0);
+  const activeFilter = showFilters && (filter === 'required' && s.required > 0 || filter === 'tool' && s.toolCount > 0) ? filter : 'all';
+  const chips = showFilters
+    ? `<div class="chips setup-chips">` +
+      `<button type="button" class="${activeFilter === 'all' ? 'on' : ''}" data-setup-filter="all"><span>all ${s.total}</span></button>` +
+      `${s.required > 0 && s.optional > 0 ? `<button type="button" class="${activeFilter === 'required' ? 'on' : ''}" data-setup-filter="required"><span>required ${s.required}</span></button>` : ''}` +
+      `${s.toolCount > 0 ? `<button type="button" class="${activeFilter === 'tool' ? 'on' : ''}" data-setup-filter="tool"><span>tool ${s.toolCount}</span></button>` : ''}` +
+      `</div>`
+    : '';
+  let body = '';
+  if (!s.available) {
+    body = '<p class="m" data-setup-empty="unavailable">setup gap registry not reported by this drover build (GET /api/v1/setup)</p>';
+  } else if (s.total === 0) {
+    const scopeTxt = s.scannedRepos ? ` (${s.scannedRepos} ${s.scannedRepos === 1 ? 'repo' : 'repos'} scanned)` : '';
+    body = `<div class="setup-ok" data-setup-empty="healthy"><span class="lbl ok">0 gaps</span><span class="m">all repos and tools ready${esc(scopeTxt)}</span></div>`;
+  } else {
+    const groups = filterSetupGroups(s, activeFilter);
+    if (!groups.length) {
+      body = '<p class="m" data-setup-empty="filtered">no gaps match this filter</p>';
+    } else {
+      body = `<div class="setup-grid" data-setup-groups>${groups.map((grp) => {
+        const gAge = grp.scannedAt ? ` <span class="m">· ${esc(relAge(grp.scannedAt))} ago</span>` : '';
+        const cnt = grp.gaps.length;
+        const cntTxt = grp.required && grp.optional ? `${grp.required} req · ${grp.optional} opt` : `${cnt} ${cnt === 1 ? 'gap' : 'gaps'}`;
+        return `<section class="setup-card" data-setup-repo="${esc(grp.repo)}">` +
+          `<div class="setup-h"><span class="setup-rt"><b>${esc(grp.repo)}</b>${gAge}</span>` +
+          `<span class="lbl${grp.required ? ' paused' : ''}" data-repo-gap-count="${cnt}">${esc(cntTxt)}</span></div>` +
+          `${grp.gaps.map(setupGapRowHtml).join('')}</section>`;
+      }).join('')}</div>`;
+    }
+  }
+  return `<div data-setup-sheet>${bar}${chips}${body}</div>`;
+}
+
+/** Taps on any Setup / Gaps badge open the Setup / Gaps sheet. */
+function bindSetupButtons() {
+  document.querySelectorAll('[data-open-setup]').forEach((b) => b.addEventListener('click', () => openSetupSheet()));
+}
+
 /** Per-repo cap (effective vs configured), heavy flag and auto-recovery state. */
 function repoCapsHtml(r) {
   const eff = r.effective_cap ?? r.configured_cap;
@@ -1974,6 +3217,183 @@ function repoCapsHtml(r) {
     r.recovery_active ? '<span class="lbl paused" data-recovery="active">recovering</span>'
       : r.auto_recovery === false ? '<span class="lbl" data-recovery="off">auto-recovery off</span>' : '',
   ].filter(Boolean).join(' ');
+}
+
+function laneStateTone(st) {
+  const s = String(st || '').toLowerCase();
+  if (s === 'working' || s === 'running') return 'working';
+  if (/fail|dead|error|crash/.test(s)) return 'bad';
+  if (['blocked', 'needs', 'waiting-ask', 'waiting-approval', 'rate-limited'].includes(s)) return 'warn';
+  return '';
+}
+
+/** Compact lane telemetry badges for [lanes] rows: stage, role, provider/account, model, effort, tok/s, age, PR # (no raw cwd). */
+function laneMetaHtml(lane, q = null, nowSec = Math.floor(Date.now() / 1000)) {
+  const t = laneTelemetry(lane, q, nowSec);
+  const stage = q?.stage || (['architect', 'design', 'verify'].includes(lane?.role) ? lane.role : '');
+  const prHref = t.prNumber ? anvilLink('pulls', lane?.repo, t.prNumber, t.prUrl) : '';
+  const prHtml = t.prNumber
+    ? (prHref
+      ? `<a class="lnk" href="${esc(prHref)}" target="_blank" rel="noopener" data-pr-link>PR #${t.prNumber}</a>`
+      : `<span class="lbl" data-pr-link>PR #${t.prNumber}</span>`)
+    : '';
+  const parts = [
+    stageBadge(stage),
+    t.role && t.role !== stage ? `<span class="lbl" data-lane-role>${esc(t.role)}</span>` : '',
+    t.providerAccount ? `<span class="lbl" data-lane-acct>${esc(t.providerAccount)}</span>` : '',
+    t.model ? `<span class="lbl lane-model" data-lane-model title="${esc(t.model)}">${esc(t.model)}</span>` : '',
+    t.effort ? `<span class="lbl" data-lane-effort>${esc(t.effort)}</span>` : '',
+    t.tokS ? `<span class="lbl ok" data-lane-toks>${esc(t.tokS)}</span>` : '',
+    t.age ? `<span class="lbl" data-lane-age>${esc(t.age)}</span>` : '',
+    prHtml,
+    t.exit != null && !t.live ? `<span class="lbl ${t.exit === 0 ? 'ok' : 'bad'}" data-lane-exit>exit ${t.exit}</span>` : '',
+  ].filter(Boolean);
+  return `<span class="rs wrap lane-meta">${parts.join(' ')}</span>`;
+}
+
+/** Lane detail drawer header: telemetry badges, issue/PR links, stop & kill (with confirmation) controls. */
+function laneSheetHeaderHtml(lane, q = null, nowSec = Math.floor(Date.now() / 1000)) {
+  const t = laneTelemetry(lane, q, nowSec);
+  const stage = q?.stage || (['architect', 'design', 'verify'].includes(lane?.role) ? lane.role : '');
+  const issueNum = posInt(lane?.issue);
+  const issueHref = lane?.repo && issueNum ? anvilLink('issues', lane.repo, issueNum, q?.issue_url) : '';
+  const prHref = t.prNumber ? anvilLink('pulls', lane?.repo, t.prNumber, t.prUrl) : '';
+  const links = [
+    issueHref ? `<a class="lnk" href="${esc(issueHref)}" target="_blank" rel="noopener" data-issue-link>${esc(lane.repo)}#${issueNum}</a>`
+      : (lane?.repo && issueNum ? `<span class="lbl">${esc(lane.repo)}#${issueNum}</span>` : ''),
+    t.prNumber ? (prHref
+      ? `<a class="lnk" href="${esc(prHref)}" target="_blank" rel="noopener" data-pr-link>PR #${t.prNumber}</a>`
+      : `<span class="lbl" data-pr-link>PR #${t.prNumber}</span>`) : '',
+    t.branch ? `<span class="lbl" data-lane-branch title="${esc(t.branch)}">${esc(t.branch)}</span>` : '',
+  ].filter(Boolean);
+  const badges = [
+    t.state ? `<span class="tag ${laneStateTone(t.state)}" data-lane-state>${esc(t.state)}</span>` : '',
+    stageBadge(stage),
+    t.role && t.role !== stage ? `<span class="lbl" data-lane-role>${esc(t.role)}</span>` : '',
+    t.providerAccount ? `<span class="lbl" data-lane-acct>${esc(t.providerAccount)}</span>` : '',
+    t.model ? `<span class="lbl lane-model" data-lane-model title="${esc(t.model)}">${esc(t.model)}</span>` : '',
+    t.effort ? `<span class="lbl" data-lane-effort>${esc(t.effort)}</span>` : '',
+    t.tokS ? `<span class="lbl ok" data-lane-toks>${esc(t.tokS)}</span>` : '',
+    t.age ? `<span class="lbl" data-lane-age>${esc(t.age)}</span>` : '',
+    t.cpu ? `<span class="lbl" data-lane-cpu>${esc(t.cpu)}</span>` : '',
+    t.rss ? `<span class="lbl" data-lane-rss>${esc(t.rss)}</span>` : '',
+    t.exit != null && !t.live ? `<span class="lbl ${t.exit === 0 ? 'ok' : 'bad'}" data-lane-exit>exit ${t.exit}</span>` : '',
+  ].filter(Boolean);
+  return `
+    <div class="lane-hdr" data-lane-hdr="${esc(lane?.name || '')}">
+      ${badges.length ? `<div class="lane-meta-row" data-lane-meta>${badges.join(' ')}</div>` : ''}
+      ${links.length ? `<p class="lnks">${links.join(' ')}</p>` : ''}
+      <div class="bar lane-ctl" data-lane-controls>
+        ${t.live ? `
+          <button id="lane-stop" type="button" data-lane-act="stop"><span>stop</span></button>
+          <button id="lane-kill" type="button" class="bad" data-lane-act="kill"><span>kill</span></button>
+        ` : ''}
+        ${lane?.repo && issueNum ? `<button id="lane-issue" type="button"><span>issue #${issueNum}</span></button>` : ''}
+        <button id="lane-refresh" type="button"><span>↻ tail</span></button>
+      </div>
+      ${t.live ? `
+      <div class="msg r lane-confirm" id="lane-kill-confirm" data-lane-confirm hidden>
+        <span>force kill <b>${esc(lane?.name || '')}</b>?</span>
+        <span class="row-act">
+          <button id="lane-kill-yes" type="button" class="bad"><span>confirm kill</span></button>
+          <button id="lane-kill-no" type="button"><span>cancel</span></button>
+        </span>
+      </div>` : ''}
+    </div>`;
+}
+
+/** Collapsible Queue `done · 24h (N)` section with configurable `24h` / `72h` / `7d` window pills and merged rows. */
+function doneSectionHtml(doneItems = [], { hours = 24, expanded = false, nowSec = Math.floor(Date.now() / 1000) } = {}) {
+  const h = normalizeDoneHours(hours);
+  const label = doneWindowLabel(h);
+  let inner = '';
+  if (expanded) {
+    const wins = DONE_WINDOWS.map((w) =>
+      `<button type="button" class="${h === w ? 'on' : ''}" data-done-win="${w}"><span>${doneWindowLabel(w)}</span></button>`
+    ).join('');
+    const rows = doneItems.map((d) => {
+      const prHref = d.pr_number ? anvilLink('pulls', d.repo, d.pr_number, d.pr_url) : '';
+      const prHtml = d.pr_number
+        ? (prHref
+          ? `<a class="lnk" href="${esc(prHref)}" target="_blank" rel="noopener" data-pr-link>PR #${d.pr_number}</a>`
+          : `<span class="lbl" data-pr-link>PR #${d.pr_number}</span>`)
+        : '';
+      const shaHtml = d.merge_sha
+        ? `<span class="lbl" data-done-sha title="${esc(d.merge_sha)}">${esc(String(d.merge_sha).slice(0, 7))}</span>`
+        : '';
+      const age = fmtAge(d.merged_at, nowSec);
+      return `
+        <div class="row tap" data-done-repo="${esc(d.repo)}" data-done-num="${d.issue}">
+          ${spriteIcon('merged', '✓')}
+          <div class="rm">
+            <span class="rt"><b>${esc(d.repo)}#${d.issue}</b> ${esc(d.title || `(issue #${d.issue})`)}</span>
+            <span class="rs wrap">${prHtml} ${shaHtml}</span>
+          </div>
+          <span class="rv" data-done-age>${esc(age)}</span>
+        </div>`;
+    }).join('');
+    inner = `
+      <div class="chips done-wins" data-done-windows>${wins}</div>
+      <div class="list" data-done-list>
+        ${rows || `<p class="m" style="padding:8px 0">no merged issues in the last ${esc(label)}</p>`}
+      </div>`;
+  }
+  return `<details class="done-sec" data-done-sec${expanded ? ' open' : ''}>` +
+    `<summary class="done-sum" data-done-toggle><span class="done-tw">▸</span><span>done · ${esc(label)} (${doneItems.length})</span></summary>` +
+    `${inner}</details>`;
+}
+
+/** Issue detail sheet verdict & failure history card. */
+function verdictsHtml(verdicts = [], q = null, nowSec = Math.floor(Date.now() / 1000)) {
+  const conflict = q?.workflow?.update_conflict;
+  const conflictHtml = conflict
+    ? `<div class="msg a" data-update-conflict><b>update conflict</b>${Array.isArray(conflict.files) && conflict.files.length ? `: ${esc(conflict.files.join(', '))}` : ''}</div>`
+    : '';
+  if (!verdicts.length) return conflictHtml;
+  const [latest, ...rest] = verdicts;
+  const tone = latest.fail ? 'r' : latest.pass ? 'g' : '';
+  const metaBits = [
+    latest.sha ? `@${latest.sha.slice(0, 7)}` : '',
+    latest.pr ? `PR #${latest.pr}` : '',
+    latest.ts ? `${fmtAge(latest.ts, nowSec)} ago` : '',
+  ].filter(Boolean);
+  const histHtml = rest.length
+    ? `<details class="verd-hist" data-verdict-history><summary>previous verdicts (${rest.length})</summary>` +
+      rest.map((v) => {
+        const badge = v.fail ? '<span class="lbl bad">FAIL</span>' : v.pass ? '<span class="lbl ok">PASS</span>' : '<span class="lbl">review</span>';
+        const mb = [v.sha ? `@${v.sha.slice(0, 7)}` : '', v.ts ? `${fmtAge(v.ts, nowSec)} ago` : ''].filter(Boolean).join(' · ');
+        return `<div class="verd-prev"><p class="m">${badge}${mb ? ` ${esc(mb)}` : ''}</p><div class="body-md">${esc(v.body)}</div></div>`;
+      }).join('') + `</details>`
+    : '';
+  return `${conflictHtml}
+    <div class="verd" data-verdicts>
+      <p class="sh ${tone}">verdict · ${latest.fail ? 'FAIL' : latest.pass ? 'PASS' : 'review'}${verdicts.length > 1 ? ` (${verdicts.length})` : ''}</p>
+      ${metaBits.length ? `<p class="m" data-verdict-meta>${esc(metaBits.join(' · '))}</p>` : ''}
+      <div class="body-md verd-body${latest.fail ? ' bad' : ''}" data-last-verdict>${esc(latest.body)}</div>
+      ${histHtml}
+    </div>`;
+}
+
+/** Unqueued repo issues rendered inside the [backlog] sheet with 1-tap [+ queue]. */
+function backlogListHtml(items = [], repo = '', nowSec = Math.floor(Date.now() / 1000)) {
+  if (!items.length) {
+    return `<p class="m" style="padding:12px 0">no unqueued open issues in ${esc(repo)}</p>`;
+  }
+  return `<div class="list" data-backlog-list>${items.map((it) => {
+    const num = Number(it.number);
+    const labels = (it.labels || []).slice(0, 3).map((l) => `<span class="lbl">${esc(l)}</span>`).join(' ');
+    const age = fmtAge(it.created_at, nowSec);
+    return `
+      <div class="row tap" data-backlog-item="${num}">
+        <div class="rm">
+          <span class="rt"><b>#${num}</b> ${esc(it.title)}</span>
+          <span class="rs wrap">${labels}${age ? ` <span class="m">${esc(age)}</span>` : ''}</span>
+        </div>
+        <span class="row-act">
+          <button type="button" data-backlog-queue="${num}"><span>+ queue</span></button>
+        </span>
+      </div>`;
+  }).join('')}</div>`;
 }
 
 function renderScene() {
@@ -1995,13 +3415,16 @@ function renderScene() {
   setSceneOpen(state.sceneOpen);
 }
 
-function sparkSvg(values) {
-  const arr = Array.isArray(values) && values.length ? values : [0, 0, 0, 0, 0, 0, 0];
-  const max = Math.max(1, ...arr);
+function sparkSvg(values, { tight = false } = {}) {
+  const arr = Array.isArray(values) && values.length ? values.map((v) => Number(v) || 0) : [0, 0, 0, 0, 0, 0, 0];
+  const lo = tight ? Math.min(...arr) : Math.min(0, ...arr);
+  const hi = Math.max(...arr);
+  const span = hi - lo;
   const w = 100, h = 18;
   const pts = arr.map((v, i) => {
     const x = arr.length === 1 ? w : (i / (arr.length - 1)) * w;
-    const y = h - 2 - (v / max) * (h - 4);
+    const norm = span > 0 ? (v - lo) / span : (tight && hi !== 0 ? 0.5 : 0);
+    const y = h - 2 - norm * (h - 4);
     return `${x.toFixed(1)},${y.toFixed(1)}`;
   });
   const area = `0,${h} ${pts.join(' ')} ${w},${h}`;
@@ -2018,7 +3441,7 @@ function queueRanks(queue, repo = '') {
   const ranks = new Map();
   queue
     .map((q, i) => ({ q, i }))
-    .filter(({ q }) => !IN_PROGRESS_STAGES.includes(q.stage || 'queued') && (!repo || q.repo === repo))
+    .filter(({ q }) => isActiveQueueItem(q) && !IN_PROGRESS_STAGES.includes(q.stage || 'queued') && (!repo || q.repo === repo))
     .sort((a, b) => (pos(a.q) - pos(b.q)) || (a.i - b.i))
     .forEach(({ q }, k) => ranks.set(`${q.repo}#${q.issue}`, k + 1));
   return ranks;
@@ -2041,11 +3464,11 @@ function renderQueue() {
     issueByKey.set(`${it.repo}#${it.number}`, it);
     openCountByRepo.set(it.repo, (openCountByRepo.get(it.repo) || 0) + 1);
   }
-  const queueByKey = new Map();
+  const activeQueue = activeQueueItems(state.queue);
+  const queuedKeys = queuedKeySet(state.queue);
   const queueCountByRepo = new Map();
-  for (const q of state.queue) {
-    queueByKey.set(`${q.repo}#${q.issue}`, q);
-    if (q.stage !== 'merged') queueCountByRepo.set(q.repo, (queueCountByRepo.get(q.repo) || 0) + 1);
+  for (const q of activeQueue) {
+    queueCountByRepo.set(q.repo, (queueCountByRepo.get(q.repo) || 0) + 1);
   }
   const repoByName = new Map(repos.map((r) => [r.name, r]));
 
@@ -2056,9 +3479,9 @@ function renderQueue() {
     return hay.includes(qLower);
   };
 
-  const ranks = queueRanks(state.queue, state.repoFilter);
-  // Enriched queue items straight from state.queue (preserving queue order)
-  const enrichedQueue = state.queue
+  const ranks = queueRanks(activeQueue, state.repoFilter);
+  // Enriched active queue items (preserving queue order; merged/closed live in `done`)
+  const enrichedQueue = activeQueue
     .filter((q) => !state.repoFilter || q.repo === state.repoFilter)
     .map((q) => {
       const iss = issueByKey.get(`${q.repo}#${q.issue}`);
@@ -2087,10 +3510,12 @@ function renderQueue() {
     .filter((it) => matchesSearch(it.repo, it.number, it.title, it.labels, `${it.stage} ${it.waiting} ${blockedText(it.blocked)}`));
 
   const inProgressItems = enrichedQueue.filter((i) => IN_PROGRESS_STAGES.includes(i.stage));
-  const queuedOnlyItems = enrichedQueue.filter((i) => !IN_PROGRESS_STAGES.includes(i.stage)).sort((a, b) => a.rank - b.rank);
+  const queuedOnlyItems = enrichedQueue
+    .filter((i) => !IN_PROGRESS_STAGES.includes(i.stage))
+    .sort((a, b) => a.rank - b.rank);
 
   const backlogItems = state.issues.filter((it) => {
-    if (it.queued || queueByKey.has(`${it.repo}#${it.number}`)) return false;
+    if (it.queued || queuedKeys.has(queueKey(it.repo, it.number))) return false;
     if (state.repoFilter && it.repo !== state.repoFilter) return false;
     return matchesSearch(it.repo, it.number, it.title, it.labels);
   });
@@ -2160,6 +3585,19 @@ function renderQueue() {
     return `<button type="button" class="${isOn ? 'on' : ''}" data-active-repo="${esc(r.name)}"><span>● ${esc(r.name)} ${r.in_flight}/${r.configured_cap} · ${queueN}</span></button>`;
   }).join('');
 
+  const doneHours = normalizeDoneHours(state.doneHours);
+  const doneExpanded = Boolean(state.doneExpanded);
+  const doneItems = recentDoneItems({
+    recentDone: state.recentDone,
+    status: state.status,
+    queue: state.queue,
+    events: state.doneEvents?.length ? [...(state.events || []), ...state.doneEvents] : state.events,
+    repoFilter: state.repoFilter,
+    search: state.search,
+    hours: doneHours,
+  });
+  const doneHtml = doneSectionHtml(doneItems, { hours: doneHours, expanded: doneExpanded });
+
   let bodySections = '';
   if (state.queueFilter === 'paused') {
     bodySections = `
@@ -2173,11 +3611,13 @@ function renderQueue() {
       <p class="sh">queued (${queuedOnlyItems.length}${state.repoFilter ? ` in ${esc(state.repoFilter)}` : ''})</p>
       <div class="list">
         ${queuedOnlyItems.length ? rowsHtml(queuedOnlyItems) : '<p class="m" style="padding:12px 0">no queued issues</p>'}
-      </div>`;
+      </div>
+      ${doneHtml}`;
   } else {
     bodySections = `
       ${inProgressItems.length ? `<p class="sh g">in progress (${inProgressItems.length})</p><div class="list">${rowsHtml(inProgressItems)}</div>` : ''}
       ${queuedOnlyItems.length ? `<p class="sh">queued (${queuedOnlyItems.length})</p><div class="list">${rowsHtml(queuedOnlyItems)}</div>` : ''}
+      ${doneHtml}
       <p class="sh">open issues (${backlogItems.length}${state.repoFilter ? ` in ${esc(state.repoFilter)}` : ''}${activeReposCount === 0 && pausedReposCount > 0 ? ' · all fleets paused' : ''})</p>
       <div class="list">
         ${shownBacklog.length ? rowsHtml(shownBacklog) : '<p class="m" style="padding:12px 0">no matching issues</p>'}
@@ -2194,6 +3634,7 @@ function renderQueue() {
   $('#main').innerHTML = `
     <div class="tabh">
       <span class="tw"><b>the paddock</b> <span class="m">· queue</span></span>
+      ${setupBadgeHtml(state.setup)}
       <button id="btn-fleets" type="button"><span>fleets…</span></button>
       <button id="btn-drive" type="button"><span>drive now</span></button>
     </div>
@@ -2202,7 +3643,7 @@ function renderQueue() {
 
     <div class="chips">
       <button type="button" class="${state.queueFilter === 'all' && !state.repoFilter ? 'on' : ''}" data-qf="all"><span>all ${state.issues.length}</span></button>
-      <button type="button" class="${state.queueFilter === 'queued' ? 'on' : ''}" data-qf="queued"><span>queued ${state.queue.length}</span></button>
+      <button type="button" class="${state.queueFilter === 'queued' ? 'on' : ''}" data-qf="queued"><span>queued ${activeQueue.length}</span></button>
       ${activeRepoChips}
       <button type="button" class="${state.queueFilter === 'paused' ? 'on' : ''}" data-qf="paused"><span>paused ${pausedReposCount}</span></button>
       ${epics.size && state.queueFilter !== 'paused' ? `<button type="button" class="${state.epicGroup ? 'on' : ''}" data-epic-toggle><span>epics</span></button>` : ''}
@@ -2230,7 +3671,8 @@ function renderQueue() {
     </div>
 
     <div class="filter-bar">
-      <input id="issue-search" type="search" value="${esc(state.search)}" placeholder="${state.queueFilter === 'paused' ? 'filter paused repos…' : `filter ${state.queueFilter === 'queued' ? state.queue.length + ' queued' : state.issues.length + ' open'} issues (repo, #num, title, label)…`}">
+      <input id="issue-search" type="search" value="${esc(state.search)}" placeholder="${state.queueFilter === 'paused' ? 'filter paused repos…' : `filter ${state.queueFilter === 'queued' ? activeQueue.length + ' queued' : state.issues.length + ' open'} issues (repo, #num, title, label)…`}">
+      <button id="btn-backlog" type="button" data-open-backlog><span>backlog${state.repoFilter ? ` · ${esc(state.repoFilter)}` : ''}</span></button>
       <button id="btn-new-issue" type="button"><span>+ new issue</span></button>
     </div>
 
@@ -2240,6 +3682,8 @@ function renderQueue() {
   $('#btn-fleets').addEventListener('click', openFleetsSheet);
   $('#btn-drive').addEventListener('click', () => triggerDrive(state.repoFilter || null));
   bindHostStrip();
+  bindSetupButtons();
+  $('#btn-backlog')?.addEventListener('click', () => openBacklogSheet(state.repoFilter || ''));
   $('#btn-new-issue').addEventListener('click', openNewIssueSheet);
   $('#btn-clear-repo')?.addEventListener('click', () => { state.repoFilter = ''; state.issueLimit = 80; renderQueue(); });
   $('#btn-more-issues')?.addEventListener('click', () => { state.issueLimit += 100; renderQueue(); });
@@ -2294,6 +3738,49 @@ function renderQueue() {
       else state.epicCollapsed.add(slug);
       saveEpicCollapsed();
       renderQueue();
+    });
+  });
+
+  document.querySelectorAll('[data-done-sec]').forEach((el) => {
+    el.addEventListener('toggle', () => {
+      if (Boolean(el.open) === Boolean(state.doneExpanded)) return;
+      state.doneExpanded = Boolean(el.open);
+      localStorage.setItem('drover.done-expanded', state.doneExpanded ? '1' : '0');
+      renderQueue();
+    });
+  });
+
+  document.querySelectorAll('[data-done-win]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const h = normalizeDoneHours(b.dataset.doneWin);
+      state.doneHours = h;
+      localStorage.setItem('drover.done-hours', String(h));
+      renderQueue();
+      refreshDone(h);
+    });
+  });
+
+  document.querySelectorAll('[data-done-repo]').forEach((row) => {
+    row.addEventListener('click', (e) => {
+      if (e.target instanceof Element && e.target.closest('a[href]')) return;
+      const repo = row.dataset.doneRepo;
+      const num = Number(row.dataset.doneNum);
+      const d = doneItems.find((x) => x.repo === repo && x.issue === num);
+      const iss = issueByKey.get(`${repo}#${num}`) || (state.closedIssues || []).find((x) => x.repo === repo && x.number === num);
+      openIssueSheet({
+        repo,
+        number: num,
+        title: iss?.title || d?.title || `(issue #${num})`,
+        body: iss?.body || '',
+        state: iss?.state || 'closed',
+        labels: iss?.labels || [],
+        url: iss?.url || d?.issue_url || '',
+        pr_number: d?.pr_number,
+        pr_url: d?.pr_url,
+        merge_sha: d?.merge_sha,
+        merged_at: d?.merged_at,
+        stage: 'merged',
+      });
     });
   });
 
@@ -2412,7 +3899,7 @@ function bindDag() {
 }
 
 function queueEntry(repo, issue) {
-  return state.queue.find((q) => q.repo === repo && Number(q.issue) === Number(issue)) || null;
+  return pickQueueEntry(state.queue, repo, issue);
 }
 
 function isFirstInRepo(repo, issue) {
@@ -2466,13 +3953,13 @@ function eventSummary(ev) {
   const k = String(ev.kind || '');
   const d = ev.data || {};
   const issueRef = ev.issue != null ? `${ev.repo}#${ev.issue}` : ev.repo;
-  const titleText = d.title ? ` ${d.title}` : '';
+  const titleText = typeof d.title === 'string' && d.title ? ` ${d.title}` : '';
   if (k === 'merged') {
     const pr = d.pr || d.pr_number ? ` · PR #${d.pr || d.pr_number}` : '';
     return {
       sprite: 'merged',
       ascii: '✓',
-      title: `merged into ${d.into || 'staging'}${pr}`,
+      title: `merged into ${d.into || d.integration || 'staging'}${pr}`,
       sub: `${issueRef}${titleText}`,
     };
   }
@@ -2548,6 +4035,24 @@ function eventSummary(ev) {
       title: `${k === 'mirror-failed' ? 'mirror failed' : 'mirrored'} · ${host}${br}${sha}`,
       sub: `${issueRef}${err}`,
       tone: k === 'mirror-failed' ? 'bad' : '',
+    };
+  }
+  if (k === 'setup-scanned') {
+    const n = Array.isArray(d.gaps) ? d.gaps.length : 0;
+    return {
+      sprite: n ? 'needs' : 'done',
+      ascii: n ? '!' : '✓',
+      title: `setup scan · ${n} ${n === 1 ? 'gap' : 'gaps'}`,
+      sub: `${issueRef}${n ? ` · ${trunc(d.gaps.map((g) => g?.id || g?.gap).filter(Boolean).join(', '), 90)}` : ''}`,
+      tone: n ? 'warn' : '',
+    };
+  }
+  if (k === 'gap-closed') {
+    return {
+      sprite: 'done',
+      ascii: '✓',
+      title: `gap closed${d.item ? ` · ${trunc(d.item, 60)}` : ''}`,
+      sub: `${issueRef}${d.sha ? ` · @${String(d.sha).slice(0, 7)}` : ''}`,
     };
   }
   return {
@@ -2714,7 +4219,7 @@ function laneGroup(lane, q, asked) {
 }
 
 function groupLanes(lanes, queue = [], asks = []) {
-  const qByKey = new Map(queue.map((q) => [`${q.repo}#${q.issue}`, q]));
+  const qByKey = queueMapByKey(queue);
   const asked = new Set(asks.map((a) => `${a.repo}#${a.issue}`));
   const groups = { needs: [], working: [], gate: [], recent: [] };
   for (const l of lanes) {
@@ -2734,18 +4239,19 @@ function renderLanes() {
   const groups = groupLanes(state.lanes, state.queue, state.status?.open_asks || []);
   const activeN = groups.needs.length + groups.working.length + groups.gate.length;
 
-  const stageByKey = new Map(state.queue.map((q) => [`${q.repo}#${q.issue}`, q.stage]));
-  const laneStage = (l) => stageByKey.get(`${l.repo}#${l.issue}`)
-    || (['architect', 'design', 'verify'].includes(l.role) ? l.role : '');
-  const laneRow = (l) => `
+  const qByKey = queueMapByKey(state.queue);
+  const laneRow = (l) => {
+    const q = qByKey.get(queueKey(l.repo, l.issue)) || null;
+    return `
     <div class="row tap" data-lane-name="${esc(l.name)}" data-mo-key="${esc(`lane:${l.name}`)}${l.repo && l.issue ? ` ${esc(queueKey(l.repo, l.issue))}` : ''}">
       ${spriteIcon(['rev', 'verify', 'architect', 'design'].includes(l.role) ? 'rev' : 'impl', '>')}
       <div class="rm">
         <span class="rt"><b>${esc(l.name)}</b> ${l.repo && l.issue ? `${esc(l.repo)}#${esc(l.issue)}` : ''}</span>
-        <span class="rs">${stageBadge(laneStage(l))} ${esc(l.role || 'lane')} · ${esc(l.cwd || '')}</span>
+        ${laneMetaHtml(l, q)}
       </div>
-      <span class="tag ${l.state === 'working' || l.state === 'running' ? 'working' : ''}">${esc(l.state)}</span>
+      <span class="tag ${laneStateTone(l.state)}">${esc(l.state)}</span>
     </div>`;
+  };
 
   const repoRow = (r) => {
     const openN = countsByRepo.get(r.name) || 0;
@@ -2769,6 +4275,7 @@ function renderLanes() {
   $('#main').innerHTML = `
     <div class="tabh">
       <span class="tw"><b>lanes</b> <span class="m">· shed</span></span>
+      ${setupBadgeHtml(state.setup)}
       <button id="btn-drive-lanes" type="button"><span>drive now</span></button>
     </div>
     ${hostStripHtml(state.status)}
@@ -2792,6 +4299,7 @@ function renderLanes() {
 
   $('#btn-drive-lanes').addEventListener('click', () => triggerDrive(null));
   bindHostStrip();
+  bindSetupButtons();
   $('#btn-toggle-repos').addEventListener('click', () => {
     state.reposExpanded = !state.reposExpanded;
     localStorage.setItem('drover.repos-expanded', state.reposExpanded ? '1' : '0');
@@ -2799,7 +4307,10 @@ function renderLanes() {
   });
   bindPauseButtons($('#main'));
   document.querySelectorAll('[data-lane-name]').forEach((row) => {
-    row.addEventListener('click', () => openLaneTail(row.dataset.laneName));
+    row.addEventListener('click', (e) => {
+      if (e.target instanceof Element && e.target.closest('a[href]')) return;
+      openLaneTail(row.dataset.laneName);
+    });
   });
   applyMoments();
   document.querySelectorAll('[data-repo-jump]').forEach((row) => {
@@ -2810,6 +4321,408 @@ function renderLanes() {
       location.hash = 'queue';
       localStorage.setItem('drover.tab', 'queue');
       renderAll();
+    });
+  });
+}
+
+function jobDotTone(status) {
+  if (status === 'running') return 'run';
+  if (status === 'ok') return 'ok';
+  if (status === 'error') return 'bad';
+  if (status === 'skipped') return 'skip';
+  return 'never';
+}
+
+function jobViewModel(job, { lanes = null, runningKeys = null, nowSec = Math.floor(Date.now() / 1000) } = {}) {
+  const eff = effectiveJobStatus(job, lanes, runningKeys);
+  return {
+    eff,
+    toneTag: jobToneTag(job),
+    cadence: fmtCadence(job.interval_secs),
+    timing: jobTiming(job, nowSec, eff.isRunning),
+    openIss: jobOpenIssue(job),
+    metrics: Array.isArray(job.metrics) ? job.metrics : [],
+  };
+}
+
+function jobRowHtml(job, opts = {}) {
+  const { eff, toneTag, cadence, timing, openIss, metrics } = jobViewModel(job, opts);
+  const metricChips = metrics.map((m) => {
+    const t = metricTrend(m);
+    return `<span class="jmet ${t.tone}">${esc(t.label)}</span>`;
+  });
+  if (!metricChips.length && (eff.status === 'skipped' || job.skip_reason)) {
+    const reason = String(job.skip_reason || 'skipped').replace(/^skip:\s*/i, '');
+    metricChips.push(`<span class="jmet m">skip: ${esc(reason)}</span>`);
+  }
+  const nextHtml = timing.due ? `<span class="jdue">${esc(timing.nextText)}</span>` : esc(timing.nextText);
+  const issueHtml = openIss
+    ? `<button type="button" class="job-iss" data-job-issue-repo="${esc(job.repo)}" data-job-issue-num="${openIss.number}" title="${esc(openIss.title || `open issue #${openIss.number}`)}">#${openIss.number}</button>`
+    : '';
+  const busyRun = eff.isRunning;
+  return `
+    <div class="row tap job-row${eff.isRunning ? ' is-running' : ''}${job.enabled === false ? ' is-disabled' : ''}"
+      data-job-repo-row="${esc(job.repo)}"
+      data-job-name="${esc(job.job)}"
+      ${eff.activeLane ? `data-job-lane="${esc(eff.activeLane)}"` : ''}>
+      <i class="jdot ${jobDotTone(eff.status)}" title="${esc(eff.status)}" aria-hidden="true">●</i>
+      <div class="rm">
+        <span class="rt job-head">
+          <b>${esc(job.job)}</b>
+          ${toneTag ? `<span class="lbl ${toneTag.cls}">${esc(toneTag.text)}</span>` : ''}
+          ${cadence ? `<span class="jcad">${esc(cadence)}</span>` : ''}
+          <span class="lbl jst-${esc(eff.status)}">${esc(eff.status)}</span>
+          ${issueHtml}
+        </span>
+        <span class="rs job-meta">${esc(timing.lastText)} · ${nextHtml}${metricChips.length ? ` · ${metricChips.join(' · ')}` : ''}</span>
+      </div>
+      <span class="row-act">
+        <button type="button" class="job-run" data-job-run-repo="${esc(job.repo)}" data-job-run-name="${esc(job.job)}"${busyRun ? ' aria-busy="true" disabled' : ''}><span>${busyRun ? 'running' : 'run'}</span></button>
+      </span>
+    </div>`;
+}
+
+function jobSheetHtml(job, opts = {}) {
+  const { events = [], nowSec = Math.floor(Date.now() / 1000) } = opts;
+  const { eff, toneTag, cadence, timing, openIss, metrics } = jobViewModel(job, { ...opts, nowSec });
+  const hist = Array.isArray(job.metric_history) ? job.metric_history : (Array.isArray(job.history) ? job.history : []);
+  const recentEvs = jobEventsFor(events, job.repo, job.job).slice(0, 5);
+  const evTail = recentEvs.map((ev) => ev.data?.tail || ev.data?.output || ev.data?.body || ev.data?.detail || '').find(Boolean) || '';
+  const tail = String(job.last_tail || job.last_output || job.tail || evTail || '');
+  const lastAt = job.last_run_at ? `${timing.lastText} (${new Date(Number(job.last_run_at) * 1000).toLocaleString()})` : 'never run';
+  const nextAt = timing.due
+    ? 'due now'
+    : (job.next_run_at && !eff.isRunning && job.enabled !== false && !job.repo_paused
+      ? `${timing.nextText} (${new Date(Number(job.next_run_at) * 1000).toLocaleString()})`
+      : timing.nextText);
+
+  const metricsHtml = metrics.length ? `
+    <p class="sh">ratchet metrics (${metrics.length})</p>
+    <div class="list">
+      ${metrics.map((m) => {
+        const t = metricTrend(m);
+        const samples = Array.isArray(m.history) ? m.history.map((x) => (typeof x === 'object' ? Number(x?.value) : Number(x))).filter(Number.isFinite) : [];
+        const betterNote = m.better ? ` · ${esc(m.better)} is better` : '';
+        const prevNote = t.prevText ? `prev ${esc(t.prevText)}` : 'initial baseline';
+        return `
+          <div class="jmet-row">
+            <div><b>${esc(t.name)}</b> <span class="m">(${prevNote}${betterNote})</span></div>
+            <div class="jmet-val ${t.tone}">${esc(t.valText)}${t.state === 'slipped' ? ' slipped' : ''}${t.arrow ? ` ${t.arrow}` : ''}</div>
+            ${samples.length >= 2 ? `<div style="flex-basis:100%">${sparkSvg(samples, { tight: true })}</div>` : ''}
+          </div>`;
+      }).join('')}
+    </div>` : '';
+
+  const historyHtml = hist.length ? `
+    <p class="sh">metric history (${hist.length})</p>
+    <div class="list">
+      ${hist.slice(0, 10).map((h) => {
+        const when = fmtAge(h.ts || h.at, nowSec);
+        const vals = Array.isArray(h.metrics)
+          ? h.metrics.map((m) => metricTrend(m).label).join(' · ')
+          : (h.value != null ? fmtMetricValue(h.value, h.unit) : String(h.summary || h.status || ''));
+        return `<div class="jmet-row"><span class="m">${esc(when || 'run')}</span><span class="jmet-val">${esc(vals)}</span></div>`;
+      }).join('')}
+    </div>` : '';
+
+  const recentEvsHtml = recentEvs.length ? `
+    <p class="sh">recent runs (${recentEvs.length})</p>
+    <div class="list">
+      ${recentEvs.map((ev) => {
+        const st = String(ev.data?.status || ev.kind || '');
+        const detail = String(ev.data?.summary || ev.data?.detail || '');
+        return `
+          <div class="jmet-row">
+            <span><b>${esc(st)}</b>${detail ? ` <span class="m">${esc(trunc(detail, 72))}</span>` : ''}</span>
+            <span class="m">${esc(fmtAge(ev.ts, nowSec))}</span>
+          </div>`;
+      }).join('')}
+    </div>` : '';
+
+  return `<div data-job-sheet data-job-sheet-repo="${esc(job.repo)}" data-job-sheet-name="${esc(job.job)}">
+    <div class="job-head" style="margin-bottom:var(--s2)">
+      ${toneTag ? `<span class="lbl ${toneTag.cls}">${esc(toneTag.text)}</span>` : ''}
+      ${cadence ? `<span class="lbl">every ${esc(cadence)}</span>` : ''}
+      <span class="lbl jst-${esc(eff.status)}">${esc(eff.status)}</span>
+      ${job.enabled === false ? '<span class="lbl paused">disabled</span>' : ''}
+      ${job.repo_paused ? '<span class="lbl paused">repo paused</span>' : ''}
+    </div>
+    <p class="m">last: ${esc(lastAt)}</p>
+    <p class="m">next: ${esc(nextAt)}</p>
+    <div class="bar">
+      <button type="button" data-sheet-job-run="${esc(job.repo)}" data-sheet-job-name="${esc(job.job)}"${eff.isRunning ? ' aria-busy="true" disabled' : ''}><span>${eff.isRunning ? 'running' : 'run now'}</span></button>
+      ${eff.activeLane ? `<button type="button" data-sheet-job-lane="${esc(eff.activeLane)}"><span>lane log</span></button>` : ''}
+      ${openIss ? `<button type="button" data-sheet-job-issue="${openIss.number}"><span>issue #${openIss.number}</span></button>` : ''}
+    </div>
+    ${job.skip_reason ? `<p class="sh">skip reason</p><p class="msg a">${esc(job.skip_reason)}</p>` : ''}
+    ${metricsHtml}
+    ${historyHtml}
+    ${job.last_summary ? `<p class="sh">last summary</p><div class="body-md">${esc(job.last_summary)}</div>` : ''}
+    ${tail ? `<p class="sh">last output tail</p>${laneLogHtml(tail)}` : ''}
+    ${recentEvsHtml}
+  </div>`;
+}
+
+function openJobIssue(repo, num, fallback = null) {
+  const found = (state.issues || []).find((x) => x.repo === repo && Number(x.number) === Number(num));
+  if (found) { openIssueSheet(found); return; }
+  openIssueSheet({
+    repo,
+    number: Number(num),
+    title: fallback?.title || `issue #${num}`,
+    url: fallback?.url || '',
+    state: 'open',
+    labels: [],
+    body: '',
+  });
+}
+
+function openJobSheet(job) {
+  const openIss = jobOpenIssue(job);
+  openSheet(`${job.repo} · ${job.job}`, jobSheetHtml(job, {
+    events: state.events,
+    lanes: state.lanes,
+    runningKeys: state.jobRunning,
+  }), (root) => {
+    root.querySelector('[data-sheet-job-run]')?.addEventListener('click', () => {
+      triggerJobRun(job.repo, job.job);
+      closeSheet();
+    });
+    const laneBtn = root.querySelector('[data-sheet-job-lane]');
+    if (laneBtn) laneBtn.addEventListener('click', () => openLaneTail(laneBtn.dataset.sheetJobLane));
+    const issBtn = root.querySelector('[data-sheet-job-issue]');
+    if (issBtn) issBtn.addEventListener('click', () => openJobIssue(job.repo, Number(issBtn.dataset.sheetJobIssue), openIss));
+  });
+}
+
+function refreshOpenJobSheet() {
+  const sheet = typeof $ === 'function' ? $('#sheet') : null;
+  if (!sheet || sheet.hidden) return;
+  const marker = typeof document !== 'undefined' ? document.querySelector?.('#sheet-body [data-job-sheet]') : null;
+  if (!marker) return;
+  const repo = marker.dataset?.jobSheetRepo;
+  const name = marker.dataset?.jobSheetName;
+  const latest = (state.jobs || []).find((j) => j.repo === repo && j.job === name);
+  if (!latest) return;
+  const body = $('#sheet-body');
+  const prevScroll = body?.scrollTop || 0;
+  openJobSheet(latest);
+  if (body && prevScroll) body.scrollTop = prevScroll;
+}
+
+const jobRunPending = new Map();
+
+function clearJobRunPending(key) {
+  const entry = jobRunPending.get(key);
+  if (entry?.timer != null && typeof clearTimeout === 'function') clearTimeout(entry.timer);
+  jobRunPending.delete(key);
+  state.jobRunning.delete(key);
+}
+
+function reconcileJobRunning(nowMs = Date.now()) {
+  if (!jobRunPending.size) return false;
+  let changed = false;
+  for (const [key, entry] of [...jobRunPending.entries()]) {
+    if (entry.inFlight) continue;
+    const { repo, jobName } = entry;
+    const job = (state.jobs || []).find((j) => j.repo === repo && j.job === jobName) || { repo, job: jobName };
+    const live = hasLiveJobLane(job, state.lanes);
+    const raw = String(job?.status || '').trim().toLowerCase();
+    const completedNew = Number(job?.last_run_at) > entry.prevLastRunAt && Boolean(savedJobStatus(raw));
+    const expired = entry.expiresAt > 0 && nowMs >= entry.expiresAt;
+    if (live || completedNew || expired) {
+      clearJobRunPending(key);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+async function triggerJobRun(repo, jobName, fetchFn = fetch) {
+  const key = `${repo}/${jobName}`;
+  if (state.jobRunning.has(key)) return;
+  const existing = (state.jobs || []).find((j) => j.repo === repo && j.job === jobName);
+  const prevLastRunAt = Number(existing?.last_run_at) || 0;
+  state.jobRunning.add(key);
+  jobRunPending.set(key, { repo, jobName, inFlight: true, prevLastRunAt, expiresAt: 0, timer: null });
+  if (state.tab === 'jobs') renderJobs();
+  refreshOpenJobSheet();
+  syncHeader();
+  let keepPending = false;
+  try {
+    const r = await fetchFn(`/api/v1/jobs/${encodeURIComponent(repo)}/${encodeURIComponent(jobName)}/run`, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ force: true }),
+    });
+    builds?.seen?.('x-build', r.headers?.get?.('x-build'));
+    if (r.status === 409) {
+      showToast(`${repo}/${jobName} is already running`, 'a');
+      keepPending = true;
+    } else if (r.status === 404 || r.status === 405 || r.status === 501) {
+      showToast('single-job run not available on this drover server yet', 'a');
+      return;
+    } else if (!r.ok) {
+      let txt = `${r.status}`;
+      try { const j = await r.json(); txt = j.error || txt; } catch {}
+      throw new Error(txt);
+    } else {
+      showToast(`started ${repo}/${jobName}`, 'g');
+      keepPending = true;
+    }
+    if (keepPending) {
+      const entry = jobRunPending.get(key);
+      if (entry) {
+        entry.inFlight = false;
+        entry.expiresAt = Date.now() + JOB_RUN_HOLD_MS;
+        if (typeof setTimeout === 'function') {
+          entry.timer = setTimeout(() => {
+            if (!jobRunPending.has(key)) return;
+            clearJobRunPending(key);
+            if (state.tab === 'jobs') renderJobs();
+            refreshOpenJobSheet();
+            syncHeader();
+          }, JOB_RUN_HOLD_MS);
+        }
+      }
+      await refresh(true);
+      reconcileJobRunning();
+    }
+  } catch (e) {
+    keepPending = false;
+    showToast(`run ${jobName} failed: ${e.message}`, 'r');
+  } finally {
+    if (!keepPending) clearJobRunPending(key);
+    if (state.tab === 'jobs') renderJobs();
+    refreshOpenJobSheet();
+    syncHeader();
+  }
+}
+
+async function triggerFleetOp(opId) {
+  const op = FLEET_OPS.find((x) => x.id === opId);
+  if (!op || state.opsBusy.has(op.id)) return;
+  state.opsBusy.add(op.id);
+  if (state.tab === 'jobs') renderJobs();
+  showToast(`running ${op.label}…`, 'a');
+  try {
+    const res = await api(op.path, op.body ? { method: 'POST', body: JSON.stringify({}) } : { method: 'POST' });
+    showToast(opsSummary(op.label, res), 'g');
+    await refresh(true);
+  } catch (e) {
+    showToast(`${op.label} failed: ${e.message}`, 'r');
+  } finally {
+    state.opsBusy.delete(op.id);
+    if (state.tab === 'jobs') renderJobs();
+  }
+}
+
+function renderJobs(nowSec = Math.floor(Date.now() / 1000)) {
+  const repos = state.status?.repos || [];
+  const grouped = groupJobsByRepo(state.jobs || [], repos, state.lanes || [], state.jobRunning, nowSec);
+  const activeRepoNames = new Set(grouped.active.map((g) => g.repo));
+  const activeJobCount = grouped.active.reduce((sum, g) => sum + g.jobs.length, 0);
+
+  const opsHtml = FLEET_OPS.map((op) => {
+    const busy = state.opsBusy.has(op.id);
+    return `<button type="button" data-fleet-op="${esc(op.id)}"${busy ? ' aria-busy="true" disabled' : ''}><span>${esc(op.label)}</span></button>`;
+  }).join('');
+
+  const activeRepoChips = grouped.active.map((g) => {
+    const isOn = state.repoFilter === g.repo;
+    const suffix = g.running ? ` · ${g.running}▶` : (g.due ? ` · ${g.due} due` : '');
+    return `<button type="button" class="${isOn ? 'on' : ''}" data-job-repo="${esc(g.repo)}"><span>● ${esc(g.repo)} ${g.jobs.length}${suffix}</span></button>`;
+  }).join('');
+
+  const renderGroupSection = (g, showPausedBadge = false) => `
+    <p class="sh">${esc(g.repo)} (${g.jobs.length})${showPausedBadge ? ' <span class="lbl paused">paused</span>' : ''}</p>
+    <div class="list" data-jobs-group="${esc(g.repo)}">
+      ${g.jobs.map((j) => jobRowHtml(j, { lanes: state.lanes, runningKeys: state.jobRunning, nowSec })).join('')}
+    </div>`;
+
+  let bodyHtml = '';
+  if (state.jobsStatus === 'unsupported') {
+    bodyHtml = `
+      <p class="msg a" data-jobs-unsupported>scheduled jobs list (<code>/api/v1/jobs</code>) is not exposed by this drover server yet — fleet ops above remain available.</p>`;
+  } else {
+    const errBanner = state.jobsStatus === 'error'
+      ? `<p class="msg r" data-jobs-error>failed to load jobs: ${esc(state.jobsError || 'unavailable')} <button type="button" data-jobs-retry><span>retry</span></button></p>`
+      : '';
+    if (state.repoFilter) {
+      const target = [...grouped.active, ...grouped.paused].find((g) => g.repo === state.repoFilter);
+      bodyHtml = errBanner + (target
+        ? renderGroupSection(target, target.paused)
+        : `<p class="m" style="padding:12px 0">no scheduled jobs for ${esc(state.repoFilter)}</p>`);
+    } else {
+      const activeHtml = grouped.active.length
+        ? grouped.active.map((g) => renderGroupSection(g, false)).join('')
+        : (grouped.paused.length ? '<p class="m" style="padding:8px 0">no active repo jobs</p>' : '<p class="m" style="padding:12px 0">no scheduled jobs configured</p>');
+      const pausedDisclosure = grouped.paused.length ? `
+        <div class="jobs-paused-wrap">
+          <button type="button" id="btn-jobs-paused" class="jobs-paused-btn" data-jobs-paused-toggle aria-expanded="${String(state.jobsPausedExpanded)}">
+            <span>paused repos (${grouped.paused.length}) ${state.jobsPausedExpanded ? '▾' : '▸'}</span>
+          </button>
+        </div>
+        ${state.jobsPausedExpanded ? `<div data-jobs-paused-list>${grouped.paused.map((g) => renderGroupSection(g, true)).join('')}</div>` : ''}` : '';
+      bodyHtml = errBanner + activeHtml + pausedDisclosure;
+    }
+  }
+
+  $('#main').innerHTML = `
+    <div class="tabh">
+      <span class="tw"><b>jobs</b> <span class="m">· schedule &amp; ratchet</span></span>
+    </div>
+    <div class="jobs-ops" data-jobs-ops>${opsHtml}</div>
+    ${state.jobsStatus !== 'unsupported' ? `
+    <div class="chips" data-jobs-repos>
+      <button type="button" class="${!state.repoFilter ? 'on' : ''}" data-job-repo=""><span>all ${activeJobCount}</span></button>
+      ${activeRepoChips}
+      ${state.repoFilter && !activeRepoNames.has(state.repoFilter) ? `<button type="button" class="on" data-job-repo=""><span>repo:${esc(state.repoFilter)} ×</span></button>` : ''}
+    </div>` : ''}
+    ${bodyHtml}
+  `;
+
+  document.querySelectorAll('[data-fleet-op]').forEach((btn) => {
+    btn.addEventListener('click', () => triggerFleetOp(btn.dataset.fleetOp));
+  });
+  document.querySelectorAll('[data-job-repo]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const rname = btn.dataset.jobRepo;
+      state.repoFilter = rname && state.repoFilter !== rname ? rname : '';
+      renderJobs();
+    });
+  });
+  document.querySelector('[data-jobs-paused-toggle]')?.addEventListener('click', () => {
+    state.jobsPausedExpanded = !state.jobsPausedExpanded;
+    localStorage.setItem('drover.jobs-paused-expanded', state.jobsPausedExpanded ? '1' : '0');
+    renderJobs();
+  });
+  document.querySelector('[data-jobs-retry]')?.addEventListener('click', () => refresh(false));
+  document.querySelectorAll('[data-job-run-name]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      triggerJobRun(btn.dataset.jobRunRepo, btn.dataset.jobRunName);
+    });
+  });
+  document.querySelectorAll('[data-job-issue-num]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const repo = btn.dataset.jobIssueRepo;
+      const num = Number(btn.dataset.jobIssueNum);
+      const job = (state.jobs || []).find((j) => j.repo === repo && jobOpenIssue(j)?.number === num);
+      openJobIssue(repo, num, job ? jobOpenIssue(job) : null);
+    });
+  });
+  document.querySelectorAll('[data-job-name]').forEach((row) => {
+    row.addEventListener('click', () => {
+      const repo = row.dataset.jobRepoRow;
+      const name = row.dataset.jobName;
+      const job = (state.jobs || []).find((j) => j.repo === repo && j.job === name);
+      if (!job) return;
+      const eff = effectiveJobStatus(job, state.lanes, state.jobRunning);
+      if (eff.isRunning && eff.activeLane) openLaneTail(eff.activeLane);
+      else openJobSheet(job);
     });
   });
 }
@@ -2832,13 +4745,15 @@ function openIssueSheet(it, focusBlockers = false) {
   const queued = Boolean(q);
   const stage = q?.stage || it.stage || 'queued';
   const parked = stage === 'parked';
+  const { canQueueAct, canRemove, canEnqueue } = issueSheetActions(q, it);
   const blockedBy = q?.blocked_by || [];
   const labels = (it.labels || []).map((l) => `<span class="lbl">${esc(l)}</span>`).join(' ');
   const waiting = q?.waiting || it.waiting;
   const pr = q?.pr_number || it.pr_number;
   const issueHref = anvilLink('issues', it.repo, it.number, q?.issue_url || it.url);
-  const prLine = prInlineHtml(q || { repo: it.repo, issue: it.number, pr_number: pr }, { ci: false });
+  const prLine = prInlineHtml(q || { repo: it.repo, issue: it.number, pr_number: pr, pr_url: it.pr_url }, { ci: false });
   const checks = latestChecks(state.events, it.repo, it.number);
+  const verdicts = issueVerdicts(q, state.events || [], it.repo, it.number);
   const repoCfg = (state.status?.repos || []).find((r) => r.name === it.repo);
   const ckSha = String(checks?.data?.head_sha || '');
   const ckNow = checks && (!q?.head_sha || !ckSha || ckSha === q.head_sha) ? (checks.kind === 'checks-pass' ? 'pass' : 'fail') : '';
@@ -2846,36 +4761,42 @@ function openIssueSheet(it, focusBlockers = false) {
   const loop = queued ? loopInfo(q, state.status) : null;
   const blkOpen = focusBlockers || blockedBy.length > 0;
   const ci = ciChipHtml(ciStatus(q || { repo: it.repo, issue: it.number }, state.events || [], it.repo, it.number, true));
+  const mergeShaTag = it.merge_sha
+    ? `<span class="lbl ok" data-merge-sha title="${esc(it.merge_sha)}">merged ${esc(String(it.merge_sha).slice(0, 7))}</span>`
+    : '';
+  const mergedAge = it.merged_at ? ` · merged ${esc(fmtAge(it.merged_at))} ago` : '';
   openSheet(`${it.repo}#${it.number}`, `
     ${stepperHtml(steps, loop)}
     <p><b>${esc(it.title)}</b></p>
     <p class="m">
       state: ${esc(it.state || 'open')} · repo: ${esc(it.repo)} ${it.paused ? '(paused)' : '(active)'}
-      ${queued ? ` · stage: ${esc(stage)}` : ''}
+      ${queued ? ` · stage: ${esc(stage)}` : ''}${mergedAge}
       ${waiting ? ` · ${esc(waiting)}` : ''}
     </p>
     <p class="lnks">
       ${issueHref ? `<a class="lnk" href="${esc(issueHref)}" target="_blank" rel="noopener" data-issue-link>issue #${Number(it.number)}</a>` : ''}
-      ${prLine} ${roundTag(q)} ${ci}
+      ${prLine} ${mergeShaTag} ${roundTag(q)} ${ci}
     </p>
     ${labels ? `<p>${labels}</p>` : ''}
     <div class="bar">
-      ${queued
+      ${canQueueAct
         ? `${isFirstInRepo(it.repo, it.number) ? '' : '<button id="iss-top" type="button"><span>move to top</span></button>'}
            <button id="iss-park" type="button"><span>${parked ? 'unpark' : 'park'}</span></button>
-           <button id="iss-block" type="button" aria-controls="iss-blk" aria-expanded="${blkOpen}"><span>block</span></button>
-           <button id="iss-unqueue" type="button" class="bad"><span>remove from queue</span></button>`
-        : `<button id="iss-enqueue" type="button"><span>enqueue</span></button>`
+           <button id="iss-block" type="button" aria-controls="iss-blk" aria-expanded="${blkOpen}"><span>block</span></button>`
+        : ''
       }
+      ${canRemove ? '<button id="iss-unqueue" type="button" class="bad"><span>remove from queue</span></button>' : ''}
+      ${canEnqueue ? '<button id="iss-enqueue" type="button"><span>enqueue</span></button>' : ''}
       <button id="iss-filter-repo" type="button"><span>filter ${esc(it.repo)}</span></button>
     </div>
-    ${queued ? `
+    ${canQueueAct ? `
     <div class="fd blk" id="iss-blk"${blkOpen ? '' : ' hidden'}>
       <span class="fk">blocked by</span>
       <input id="iss-blockers" type="text" inputmode="numeric" value="${esc(blockedBy.join(', '))}" placeholder="issue numbers, e.g. 12, 14">
       <button id="iss-blockers-save" type="button"><span>set</span></button>
     </div>` : ''}
     <div data-gates-host>${gatesHtml(checks)}</div>
+    <div data-verdicts-host>${verdictsHtml(verdicts, q)}</div>
     <div class="body-md">${esc(it.body || '(no description)')}</div>
   `, (root) => {
     // Older checks may have scrolled out of the board's event window: look them up for this repo.
@@ -2926,8 +4847,15 @@ function openIssueSheet(it, focusBlockers = false) {
 async function loadIssueGates(host, repo, issue) {
   try {
     const evs = await api(`/api/v1/events?repo=${encodeURIComponent(repo)}&limit=500`);
-    const ev = latestChecks(Array.isArray(evs) ? evs : [], repo, issue);
+    const list = Array.isArray(evs) ? evs : [];
+    const ev = latestChecks(list, repo, issue);
     if (ev && host?.isConnected) host.innerHTML = gatesHtml(ev);
+    const verdHost = host?.parentElement?.querySelector?.('[data-verdicts-host]');
+    if (verdHost?.isConnected) {
+      const q = queueEntry(repo, issue);
+      const vs = issueVerdicts(q, list, repo, issue);
+      if (vs.length) verdHost.innerHTML = verdictsHtml(vs, q);
+    }
   } catch {}
 }
 
@@ -3025,34 +4953,591 @@ function openHostSheet() {
   openSheet('limits & barn', hostSheetHtml(state.status));
 }
 
+function openSetupSheet() {
+  const setup = state.setup || normalizeSetup(state.setupRaw, { status: state.status, events: state.events, issues: state.issues });
+  const title = setup.available
+    ? `setup · ${setup.total} ${setup.total === 1 ? 'gap' : 'gaps'}`
+    : 'setup · gaps';
+  openSheet(title, setupSheetHtml(setup, { filter: state.setupFilter, busy: state.setupBusy }), (root) => {
+    root.querySelector('[data-setup-refresh]')?.addEventListener('click', () => refreshSetup());
+    root.querySelectorAll('[data-setup-filter]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.setupFilter = b.dataset.setupFilter || 'all';
+        openSetupSheet();
+      });
+    });
+    root.querySelectorAll('[data-gap-open-repo]').forEach((row) => {
+      row.addEventListener('click', (e) => {
+        if (e.target instanceof Element && e.target.closest('a[href]')) return;
+        const repo = row.dataset.gapOpenRepo;
+        const num = Number(row.dataset.gapOpenNum);
+        const q = pickQueueEntry(state.queue, repo, num);
+        const it = (state.issues || []).find((x) => x.repo === repo && Number(x.number) === num)
+          || (q ? { repo: q.repo, number: q.issue, title: q.title || `(issue #${q.issue})`, state: 'open', labels: [] } : null);
+        if (it) openIssueSheet(it);
+      });
+    });
+  });
+}
+
+async function refreshSetup() {
+  if (state.setupBusy) return;
+  state.setupBusy = true;
+  const isOpen = () => !$('#sheet').hidden && Boolean(document.querySelector('#sheet-body [data-setup-sheet]'));
+  if (isOpen()) openSetupSheet();
+  try {
+    state.setupRaw = await fetchSetup({ quiet: false });
+    syncSetup();
+    const s = state.setup;
+    if (!s.available) showToast('setup registry unavailable', 'a');
+    else showToast(`setup refreshed · ${s.total} ${s.total === 1 ? 'gap' : 'gaps'}`, s.required ? 'a' : 'g');
+  } catch (e) {
+    showToast(`setup refresh failed: ${e.message}`, 'r');
+  } finally {
+    state.setupBusy = false;
+    if (isOpen()) openSetupSheet();
+    renderAll();
+  }
+}
+
+function evStr(v) {
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+function evLogText(v) {
+  if (typeof v !== 'string') return '';
+  return v.replace(/\r\n?/g, '\n').replace(/\s+$/, '');
+}
+
+function evValHtml(v) {
+  if (typeof v === 'boolean') return `<span class="lbl">${v ? 'yes' : 'no'}</span>`;
+  if (typeof v === 'number') return esc(String(v));
+  if (typeof v === 'string') {
+    const t = v.trim();
+    if (/^https?:\/\/\S+$/i.test(t)) return `<a class="lnk" href="${esc(t)}" target="_blank" rel="noopener">${esc(t)}</a>`;
+    if (/^[0-9a-f]{40}$/i.test(t) || /^[0-9a-f]{64}$/i.test(t) || (/^[0-9a-f]{12,64}$/i.test(t) && /[a-f]/i.test(t))) {
+      return `<button type="button" class="ev-sha-inline" data-copy-sha="${esc(t)}" title="copy ${esc(t)}"><span>${esc(t.slice(0, 7))}</span></button>`;
+    }
+    if (v.includes('\n')) return `<pre class="ev-log">${esc(v.replace(/\r\n?/g, '\n'))}</pre>`;
+    return esc(v);
+  }
+  if (Array.isArray(v)) {
+    if (!v.length) return '<span class="m">none</span>';
+    if (v.every((x) => x == null || ['string', 'number', 'boolean'].includes(typeof x))) return esc(v.map((x) => String(x)).join(', '));
+    return `<pre class="ev-log">${esc(JSON.stringify(v, null, 2))}</pre>`;
+  }
+  return `<pre class="ev-log">${esc(JSON.stringify(v, null, 2))}</pre>`;
+}
+
+function evKvHtml(pairs) {
+  const rows = pairs.filter(([, v]) => v !== null && v !== undefined && v !== '');
+  if (!rows.length) return '';
+  return `<dl class="ev-kv" data-ev-kv>${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${evValHtml(v)}</dd>`).join('')}</dl>`;
+}
+
+function evActionsHtml(ev, linkFn = anvilLink) {
+  const d = ev?.data && typeof ev.data === 'object' ? ev.data : {};
+  const prNum = posInt(d.pr ?? d.pr_number);
+  const issueNum = posInt(ev?.issue ?? d.issue);
+  const sha = evStr(d.merge_sha) || evStr(d.head_sha) || evStr(d.sha);
+  const rawUrl = evStr(d.url);
+  const items = [];
+  if (prNum) {
+    const prUrlHint = evStr(d.pr_url) || (/\/(?:pulls?|merge_requests)\/\d+(?:[/?#]|$)/i.test(rawUrl) ? rawUrl : '');
+    const prHref = linkFn('pulls', ev?.repo, prNum, prUrlHint);
+    const diffHref = linkFn('pulls', ev?.repo, prNum, prUrlHint, 'files');
+    if (prHref) items.push(`<a class="btn ev-lnk" href="${esc(prHref)}" target="_blank" rel="noopener" data-ev-pr-link><span>Open PR #${prNum} ↗</span></a>`);
+    if (diffHref) items.push(`<a class="btn ev-lnk" href="${esc(diffHref)}" target="_blank" rel="noopener" data-ev-diff-link><span>Diff ↗</span></a>`);
+  }
+  if (issueNum) {
+    const issueUrlHint = evStr(d.issue_url) || (/\/issues\/\d+(?:[/?#]|$)/i.test(rawUrl) ? rawUrl : '');
+    const issueHref = linkFn('issues', ev?.repo, issueNum, issueUrlHint);
+    if (issueHref) items.push(`<a class="btn ev-lnk" href="${esc(issueHref)}" target="_blank" rel="noopener" data-ev-issue-link><span>Issue #${issueNum} ↗</span></a>`);
+  }
+  if (sha) {
+    items.push(`<button type="button" class="ev-sha" data-copy-sha="${esc(sha)}" title="copy ${esc(sha)}"><span>${esc(sha.slice(0, 7))}</span></button>`);
+  }
+  return items.length ? `<div class="bar ev-act" data-ev-actions>${items.join('')}</div>` : '';
+}
+
+function prSummaryHtml(pr, { hadBody = false, eventTitle = '', eventBody = '' } = {}) {
+  if (!pr || typeof pr !== 'object') return '';
+  const st = pr.draft ? 'draft' : String(pr.state || 'open').toLowerCase();
+  const tone = st === 'open' || st === 'merged' ? 'ok' : st === 'closed' ? 'bad' : '';
+  const head = evStr(pr.head_branch);
+  const base = evStr(pr.base_branch);
+  const branchText = head && base ? `${head} → ${base}` : head || base;
+  const title = evStr(pr.title);
+  const body = evLogText(pr.body);
+  const showTitle = Boolean(title && title !== eventTitle);
+  const showBody = Boolean(body && (!eventBody || body !== eventBody));
+  return `
+    <div class="ev-card" data-ev-pr-summary>
+      <div class="ev-pr-head">
+        <span class="lbl${tone ? ` ${tone}` : ''}" data-ev-pr-state>${esc(st)}</span>
+        ${branchText ? `<span class="m">${esc(branchText)}</span>` : ''}
+      </div>
+      ${showTitle ? `<p class="ev-title" data-ev-pr-title><b>${esc(title)}</b></p>` : ''}
+      ${showBody ? mdHtml(body) : (!hadBody && !body ? '<p class="m">(no description)</p>' : '')}
+    </div>`;
+}
+
+function evFindingsText(d) {
+  const parts = [];
+  const pushUnique = (s) => {
+    const t = evLogText(s);
+    if (t && !parts.includes(t)) parts.push(t);
+  };
+  if (Array.isArray(d.findings) && d.findings.length) {
+    const lines = d.findings.map((f) => {
+      if (typeof f === 'string') return `- ${f}`;
+      if (f && typeof f === 'object') {
+        const loc = evStr(f.file || f.path || f.location);
+        const msg = evStr(f.message || f.reason || f.summary || f.body) || JSON.stringify(f);
+        return loc ? `- \`${loc}\`: ${msg}` : `- ${msg}`;
+      }
+      return `- ${String(f)}`;
+    });
+    pushUnique(lines.join('\n'));
+  } else {
+    pushUnique(d.findings);
+  }
+  pushUnique(d.reason);
+  pushUnique(d.summary);
+  pushUnique(d.body);
+  pushUnique(d.tail);
+  return parts.join('\n\n');
+}
+
+function eventBodyHtml(ev, { activeLanes = [], ask = null } = {}) {
+  const d = ev?.data && typeof ev.data === 'object' ? ev.data : {};
+  const k = String(ev?.kind || '').trim().toLowerCase();
+  const cat = eventDrawerKind(k);
+
+  if (cat === 'pr') {
+    const prNum = posInt(d.pr ?? d.pr_number);
+    const head = evStr(d.head_branch || d.branch);
+    const base = evStr(d.base_branch || d.integration || d.into || d.target);
+    const branchLabel = head && base ? `${head} → ${base}` : base ? `into ${base}` : head;
+    const mergeSha = evStr(d.merge_sha);
+    const headSha = evStr(d.head_sha);
+    const edited = k === 'pr-edit' ? ['title', 'body', 'base', 'draft'].filter((f) => d[f] === true) : [];
+    const kindLabel = k === 'merged' ? 'merged' : k === 'pr-opened' ? 'pr opened' : 'pr edited';
+    const badgeCls = k === 'pr-edit' ? 'lbl' : 'lbl ok';
+    const titleStr = evStr(d.title);
+    const bodyStr = evLogText(d.body);
+    const metaPairs = [
+      ['pr', prNum ? `#${prNum}` : ''],
+      ['branch', branchLabel],
+      ['merge sha', mergeSha],
+      ['head sha', headSha && headSha !== mergeSha ? headSha : (!mergeSha ? headSha : '')],
+      ['updated', edited.length ? edited.join(', ') : ''],
+    ];
+    return `
+      <div class="ev-card" data-ev-pr-meta>
+        <div class="ev-pr-head">
+          <span class="${badgeCls}">${esc(kindLabel)}</span>
+          ${branchLabel ? `<span class="m" data-ev-branch>${esc(branchLabel)}</span>` : '<span class="m" data-ev-branch></span>'}
+        </div>
+        ${evKvHtml(metaPairs)}
+      </div>
+      ${titleStr ? `<p class="ev-title"><b>${esc(titleStr)}</b></p>` : ''}
+      ${bodyStr ? mdHtml(bodyStr) : ''}
+      ${prNum && ev?.repo ? `
+        <div class="ev-pr-host" data-ev-pr-host="${prNum}"><p class="m">loading PR #${prNum}…</p></div>
+        <details class="ev-fold ev-diff-fold" data-ev-diff="${prNum}">
+          <summary class="ev-fold-sum"><span>view diff <i class="ev-tw" aria-hidden="true">▸</i></span></summary>
+          <div class="ev-diff-host" data-ev-diff-host><p class="m">expand to load diff…</p></div>
+        </details>
+      ` : ''}`;
+  }
+
+  if (cat === 'checks-pass') return gatesHtml(ev);
+
+  if (cat === 'error') {
+    const errText = evLogText(d.error || d.message || d.reason);
+    const tailText = evLogText(d.tail || d.stderr || d.output);
+    const isChecksFail = k === 'checks-fail';
+    const files = Array.isArray(d.files) ? d.files.filter(Boolean) : [];
+    const g = isChecksFail ? parseGates(tailText) : null;
+    const headline = isChecksFail && g?.failedNames.length
+      ? `checks failed: ${g.failedNames.join(', ')}`
+      : (errText.split('\n')[0] || (k === 'update-conflict' && files.length ? `update conflict (${files.length} file${files.length === 1 ? '' : 's'})` : (isChecksFail ? 'checks failed' : k || 'error')));
+    const pills = g ? gatePills(g) : [];
+    const gateBits = [];
+    if (g?.total) gateBits.push(`${g.passed}/${g.total - g.skipped} passed`, `${g.failed} failed`);
+    if (g?.skipped) gateBits.push(`${g.skipped} skipped`);
+    if (g?.secs != null) gateBits.push(fmtSecs(g.secs));
+    const extraKv = evKvHtml([
+      ['branch', evStr(d.branch)],
+      ['remote', evStr(d.remote_url)],
+      ['stage', evStr(d.stage)],
+      ['lane', evStr(d.lane)],
+      ['round', d.round],
+      ['exit', d.exit ?? d.exit_code],
+      ['files', files.length ? files : ''],
+    ]);
+    const showErrPre = errText && (errText.includes('\n') || errText.length > 140 || (isChecksFail && errText !== headline));
+    const logBlocks = [
+      showErrPre ? `<pre class="ev-log" data-ev-log>${esc(errText)}</pre>` : '',
+      tailText && tailText !== errText ? `<pre class="ev-log" data-ev-log>${esc(tailText)}</pre>` : '',
+    ].filter(Boolean).join('');
+    return `
+      <div class="ev-banner bad" data-ev-error-banner><b>✗</b> <span>${esc(trunc(headline, 180))}</span></div>
+      ${g?.total ? `<p class="m" data-gate-stats>${esc(gateBits.join(' · '))}</p>` : ''}
+      ${pills.length ? `<p class="gk-f" data-gate-pills>${pills.map(gatePillHtml).join(' ')}</p>` : ''}
+      ${extraKv}
+      ${logBlocks}`;
+  }
+
+  if (cat === 'verdict') {
+    const v = extractVerdict(d);
+    const findings = evFindingsText(d);
+    const meta = [
+      d.round != null ? `<span class="lbl">round ${esc(String(d.round))}</span>` : '',
+      evStr(d.agent || d.reviewer) ? `<span class="m">${esc(evStr(d.agent || d.reviewer))}</span>` : '',
+    ].filter(Boolean).join(' ');
+    return `
+      <div class="ev-pr-head">
+        <span class="ev-verdict ${v.tone}" data-ev-verdict="${v.label.toLowerCase()}">${esc(v.label)}</span>
+        ${meta}
+      </div>
+      ${findings ? mdHtml(findings) : '<p class="m">(no review findings)</p>'}`;
+  }
+
+  if (cat === 'ask') {
+    if (ask && k !== 'ask-answered') return '<div data-ask-sheet></div>';
+    if (k === 'ask-answered') {
+      const responder = evStr(d.answered_by || d.responder || ev?.actor) || 'owner';
+      const qText = evLogText(d.question);
+      const ansRaw = d.answer ?? d.choice ?? d.body;
+      const ansText = typeof ansRaw === 'string' ? evLogText(ansRaw) : (ansRaw != null ? String(ansRaw) : '');
+      return `
+        ${evKvHtml([['ask id', evStr(d.id)], ['responder', responder]])}
+        ${qText ? `<p class="sh">question</p>${mdHtml(qText)}` : ''}
+        <div class="ev-answer" data-ev-answer>
+          <p class="m">answered by <b>${esc(responder)}</b></p>
+          ${ansText ? mdHtml(ansText) : '<p class="m">(empty answer)</p>'}
+        </div>`;
+    }
+    const qText = evLogText(d.question || d.body || d.title);
+    const opts = Array.isArray(d.options) ? d.options.filter(Boolean) : [];
+    return `
+      ${evKvHtml([['kind', evStr(d.kind)], ['ask id', evStr(d.id)]])}
+      <div data-ev-question>${qText ? mdHtml(qText) : '<p class="m">(no question text)</p>'}</div>
+      ${opts.length ? `<p class="sh">options</p><ol class="ev-opts">${opts.map((o) => `<li>${esc(String(o))}</li>`).join('')}</ol>` : ''}`;
+  }
+
+  if (cat === 'lane') {
+    const laneName = evStr(d.lane || d.name);
+    const role = evStr(d.role) || (k.startsWith('spawn-') ? k.slice(6) : '');
+    const tail = evLogText(d.tail || d.output || d.error);
+    const active = isActiveLane(laneName, activeLanes);
+    const kv = evKvHtml([
+      ['lane', laneName],
+      ['role', role],
+      ['stage', evStr(d.stage)],
+      ['round', d.round],
+      ['branch', evStr(d.branch)],
+      ['agent', evStr(d.agent || d.acp)],
+      ['account', evStr(d.account)],
+      ['reason', evStr(d.reason || d.action)],
+      ['exit', d.exit ?? d.exit_code],
+      ['open pr', typeof d.has_open_pr === 'boolean' ? d.has_open_pr : ''],
+      ['silent', d.silent_secs != null && d.silent_secs !== '' ? fmtSecs(Number(d.silent_secs)) : ''],
+      ['respawns', d.respawns],
+    ]);
+    return `
+      <div class="ev-card" data-ev-lane>
+        ${kv || '<p class="m">(no lane details)</p>'}
+        ${active ? `<div class="bar"><button type="button" class="ev-jump-lane" data-jump-lane="${esc(laneName)}"><span>view lane log ↗</span></button></div>` : ''}
+      </div>
+      ${tail ? `<p class="sh">tail</p><div class="ev-card" data-ev-lane-tail>${laneLogHtml(tail)}</div>` : ''}`;
+  }
+
+  const titleStr = evStr(d.title);
+  const bodyStr = evLogText(d.body);
+  const rest = Object.entries(d).filter(([key]) => key !== 'title' && key !== 'body');
+  const kv = evKvHtml(rest);
+  return `
+    ${titleStr ? `<p class="ev-title"><b>${esc(titleStr)}</b></p>` : ''}
+    ${bodyStr ? mdHtml(bodyStr) : ''}
+    ${kv ? `<div class="ev-card">${kv}</div>` : (!titleStr && !bodyStr ? '<p class="m">(no details)</p>' : '')}`;
+}
+
+function eventSheetHtml(ev, { linkFn = anvilLink, activeLanes = [], ask = null } = {}) {
+  const tsText = ev?.ts ? new Date(ev.ts * 1000).toLocaleString() : '';
+  const metaBits = [
+    `${ev?.repo || ''}${ev?.issue != null ? `#${ev.issue}` : ''}`,
+    tsText,
+    ev?.actor ? `actor: ${ev.actor}` : '',
+  ].filter(Boolean);
+  const cat = eventDrawerKind(ev?.kind);
+  return `
+    <div class="ev-meta">
+      <span>${esc(metaBits.join(' · '))}</span>
+      ${ev?.kind ? `<span class="lbl">${esc(ev.kind)}</span>` : ''}
+    </div>
+    ${evActionsHtml(ev, linkFn)}
+    <div class="ev-body" data-ev-view="${esc(cat)}">${eventBodyHtml(ev, { activeLanes, ask })}</div>
+    <details class="ev-fold ev-raw" data-raw-json>
+      <summary class="ev-fold-sum"><span>raw json <i class="ev-tw" aria-hidden="true">▸</i></span></summary>
+      <pre class="ev-json">${esc(JSON.stringify(ev?.data ?? null, null, 2))}</pre>
+    </details>`;
+}
+
 function openEventSheet(ev) {
   const s = eventSummary(ev);
-  const body = ev.data?.body ? `<div class="body-md">${esc(ev.data.body)}</div>` : '';
+  const d = ev?.data && typeof ev.data === 'object' ? ev.data : {};
   // A still-open ask gets its full interactive card (gallery, approval verbs) in the sheet.
-  const ask = classifyEvent(ev) === 'asks' && ev.data?.id ? findAsk(ev.data.id) : null;
-  openSheet(`${s.title}`, `
-    <p class="m">${esc(ev.repo)}${ev.issue != null ? `#${ev.issue}` : ''} · ${new Date(ev.ts * 1000).toLocaleString()} · actor: ${esc(ev.actor)}</p>
-    ${ask ? '<div data-ask-sheet></div>' : ''}
-    ${ev.data?.title ? `<p><b>${esc(ev.data.title)}</b></p>` : ''}
-    ${ev.kind === 'checks-pass' || ev.kind === 'checks-fail' ? gatesHtml(ev) : ''}
-    ${body}
-    <p class="sh">payload</p>
-    <pre>${esc(JSON.stringify(ev.data, null, 2))}</pre>
-  `, (root) => { if (ask) renderAskCards(root.querySelector('[data-ask-sheet]'), [ask]); });
+  const kindNorm = String(ev?.kind || '').trim().toLowerCase();
+  const ask = eventDrawerKind(kindNorm) === 'ask' && kindNorm !== 'ask-answered' && d.id ? findAsk(d.id) : null;
+  const activeLanes = [...(state.lanes || []), ...(state.status?.active_lanes || [])];
+  openSheet(`${s.title}`, eventSheetHtml(ev, { linkFn: anvilLink, activeLanes, ask }), (root) => {
+    if (ask && root.querySelector('[data-ask-sheet]')) renderAskCards(root.querySelector('[data-ask-sheet]'), [ask]);
+
+    root.querySelectorAll('[data-copy-sha]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const sha = btn.dataset.copySha;
+        if (!sha) return;
+        try {
+          if (!(await copyText(sha))) throw new Error('copy failed');
+          btn.classList.add('ok');
+          showToast(`copied ${sha.slice(0, 7)}`, 'g');
+          setTimeout(() => btn.classList.remove('ok'), 1200);
+        } catch {
+          showToast('copy failed', 'r');
+        }
+      });
+    });
+
+    const jumpBtn = root.querySelector('[data-jump-lane]');
+    if (jumpBtn) {
+      jumpBtn.addEventListener('click', () => openLaneTail(jumpBtn.dataset.jumpLane));
+    }
+
+    const prHost = root.querySelector('[data-ev-pr-host]');
+    if (prHost && ev.repo) {
+      const prNum = Number(prHost.dataset.evPrHost);
+      const eventTitle = evStr(d.title);
+      const eventBody = evLogText(d.body);
+      const hadBody = Boolean(eventBody);
+      api(`/api/v1/repos/${encodeURIComponent(ev.repo)}/prs?open=false`).then((list) => {
+        if (!prHost.isConnected) return;
+        const prs = Array.isArray(list) ? list : [];
+        const match = prs.find((p) => Number(p.number) === prNum);
+        if (match) {
+          prHost.innerHTML = prSummaryHtml(match, { hadBody, eventTitle, eventBody });
+          const brEl = root.querySelector('[data-ev-branch]');
+          if (brEl && (match.head_branch || match.base_branch)) {
+            const full = match.head_branch && match.base_branch
+              ? `${match.head_branch} → ${match.base_branch}`
+              : (match.head_branch || match.base_branch);
+            if (!brEl.textContent || (brEl.textContent.startsWith('into ') && match.head_branch)) {
+              brEl.textContent = full;
+            }
+          }
+        } else {
+          prHost.innerHTML = hadBody
+            ? ''
+            : `<p class="m">PR #${prNum} details unavailable — open PR or expand diff below.</p>`;
+        }
+      }).catch((e) => {
+        if (prHost.isConnected) prHost.innerHTML = `<p class="m">could not load PR #${prNum}: ${esc(e.message)}</p>`;
+      });
+    }
+
+    const diffFold = root.querySelector('[data-ev-diff]');
+    if (diffFold && ev.repo) {
+      const prNum = Number(diffFold.dataset.evDiff);
+      const diffHost = diffFold.querySelector('[data-ev-diff-host]');
+      let loaded = false;
+      diffFold.addEventListener('toggle', async () => {
+        if (!diffFold.open || loaded || !diffHost) return;
+        loaded = true;
+        diffHost.innerHTML = '<p class="m">loading diff…</p>';
+        try {
+          const text = await fetchPrDiff(ev.repo, prNum);
+          if (diffHost.isConnected) diffHost.innerHTML = diffHtml(text);
+        } catch (e) {
+          loaded = false;
+          if (diffHost.isConnected) diffHost.innerHTML = `<p class="msg r">diff unavailable: ${esc(e.message)}</p>`;
+        }
+      });
+    }
+  });
+}
+
+async function openBacklogSheet(initialRepo = '') {
+  const repos = state.status?.repos || [];
+  let repo = initialRepo || state.repoFilter || repos.find((r) => !r.paused)?.name || repos[0]?.name || '';
+  if (!repo) {
+    openSheet('backlog', '<p class="m">no repos attached</p>');
+    return;
+  }
+  const repoOpts = repos.some((r) => r.name === repo)
+    ? repos
+    : [{ name: repo }, ...repos];
+  openSheet(`backlog · ${repo}`, `
+    <div class="bl-bar">
+      <select id="bl-repo" class="inp" aria-label="repository">
+        ${repoOpts.map((r) => `<option value="${esc(r.name)}"${r.name === repo ? ' selected' : ''}>${esc(r.name)}</option>`).join('')}
+      </select>
+      <input id="bl-search" type="search" placeholder="filter backlog (#num, title, label)…">
+    </div>
+    <div data-backlog-host><p class="m">loading open issues for ${esc(repo)}…</p></div>
+  `, (root) => {
+    const host = root.querySelector('[data-backlog-host]');
+    const sel = root.querySelector('#bl-repo');
+    const inp = root.querySelector('#bl-search');
+    let rawIssues = [];
+    let loadedRepo = '';
+    let query = '';
+    const queuedNow = new Set();
+    let seq = 0;
+
+    const renderList = () => {
+      if (!host || loadedRepo !== repo) return;
+      const currentRepo = loadedRepo;
+      const filtered = filterBacklogIssues(rawIssues, state.queue, currentRepo, query)
+        .filter((it) => !queuedNow.has(queueKey(currentRepo, it.number)));
+      host.innerHTML = backlogListHtml(filtered, currentRepo);
+      host.querySelectorAll('[data-backlog-queue]').forEach((btn) => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const targetRepo = currentRepo;
+          const num = Number(btn.dataset.backlogQueue);
+          btn.disabled = true;
+          btn.setAttribute('aria-busy', 'true');
+          try {
+            await api('/api/v1/queue', {
+              method: 'POST',
+              body: JSON.stringify({ repo: targetRepo, issue: num, actor: 'ui' }),
+            });
+            queuedNow.add(queueKey(targetRepo, num));
+            showToast(`queued ${targetRepo}#${num}`, 'g');
+            if (repo === targetRepo && loadedRepo === targetRepo && host.isConnected !== false) renderList();
+            refresh(true);
+          } catch (err) {
+            if (btn.isConnected !== false) {
+              btn.disabled = false;
+              btn.removeAttribute('aria-busy');
+            }
+            showToast(`queue ${targetRepo}#${num} failed: ${err.message}`, 'r');
+          }
+        });
+      });
+      host.querySelectorAll('[data-backlog-item]').forEach((row) => {
+        row.addEventListener('click', (e) => {
+          if (e.target instanceof Element && e.target.closest('button, a[href]')) return;
+          const num = Number(row.dataset.backlogItem);
+          const it = filtered.find((x) => Number(x.number) === num);
+          if (!it) return;
+          const rObj = repos.find((r) => r.name === currentRepo);
+          openIssueSheet({ ...it, repo: currentRepo, paused: Boolean(rObj?.paused) });
+        });
+      });
+    };
+
+    const loadRepo = async (nextRepo) => {
+      const targetRepo = nextRepo;
+      repo = targetRepo;
+      loadedRepo = '';
+      rawIssues = [];
+      const mySeq = ++seq;
+      const titleEl = $('#sheet-title');
+      if (titleEl) titleEl.textContent = `backlog · ${targetRepo}`;
+      if (host) host.innerHTML = `<p class="m">loading open issues for ${esc(targetRepo)}…</p>`;
+      try {
+        const res = await api(`/api/v1/repos/${encodeURIComponent(targetRepo)}/issues`);
+        if (mySeq !== seq || repo !== targetRepo || host?.isConnected === false) return;
+        rawIssues = Array.isArray(res) ? res : [];
+        loadedRepo = targetRepo;
+        renderList();
+      } catch (e) {
+        if (mySeq !== seq || repo !== targetRepo || host?.isConnected === false) return;
+        if (host) host.innerHTML = `<p class="msg r">${esc(e.message)}</p>`;
+      }
+    };
+
+    sel?.addEventListener('change', () => loadRepo(sel.value));
+    inp?.addEventListener('input', () => { query = inp.value; renderList(); });
+    loadRepo(repo);
+  });
+}
+
+async function laneAction(act, name) {
+  if (act !== 'stop' && act !== 'kill') return false;
+  try {
+    await api(`/api/v1/lanes/${encodeURIComponent(name)}/${act}`, {
+      method: 'POST',
+      body: JSON.stringify({ actor: 'ui' }),
+    });
+    showToast(`${act === 'kill' ? 'killed' : 'stopped'} ${name}`, 'g');
+    refresh(true);
+    return true;
+  } catch (e) {
+    showToast(`${act} failed: ${e.message}`, 'r');
+    return false;
+  }
 }
 
 async function openLaneTail(name) {
-  openSheet(`lane · ${name}`, '<p class="m">loading log tail…</p>');
-  try {
-    const res = await api(`/api/v1/lanes/${encodeURIComponent(name)}/tail?lines=140`);
-    $('#sheet-body').innerHTML = laneLogHtml(res.tail);
-  } catch (e) {
-    $('#sheet-body').innerHTML = `<p class="msg r">${esc(e.message)}</p>`;
-  }
+  const lane = (state.lanes || []).find((l) => l.name === name) || { name };
+  const q = lane.repo && lane.issue ? queueEntry(lane.repo, lane.issue) : null;
+  const loadTail = async (logHost) => {
+    if (!logHost) return;
+    logHost.innerHTML = '<p class="m">loading log tail…</p>';
+    try {
+      const res = await api(`/api/v1/lanes/${encodeURIComponent(name)}/tail?lines=140`);
+      if (logHost.isConnected !== false) logHost.innerHTML = laneLogHtml(res.tail);
+    } catch (e) {
+      if (logHost.isConnected !== false) logHost.innerHTML = `<p class="msg r">${esc(e.message)}</p>`;
+    }
+  };
+  openSheet(`lane · ${name}`, `
+    ${laneSheetHeaderHtml(lane, q)}
+    <div data-lane-log><p class="m">loading log tail…</p></div>
+  `, (root) => {
+    const logHost = root.querySelector('[data-lane-log]');
+    const stopBtn = root.querySelector('#lane-stop');
+    const killBtn = root.querySelector('#lane-kill');
+    const confirmBox = root.querySelector('#lane-kill-confirm');
+    const killYes = root.querySelector('#lane-kill-yes');
+    const killNo = root.querySelector('#lane-kill-no');
+    stopBtn?.addEventListener('click', async () => {
+      stopBtn.disabled = true;
+      stopBtn.setAttribute('aria-busy', 'true');
+      const ok = await laneAction('stop', name);
+      if (ok) closeSheet();
+      else { stopBtn.disabled = false; stopBtn.removeAttribute('aria-busy'); }
+    });
+    killBtn?.addEventListener('click', () => {
+      if (confirmBox) confirmBox.hidden = false;
+    });
+    killNo?.addEventListener('click', () => {
+      if (confirmBox) confirmBox.hidden = true;
+    });
+    killYes?.addEventListener('click', async () => {
+      killYes.disabled = true;
+      killYes.setAttribute('aria-busy', 'true');
+      const ok = await laneAction('kill', name);
+      if (ok) closeSheet();
+      else { killYes.disabled = false; killYes.removeAttribute('aria-busy'); }
+    });
+    root.querySelector('#lane-issue')?.addEventListener('click', () => {
+      if (!lane.repo || !lane.issue) return;
+      const iss = (state.issues || []).find((x) => x.repo === lane.repo && x.number === Number(lane.issue));
+      openIssueSheet(iss || { repo: lane.repo, number: Number(lane.issue), title: q?.title || `(issue #${lane.issue})`, body: '' });
+    });
+    root.querySelector('#lane-refresh')?.addEventListener('click', () => loadTail(logHost));
+    loadTail(logHost);
+  });
 }
 
 function openSettingsSheet() {
   const limParts = stripProviderParts(state.status);
+  const setup = state.setup || normalizeSetup(null);
   const curScheme = SCHEMES.find((s) => s.id === state.scheme) || SCHEMES[0];
   openSheet('settings', `
     ${pushSupported(window) ? `
@@ -3070,6 +5555,11 @@ function openSettingsSheet() {
     <div class="bar lim-entry">
       <button type="button" data-open-limits><span>limits</span></button>
       ${limParts.length ? `<span class="lim-sum" data-settings-limits>${limParts.join('<span class="m"> · </span>')}</span>` : ''}
+    </div>
+    <p class="sh">setup &amp; gaps</p>
+    <div class="bar lim-entry">
+      <button type="button" data-open-setup><span>setup</span></button>
+      <span class="lim-sum" data-settings-setup>${setupSummaryHtml(setup)}</span>
     </div>
     <details class="sch-fold" data-scheme-picker>
       <summary class="row tap sch-sum">
@@ -3093,6 +5583,7 @@ function openSettingsSheet() {
     const pushRow = root.querySelector('[data-push-toggle]');
     if (pushRow) bindPushRow(pushRow);
     root.querySelector('[data-open-limits]')?.addEventListener('click', () => openHostSheet());
+    root.querySelector('[data-open-setup]')?.addEventListener('click', () => openSetupSheet());
     root.querySelectorAll('[data-set-scheme]').forEach((row) => {
       row.addEventListener('click', () => {
         applyScheme(row.dataset.setScheme);
@@ -3214,6 +5705,7 @@ function renderAll() {
   renderScene();
   if (state.tab === 'queue') renderQueue();
   else if (state.tab === 'events') renderEvents();
+  else if (state.tab === 'jobs') renderJobs();
   else renderLanes();
 }
 
@@ -3243,7 +5735,7 @@ function isTyping(el) {
   return el instanceof Element && Boolean(el.closest('input, textarea, select, [contenteditable]'));
 }
 
-// v1 keyboard: 1-3 tabs, s scene, / filter, Esc closes the sheet then the scene; never while typing.
+// v1 keyboard: 1-4 tabs, s scene, / filter, Esc closes the sheet then the scene; never while typing.
 function onShortcut(e) {
   // An open mockup lightbox owns the keyboard: arrows step, Esc closes it, other shortcuts wait.
   if (lightbox) {

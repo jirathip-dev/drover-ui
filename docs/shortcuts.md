@@ -7,6 +7,7 @@ Shortcuts work when no text field has focus and no modifier key (`Ctrl`, `Alt`, 
 | `1` | The `queue` tab |
 | `2` | The `events` tab |
 | `3` | The `lanes` tab |
+| `4` | The `jobs` tab |
 | `s` | Scene mode on or off |
 | `/` | Focus the filter |
 | `Esc` | Close the open sheet; in a text field, leave it |
