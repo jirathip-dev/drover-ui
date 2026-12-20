@@ -3,6 +3,30 @@
 // drover serves a push-only /sw.js; a dist/sw.js would replace it and must handle `push` and `notificationclick`.
 
 export const SW_URL = '/sw.js';
+export const PUSH_TIMEOUT_MS = 6000;
+
+/** Race an async push step against a timeout; aborts an AbortController if supported. */
+export function withTimeout(fn, ms = PUSH_TIMEOUT_MS, label = 'push request timed out', timers = {}) {
+  const setT = timers.setTimeout || globalThis.setTimeout;
+  const clearT = timers.clearTimeout || globalThis.clearTimeout;
+  const ac = typeof AbortController === 'function' ? new AbortController() : null;
+  let work;
+  try {
+    work = Promise.resolve(typeof fn === 'function' ? fn(ac ? ac.signal : undefined) : fn);
+  } catch (e) {
+    work = Promise.reject(e);
+  }
+  if (!(ms > 0)) return work;
+  work.catch(() => {});
+  let timer;
+  const limit = new Promise((_, reject) => {
+    timer = setT(() => {
+      if (ac) ac.abort();
+      reject(new Error(label));
+    }, ms);
+  });
+  return Promise.race([work, limit]).finally(() => clearT(timer));
+}
 
 /** Web Push needs a service worker and PushManager (missing on iOS Safari outside an installed PWA). */
 export function pushSupported(win) {
@@ -32,10 +56,18 @@ async function currentSub(nav) {
 }
 
 /** {on, enabled}: on = this browser holds a subscription; enabled = the server has a [push] subject and sends.
- *  A failed key lookup only costs `enabled`: the row must still read (and switch off) a subscription this browser holds. */
-export async function pushStatus({ nav, api }) {
-  const [sub, vk] = await Promise.all([currentSub(nav), api('/api/v1/push/vapid-key').catch(() => null)]);
-  return { on: !!sub, enabled: !!vk?.enabled };
+ *  A failed key lookup only costs `enabled` when this browser already holds a subscription (so the row can still switch off);
+ *  when unsubscribed, surface the failure/timeout so the UI offers retry instead of hanging or claiming `off`. */
+export async function pushStatus({ nav, api, timeoutMs = PUSH_TIMEOUT_MS, timers } = {}) {
+  let keyErr = null;
+  const [sub, vk] = await Promise.all([
+    withTimeout(() => currentSub(nav), timeoutMs, 'service worker timed out', timers),
+    withTimeout((signal) => api('/api/v1/push/vapid-key', signal ? { signal } : {}), timeoutMs, 'push key timed out', timers)
+      .catch((e) => { keyErr = e; return null; }),
+  ]);
+  if (sub) return { on: true, enabled: !!vk?.enabled };
+  if (keyErr) throw keyErr;
+  return { on: false, enabled: !!vk?.enabled };
 }
 
 /** Resolve once `reg` has an active worker: pushManager.subscribe rejects while a first-visit worker is still installing. */
@@ -54,25 +86,31 @@ export function activated(reg) {
 }
 
 /** Turn alerts on: register the worker, subscribe with the server's VAPID key, save the subscription. */
-export async function enablePush({ nav, api, Notification }) {
+export async function enablePush({ nav, api, Notification, timeoutMs = PUSH_TIMEOUT_MS, timers } = {}) {
   // Ask first, while the tap's user activation is still fresh (iOS refuses the prompt after awaits).
   if (Notification && Notification.permission !== 'granted') {
     if ((await Notification.requestPermission()) !== 'granted') throw new Error('notifications blocked');
   }
-  const reg = await activated(await nav.serviceWorker.register(SW_URL));
-  const { key } = await api('/api/v1/push/vapid-key');
+  const reg = await withTimeout(() => nav.serviceWorker.register(SW_URL).then(activated), timeoutMs, 'service worker timed out', timers);
+  const { key } = await withTimeout((signal) => api('/api/v1/push/vapid-key', signal ? { signal } : {}), timeoutMs, 'push key timed out', timers);
   if (!key) throw new Error('server has no push key');
-  const had = await reg.pushManager.getSubscription();
-  const sub = had || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlToBytes(key) }));
+  const had = await withTimeout(() => reg.pushManager.getSubscription(), timeoutMs, 'push subscription timed out', timers);
+  const sub = had || (await withTimeout(
+    () => reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlToBytes(key) }),
+    timeoutMs,
+    'push subscribe timed out',
+    timers,
+  ));
   let res;
   try {
-    res = await api('/api/v1/push/subscribe', {
+    res = await withTimeout((signal) => api('/api/v1/push/subscribe', {
       method: 'POST',
       body: JSON.stringify({ ...sub.toJSON(), label: deviceLabel(nav.userAgent), actor: 'ui' }),
-    });
+      ...(signal ? { signal } : {}),
+    }), timeoutMs, 'push subscribe timed out', timers);
   } catch (e) {
     // The server never saved it: drop the subscription we just made so the row doesn't read "on".
-    if (!had) await sub.unsubscribe().catch(() => {});
+    if (!had) await withTimeout(() => sub.unsubscribe(), timeoutMs, 'push unsubscribe timed out', timers).catch(() => {});
     throw e;
   }
   return { on: true, enabled: !!res.enabled };
@@ -80,18 +118,23 @@ export async function enablePush({ nav, api, Notification }) {
 
 /** Turn alerts off: forget the subscription on the server, then drop it in the browser.
  *  Server first, so a failed DELETE leaves both sides subscribed and the row still truthfully "on". */
-export async function disablePush({ nav, api }) {
-  const sub = await currentSub(nav);
+export async function disablePush({ nav, api, timeoutMs = PUSH_TIMEOUT_MS, timers } = {}) {
+  const sub = await withTimeout(() => currentSub(nav), timeoutMs, 'service worker timed out', timers);
   if (!sub) return { on: false };
   const { endpoint } = sub;
-  await api('/api/v1/push/subscribe', { method: 'DELETE', body: JSON.stringify({ endpoint, actor: 'ui' }) });
-  await sub.unsubscribe();
+  await withTimeout((signal) => api('/api/v1/push/subscribe', {
+    method: 'DELETE',
+    body: JSON.stringify({ endpoint, actor: 'ui' }),
+    ...(signal ? { signal } : {}),
+  }), timeoutMs, 'push unsubscribe timed out', timers);
+  await withTimeout(() => sub.unsubscribe(), timeoutMs, 'push unsubscribe timed out', timers);
   return { on: false };
 }
 
 /** Row value text for the settings sheet. */
 export function pushLabel(st) {
   if (!st) return '…';
+  if (st.error) return /timed out/i.test(st.error) ? 'timed out · retry ↻' : 'failed · retry ↻';
   if (!st.on) return 'off';
   return st.enabled ? '● on' : 'saved · server off';
 }

@@ -39,7 +39,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, blockedHtml, dagLayout, dagNeighbors, dagShown, dagGeom, dagWidth, dagPath, dagSvg, DAG, DAG_TIGHT, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, shedAccountGroups, providerShort, providerTitle, quotaTone, fmtResetIn, paceLeftPct, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, blockedHtml, dagLayout, dagNeighbors, dagShown, dagGeom, dagWidth, dagPath, dagSvg, DAG, DAG_TIGHT, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive };",
     )
 );
 
@@ -915,7 +915,7 @@ const FULL_STATUS = {
   open_asks: [],
 };
 
-test("lanes tab leads with a one-line host strip: heavy slots with holders, the active account and the rest", () => {
+test("lanes tab leads with a one-line host strip: heavy slots with holders, provider % left and chevron", () => {
   const { g, t, host } = sheetSandbox({ status: FULL_STATUS });
   assert.equal(g.hostStripHtml({ repos: [], open_asks: [] }), "", "nothing reported, no strip");
   t.renderLanes();
@@ -924,8 +924,9 @@ test("lanes tab leads with a one-line host strip: heavy slots with holders, the 
   assert.ok(!strip.includes("\n"), "one line");
   assert.match(strip, /data-strip-host>mini</);
   assert.match(strip, /data-strip-heavy>heavy 1\/2 \(cooee#1\)</);
-  assert.match(strip, /data-strip-account="claude\/guyjrt">claude\/guyjrt 43% <i class="dot ok">●<\/i>/);
-  assert.match(strip, /data-strip-more>\+2 accounts</);
+  assert.match(strip, /class="g" data-strip-provider="claude" data-strip-left="57">claude 57%</);
+  assert.match(strip, /<i class="hs-go" aria-hidden="true">▸<\/i>/);
+  assert.ok(!strip.includes("codex"), "all-signed-out provider omitted from compact strip when others are signed in");
   assert.ok(!strip.includes("data-strip-backup"), "healthy backup stays out of the strip");
   assert.equal((host.innerHTML.match(/data-hoststrip/g) || []).length, 1);
   const repoRow = (n) => host.innerHTML.split(`data-repo-jump="${n}"`)[1].split("data-repo-jump=")[0];
@@ -939,42 +940,44 @@ test("lanes tab leads with a one-line host strip: heavy slots with holders, the 
   assert.match(host.innerHTML, /data-hoststrip/, "queue tab shows the strip too");
 });
 
-test("host strip adapts to partial status: heavy only, one account, a failing backup, escaped names", () => {
+test("host strip adapts to partial status: heavy only, flat accounts, a failing backup, escaped names", () => {
   const { g } = sheetSandbox();
   const heavyOnly = g.hostStripHtml({ max_heavy: 2, heavy_active: 2 });
   assert.match(heavyOnly, /class="a" data-strip-heavy>heavy 2\/2</, "full slots warn");
-  assert.ok(!heavyOnly.includes("data-strip-account") && !heavyOnly.includes("data-strip-host"));
+  assert.ok(!heavyOnly.includes("data-strip-provider") && !heavyOnly.includes("data-strip-host"));
   const one = g.hostStripHtml({ accounts: [{ name: "<x>", state: "rate-limited" }] });
-  assert.match(one, /data-strip-account="&lt;x&gt;">&lt;x&gt; limited <i class="dot warn">●<\/i>/);
-  assert.ok(!one.includes("data-strip-more") && !one.includes("<x>"));
-  assert.match(g.hostStripHtml({ accounts: ["a", "b"] }), /\+1 account</);
+  assert.match(one, /class="a" data-strip-provider="&lt;x&gt;">&lt;x&gt; limited</);
+  assert.ok(!one.includes("<x>"));
+  assert.match(g.hostStripHtml({ accounts: ["a", "b"] }), /data-strip-provider="a">a<\/span><span class="m"> · <\/span><span data-strip-provider="b">b</);
   assert.match(g.hostStripHtml({ backup: { state: "<failed>" } }), /class="r" data-strip-backup>backup &lt;failed&gt;</);
 });
 
-test("barn / host sheet lists host + backup, every heavy slot and every account with a 7d bar and badges", () => {
+test("limits & barn sheet renders provider quota cards, collapsed signed-out rows, heavy slots and host/backup", () => {
   const { g } = sheetSandbox();
   const html = g.hostSheetHtml(FULL_STATUS);
+  assert.ok(html.indexOf("data-sheet-limits") < html.indexOf("data-sheet-heavy"), "provider limits precede heavy slots");
+  assert.ok(html.indexOf("data-sheet-heavy") < html.indexOf("data-sheet-host"), "heavy slots precede host/backup");
   assert.match(html, /data-sheet-host[\s\S]*<b>mini<\/b>[\s\S]*uptime 3d/);
   assert.match(html, /data-backup="ok"[\s\S]*streaming · 2m ago/);
   assert.match(html, /heavy slots 1\/2/);
   assert.match(html, /data-heavy-slot="1"[\s\S]*slot 1 · cooee#1 <span class="m">· cooee-1<\/span>[\s\S]*held/);
   assert.match(html, /data-heavy-slot="2"[\s\S]*slot 2 · <span class="m">free<\/span>/);
-  assert.match(html, /shed accounts \(3\)/);
+  assert.match(html, /data-lim-provider="claude"[\s\S]*<b>Claude<\/b>[\s\S]*data-lim-summary="57">57% left</);
   const acct = (n) => html.split(`data-acct="${n}"`)[1].split("data-acct=")[0];
-  assert.match(acct("claude/guyjrt"), /data-acct-active>● active</);
-  assert.match(acct("claude/guyjrt"), /<progress class="u7 " max="100" value="43"><\/progress> 43% 7d/);
+  assert.match(acct("claude/guyjrt"), /data-acct-active>\* active</);
+  assert.match(acct("claude/guyjrt"), /class="lim-fill g" style="width:57%"/);
   assert.match(acct("claude/&lt;w&gt;"), /data-acct-limited>rate-limited</);
-  assert.match(acct("claude/&lt;w&gt;"), /class="u7 hi" max="100" value="95"/);
+  assert.match(acct("claude/&lt;w&gt;"), /class="lim-fill r" style="width:5%"/);
+  assert.match(html, /<details class="lim-out" data-lim-signed-out><summary><span class="lim-tw">▸<\/span> signed out \(1\)<\/summary>/);
   assert.match(acct("codex/default"), /data-acct-out>signed out</);
-  assert.match(acct("codex/default"), /7d usage n\/a/);
   assert.ok(!html.includes("<w>"), "account names escaped");
   assert.match(g.hostSheetHtml({}), /drover reports no host/);
   assert.match(g.hostSheetHtml({ heavy_active: 1 }), /slot 1 · <span class="m">in use<\/span>/, "count without holders");
 });
 
-test("the host strip opens the barn / host sheet on both tabs", () => {
+test("the host strip and Settings [limits] button both open the Limits & Barn sheet", () => {
   assert.ok(appSrc.includes("document.querySelectorAll('[data-hoststrip]').forEach((b) => b.addEventListener('click', () => openHostSheet()))"));
-  assert.ok(appSrc.includes("openSheet('barn / host', hostSheetHtml(state.status))"));
+  assert.ok(appSrc.includes("openSheet('limits & barn', hostSheetHtml(state.status))"));
   const lanes = slice(appSrc, "function renderLanes(", "function openSheet(");
   const queue = slice(appSrc, "function renderQueue(", "function classifyEvent(");
   assert.ok(lanes.includes("bindHostStrip();") && queue.includes("bindHostStrip();"));
@@ -2113,3 +2116,490 @@ test("rail focus (#34): hover brightens only direct blockers/dependents; a tap k
   ctx.__d.bindDag();
   assert.equal(rowCls(), "- - - dag-up dag-me", "a redraw keeps the tapped row focused");
 });
+
+// ---- #45: unwrap nested Shed provider groups, compact 1-line strip, Settings [limits] + T3-style Limits sheet ----
+const NOW45 = 1_800_000_000;
+const NESTED_STATUS = {
+  heavy: { active: 0, max: 2, holders: [] },
+  accounts: [
+    {
+      provider: "antigravity-acp",
+      active: "work",
+      rotation: ["work", "backup"],
+      accounts: [
+        { name: "work", state: "signed_in", max_used_pct: 0, runs: 8, ending: false, windows: [{ id: "quota", used_pct: 0, resets_at: NOW45 + 4 * 3600 + 28 * 60 }] },
+        { name: "backup", state: "signed_in", max_used_pct: 60, runs: 0, ending: true },
+        { name: "default", state: "signed_out", max_used_pct: 100, runs: 0, ending: false },
+      ],
+    },
+    {
+      provider: "claude",
+      active: "guyjrt",
+      rotation: ["guyjrt", "jk"],
+      accounts: [
+        { name: "default", state: "signed_out", max_used_pct: 100, runs: 0, ending: false },
+        { name: "guyjrt", state: "signed_in", max_used_pct: 88, runs: 6, ending: false, windows: [{ id: "7d", used_pct: 88, resets_at: NOW45 + 5 * 86400 + 4 * 3600 }] },
+        { name: "jk", state: "signed_in", max_used_pct: 100, runs: 0, ending: false },
+      ],
+    },
+    {
+      provider: "codex",
+      active: "guyjrt",
+      rotation: ["guyjrt"],
+      accounts: [
+        { name: "guyjrt", state: "signed_in", max_used_pct: 0, runs: 1, ending: false, windows: [{ id: "7d", used_pct: 0, resets_at: NOW45 + 6 * 86400 }] },
+      ],
+    },
+    {
+      provider: "gemini",
+      active: "",
+      rotation: [],
+      accounts: [
+        { name: "default", state: "signed_out", max_used_pct: 0, runs: 0, ending: false },
+      ],
+    },
+  ],
+  repos: [],
+  open_asks: [],
+};
+
+test("#45: shedAccountGroups unwraps nested provider groups with short labels, % left, active, runs, ending and windows", () => {
+  assert.equal(pure.providerShort("antigravity"), "agy");
+  assert.equal(pure.providerShort("antigravity-acp"), "agy");
+  assert.equal(pure.providerShort("claude"), "claude");
+  assert.equal(pure.providerShort("codex"), "codex");
+  assert.equal(pure.providerShort("gemini"), "gemini");
+  assert.equal(pure.providerTitle("antigravity-acp"), "Antigravity");
+  assert.equal(pure.quotaTone(100), "g");
+  assert.equal(pure.quotaTone(50), "g");
+  assert.equal(pure.quotaTone(49), "a");
+  assert.equal(pure.quotaTone(15), "a");
+  assert.equal(pure.quotaTone(14), "r");
+  assert.equal(pure.quotaTone(0), "r");
+
+  const groups = pure.shedAccountGroups(NESTED_STATUS);
+  assert.deepEqual(groups.map((g) => `${g.short}:${g.lead?.account ?? "-"}:${g.lead?.leftPct ?? "-"}:out=${g.signedOut.length}`), [
+    "agy:work:100:out=1",
+    "claude:guyjrt:12:out=1",
+    "codex:guyjrt:100:out=0",
+    "gemini:-:-:out=1",
+  ]);
+  const claude = groups[1];
+  assert.equal(claude.lead.active, true);
+  assert.equal(claude.lead.runs, 6);
+  assert.equal(claude.lead.windows[0].durationSecs, 7 * 86400);
+  assert.equal(groups[0].signedIn[1].ending, true);
+  assert.equal(groups[0].signedIn[1].leftPct, 40);
+  // Flat shedAccounts still returns every unwrapped account across all groups.
+  assert.equal(pure.shedAccounts(NESTED_STATUS).length, 8);
+  // Highest-headroom signed-in account wins when group.active is unset.
+  const noAct = pure.shedAccountGroups({
+    accounts: [{ provider: "claude", active: "", accounts: [
+      { name: "low", state: "signed_in", max_used_pct: 80 },
+      { name: "high", state: "signed_in", max_used_pct: 30 },
+    ] }],
+  });
+  assert.deepEqual([noAct[0].lead.account, noAct[0].lead.leftPct], ["high", 70]);
+});
+
+test("#45: fmtResetIn and paceLeftPct format countdowns and linear pace ticks accurately", () => {
+  assert.equal(pure.fmtResetIn(NOW45 + 5 * 86400 + 4 * 3600, NOW45), "resets in 5d 4h");
+  assert.equal(pure.fmtResetIn(NOW45 + 3 * 86400, NOW45), "resets in 3d");
+  assert.equal(pure.fmtResetIn(NOW45 + 4 * 3600 + 28 * 60, NOW45), "resets in 4h 28m");
+  assert.equal(pure.fmtResetIn(NOW45 + 2 * 3600, NOW45), "resets in 2h");
+  assert.equal(pure.fmtResetIn(NOW45 + 12 * 60, NOW45), "resets in 12m");
+  assert.equal(pure.fmtResetIn(NOW45 + 30, NOW45), "resets in <1m");
+  assert.equal(pure.fmtResetIn(NOW45 - 60, NOW45), "resets soon");
+  assert.equal(pure.fmtResetIn(NOW45 - 7200, NOW45), "", "stale past timestamp omitted");
+  assert.equal(pure.fmtResetIn(null, NOW45), "");
+
+  assert.equal(pure.paceLeftPct({ resetsAt: NOW45 + 3.5 * 86400, durationSecs: 7 * 86400 }, NOW45), 50);
+  assert.equal(pure.paceLeftPct({ resetsAt: NOW45 + 1 * 86400, durationSecs: 7 * 86400 }, NOW45), 14);
+  assert.equal(pure.paceLeftPct({ resetsAt: NOW45 + 4 * 3600, durationSecs: null }, NOW45), null, "unknown duration: no pace tick");
+  assert.equal(pure.paceLeftPct({ resetsAt: NOW45 - 10, durationSecs: 3600 }, NOW45), null, "past reset: no pace tick");
+});
+
+test("#45: compact [lanes] strip renders heavy slots + color-coded provider % left + chevron from nested status", () => {
+  const { t, g, host } = sheetSandbox({ status: NESTED_STATUS });
+  t.renderLanes();
+  const strip = host.innerHTML.split("data-hoststrip")[1].split("</button>")[0];
+  assert.ok(!strip.includes("\n"), "single terminal line");
+  const text = strip.replace(/<[^>]+>/g, "").replace(/^[^>]*>/, "");
+  assert.equal(text, "heavy 0/2 · agy 100% · claude 12% · codex 100%▸");
+  assert.match(strip, /class="g" data-strip-provider="agy" data-strip-left="100">agy 100%</);
+  assert.match(strip, /class="r" data-strip-provider="claude" data-strip-left="12">claude 12%</);
+  assert.match(strip, /class="g" data-strip-provider="codex" data-strip-left="100">codex 100%</);
+  assert.ok(!strip.includes("gemini"), "all-signed-out provider stays out of the compact strip");
+
+  // Amber tier (15-49% left)
+  const amber = g.hostStripHtml({ accounts: [{ provider: "claude", active: "a", accounts: [{ name: "a", state: "signed_in", max_used_pct: 65 }] }] });
+  assert.match(amber, /class="a" data-strip-provider="claude" data-strip-left="35">claude 35%</);
+
+  // All-signed-out fallback: never blank when accounts exist
+  const allOut = g.hostStripHtml({ accounts: [{ provider: "gemini", accounts: [{ name: "default", state: "signed_out" }] }] });
+  assert.match(allOut, /class="r" data-strip-provider="gemini">gemini signed out</);
+});
+
+test("#45: Limits & Barn sheet shows provider cards, segmented bars, pace tick, reset countdowns, badges and collapsed signed-out rows", () => {
+  const { g } = sheetSandbox();
+  const html = g.hostSheetHtml(NESTED_STATUS, NOW45);
+  assert.ok(html.indexOf("data-sheet-limits") < html.indexOf("data-sheet-heavy"), "heavy slots sit cleanly below provider limits");
+
+  const card = (p) => html.split(`data-lim-provider="${p}"`)[1].split("</section>")[0];
+  // Antigravity card: active work 100% left, 8 runs, quota countdown without pace tick, backup ending 40% amber, 1 signed-out collapsed
+  const agy = card("agy");
+  assert.match(agy, /<b>Antigravity<\/b> <span class="m">· work<\/span><\/span><span class="lim-val g" data-lim-summary="100">100% left</);
+  assert.match(agy, /data-acct="antigravity-acp\/work"[\s\S]*data-acct-active>\* active<[\s\S]*data-acct-runs>8 runs<[\s\S]*class="lim-fill g" style="width:100%"[\s\S]*data-lim-reset>resets in 4h 28m</);
+  assert.ok(!agy.includes("data-lim-pace"), "quota window without duration omits pace tick");
+  assert.match(agy, /data-acct="antigravity-acp\/backup"[\s\S]*data-acct-ending>ending<[\s\S]*class="lim-fill a" style="width:40%"/);
+  assert.match(agy, /<details class="lim-out" data-lim-signed-out><summary><span class="lim-tw">▸<\/span> signed out \(1\)<\/summary>/);
+  assert.ok(!/<details[^>]* open/.test(agy), "signed_out starts collapsed");
+
+  // Claude card: active guyjrt 12% left red, 6 runs, 7d pace tick (~74%), resets in 5d 4h
+  const claude = card("claude");
+  assert.match(claude, /<b>Claude<\/b> <span class="m">· guyjrt<\/span><\/span><span class="lim-val r" data-lim-summary="12">12% left</);
+  assert.match(claude, /data-acct-runs>6 runs</);
+  assert.match(claude, /class="lim-fill r" style="width:12%"/);
+  assert.match(claude, /data-lim-pace="74"[^>]*style="left:74%"|style="left:74%" data-lim-pace="74"/);
+  assert.match(claude, /data-lim-reset>resets in 5d 4h</);
+
+  // Codex card: singular "1 run", no signed_out details
+  const codex = card("codex");
+  assert.match(codex, /data-acct-runs>1 run</);
+  assert.ok(!codex.includes("data-lim-signed-out"));
+
+  // Multi-window account + explicit duration_secs + XSS escaping
+  const multiHtml = g.hostSheetHtml({
+    accounts: [{
+      provider: "<prov>",
+      active: "<acc>",
+      accounts: [{
+        name: "<acc>",
+        state: "signed_in",
+        runs: 2,
+        windows: [
+          { id: "5h", used_pct: 30, resets_at: NOW45 + 2 * 3600 + 30 * 60 },
+          { id: "custom", used_pct: 90, resets_at: NOW45 + 3600, duration_secs: 7200 },
+        ],
+      }],
+    }],
+  }, NOW45);
+  assert.ok(!/<prov>|<acc>/.test(multiHtml), "provider and account names escaped");
+  assert.match(multiHtml, /data-lim-win="5h"[\s\S]*resets in 2h 30m[\s\S]*data-win-left="70">70% left<[\s\S]*data-lim-pace="50"/);
+  assert.match(multiHtml, /data-lim-win="custom"[\s\S]*resets in 1h[\s\S]*data-win-left="10">10% left<[\s\S]*data-lim-pace="50"/);
+});
+
+test("#45: Settings sheet includes a [limits] entry that opens the Limits & Barn sheet from any tab", () => {
+  const s = sheetSandbox({ status: NESTED_STATUS });
+  let opened = null;
+  let hostOpened = 0;
+  const on = {};
+  const btn = { addEventListener: (k, f) => { on[k] = f; } };
+  const root = { querySelector: (sel) => (sel === "[data-open-limits]" ? btn : null), querySelectorAll: () => [] };
+  Object.assign(s.ctx, {
+    PACKS: ["farm", "terminal"], SCHEMES: [{ id: "clean-dark", label: "Clean dark" }],
+    window: {}, pushSupported: () => false, pushLabel: () => "",
+    openSheet: (title, html, bind) => { opened = { title, html }; bind?.(root); },
+    openHostSheet: () => { hostOpened++; },
+    closeSheet() {}, applyPack() {}, applyScheme() {},
+  });
+  vm.runInContext(slice(appSrc, "function openSettingsSheet(", "// Web Push opt-in"), s.ctx);
+  s.ctx.openSettingsSheet();
+  assert.equal(opened.title, "settings");
+  assert.match(opened.html, /<button type="button" data-open-limits><span>limits<\/span><\/button>/);
+  assert.match(opened.html, /data-settings-limits>[\s\S]*agy 100%[\s\S]*claude 12%[\s\S]*codex 100%/);
+  on.click();
+  assert.equal(hostOpened, 1, "tapping [limits] inside Settings opens the Limits & Barn sheet");
+});
+
+test("#45: index.html includes responsive 390px-safe CSS for the compact strip and Limits sheet", () => {
+  const html = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  assert.match(html, /\.hoststrip\{[^}]*box-sizing:border-box/);
+  assert.match(html, /\.hoststrip>span\{[^}]*min-width:0[^}]*overflow:hidden[^}]*text-overflow:ellipsis/);
+  assert.match(html, /\.lim-card\{[^}]*box-sizing:border-box;width:100%/);
+  assert.match(html, /\.lim-track\{[^}]*position:relative[^}]*overflow:hidden/);
+  assert.match(html, /\.lim-pace\{[^}]*position:absolute/);
+  assert.match(html, /\.lim-top\{[^}]*flex-wrap:wrap/);
+});
+
+// ---- #47: Settings order (push alerts & limits first), collapsed colour schemes, push timeout & retry ----
+function fakeTimers() {
+  let nextId = 1;
+  const pending = new Map();
+  return {
+    timers: {
+      setTimeout: (fn) => { const id = nextId++; pending.set(id, fn); return id; },
+      clearTimeout: (id) => { pending.delete(id); },
+    },
+    fireAll: () => {
+      for (const [id, fn] of [...pending.entries()]) {
+        pending.delete(id);
+        fn();
+      }
+    },
+    size: () => pending.size,
+  };
+}
+
+test("#47: Settings puts push alerts & limits at the top and collapses all colour schemes behind a summary row", () => {
+  const schemesMatch = appSrc.match(/const SCHEMES = (\[[\s\S]*?\]);/);
+  assert.ok(schemesMatch, "SCHEMES array found in app.js");
+  const allSchemes = vm.runInNewContext(schemesMatch[1]);
+  assert.ok(allSchemes.length >= 12, `expected >= 12 schemes, got ${allSchemes.length}`);
+
+  const s = sheetSandbox({ status: NESTED_STATUS, scheme: "dracula" });
+  let opened = null;
+  const applied = [];
+  let closed = 0;
+  let pushBound = 0;
+  const schemeRows = allSchemes.map((sc) => {
+    const ls = {};
+    return {
+      dataset: { setScheme: sc.id },
+      addEventListener: (k, f) => { ls[k] = f; },
+      click: () => ls.click?.(),
+    };
+  });
+  const fakePushRow = { marker: true };
+  const root = {
+    querySelector: (sel) => (sel === "[data-push-toggle]" ? fakePushRow : null),
+    querySelectorAll: (sel) => (sel === "[data-set-scheme]" ? schemeRows : []),
+  };
+  Object.assign(s.ctx, {
+    PACKS: ["farm", "bush", "garden", "kitchen", "terminal"],
+    SCHEMES: allSchemes,
+    window: {},
+    pushSupported: () => true,
+    pushLabel: push.pushLabel,
+    openSheet: (title, html, bind) => { opened = { title, html }; bind?.(root); },
+    openHostSheet() {},
+    bindPushRow: (r) => { assert.equal(r, fakePushRow); pushBound++; },
+    closeSheet: () => { closed++; },
+    applyPack() {},
+    applyScheme: (id) => applied.push(id),
+  });
+  vm.runInContext(slice(appSrc, "function openSettingsSheet(", "// Web Push opt-in"), s.ctx);
+  s.ctx.openSettingsSheet();
+
+  assert.equal(pushBound, 1, "push row bound when push is supported");
+  const html = opened.html;
+  const iPush = html.indexOf("data-push-toggle");
+  const iLimits = html.indexOf("data-open-limits");
+  const iScheme = html.indexOf("data-scheme-picker");
+  const iPack = html.indexOf("data-set-pack");
+  assert.ok(iPush >= 0 && iLimits > iPush && iScheme > iLimits && iPack > iScheme,
+    "Settings order must be: push alerts -> limits -> collapsed colour scheme -> sprite pack");
+
+  assert.match(html, /<details class="sch-fold" data-scheme-picker>/, "colour scheme picker starts collapsed (no open attr)");
+  assert.ok(!/<details[^>]*data-scheme-picker[^>]*\bopen\b/.test(html), "colour scheme picker must not be open by default");
+  assert.match(html, /colour scheme[\s\S]*data-scheme-current>Dracula<\/span>[\s\S]*▸/, "summary row shows current scheme and chevron");
+  for (const sc of allSchemes) {
+    assert.ok(html.includes(`data-set-scheme="${sc.id}"`), `scheme ${sc.id} missing from collapsed picker`);
+  }
+  const nordRow = schemeRows.find((r) => r.dataset.setScheme === "nord");
+  nordRow.click();
+  assert.deepEqual(applied, ["nord"]);
+  assert.equal(closed, 1);
+});
+
+test("#47: pushStatus surfaces vapid-key errors and timeouts when unsubscribed, and aborts hung fetches", async () => {
+  const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+  // 1. Immediate error when unsubscribed -> rejects instead of hiding behind `off`
+  const errRig = pushRig({ subscribed: false, keyFails: true });
+  await assert.rejects(push.pushStatus(errRig.deps), /key lookup down/);
+
+  // 2. Hung /vapid-key when unsubscribed -> times out and aborts signal
+  const clock1 = fakeTimers();
+  let seenSignal = null;
+  let enter1;
+  const entered1 = new Promise((r) => { enter1 = r; });
+  const hungApi = (onEnter) => async (p, o = {}) => {
+    if (p.endsWith("/vapid-key")) {
+      seenSignal = o.signal;
+      onEnter();
+      return new Promise(() => {});
+    }
+    return {};
+  };
+  const base1 = pushRig({ subscribed: false });
+  const p1 = push.pushStatus({ ...base1.deps, api: hungApi(enter1), timeoutMs: 5000, timers: clock1.timers });
+  await entered1;
+  await flush();
+  assert.equal(clock1.size(), 1, "only the hung vapid-key timer remains pending");
+  clock1.fireAll();
+  await assert.rejects(p1, /push key timed out/);
+  assert.equal(seenSignal?.aborted, true, "hung vapid-key fetch aborted on timeout");
+
+  // 3. Hung /vapid-key when ALREADY subscribed -> resolves {on:true, enabled:false} instead of hanging on `…`
+  const clock2 = fakeTimers();
+  let enter2;
+  const entered2 = new Promise((r) => { enter2 = r; });
+  const base2 = pushRig({ subscribed: true });
+  const p2 = push.pushStatus({ ...base2.deps, api: hungApi(enter2), timeoutMs: 5000, timers: clock2.timers });
+  await entered2;
+  await flush();
+  assert.equal(clock2.size(), 1, "only the hung vapid-key timer remains pending");
+  clock2.fireAll();
+  assert.deepEqual(await p2, { on: true, enabled: false });
+});
+
+test("#47: enablePush and disablePush time out on hung /vapid-key or /subscribe and clean up new subscriptions", async () => {
+  const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+
+  // 1. Hung /vapid-key during enablePush
+  const clock1 = fakeTimers();
+  let sig1 = null;
+  let enter1;
+  const entered1 = new Promise((r) => { enter1 = r; });
+  const r1 = pushRig();
+  const p1 = push.enablePush({
+    ...r1.deps,
+    api: async (p, o = {}) => {
+      if (p.endsWith("/vapid-key")) { sig1 = o.signal; enter1(); return new Promise(() => {}); }
+      return r1.deps.api(p, o);
+    },
+    timeoutMs: 5000,
+    timers: clock1.timers,
+  });
+  await entered1;
+  await flush();
+  clock1.fireAll();
+  await assert.rejects(p1, /push key timed out/);
+  assert.equal(sig1?.aborted, true);
+
+  // 2. Hung POST /subscribe during enablePush -> times out, aborts, and unsubscribes newly created browser sub
+  const clock2 = fakeTimers();
+  let sig2 = null;
+  let enter2;
+  const entered2 = new Promise((r) => { enter2 = r; });
+  const r2 = pushRig();
+  const p2 = push.enablePush({
+    ...r2.deps,
+    api: async (p, o = {}) => {
+      if (o.method === "POST") { sig2 = o.signal; enter2(); return new Promise(() => {}); }
+      return r2.deps.api(p, o);
+    },
+    timeoutMs: 5000,
+    timers: clock2.timers,
+  });
+  await entered2;
+  await flush();
+  clock2.fireAll();
+  await assert.rejects(p2, /push subscribe timed out/);
+  assert.equal(sig2?.aborted, true);
+  assert.deepEqual(r2.log.at(-1), ["unsubscribe", "https://push.example/new"], "timed-out POST drops newly created subscription");
+
+  // 3. Hung DELETE /subscribe during disablePush -> times out and keeps browser subscription
+  const clock3 = fakeTimers();
+  let enter3;
+  const entered3 = new Promise((r) => { enter3 = r; });
+  const r3 = pushRig({ subscribed: true });
+  const p3 = push.disablePush({
+    ...r3.deps,
+    api: async (p, o = {}) => {
+      if (o.method === "DELETE") { enter3(); return new Promise(() => {}); }
+      return r3.deps.api(p, o);
+    },
+    timeoutMs: 5000,
+    timers: clock3.timers,
+  });
+  await entered3;
+  await flush();
+  clock3.fireAll();
+  await assert.rejects(p3, /push unsubscribe timed out/);
+  assert.ok(!r3.log.some((l) => l[0] === "unsubscribe"), "timed-out DELETE keeps browser subscribed");
+});
+
+test("#47: pushLabel shows clear retry copy for timed-out and failed states", () => {
+  assert.equal(push.pushLabel(null), "…");
+  assert.equal(push.pushLabel({ error: "push key timed out" }), "timed out · retry ↻");
+  assert.equal(push.pushLabel({ error: "502" }), "failed · retry ↻");
+  assert.equal(push.pushLabel({ on: false, enabled: true, error: "push subscribe timed out" }), "timed out · retry ↻");
+});
+
+test("#47: bindPushRow displays tappable retry on failed/timed-out load and failed subscribe, then recovers on tap", async () => {
+  function makeClassList() {
+    const set = new Set();
+    return {
+      add: (c) => set.add(c),
+      remove: (c) => set.delete(c),
+      toggle: (c, on) => (on ? set.add(c) : set.delete(c)),
+      has: (c) => set.has(c),
+    };
+  }
+  function makeRow() {
+    const val = { textContent: "…", classList: makeClassList() };
+    const errEl = { textContent: "", hidden: true };
+    const handlers = {};
+    const row = {
+      dataset: {},
+      querySelector: (sel) => (sel === "[data-push-state]" ? val : sel === "[data-push-err]" ? errEl : null),
+      addEventListener: (k, f) => { handlers[k] = f; },
+    };
+    return { row, val, errEl, click: () => handlers.click?.() };
+  }
+  const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+
+  let statusImpl = async () => { throw new Error("push key timed out"); };
+  let enableImpl = async () => ({ on: true, enabled: true });
+  let disableImpl = async () => ({ on: false });
+  const toasts = [];
+  const ctx = vm.createContext({
+    navigator: {},
+    window: {},
+    api: () => {},
+    console: { warn() {} },
+    pushStatus: (d) => statusImpl(d),
+    enablePush: (d) => enableImpl(d),
+    disablePush: (d) => disableImpl(d),
+    pushLabel: push.pushLabel,
+    showToast: (msg, tone) => toasts.push([msg, tone]),
+  });
+  vm.runInContext(slice(appSrc, "function bindPushRow(", "async function toggleRepoPause("), ctx);
+
+  const ui = makeRow();
+  ctx.bindPushRow(ui.row);
+  assert.equal(ui.val.textContent, "…", "starts in loading state");
+  await flush();
+
+  // Initial load timed out -> shows tappable retry state instead of staying on `…`
+  assert.equal(ui.val.textContent, "timed out · retry ↻");
+  assert.equal(ui.val.classList.has("bad"), true);
+  assert.equal(ui.errEl.textContent, "push key timed out");
+  assert.equal(ui.errEl.hidden, false);
+
+  // User taps row to retry -> pushStatus succeeds -> transitions to `off`
+  statusImpl = async () => ({ on: false, enabled: true });
+  await ui.click();
+  assert.equal(ui.val.textContent, "off");
+  assert.equal(ui.val.classList.has("bad"), false);
+  assert.equal(ui.errEl.hidden, true);
+
+  // User taps row to enable -> /subscribe times out -> re-reads status and shows retry state + toast
+  let statusReads = 0;
+  statusImpl = async () => { statusReads++; return { on: false, enabled: true }; };
+  enableImpl = async () => { throw new Error("push subscribe timed out"); };
+  await ui.click();
+  assert.equal(statusReads, 1, "re-reads pushStatus after failed subscribe");
+  assert.equal(ui.val.textContent, "timed out · retry ↻");
+  assert.equal(ui.val.classList.has("bad"), true);
+  assert.equal(ui.errEl.textContent, "push subscribe timed out");
+  assert.deepEqual(toasts.at(-1), ["alerts: push subscribe timed out", "r"]);
+
+  // User taps row again to retry subscribe -> succeeds -> shows `● on`
+  enableImpl = async () => ({ on: true, enabled: true });
+  await ui.click();
+  assert.equal(ui.val.textContent, "● on");
+  assert.equal(ui.val.classList.has("bad"), false);
+  assert.equal(ui.errEl.hidden, true);
+});
+
+test("#47: index.html includes 390px-safe CSS for the collapsible colour scheme picker and push error tone", () => {
+  const html = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  assert.match(html, /\.rv\.bad\{color:var\(--r\)\}/);
+  assert.match(html, /\.sch-fold>summary\{[^}]*display:flex[^}]*list-style:none/);
+  assert.match(html, /\.sch-cur\{[^}]*min-width:0[^}]*overflow:hidden[^}]*text-overflow:ellipsis/);
+  assert.match(html, /\.sch-fold\[open\] \.sch-tw\{transform:rotate\(90deg\)\}/);
+});
+
+
