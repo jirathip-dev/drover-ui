@@ -39,7 +39,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, shedAccountGroups, providerShort, providerTitle, quotaTone, fmtResetIn, paceLeftPct, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, blockedHtml, dagLayout, dagNeighbors, dagShown, dagGeom, dagWidth, dagPath, dagSvg, DAG, DAG_TIGHT, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, isActiveQueueItem, activeQueueItems, pickQueueEntry, queueMapByKey, queuedKeySet, issueSheetActions, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, heavySlots, shedAccounts, shedAccountGroups, providerShort, providerTitle, quotaTone, fmtResetIn, paceLeftPct, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, blockedHtml, dagLayout, dagNeighbors, dagShown, dagGeom, dagWidth, dagPath, dagSvg, DAG, DAG_TIGHT, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive, DONE_WINDOWS, normalizeDoneHours, doneWindowLabel, fmtAge, fmtTokS, fmtBytes, laneTelemetry, recentDoneItems, filterBacklogIssues, verdictBodyMatches, issueVerdicts };",
     )
 );
 
@@ -798,7 +798,7 @@ function sheetSandbox(st = {}) {
   const b = boardSandbox(st);
   vm.runInContext(
     slice(appSrc, "function relAge(", "function dayBucket(") +
-      "globalThis.__g = { gatesHtml, hostStripHtml, hostSheetHtml, repoCapsHtml, prInlineHtml, roundTag, askRoundTag, stepperHtml, ciChipHtml };",
+      "globalThis.__g = { gatesHtml, hostStripHtml, hostSheetHtml, repoCapsHtml, prInlineHtml, roundTag, askRoundTag, stepperHtml, ciChipHtml, laneMetaHtml, laneSheetHeaderHtml, doneSectionHtml, verdictsHtml, backlogListHtml };",
     b.ctx,
   );
   return { ...b, g: b.ctx.__g };
@@ -1366,7 +1366,8 @@ test("lane log: every untrusted string is escaped (no XSS through markdown, code
 });
 
 test("lane sheet renders the tail through laneLogHtml, styled in board.css", () => {
-  assert.ok(appSrc.includes("$('#sheet-body').innerHTML = laneLogHtml(res.tail);"));
+  assert.ok(appSrc.includes("laneSheetHeaderHtml(lane, q)"));
+  assert.ok(appSrc.includes("logHost.innerHTML = laneLogHtml(res.tail);"));
   const css = fs.readFileSync(path.join(process.cwd(), "dist/board.css"), "utf8");
   for (const sel of [".lt-prompt", ".lt-tool", ".lt-st.g", ".lt-st.r", ".lt-st.a", ".lt-code", ".tk-k", ".hs .hrm"]) {
     assert.ok(css.includes(sel), `board.css missing ${sel}`);
@@ -2320,6 +2321,1107 @@ test("#45: index.html includes responsive 390px-safe CSS for the compact strip a
   assert.match(html, /\.lim-track\{[^}]*position:relative[^}]*overflow:hidden/);
   assert.match(html, /\.lim-pace\{[^}]*position:absolute/);
   assert.match(html, /\.lim-top\{[^}]*flex-wrap:wrap/);
+});
+
+// ---- #48: rich lane telemetry & controls, Queue done 24h, backlog drawer, issue verdict sheet ----
+const NOW48 = 1_800_100_000;
+
+test("#48: formatting and laneTelemetry normalize rich LaneInfo fields and fall back gracefully", () => {
+  assert.deepEqual([...pure.DONE_WINDOWS], [24, 72, 168]);
+  assert.equal(pure.normalizeDoneHours(24), 24);
+  assert.equal(pure.normalizeDoneHours("72"), 72);
+  assert.equal(pure.normalizeDoneHours(168), 168);
+  assert.equal(pure.normalizeDoneHours(999), 24);
+  assert.equal(pure.doneWindowLabel(24), "24h");
+  assert.equal(pure.doneWindowLabel(72), "72h");
+  assert.equal(pure.doneWindowLabel(168), "7d");
+
+  assert.equal(pure.fmtAge(NOW48 - 45, NOW48), "45s");
+  assert.equal(pure.fmtAge(NOW48 - 12 * 60, NOW48), "12m");
+  assert.equal(pure.fmtAge(NOW48 - (2 * 3600 + 15 * 60), NOW48), "2h 15m");
+  assert.equal(pure.fmtAge(NOW48 - 3 * 3600, NOW48), "3h");
+  assert.equal(pure.fmtAge(NOW48 - 2 * 86400, NOW48), "2d");
+  assert.equal(pure.fmtAge(null, NOW48), "");
+
+  assert.equal(pure.fmtTokS(42), "42 tok/s");
+  assert.equal(pure.fmtTokS(8.54), "8.5 tok/s");
+  assert.equal(pure.fmtTokS(123.7), "124 tok/s");
+  assert.equal(pure.fmtTokS(0), "");
+  assert.equal(pure.fmtTokS(null), "");
+
+  assert.equal(pure.fmtBytes(512 * 1024 * 1024), "512M");
+  assert.equal(pure.fmtBytes(1.5 * 1024 ** 3), "1.5G");
+  assert.equal(pure.fmtBytes(64 * 1024), "64K");
+  assert.equal(pure.fmtBytes(0), "");
+
+  const full = pure.laneTelemetry({
+    name: "drover-ui-48",
+    repo: "drover-ui",
+    issue: 48,
+    role: "impl",
+    state: "working",
+    acp: "antigravity-acp",
+    account: "work",
+    model: "claude-opus-4-6",
+    effort: "high",
+    since: NOW48 - 780,
+    tok_s: 36.4,
+    rss_bytes: 640 * 1024 * 1024,
+    cpu_pct: 47.6,
+    branch: "drover/issue-48",
+    pr_number: 52,
+  }, null, NOW48);
+  assert.deepEqual({ ...full }, {
+    provider: "agy",
+    account: "work",
+    providerAccount: "agy/work",
+    model: "claude-opus-4-6",
+    effort: "high",
+    tokS: "36.4 tok/s",
+    age: "13m",
+    prNumber: 52,
+    prUrl: "",
+    branch: "drover/issue-48",
+    rss: "640M",
+    cpu: "48% cpu",
+    role: "impl",
+    exit: null,
+    state: "working",
+    live: true,
+  });
+
+  // Account already prefixed with provider + fallback PR from queue entry + exited state.
+  const partial = pure.laneTelemetry({
+    name: "l2",
+    state: "exited",
+    account: "claude/guyjrt",
+    exit: 1,
+  }, { pr_number: 19, pr_url: "http://127.0.0.1:7781/api/v1/repos/a/pulls/19" }, NOW48);
+  assert.equal(partial.providerAccount, "claude/guyjrt");
+  assert.equal(partial.prNumber, 19);
+  assert.equal(partial.live, false);
+  assert.equal(partial.exit, 1);
+  assert.equal(partial.model, "");
+  assert.equal(partial.tokS, "");
+});
+
+test("#48: [lanes] rows show compact telemetry badges and PR link without raw cwd clutter, escaping XSS", () => {
+  const { t, host } = sheetSandbox({
+    status: {
+      repos: [{ name: "drover-ui", provider: "anvil", slug: "drover-ui", web_url: "http://127.0.0.1:7781/api/v1/repos/drover-ui" }],
+      open_asks: [],
+    },
+    queue: [{ repo: "drover-ui", issue: 48, stage: "impl", pr_number: 52 }],
+    lanes: [
+      {
+        name: "drover-ui-48",
+        repo: "drover-ui",
+        issue: 48,
+        role: "impl",
+        state: "working",
+        cwd: "/Users/secret/very/long/worktree/path/should/not/render",
+        provider: "claude",
+        account: "guyjrt",
+        model: "claude-sonnet-4-6",
+        effort: "medium",
+        tok_s: 28,
+        since: Math.floor(Date.now() / 1000) - 300,
+      },
+      {
+        name: "legacy-lane",
+        repo: "drover-ui",
+        issue: 49,
+        role: "review",
+        state: "exited",
+        exit: 0,
+        cwd: "/tmp/old/path",
+        account: "<img onerror=alert(1)>",
+        model: "<script>bad()</script>",
+      },
+    ],
+  });
+  t.renderLanes();
+  const html = host.innerHTML;
+  assert.ok(!html.includes("/Users/secret/very/long/worktree"), "raw cwd path must not clutter lane rows");
+  assert.ok(!html.includes("/tmp/old/path"), "raw cwd omitted on legacy lanes too");
+  assert.match(html, /data-lane-acct>claude\/guyjrt</);
+  assert.match(html, /data-lane-model[^>]*>claude-sonnet-4-6</);
+  assert.match(html, /data-lane-effort>medium</);
+  assert.match(html, /data-lane-toks>28 tok\/s</);
+  assert.match(html, /data-lane-age>5m</);
+  assert.match(html, /href="https:\/\/localhost:3443\/drover-ui\/pulls\/52"[^>]*data-pr-link>PR #52<\/a>/);
+  assert.match(html, /data-lane-exit>exit 0</);
+  assert.ok(!html.includes("<img onerror") && !html.includes("<script>bad"), "untrusted telemetry fields escaped");
+});
+
+test("#48: lane detail drawer shows telemetry, stop, and confirmed kill controls above laneLogHtml", async () => {
+  const s = sheetSandbox({
+    status: { repos: [{ name: "a", provider: "anvil", slug: "a" }], open_asks: [] },
+    queue: [{ repo: "a", issue: 48, stage: "impl", pr_number: 7 }],
+    lanes: [{
+      name: "lane-a-48",
+      repo: "a",
+      issue: 48,
+      role: "impl",
+      state: "working",
+      provider: "codex",
+      account: "work",
+      model: "o3",
+      effort: "high",
+      tok_s: 55,
+      since: Math.floor(Date.now() / 1000) - 120,
+      cpu_pct: 22,
+      rss_bytes: 256 * 1024 * 1024,
+      branch: "drover/issue-48",
+    }],
+  });
+
+  const apiCalls = [];
+  const toasts = [];
+  let closed = 0;
+  let refreshed = 0;
+  const makeEl = (id, init = {}) => {
+    const handlers = {};
+    return {
+      id,
+      hidden: Boolean(init.hidden),
+      disabled: false,
+      isConnected: true,
+      innerHTML: "",
+      attrs: {},
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      removeAttribute(k) { delete this.attrs[k]; },
+      addEventListener(ev, fn) { handlers[ev] = fn; },
+      click() { return handlers.click?.({ preventDefault() {}, stopPropagation() {} }); },
+    };
+  };
+  let els = {};
+  let openedHtml = "";
+  Object.assign(s.ctx, {
+    api: async (url, opts) => {
+      apiCalls.push([url, opts?.method || "GET", opts?.body ? JSON.parse(opts.body) : null]);
+      if (url.includes("/tail")) return { tail: "[tool] npm test (completed)\nall green" };
+      return { ok: true };
+    },
+    showToast: (m, c) => toasts.push([m, c]),
+    closeSheet: () => { closed++; },
+    refresh: () => { refreshed++; },
+    laneLogHtml: laneLog(),
+    openIssueSheet: () => {},
+    openSheet: (_title, html, bind) => {
+      openedHtml = html;
+      els = {
+        "[data-lane-log]": makeEl("log"),
+        "#lane-stop": makeEl("lane-stop"),
+        "#lane-kill": makeEl("lane-kill"),
+        "#lane-kill-confirm": makeEl("lane-kill-confirm", { hidden: true }),
+        "#lane-kill-yes": makeEl("lane-kill-yes"),
+        "#lane-kill-no": makeEl("lane-kill-no"),
+        "#lane-issue": makeEl("lane-issue"),
+        "#lane-refresh": makeEl("lane-refresh"),
+      };
+      bind?.({ querySelector: (sel) => els[sel] || null });
+    },
+  });
+  vm.runInContext(
+    slice(appSrc, "async function laneAction(", "function openSettingsSheet("),
+    s.ctx,
+  );
+
+  await s.ctx.openLaneTail("lane-a-48");
+  await new Promise((r) => setImmediate(r));
+  assert.match(openedHtml, /data-lane-hdr="lane-a-48"/);
+  assert.match(openedHtml, /data-lane-acct>codex\/work</);
+  assert.match(openedHtml, /data-lane-model[^>]*>o3</);
+  assert.match(openedHtml, /data-lane-cpu>22% cpu</);
+  assert.match(openedHtml, /data-lane-rss>256M</);
+  assert.match(openedHtml, /data-lane-branch[^>]*>drover\/issue-48</);
+  assert.match(openedHtml, /id="lane-stop"[^>]*data-lane-act="stop"/);
+  assert.match(openedHtml, /id="lane-kill"[^>]*data-lane-act="kill"/);
+  assert.match(openedHtml, /id="lane-kill-confirm"[^>]*hidden/);
+  assert.match(els["[data-lane-log]"].innerHTML, /lt-tool[\s\S]*npm test[\s\S]*all green/);
+
+  // [kill] opens inline confirmation; [cancel] hides it without posting.
+  els["#lane-kill"].click();
+  assert.equal(els["#lane-kill-confirm"].hidden, false);
+  els["#lane-kill-no"].click();
+  assert.equal(els["#lane-kill-confirm"].hidden, true);
+  assert.equal(apiCalls.filter((c) => c[1] === "POST").length, 0);
+
+  // [confirm kill] posts /kill and closes the sheet.
+  els["#lane-kill"].click();
+  await els["#lane-kill-yes"].click();
+  assert.deepEqual(apiCalls[1], ["/api/v1/lanes/lane-a-48/kill", "POST", { actor: "ui" }]);
+  assert.equal(closed, 1);
+  assert.equal(refreshed, 1);
+
+  // [stop] posts /stop and closes.
+  await els["#lane-stop"].click();
+  assert.deepEqual(apiCalls[2], ["/api/v1/lanes/lane-a-48/stop", "POST", { actor: "ui" }]);
+  assert.equal(closed, 2);
+
+  // Exited lanes hide stop/kill controls and display exit code.
+  const deadHdr = s.g.laneSheetHeaderHtml({ name: "done-lane", state: "exited", exit: 2 }, null, NOW48);
+  assert.ok(!deadHdr.includes("lane-stop") && !deadHdr.includes("lane-kill"), "exited lane omits stop/kill");
+  assert.match(deadHdr, /data-lane-exit>exit 2</);
+});
+
+test("#48: recentDoneItems and Queue done · 24h/72h/7d collapsible section merge, filter and render", () => {
+  const items = pure.recentDoneItems({
+    recentDone: [
+      { repo: "a", issue: 10, title: "recent fix", pr_number: 21, merge_sha: "abcdef1234567", merged_at: NOW48 - 3600 },
+      { repo: "a", issue: 9, title: "two days ago", pr_number: 20, merge_sha: "1122334455", merged_at: NOW48 - 48 * 3600 },
+    ],
+    status: {
+      recent_done: [
+        { repo: "b", issue: 5, title: "other repo", pr_number: 8, merge_sha: "99887766", merged_at: NOW48 - 7200 },
+      ],
+    },
+    events: [
+      { kind: "merged", repo: "a", issue: 10, ts: NOW48 - 3600, data: { title: "dup", pr: 21 } },
+      { kind: "merged", repo: "a", issue: 8, ts: NOW48 - 5 * 86400, data: { title: "five days", pr_number: 18, merge_sha: "deadbeef00" } },
+      { kind: "merged", repo: "a", issue: 7, ts: NOW48 - 9 * 86400, data: { title: "too old" } },
+    ],
+    hours: 24,
+    nowSec: NOW48,
+  });
+  assert.deepEqual(items.map((x) => `${x.repo}#${x.issue}`), ["a#10", "b#5"], "24h window dedupes and sorts newest first");
+
+  const items72 = pure.recentDoneItems({
+    recentDone: [
+      { repo: "a", issue: 10, title: "recent", merged_at: NOW48 - 3600 },
+      { repo: "a", issue: 9, title: "48h", merged_at: NOW48 - 48 * 3600 },
+    ],
+    hours: 72,
+    nowSec: NOW48,
+  });
+  assert.deepEqual(items72.map((x) => x.issue), [10, 9]);
+
+  const items7dRepoA = pure.recentDoneItems({
+    recentDone: [{ repo: "b", issue: 1, title: "b", merged_at: NOW48 - 100 }],
+    events: [{ kind: "merged", repo: "a", issue: 8, ts: NOW48 - 5 * 86400, data: { title: "five days", merge_sha: "deadbeef00" } }],
+    repoFilter: "a",
+    search: "deadbee",
+    hours: 168,
+    nowSec: NOW48,
+  });
+  assert.deepEqual(items7dRepoA.map((x) => x.issue), [8]);
+
+  // Collapsed vs expanded rendering in Queue tab
+  const { t, g, host } = sheetSandbox({
+    status: { repos: [{ name: "a", provider: "anvil", slug: "a" }], open_asks: [] },
+    queueFilter: "queued",
+    queue: [],
+    doneHours: 24,
+    doneExpanded: false,
+    recentDone: [
+      { repo: "a", issue: 10, title: "Ship <parity>", pr_number: 21, merge_sha: "abcdef1234567", merged_at: Math.floor(Date.now() / 1000) - 1800 },
+    ],
+  });
+  t.renderQueue();
+  assert.match(host.innerHTML, /id="btn-backlog"[^>]*data-open-backlog><span>backlog<\/span>/);
+  assert.match(host.innerHTML, /<details class="done-sec" data-done-sec><summary[^>]*>[\s\S]*done · 24h \(1\)/);
+  assert.ok(!host.innerHTML.includes("data-done-windows"), "collapsed done section omits expanded pills");
+
+  const exp = g.doneSectionHtml(
+    [{ repo: "a", issue: 10, title: "Ship <parity>", pr_number: 21, merge_sha: "abcdef1234567", merged_at: NOW48 - 1800 }],
+    { hours: 168, expanded: true, nowSec: NOW48 },
+  );
+  assert.match(exp, /<details class="done-sec" data-done-sec open>/);
+  assert.match(exp, /done · 7d \(1\)/);
+  assert.match(exp, /data-done-win="24"[\s\S]*24h[\s\S]*data-done-win="72"[\s\S]*72h[\s\S]*class="on" data-done-win="168"><span>7d<\/span>/);
+  assert.match(exp, /<b>a#10<\/b> Ship &lt;parity&gt;/);
+  assert.match(exp, /data-pr-link>PR #21</);
+  assert.match(exp, /data-done-sha title="abcdef1234567">abcdef1</);
+  assert.match(exp, /data-done-age>30m</);
+});
+
+test("#48: filterBacklogIssues and openBacklogSheet fetch repo issues and 1-tap [+ queue]", async () => {
+  const raw = [
+    { number: 1, title: "Already queued", state: "open", labels: ["ui"] },
+    { number: 2, title: "Closed item", state: "closed", labels: [] },
+    { number: 3, title: "Dark mode", state: "open", labels: ["theme", "ux"] },
+    { number: 4, title: "Backlog API", state: "open", labels: ["api"] },
+  ];
+  const q = [{ repo: "drover-ui", issue: 1, stage: "queued" }, { repo: "drover-ui", issue: 99, stage: "merged" }];
+  assert.deepEqual(pure.filterBacklogIssues(raw, q, "drover-ui").map((x) => x.number), [3, 4]);
+  assert.deepEqual(pure.filterBacklogIssues(raw, q, "drover-ui", "theme").map((x) => x.number), [3]);
+  assert.deepEqual(pure.filterBacklogIssues(raw, q, "drover-ui", "#4").map((x) => x.number), [4]);
+
+  const s = sheetSandbox({
+    status: { repos: [{ name: "drover-ui", paused: false }, { name: "drover", paused: false }], open_asks: [] },
+    queue: q,
+  });
+  const apiCalls = [];
+  const toasts = [];
+  let refreshed = 0;
+  let queuedBtns = [];
+  const host = {
+    isConnected: true,
+    _html: "",
+    get innerHTML() { return this._html; },
+    set innerHTML(v) {
+      this._html = v;
+      queuedBtns = [...v.matchAll(/data-backlog-queue="(\d+)"/g)].map((m) => {
+        const h = {};
+        return {
+          dataset: { backlogQueue: m[1] },
+          disabled: false,
+          setAttribute() {},
+          removeAttribute() {},
+          addEventListener(ev, fn) { h[ev] = fn; },
+          click() { return h.click?.({ stopPropagation() {} }); },
+        };
+      });
+    },
+    querySelectorAll(sel) {
+      if (sel === "[data-backlog-queue]") return queuedBtns;
+      return [];
+    },
+  };
+  const selHandlers = {};
+  const inpHandlers = {};
+  const selEl = { value: "drover-ui", addEventListener: (e, f) => { selHandlers[e] = f; } };
+  const inpEl = { value: "", addEventListener: (e, f) => { inpHandlers[e] = f; } };
+  const titleEl = { textContent: "" };
+  Object.assign(s.ctx, {
+    $: (id) => (id === "#sheet-title" ? titleEl : null),
+    Element: Object,
+    api: async (url, opts) => {
+      apiCalls.push([url, opts?.method || "GET", opts?.body ? JSON.parse(opts.body) : null]);
+      if (url === "/api/v1/repos/drover-ui/issues") return raw;
+      if (url === "/api/v1/repos/drover/issues") return [{ number: 10, title: "Core task", state: "open" }];
+      return { ok: true };
+    },
+    showToast: (m, c) => toasts.push([m, c]),
+    refresh: () => { refreshed++; },
+    openIssueSheet: () => {},
+    openSheet: (_t, _h, bind) => {
+      bind?.({
+        querySelector: (qSel) =>
+          qSel === "[data-backlog-host]" ? host : qSel === "#bl-repo" ? selEl : qSel === "#bl-search" ? inpEl : null,
+      });
+    },
+  });
+  vm.runInContext(slice(appSrc, "async function openBacklogSheet(", "async function laneAction("), s.ctx);
+
+  await s.ctx.openBacklogSheet("drover-ui");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(apiCalls[0][0], "/api/v1/repos/drover-ui/issues");
+  assert.match(host.innerHTML, /<b>#3<\/b> Dark mode[\s\S]*<b>#4<\/b> Backlog API/);
+  assert.ok(!host.innerHTML.includes("Already queued") && !host.innerHTML.includes("Closed item"));
+
+  // 1-tap [+ queue] posts POST /api/v1/queue and removes #3 from backlog list
+  await queuedBtns[0].click();
+  assert.deepEqual(apiCalls[1], ["/api/v1/queue", "POST", { repo: "drover-ui", issue: 3, actor: "ui" }]);
+  assert.ok(!host.innerHTML.includes("Dark mode"), "queued issue removed immediately from backlog list");
+  assert.match(host.innerHTML, /Backlog API/);
+  assert.equal(refreshed, 1);
+
+  // Switching repo fetches the selected repo's issues
+  selEl.value = "drover";
+  selHandlers.change();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(apiCalls[2][0], "/api/v1/repos/drover/issues");
+  assert.equal(titleEl.textContent, "backlog · drover");
+  assert.match(host.innerHTML, /<b>#10<\/b> Core task/);
+});
+
+test("#48: issueVerdicts and issue detail sheet show last verdict, history, conflict banner, and merged meta", () => {
+  const q = {
+    repo: "a",
+    issue: 2,
+    stage: "fix",
+    round: 2,
+    head_sha: "abc1234567",
+    pr_number: 7,
+    last_verdict: "FAIL: unit tests failed on <edge>",
+    workflow: { update_conflict: { files: ["web/src/app.js"] } },
+  };
+  const evs = [
+    { seq: 10, kind: "verdict", repo: "a", issue: 2, ts: NOW48 - 600, data: { body: "FAIL: lint error", head_sha: "0001111", pr: 7 } },
+    { seq: 12, kind: "verdict", repo: "a", issue: 2, ts: NOW48 - 120, data: { body: "FAIL: unit tests failed on <edge>", head_sha: "abc1234567", pr: 7 } },
+    { seq: 13, kind: "verdict", repo: "a", issue: 99, ts: NOW48 - 60, data: { body: "PASS: other issue" } },
+  ];
+  const vs = pure.issueVerdicts(q, evs);
+  assert.equal(vs.length, 2, "dedupes last_verdict against newest verdict event");
+  assert.equal(vs[0].fail, true);
+  assert.equal(vs[0].body, "FAIL: unit tests failed on <edge>");
+  assert.equal(vs[1].body, "FAIL: lint error");
+
+  const sb = issueSheetSandbox({
+    status: { repos: [{ name: "a", max_rounds: 3 }], open_asks: [] },
+    queue: [q],
+    events: evs,
+  });
+  const { html } = sb.open({ repo: "a", number: 2, title: "Fix issue", body: "Detailed description" });
+  assert.match(html, /data-update-conflict><b>update conflict<\/b>: web\/src\/app\.js</);
+  assert.match(html, /data-verdicts>[\s\S]*verdict · FAIL \(2\)/);
+  assert.match(html, /data-last-verdict>FAIL: unit tests failed on &lt;edge&gt;</);
+  assert.match(html, /data-verdict-history><summary>previous verdicts \(1\)<\/summary>[\s\S]*FAIL: lint error/);
+  assert.match(html, /Detailed description/);
+
+  // Merged issue detail sheet displays merge SHA and hides [enqueue]
+  const doneOpen = sb.open({ repo: "a", number: 55, title: "Done PR", state: "closed", merge_sha: "fedcba9876", merged_at: NOW48 - 3600 });
+  assert.match(doneOpen.html, /data-merge-sha title="fedcba9876">merged fedcba9</);
+  assert.ok(!doneOpen.html.includes('id="iss-enqueue"'), "closed/merged issues do not show enqueue button");
+});
+
+test("#48: recentDoneItems excludes undated merged items unless another source supplies a timestamp", () => {
+  const res24 = pure.recentDoneItems({
+    recentDone: [
+      { repo: "a", issue: 1, title: "undated recent_done" },
+      { repo: "a", issue: 2, title: "dated recent", merged_at: NOW48 - 1800 },
+    ],
+    queue: [
+      { repo: "a", issue: 3, stage: "merged", title: "undated queue merged" },
+      { repo: "a", issue: 4, stage: "merged", title: "queue merged backed by event" },
+    ],
+    events: [
+      { kind: "merged", repo: "a", issue: 4, ts: NOW48 - 3600, data: { merge_sha: "1234567" } },
+      { kind: "merged", repo: "a", issue: 5, data: { title: "undated event" } },
+    ],
+    hours: 24,
+    nowSec: NOW48,
+  });
+  assert.deepEqual(res24.map((x) => x.issue), [2, 4], "undated items never inflate 24h count; dated event enriches undated queue item");
+
+  const res7d = pure.recentDoneItems({
+    recentDone: [{ repo: "a", issue: 1, title: "still undated" }],
+    hours: 168,
+    nowSec: NOW48,
+  });
+  assert.deepEqual(res7d, [], "undated items are excluded from 7d window too");
+});
+
+test("#48: 72h and 7d done windows survive periodic refresh polls and ignore stale out-of-order responses", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const oldMerged = { seq: 10, kind: "merged", repo: "a", issue: 41, ts: nowSec - 50 * 3600, data: { title: "fifty hours ago", pr: 90, merge_sha: "aaaa1111" } };
+  const weekMerged = { seq: 5, kind: "merged", repo: "a", issue: 40, ts: nowSec - 5 * 86400, data: { title: "five days ago", pr: 88, merge_sha: "bbbb2222" } };
+  const freshEv = { seq: 200, kind: "lane-ended", repo: "a", issue: 99, ts: nowSec - 60, data: {} };
+
+  const s = sheetSandbox({
+    tab: "queue",
+    queueFilter: "queued",
+    status: { repos: [{ name: "a", provider: "anvil", slug: "a" }], open_asks: [] },
+    doneHours: 24,
+    doneExpanded: true,
+    events: [],
+    log: { key: "", events: [] },
+    doneEvents: [],
+    recentDone: [],
+  });
+  let failMergedFetch = false;
+  let releaseStaleQueue = null;
+  const fetched = [];
+  const ldEl = { hidden: true };
+  const orig$ = s.ctx.$;
+  Object.assign(s.ctx, {
+    $: (sel) => (sel === "#ld" ? ldEl : orig$(sel)),
+    builds: { seen() {} },
+    renderAll: () => s.t.renderQueue(),
+    renderQueue: () => s.t.renderQueue(),
+    trackMoments() {},
+    refreshEpicClosed: async () => false,
+    showToast() {},
+    syncHeader() {},
+    api: async (url) => {
+      fetched.push(url);
+      if (url === "/api/v1/status") return { repos: [{ name: "a", provider: "anvil", slug: "a" }], open_asks: [] };
+      if (url === "/api/v1/stats") return {};
+      if (url === "/api/v1/issues?open=true") return [];
+      if (url === "/api/v1/lanes") return [];
+      if (url.startsWith("/api/v1/events?kind=merged")) {
+        if (failMergedFetch) throw new Error("timeout");
+        return [oldMerged, weekMerged];
+      }
+      if (url.startsWith("/api/v1/events?limit=")) return [freshEv];
+      if (url === "/api/v1/queue?done_hours=24") {
+        if (releaseStaleQueue) {
+          await new Promise((r) => { releaseStaleQueue = r; });
+        }
+        return { items: [], recent_done: [] };
+      }
+      if (url.startsWith("/api/v1/queue?done_hours=")) return []; // older server returning plain array
+      return [];
+    },
+  });
+  vm.runInContext(
+    slice(appSrc, "let loading = false;", "// Closed epic members feed"),
+    s.ctx,
+  );
+
+  // Switch to 72h, load extended merged events, then run a poll refresh().
+  s.ctx.state.doneHours = 72;
+  await s.ctx.refreshDone(72);
+  assert.match(s.host.innerHTML, /done · 72h \(1\)/);
+  assert.match(s.host.innerHTML, /<b>a#41<\/b> fifty hours ago/);
+
+  await s.ctx.refresh(true);
+  assert.ok(fetched.includes("/api/v1/queue?done_hours=72"), "poll sends current done_hours=72");
+  assert.ok(fetched.includes("/api/v1/events?kind=merged&limit=250"), "poll refreshes extended merged events for >24h");
+  assert.equal(s.ctx.state.events.length, 1, "live state.events stays unpolluted by 72h/7d merged history");
+  assert.match(s.host.innerHTML, /done · 72h \(1\)/);
+  assert.match(s.host.innerHTML, /<b>a#41<\/b> fifty hours ago/, "72h merged item survives poll");
+
+  // Switch to 7d and survive a poll even if the optional kind=merged fetch fails transiently.
+  s.ctx.state.doneHours = 168;
+  await s.ctx.refreshDone(168);
+  assert.match(s.host.innerHTML, /done · 7d \(2\)/);
+  assert.match(s.host.innerHTML, /<b>a#40<\/b> five days ago/);
+  failMergedFetch = true;
+  await s.ctx.refresh(true);
+  assert.match(s.host.innerHTML, /done · 7d \(2\)/, "transient merged-events fetch failure keeps previous 7d doneEvents");
+  assert.match(s.host.innerHTML, /<b>a#40<\/b> five days ago/);
+  failMergedFetch = false;
+
+  // Switching 24h -> 7d while a 24h refresh() is still in flight must not clobber the 7d data.
+  s.ctx.state.doneHours = 24;
+  releaseStaleQueue = true;
+  const inFlightRefresh = s.ctx.refresh(true);
+  await new Promise((r) => setImmediate(r));
+  s.ctx.state.doneHours = 168;
+  await s.ctx.refreshDone(168);
+  assert.equal(s.ctx.state.doneEvents.length, 2);
+  const unblock = releaseStaleQueue;
+  releaseStaleQueue = null;
+  unblock();
+  await inFlightRefresh;
+  assert.equal(s.ctx.state.doneEvents.length, 2, "stale 24h refresh cannot wipe 7d doneEvents");
+  assert.match(s.host.innerHTML, /done · 7d \(2\)/);
+});
+
+test("#48: failed, error, crashed, unknown, and exited lanes are non-live and hide stop/kill controls", () => {
+  const { g, ctx } = sheetSandbox();
+  for (const st of ["failed", "error", "crashed", "dead", "exited", "done", "stopped", "killed", "", "mystery"]) {
+    const t = pure.laneTelemetry({ name: "l", state: st }, null, NOW48);
+    assert.equal(t.live, false, `state "${st}" must not count as live`);
+    const hdr = g.laneSheetHeaderHtml({ name: "l", state: st }, null, NOW48);
+    assert.ok(!hdr.includes("lane-stop") && !hdr.includes("lane-kill"), `state "${st}" must omit stop/kill buttons`);
+  }
+  for (const st of ["failed", "error", "crashed", "dead"]) {
+    assert.equal(ctx.laneStateTone(st), "bad", `laneStateTone treats "${st}" as bad, matching live=false`);
+  }
+  // Contradictory exited lane with numeric exit code is also non-live.
+  assert.equal(pure.laneTelemetry({ name: "l", state: "working", exit: 1 }, null, NOW48).live, false);
+  // Active and waiting states remain live.
+  for (const st of ["starting", "running", "working", "idle", "asleep", "blocked", "needs", "waiting-ask", "waiting-approval", "rate-limited"]) {
+    assert.equal(pure.laneTelemetry({ name: "l", state: st }, null, NOW48).live, true, `state "${st}" should be live`);
+  }
+});
+
+test("#48: openIssueSheet hides queue mutation actions when a merged item still has a merged queue entry, and queuedOnlyItems omits merged", () => {
+  const mergedQ = {
+    repo: "a",
+    issue: 55,
+    stage: "merged",
+    position: 1,
+    pr_number: 70,
+    head_sha: "fedcba9876",
+    updated_at: Math.floor(Date.now() / 1000) - 600,
+    blocked_by: [],
+  };
+  const openQ = { repo: "a", issue: 56, stage: "queued", position: 2 };
+  const sb = issueSheetSandbox({
+    status: { repos: [{ name: "a", max_rounds: 3 }], open_asks: [] },
+    queue: [mergedQ, openQ],
+    events: [],
+  });
+  const { html } = sb.open({
+    repo: "a",
+    number: 55,
+    title: "Done PR still in queue",
+    state: "closed",
+    stage: "merged",
+    merge_sha: "fedcba9876",
+    merged_at: NOW48 - 600,
+  });
+  for (const id of ["iss-top", "iss-park", "iss-block", "iss-unqueue", "iss-blk", "iss-enqueue"]) {
+    assert.ok(!html.includes(`id="${id}"`), `merged issue sheet must not offer ${id}`);
+  }
+  assert.match(html, /id="iss-filter-repo"/, "filter button stays available");
+
+  // Queue tab: merged entry appears in done section only, never duplicated in queued section or queueRanks.
+  const b = sheetSandbox({
+    status: { repos: [{ name: "a", provider: "anvil", slug: "a" }], open_asks: [] },
+    queueFilter: "queued",
+    queue: [mergedQ, openQ],
+    doneHours: 24,
+    doneExpanded: true,
+  });
+  assert.deepEqual([...b.t.queueRanks([mergedQ, openQ]).entries()], [["a#56", 1]], "queueRanks skips merged entries");
+  b.t.renderQueue();
+  const [queuedPart, donePart] = b.host.innerHTML.split("data-done-sec");
+  assert.ok(queuedPart.includes("a#56") && !queuedPart.includes("a#55"), "merged issue does not render in queued section");
+  assert.ok(donePart.includes("a#55"), "merged issue renders in done section");
+});
+
+test("#48: issueVerdicts dedupes last_verdict against older events and keeps undated fallback last even after updated_at bumps", () => {
+  const evs = [
+    { seq: 10, kind: "verdict", repo: "a", issue: 2, ts: NOW48 - 600, data: { body: "FAIL: older lint failure", head_sha: "1111111", pr: 7 } },
+    { seq: 15, kind: "verdict", repo: "a", issue: 2, ts: NOW48 - 60, data: { body: "PASS: all fixed", head_sha: "2222222", pr: 7 } },
+  ];
+  // Case 1: stale q.last_verdict matches an OLDER event (not list[0]) -> must not duplicate or become latest.
+  const dupOld = pure.issueVerdicts(
+    { repo: "a", issue: 2, last_verdict: "FAIL: older lint failure", updated_at: NOW48 - 5, head_sha: "1111111", pr_number: 7 },
+    evs,
+  );
+  assert.deepEqual(dupOld.map((v) => v.body), ["PASS: all fixed", "FAIL: older lint failure"]);
+
+  // Case 2: a stage change bumps q.updated_at newer than all verdict events while q.last_verdict is a stale/unmatched FAIL ->
+  // fallback carries no timestamp (ts: null) so it sorts LAST and never shows as the latest verdict.
+  const bumpedStage = pure.issueVerdicts(
+    { repo: "a", issue: 2, stage: "ready-to-merge", last_verdict: "FAIL: stale summary", updated_at: NOW48 - 5, head_sha: "2222222", pr_number: 7 },
+    evs,
+  );
+  assert.deepEqual(bumpedStage.map((v) => v.body), ["PASS: all fixed", "FAIL: older lint failure", "FAIL: stale summary"]);
+  assert.equal(bumpedStage[0].pass, true, "latest verdict stays the real PASS event");
+  assert.equal(bumpedStage[2].ts, null, "last_verdict fallback has no date");
+
+  // Case 3: no verdict events exist at all -> last_verdict fallback renders alone with ts: null.
+  const onlyFallback = pure.issueVerdicts(
+    { repo: "a", issue: 2, last_verdict: "FAIL: no events in window", updated_at: NOW48 - 5, head_sha: "3333333", pr_number: 7 },
+    [],
+  );
+  assert.deepEqual(onlyFallback.map((v) => v.body), ["FAIL: no events in window"]);
+  assert.equal(onlyFallback[0].ts, null);
+});
+
+test("#48: merged and closed queue entries are excluded from queued chip, search placeholder, repoOrder, toTopOrder, and isFirstInRepo", async () => {
+  const queue = [
+    { repo: "a", issue: 1, stage: "merged", position: 1, updated_at: NOW48 - 300 },
+    { repo: "a", issue: 2, stage: "closed", position: 2, updated_at: NOW48 - 200 },
+    { repo: "a", issue: 10, stage: "queued", position: 10 },
+    { repo: "a", issue: 20, stage: "impl", position: 20 },
+  ];
+  assert.equal(pure.isActiveQueueItem(queue[0]), false);
+  assert.equal(pure.isActiveQueueItem(queue[1]), false);
+  assert.equal(pure.isActiveQueueItem(queue[2]), true);
+  assert.deepEqual(pure.activeQueueItems(queue).map((q) => q.issue), [10, 20]);
+  assert.deepEqual(pure.repoOrder(queue, "a"), [10, 20], "repoOrder omits merged and closed entries");
+  assert.deepEqual(pure.toTopOrder(queue, "a", 20), [20, 10], "toTopOrder reorder payload omits merged and closed entries");
+
+  // Queue tab: chip says "queued 2" (not 4) and placeholder says "filter 2 queued issues"
+  const b = sheetSandbox({
+    status: { repos: [{ name: "a", provider: "anvil", slug: "a", configured_cap: 2, in_flight: 1 }], open_asks: [] },
+    queueFilter: "queued",
+    queue,
+    doneHours: 24,
+    doneExpanded: false,
+  });
+  b.t.renderQueue();
+  assert.match(b.host.innerHTML, /data-qf="queued"><span>queued 2<\/span>/, "queued chip counts only active queue entries");
+  assert.match(b.host.innerHTML, /placeholder="filter 2 queued issues/, "search placeholder counts only active queue entries");
+  assert.match(b.host.innerHTML, /data-active-repo="a"><span>● a 1\/2 · 2<\/span>/, "repo pill counts only active queue entries");
+
+  // Issue sheet: #10 is first active issue even though merged #1 has position 1 -> must NOT show "move to top"
+  const sb = issueSheetSandbox({
+    status: { repos: [{ name: "a", max_rounds: 3 }], open_asks: [] },
+    queue,
+    events: [],
+  });
+  const firstActive = sb.open({ repo: "a", number: 10, title: "First active" });
+  assert.ok(!firstActive.html.includes('id="iss-top"'), "first active issue hides move-to-top despite lower-position merged entry");
+
+  // Second active issue #20 shows move-to-top and reorder sends [20, 10] (never #1 or #2)
+  const secondActive = sb.open({ repo: "a", number: 20, title: "Second active" });
+  assert.ok(secondActive.html.includes('id="iss-top"'), "second active issue shows move-to-top");
+  const reorderPosts = [];
+  const actCtx = sheetSandbox({ queue });
+  Object.assign(actCtx.ctx, {
+    api: async (url, opts) => { reorderPosts.push([url, JSON.parse(opts.body)]); return {}; },
+    showToast() {},
+    refresh() {},
+  });
+  vm.runInContext(slice(appSrc, "async function queueAction(", "function classifyEvent("), actCtx.ctx);
+  await actCtx.ctx.queueAction("top", "a", 20);
+  assert.deepEqual(reorderPosts, [["/api/v1/queue/a/reorder", { order: [20, 10], actor: "ui" }]]);
+});
+
+test("#48: backlog drawer + queue captures targetRepo before async request so repo switch mid-request does not corrupt toast or new repo list", async () => {
+  const s = sheetSandbox({
+    status: { repos: [{ name: "drover-ui", paused: false }, { name: "drover", paused: false }], open_asks: [] },
+    queue: [],
+  });
+  const toasts = [];
+  const apiCalls = [];
+  let releaseQueuePost = null;
+  let queuedBtns = [];
+  const host = {
+    isConnected: true,
+    _html: "",
+    get innerHTML() { return this._html; },
+    set innerHTML(v) {
+      this._html = v;
+      queuedBtns = [...v.matchAll(/data-backlog-queue="(\d+)"/g)].map((m) => {
+        const h = {};
+        return {
+          isConnected: true,
+          dataset: { backlogQueue: m[1] },
+          disabled: false,
+          setAttribute() {},
+          removeAttribute() {},
+          addEventListener(ev, fn) { h[ev] = fn; },
+          click() { return h.click?.({ stopPropagation() {} }); },
+        };
+      });
+    },
+    querySelectorAll(sel) {
+      if (sel === "[data-backlog-queue]") return queuedBtns;
+      return [];
+    },
+  };
+  const selHandlers = {};
+  const selEl = { value: "drover-ui", addEventListener: (e, f) => { selHandlers[e] = f; } };
+  const inpEl = { value: "", addEventListener() {} };
+  const titleEl = { textContent: "" };
+  Object.assign(s.ctx, {
+    $: (id) => (id === "#sheet-title" ? titleEl : null),
+    Element: Object,
+    api: async (url, opts) => {
+      apiCalls.push([url, opts?.method || "GET", opts?.body ? JSON.parse(opts.body) : null]);
+      if (url === "/api/v1/repos/drover-ui/issues") return [{ number: 12, title: "UI twelve", state: "open" }];
+      if (url === "/api/v1/repos/drover/issues") return [{ number: 12, title: "Drover twelve", state: "open" }];
+      if (url === "/api/v1/queue") {
+        await new Promise((r) => { releaseQueuePost = r; });
+        return { ok: true };
+      }
+      return {};
+    },
+    showToast: (m, c) => toasts.push([m, c]),
+    refresh: () => {},
+    openIssueSheet: () => {},
+    openSheet: (_t, _h, bind) => {
+      bind?.({
+        querySelector: (qSel) =>
+          qSel === "[data-backlog-host]" ? host : qSel === "#bl-repo" ? selEl : qSel === "#bl-search" ? inpEl : null,
+      });
+    },
+  });
+  vm.runInContext(slice(appSrc, "async function openBacklogSheet(", "async function laneAction("), s.ctx);
+
+  await s.ctx.openBacklogSheet("drover-ui");
+  await new Promise((r) => setImmediate(r));
+  assert.match(host.innerHTML, /<b>#12<\/b> UI twelve/);
+
+  // Start queuing drover-ui#12, then immediately switch dropdown to drover before POST finishes.
+  const queueClick = queuedBtns[0].click();
+  await new Promise((r) => setImmediate(r));
+  selEl.value = "drover";
+  selHandlers.change();
+  await new Promise((r) => setImmediate(r));
+  assert.match(host.innerHTML, /<b>#12<\/b> Drover twelve/, "switched to drover backlog showing drover#12");
+
+  // Finish the in-flight POST for drover-ui#12.
+  releaseQueuePost();
+  await queueClick;
+  assert.deepEqual(toasts, [["queued drover-ui#12", "g"]], "toast names original repo drover-ui#12, not switched repo drover");
+  assert.match(host.innerHTML, /<b>#12<\/b> Drover twelve/, "drover#12 stays visible in drover backlog list");
+
+  // Switching back to drover-ui before refresh() still remembers drover-ui#12 was queued.
+  selEl.value = "drover-ui";
+  selHandlers.change();
+  await new Promise((r) => setImmediate(r));
+  assert.ok(!host.innerHTML.includes("UI twelve"), "drover-ui#12 stays removed when switching back to drover-ui");
+});
+
+test("#48: refreshDone surfaces fetch failures via toast instead of silently swallowing them", async () => {
+  const s = sheetSandbox({
+    tab: "queue",
+    queueFilter: "queued",
+    status: { repos: [{ name: "a", provider: "anvil", slug: "a" }], open_asks: [] },
+    doneHours: 168,
+    doneExpanded: true,
+    events: [],
+    log: { key: "", events: [] },
+    doneEvents: [],
+    recentDone: [],
+  });
+  const toasts = [];
+  Object.assign(s.ctx, {
+    renderQueue: () => s.t.renderQueue(),
+    showToast: (m, c) => toasts.push([m, c]),
+    api: async () => { throw new Error("network down"); },
+  });
+  vm.runInContext(
+    slice(appSrc, "let loading = false;", "// Closed epic members feed"),
+    s.ctx,
+  );
+  await s.ctx.refreshDone(168);
+  assert.deepEqual(toasts, [["done 7d fetch failed: network down", "r"]]);
+});
+
+test("#48: switching repo in backlog while old list is loaded never renders old issues under new repo during load or error", async () => {
+  const s = sheetSandbox({
+    status: { repos: [{ name: "alpha", paused: false }, { name: "beta", paused: false }, { name: "gamma", paused: false }], open_asks: [] },
+    queue: [],
+  });
+  let releaseBeta = null;
+  let hostHtml = "";
+  const host = {
+    isConnected: true,
+    get innerHTML() { return hostHtml; },
+    set innerHTML(v) { hostHtml = v; },
+    querySelectorAll() { return []; },
+  };
+  let onRepoChange = null;
+  let onSearchInput = null;
+  const selEl = { value: "alpha", addEventListener: (e, f) => { if (e === "change") onRepoChange = f; } };
+  const inpEl = { value: "", addEventListener: (e, f) => { if (e === "input") onSearchInput = f; } };
+  const titleEl = { textContent: "" };
+  Object.assign(s.ctx, {
+    $: (id) => (id === "#sheet-title" ? titleEl : null),
+    Element: Object,
+    api: async (url) => {
+      if (url === "/api/v1/repos/alpha/issues") return [{ number: 5, title: "Alpha old item", state: "open" }];
+      if (url === "/api/v1/repos/beta/issues") {
+        await new Promise((r) => { releaseBeta = r; });
+        return [{ number: 8, title: "Beta fresh item", state: "open" }, { number: 9, title: "Beta other", state: "open" }];
+      }
+      if (url === "/api/v1/repos/gamma/issues") throw new Error("gamma offline");
+      return [];
+    },
+    showToast() {},
+    refresh() {},
+    openIssueSheet() {},
+    openSheet: (_t, _h, bind) => {
+      bind?.({
+        querySelector: (sel) =>
+          sel === "[data-backlog-host]" ? host : sel === "#bl-repo" ? selEl : sel === "#bl-search" ? inpEl : null,
+      });
+    },
+  });
+  vm.runInContext(slice(appSrc, "async function openBacklogSheet(", "async function laneAction("), s.ctx);
+
+  await s.ctx.openBacklogSheet("alpha");
+  await new Promise((r) => setImmediate(r));
+  assert.match(hostHtml, /<b>#5<\/b> Alpha old item/);
+
+  // Switch to beta while beta's fetch is still pending, then type into search.
+  selEl.value = "beta";
+  const betaLoad = onRepoChange();
+  assert.match(hostHtml, /loading open issues for beta/);
+  inpEl.value = "fresh";
+  onSearchInput();
+  assert.ok(!hostHtml.includes("Alpha old item"), "typing while new repo loads must not render old repo issues");
+  assert.match(hostHtml, /loading open issues for beta/, "typing while loading keeps loading state");
+
+  // Once beta resolves, the typed search filters beta's issues.
+  releaseBeta();
+  await betaLoad;
+  assert.match(hostHtml, /<b>#8<\/b> Beta fresh item/);
+  assert.ok(!hostHtml.includes("Beta other") && !hostHtml.includes("Alpha old item"));
+
+  // Switch to gamma whose fetch fails, then type in search -> must keep error and never re-show beta issues.
+  selEl.value = "gamma";
+  await onRepoChange();
+  assert.match(hostHtml, /gamma offline/);
+  inpEl.value = "Beta";
+  onSearchInput();
+  assert.match(hostHtml, /gamma offline/, "typing after failed repo load keeps error message");
+  assert.ok(!hostHtml.includes("Beta fresh item"), "failed repo load never falls back to previous repo issues");
+});
+
+test("#48: merged-but-open issue stays out of both Queue open-issues backlog and [backlog] drawer while excluded from active counts", () => {
+  const queue = [
+    { repo: "a", issue: 42, stage: "merged", position: 1, merged_at: NOW48 - 1200, merge_sha: "abc1234", pr_number: 99 },
+    { repo: "a", issue: 43, stage: "queued", position: 2 },
+  ];
+  const openIssues = [
+    { repo: "a", number: 42, title: "Merged to staging still open", state: "open", labels: [] },
+    { repo: "a", number: 43, title: "Actively queued", state: "open", labels: [] },
+    { repo: "a", number: 44, title: "Real unqueued backlog", state: "open", labels: [] },
+  ];
+  assert.deepEqual([...pure.queuedKeySet(queue)], ["a#42", "a#43"]);
+  assert.deepEqual(
+    pure.filterBacklogIssues(openIssues, queue, "a").map((x) => x.number),
+    [44],
+    "filterBacklogIssues excludes merged-but-open #42 and active #43",
+  );
+
+  const b = sheetSandbox({
+    status: { repos: [{ name: "a", provider: "anvil", slug: "a", configured_cap: 2, in_flight: 0 }], open_asks: [] },
+    queueFilter: "all",
+    issues: openIssues,
+    queue,
+    doneHours: 24,
+    doneExpanded: true,
+  });
+  b.t.renderQueue();
+  const [beforeOpen, openSection] = b.host.innerHTML.split('<p class="sh">open issues (');
+  assert.ok(openSection, "open issues backlog section rendered");
+  assert.match(openSection, /^1\)/, "only #44 counts as unqueued open backlog");
+  assert.ok(openSection.includes("Real unqueued backlog"), "real backlog issue is shown");
+  assert.ok(!openSection.includes("Merged to staging still open"), "merged-but-open issue stays out of open issues backlog");
+  assert.match(beforeOpen, /data-qf="queued"><span>queued 1<\/span>/, "queued chip still counts only active #43");
+});
+
+test("#48: closed issue that is still actively queued keeps remove-from-queue button in openIssueSheet", () => {
+  assert.deepEqual(
+    pure.issueSheetActions({ repo: "a", issue: 7, stage: "queued" }, { state: "closed" }),
+    { canQueueAct: false, canRemove: true, canEnqueue: false },
+  );
+  assert.deepEqual(
+    pure.issueSheetActions({ repo: "a", issue: 7, stage: "queued" }, { state: "open" }),
+    { canQueueAct: true, canRemove: true, canEnqueue: false },
+  );
+  assert.deepEqual(
+    pure.issueSheetActions({ repo: "a", issue: 7, stage: "merged" }, { state: "closed" }),
+    { canQueueAct: false, canRemove: false, canEnqueue: false },
+  );
+  assert.deepEqual(
+    pure.issueSheetActions(null, { state: "open" }),
+    { canQueueAct: false, canRemove: false, canEnqueue: true },
+  );
+  assert.deepEqual(
+    pure.issueSheetActions(null, { state: "open", stage: "merged" }),
+    { canQueueAct: false, canRemove: false, canEnqueue: false },
+  );
+
+  const sb = issueSheetSandbox({
+    status: { repos: [{ name: "a", max_rounds: 3 }], open_asks: [] },
+    queue: [{ repo: "a", issue: 7, stage: "queued", position: 1, blocked_by: [] }],
+    events: [],
+  });
+  const { html } = sb.open({ repo: "a", number: 7, title: "Closed upstream while queued", state: "closed" });
+  assert.ok(html.includes('id="iss-unqueue"'), "closed issue still in queue keeps remove-from-queue button");
+  for (const id of ["iss-top", "iss-park", "iss-block", "iss-blk", "iss-enqueue"]) {
+    assert.ok(!html.includes(`id="${id}"`), `closed issue omits ${id}`);
+  }
+});
+
+test("#48: pickQueueEntry, queueMapByKey, openIssueSheet, groupLanes, and renderLanes prefer active entry over stale merged entry", () => {
+  const staleMerged = { repo: "a", issue: 15, stage: "merged", pr_number: 30, updated_at: NOW48 - 72 * 3600 };
+  const liveActive = { repo: "a", issue: 15, stage: "review", pr_number: 95, round: 2, updated_at: NOW48 - 60, blocked_by: [] };
+
+  // Active beats stale merged regardless of array order.
+  assert.equal(pure.pickQueueEntry([staleMerged, liveActive], "a", 15).stage, "review");
+  assert.equal(pure.pickQueueEntry([liveActive, staleMerged], "a", 15).stage, "review");
+  assert.equal(pure.queueMapByKey([staleMerged, liveActive]).get("a#15").pr_number, 95);
+  assert.equal(pure.queueMapByKey([liveActive, staleMerged]).get("a#15").pr_number, 95);
+
+  // openIssueSheet treats the re-queued issue as live (shows park, block, remove controls, and PR #95).
+  const sb = issueSheetSandbox({
+    status: { repos: [{ name: "a", max_rounds: 3 }], open_asks: [] },
+    queue: [staleMerged, liveActive],
+    events: [],
+  });
+  const opened = sb.open({ repo: "a", number: 15, title: "Re-opened issue", state: "open" });
+  assert.ok(opened.html.includes('id="iss-park"'), "re-queued issue shows live park control");
+  assert.ok(opened.html.includes('id="iss-unqueue"'), "re-queued issue shows remove control");
+  assert.match(opened.html, /PR #95/, "re-queued issue displays active PR #95 instead of stale PR #30");
+
+  // groupLanes and renderLanes use the active entry even when stale merged entry comes last.
+  const lane = { name: "drv-a-15-rev", repo: "a", issue: 15, state: "working", role: "impl", provider: "codex", model: "gpt-5.4" };
+  const s = sheetSandbox({
+    status: { repos: [{ name: "a", provider: "anvil", slug: "a", configured_cap: 1, in_flight: 1 }], open_asks: [] },
+    lanes: [lane],
+    queue: [liveActive, staleMerged],
+  });
+  const grouped = s.t.groupLanes([lane], [liveActive, staleMerged], []);
+  assert.equal(grouped.gate.length, 1, "lane with active review stage lands in gate group");
+  assert.equal(grouped.gate[0].stage, "review");
+  s.t.renderLanes();
+  assert.match(s.host.innerHTML, /PR #95/, "lane row links active PR #95 instead of stale PR #30");
+});
+
+test("#48: refresh and refreshDone skip extra merged-events fetch when server supplies queue.recent_done", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const fetched = [];
+  const s = sheetSandbox({
+    tab: "queue",
+    queueFilter: "queued",
+    status: { repos: [{ name: "a", provider: "anvil", slug: "a" }], open_asks: [] },
+    doneHours: 168,
+    doneExpanded: true,
+    events: [],
+    log: { key: "", events: [] },
+    doneEvents: [],
+    recentDone: [],
+  });
+  const ldEl = { hidden: true };
+  const orig$ = s.ctx.$;
+  Object.assign(s.ctx, {
+    $: (sel) => (sel === "#ld" ? ldEl : orig$(sel)),
+    builds: { seen() {} },
+    renderAll: () => s.t.renderQueue(),
+    renderQueue: () => s.t.renderQueue(),
+    trackMoments() {},
+    refreshEpicClosed: async () => false,
+    showToast() {},
+    syncHeader() {},
+    api: async (url) => {
+      fetched.push(url);
+      if (url === "/api/v1/status") return { repos: [{ name: "a", provider: "anvil", slug: "a" }], open_asks: [] };
+      if (url === "/api/v1/stats") return {};
+      if (url === "/api/v1/issues?open=true") return [];
+      if (url === "/api/v1/lanes") return [];
+      if (url.startsWith("/api/v1/events?limit=")) return [];
+      if (url === "/api/v1/queue?done_hours=168") {
+        return {
+          items: [],
+          recent_done: [{ repo: "a", issue: 61, title: "Server 7d merge", pr_number: 80, merge_sha: "1234567", merged_at: nowSec - 4 * 86400 }],
+        };
+      }
+      return [];
+    },
+  });
+  vm.runInContext(slice(appSrc, "let loading = false;", "// Closed epic members feed"), s.ctx);
+
+  await s.ctx.refresh(true);
+  await s.ctx.refreshDone(168);
+  assert.ok(!fetched.some((u) => u.includes("kind=merged")), "server recent_done avoids extra /api/v1/events?kind=merged fetches");
+  assert.match(s.host.innerHTML, /done · 7d \(1\)/);
+  assert.match(s.host.innerHTML, /<b>a#61<\/b> Server 7d merge/);
+});
+
+test("#48: issueVerdicts dedupes shortened, whitespace-normalized, and bare-SHA last_verdict without inflating count", () => {
+  const evs = [
+    {
+      seq: 20,
+      kind: "verdict",
+      repo: "a",
+      issue: 3,
+      ts: NOW48 - 120,
+      data: { body: "FAIL: unit tests failed on edge case\nsecond line of details", head_sha: "abc1234", pr: 11 },
+    },
+  ];
+  // Truncated with ellipsis -> deduped
+  const truncEllipsis = pure.issueVerdicts(
+    { repo: "a", issue: 3, last_verdict: "FAIL: unit tests failed on edge…", head_sha: "abc1234", pr_number: 11 },
+    evs,
+  );
+  assert.equal(truncEllipsis.length, 1, "ellipsis-truncated last_verdict does not duplicate event");
+
+  // Whitespace-normalized first-line summary -> deduped
+  const firstLine = pure.issueVerdicts(
+    { repo: "a", issue: 3, last_verdict: "FAIL:  unit tests failed on edge case", head_sha: "abc1234", pr_number: 11 },
+    evs,
+  );
+  assert.equal(firstLine.length, 1, "whitespace-normalized prefix last_verdict does not duplicate event");
+
+  // Bare FAIL matching same head_sha -> deduped
+  const bareSameSha = pure.issueVerdicts(
+    { repo: "a", issue: 3, last_verdict: "FAIL", head_sha: "abc1234", pr_number: 11 },
+    evs,
+  );
+  assert.equal(bareSameSha.length, 1, "bare FAIL matching same head_sha does not duplicate event");
+});
+
+test("#48: index.html includes responsive 390px-safe CSS for lane telemetry, done section, verdicts, and backlog", () => {
+  const html = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  for (const pat of [
+    /\.lane-meta\{[^}]*flex-wrap:wrap[^}]*max-width:100%/,
+    /\.lane-meta \.lbl,\.lane-meta-row \.lbl\{[^}]*max-width:100%[^}]*text-overflow:ellipsis/,
+    /\.lane-hdr\{/,
+    /\.lane-confirm\{[^}]*flex-wrap:wrap/,
+    /\.done-sec\{/,
+    /\.done-sum\{/,
+    /\.verd-body\.bad\{/,
+    /\.bl-bar\{[^}]*flex-wrap:wrap/,
+  ]) {
+    assert.match(html, pat, `index.html missing ${pat}`);
+  }
 });
 
 // ---- #47: Settings order (push alerts & limits first), collapsed colour schemes, push timeout & retry ----

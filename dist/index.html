@@ -150,6 +150,25 @@
   .sch-tw{display:inline-block;font-style:normal;transition:transform .15s}
   .sch-fold[open] .sch-tw{transform:rotate(90deg)}
   .sch-list{padding-left:var(--s2);border-left:1px solid var(--line)}
+  /* #48: rich lane telemetry & controls, Queue done 24h, backlog drawer, verdict history */
+  .lane-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1);white-space:normal;max-width:100%}
+  .lane-meta .lbl,.lane-meta-row .lbl{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+  .lane-hdr{margin-bottom:var(--s2);padding-bottom:var(--s2);border-bottom:1px solid var(--line)}
+  .lane-meta-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1);margin:var(--s1) 0}
+  .lane-confirm{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s2);font-size:var(--fs-meta)}
+  .done-sec{margin:var(--s3) 0 var(--s1)}
+  .done-sum{list-style:none;cursor:pointer;display:flex;align-items:center;gap:.6ch;padding:6px 0;color:var(--mute);font-size:var(--fs-meta);user-select:none}
+  .done-sum::-webkit-details-marker{display:none}
+  .done-sum:hover{color:var(--fg)}
+  .done-tw{display:inline-block;transition:transform .15s}
+  .done-sec[open] .done-tw{transform:rotate(90deg)}
+  .done-wins{margin:var(--s1) 0 var(--s2)}
+  .verd{margin:var(--s2) 0}
+  .verd-body.bad{border-color:color-mix(in srgb,var(--r) 55%,var(--line))}
+  .verd-hist>summary{cursor:pointer;color:var(--link);font-size:var(--fs-meta);margin:var(--s1) 0}
+  .verd-prev{padding:var(--s2);margin:var(--s1) 0;border:1px solid var(--line);border-radius:6px;background:var(--card)}
+  .bl-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);margin:var(--s2) 0}
+  .bl-bar input{flex:1 1 180px;height:var(--ctl);box-sizing:border-box;font-size:var(--fs)}
 </style>
 </head>
 <body>
@@ -180,6 +199,6 @@
     <div id="sheet-body" class="sb"></div>
   </div>
 </div>
-<script type="module" src="/app.js?v=22"></script>
+<script type="module" src="/app.js?v=23"></script>
 </body>
 </html>
