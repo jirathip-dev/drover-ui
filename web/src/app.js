@@ -621,32 +621,205 @@ function pctOf(v) {
   return typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null;
 }
 
+const PROVIDER_SHORT = {
+  antigravity: 'agy',
+  'antigravity-acp': 'agy',
+  claude: 'claude',
+  codex: 'codex',
+  gemini: 'gemini',
+};
+const PROVIDER_TITLE = {
+  antigravity: 'Antigravity',
+  'antigravity-acp': 'Antigravity',
+  claude: 'Claude',
+  codex: 'Codex',
+  gemini: 'Gemini',
+};
+
+function providerShort(p) {
+  const k = String(p ?? '').trim().toLowerCase();
+  return PROVIDER_SHORT[k] || k;
+}
+
+function providerTitle(p) {
+  const k = String(p ?? '').trim().toLowerCase();
+  return !k ? 'Other' : PROVIDER_TITLE[k] || (k[0].toUpperCase() + k.slice(1));
+}
+
+/** Terminal colour token for remaining quota %: sage >= 50, amber 15-49, red < 15. */
+function quotaTone(leftPct) {
+  if (leftPct == null || !Number.isFinite(leftPct)) return '';
+  return leftPct >= 50 ? 'g' : leftPct >= 15 ? 'a' : 'r';
+}
+
+/** Epoch seconds from Unix s, Unix ms (>1e12), or ISO-8601 string, else null. */
+function epochSecs(v) {
+  if (v == null || v === '') return null;
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v) || v <= 0) return null;
+    return v > 1e12 ? Math.floor(v / 1000) : Math.floor(v);
+  }
+  const s = String(v).trim();
+  if (!s) return null;
+  if (/^\d+(?:\.\d+)?$/.test(s)) return epochSecs(Number(s));
+  const ms = Date.parse(s);
+  return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : null;
+}
+
+const DUR_UNIT = { s: 1, m: 60, h: 3600, d: 86400, w: 604800 };
+function parseDurationSecs(v) {
+  if (typeof v === 'number') return Number.isFinite(v) && v > 0 ? v : null;
+  const m = /^(\d+(?:\.\d+)?)\s*([smhdw])$/i.exec(String(v ?? '').trim());
+  return m ? Number(m[1]) * DUR_UNIT[m[2].toLowerCase()] : null;
+}
+
+function windowDurationSecs(w) {
+  if (!w || typeof w !== 'object') return null;
+  const direct = w.duration_secs ?? w.window_secs ?? w.period_secs ?? w.duration_s;
+  if (Number.isFinite(Number(direct)) && Number(direct) > 0) return Number(direct);
+  if (Number.isFinite(Number(w.duration_ms)) && Number(w.duration_ms) > 0) return Number(w.duration_ms) / 1000;
+  if (Number.isFinite(Number(w.duration_hours)) && Number(w.duration_hours) > 0) return Number(w.duration_hours) * 3600;
+  if (Number.isFinite(Number(w.duration_mins)) && Number(w.duration_mins) > 0) return Number(w.duration_mins) * 60;
+  if (Number.isFinite(Number(w.duration_days)) && Number(w.duration_days) > 0) return Number(w.duration_days) * 86400;
+  return parseDurationSecs(w.duration) ?? parseDurationSecs(w.id ?? w.name ?? w.window);
+}
+
+/** Human countdown for a reset timestamp: `resets in 5d 4h`, `resets in 4h 28m`, `resets in 12m`, `resets soon`, else ''. */
+function fmtResetIn(resetsAt, nowSec = Math.floor(Date.now() / 1000)) {
+  const ts = epochSecs(resetsAt);
+  if (ts == null) return '';
+  const diff = ts - nowSec;
+  if (diff <= 0) return diff > -3600 ? 'resets soon' : '';
+  if (diff < 60) return 'resets in <1m';
+  const mins = Math.floor(diff / 60);
+  if (mins < 60) return `resets in ${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const remM = mins % 60;
+  if (hrs < 24) return remM > 0 ? `resets in ${hrs}h ${remM}m` : `resets in ${hrs}h`;
+  const days = Math.floor(hrs / 24);
+  const remH = hrs % 24;
+  return remH > 0 ? `resets in ${days}d ${remH}h` : `resets in ${days}d`;
+}
+
+/** Expected `% left` at linear burn pace (1-99), else null when reset/duration are absent or out of range. */
+function paceLeftPct(w, nowSec = Math.floor(Date.now() / 1000)) {
+  if (!w || w.resetsAt == null || !w.durationSecs || w.durationSecs <= 0) return null;
+  const rem = w.resetsAt - nowSec;
+  if (rem <= 0 || rem >= w.durationSecs) return null;
+  return Math.max(1, Math.min(99, Math.round((rem / w.durationSecs) * 100)));
+}
+
+function normalizeWindow(w) {
+  if (!w || typeof w !== 'object') return null;
+  const id = String(w.id ?? w.name ?? w.window ?? '').trim();
+  const usedPct = pctOf(w.used_pct ?? w.usedPct ?? (w.left_pct != null ? 100 - Number(w.left_pct) : null));
+  const leftPct = usedPct != null ? 100 - usedPct : null;
+  const resetsAt = epochSecs(w.resets_at ?? w.resetsAt);
+  const durationSecs = windowDurationSecs(w);
+  if (!id && usedPct == null && resetsAt == null) return null;
+  return { id, usedPct, leftPct, resetsAt, durationSecs };
+}
+
+function normalizeAccount(a, group = null) {
+  const o = a && typeof a === 'object' ? a : { name: a };
+  const rawBase = String(o.name ?? o.id ?? '').trim();
+  let provider = String(group?.provider ?? o.provider ?? o.agent ?? '').trim();
+  let account = rawBase;
+  if (!provider && rawBase.includes('/')) {
+    const i = rawBase.indexOf('/');
+    provider = rawBase.slice(0, i);
+    account = rawBase.slice(i + 1);
+  }
+  const name = rawBase && provider && !rawBase.includes('/') ? `${provider}/${rawBase}` : rawBase;
+  if (!name) return null;
+  const flow = o.flow && typeof o.flow === 'object' ? o.flow.state : o.flow;
+  const state = String(o.state ?? o.status ?? flow ?? '').trim();
+  const signedOut = o.signed_in === false || /signed.?out|logged.?out/i.test(state);
+  const ending = o.ending === true;
+  const rateLimited = o.rate_limited === true || /limit|throttl|exhaust/i.test(state);
+  const rawWins = Array.isArray(o.windows) ? o.windows : Array.isArray(o.usage?.windows) ? o.usage.windows : [];
+  const windows = rawWins.map(normalizeWindow).filter(Boolean);
+  const w7 = windows.find((w) => w.id.toLowerCase() === '7d');
+  const winUsed = windows.map((w) => w.usedPct).filter((v) => v != null);
+  const maxWinUsed = winUsed.length ? Math.max(...winUsed) : null;
+  const used7d = pctOf(w7?.usedPct ?? o.used_7d ?? o.usage_7d ?? o.max_used_pct ?? o.used_pct);
+  const usedPct = pctOf(o.max_used_pct ?? w7?.usedPct ?? maxWinUsed ?? o.used_7d ?? o.usage_7d ?? o.used_pct);
+  const leftPct = usedPct != null ? 100 - usedPct : null;
+  const groupActive = group?.active != null && String(group.active).trim() !== '' && account === String(group.active).trim();
+  const active = groupActive || o.active === true || o.current === true
+    || (group == null && o.active == null && o.current == null && o.preferred === true);
+  const runsVal = o.runs ?? o.lanes ?? o.active_lanes;
+  const runs = runsVal != null && runsVal !== '' && Number.isFinite(Number(runsVal)) ? Number(runsVal) : null;
+  const tone = signedOut || /error|fail|expired|invalid|down|revoked/i.test(state) ? 'bad'
+    : rateLimited || ending || /cool|wait|paused/i.test(state) ? 'warn'
+    : state ? 'ok' : '';
+  return {
+    name, account: account || name, provider, state, tone,
+    lanes: o.lanes ?? o.active_lanes ?? null, runs, ending, windows,
+    used7d, usedPct, leftPct, active, rateLimited, signedOut,
+  };
+}
+
+function isProviderGroup(entry) {
+  return Boolean(entry && typeof entry === 'object' && Array.isArray(entry.accounts));
+}
+
+/** Lead signed-in account for a provider: active one, else highest headroom (% left), else most runs. */
+function pickProviderLead(signedIn) {
+  if (!signedIn.length) return null;
+  return signedIn.find((a) => a.active) || [...signedIn].sort((a, b) =>
+    ((b.leftPct ?? -1) - (a.leftPct ?? -1)) || ((b.runs ?? 0) - (a.runs ?? 0))
+  )[0];
+}
+
 /**
- * Shed accounts from /api/v1/status (`accounts` or `shed_accounts`): bare names, flat `{name, state, lanes}`, or
- * Shed's own records (`{provider, name, flow: {state}, usage: {windows: [{id: '7d', used_pct}]}, preferred}`).
- * `name` is `provider/name` when the provider is known; `used7d` the 7-day window's percent; `active` the account
- * lanes run on now (`active`, else `preferred`).
+ * Provider-grouped Shed accounts from /api/v1/status (`accounts` or `shed_accounts`).
+ * Unwraps nested provider groups (`[{ provider, active, rotation, accounts: [...] }]`) while staying
+ * backwards-compatible with legacy flat arrays (`[{ provider, name, ... }]` or bare names).
  */
+function shedAccountGroups(status) {
+  const raw = Array.isArray(status?.accounts) ? status.accounts
+    : Array.isArray(status?.shed_accounts) ? status.shed_accounts : [];
+  const groups = [];
+  const flatByProv = new Map();
+  const ensureFlat = (prov) => {
+    const key = prov || '';
+    if (!flatByProv.has(key)) {
+      const g = { provider: key, short: providerShort(key), title: providerTitle(key), active: '', rotation: [], accounts: [] };
+      flatByProv.set(key, g);
+      groups.push(g);
+    }
+    return flatByProv.get(key);
+  };
+  for (const entry of raw) {
+    if (isProviderGroup(entry)) {
+      const prov = String(entry.provider ?? '').trim();
+      const active = String(entry.active ?? '').trim();
+      const rotation = Array.isArray(entry.rotation) ? entry.rotation.map(String) : [];
+      const accounts = entry.accounts.map((a) => normalizeAccount(a, { provider: prov, active })).filter(Boolean);
+      groups.push({ provider: prov, short: providerShort(prov), title: providerTitle(prov), active, rotation, accounts });
+    } else {
+      const acct = normalizeAccount(entry, null);
+      if (!acct) continue;
+      const g = ensureFlat(acct.provider);
+      if (acct.active && !g.active) g.active = acct.account;
+      g.accounts.push(acct);
+    }
+  }
+  return groups.map((g) => {
+    const signedIn = g.accounts.filter((a) => !a.signedOut).sort((a, b) =>
+      (a.active !== b.active ? (a.active ? -1 : 1) : 0)
+      || ((b.leftPct ?? -1) - (a.leftPct ?? -1))
+      || a.account.localeCompare(b.account)
+    );
+    const signedOut = g.accounts.filter((a) => a.signedOut);
+    return { ...g, signedIn, signedOut, lead: pickProviderLead(signedIn) };
+  });
+}
+
+/** Flat list of Shed accounts from /api/v1/status (unwrapped from nested provider groups or flat arrays). */
 function shedAccounts(status) {
-  const list = Array.isArray(status?.accounts) ? status.accounts : Array.isArray(status?.shed_accounts) ? status.shed_accounts : [];
-  return list.map((a) => {
-    const o = a && typeof a === 'object' ? a : { name: a };
-    const base = String(o.name ?? o.id ?? '').trim();
-    const provider = String(o.provider ?? o.agent ?? '').trim();
-    const name = base && provider && !base.includes('/') ? `${provider}/${base}` : base;
-    const flow = o.flow && typeof o.flow === 'object' ? o.flow.state : o.flow;
-    const state = String(o.state ?? o.status ?? flow ?? '').trim();
-    const signedOut = o.signed_in === false || /signed.?out|logged.?out/i.test(state);
-    const rateLimited = o.rate_limited === true || /limit|throttl|exhaust/i.test(state);
-    const tone = signedOut || /error|fail|expired|invalid|down|revoked/i.test(state) ? 'bad'
-      : rateLimited || /cool|wait|paused/i.test(state) ? 'warn'
-      : state ? 'ok' : '';
-    const windows = Array.isArray(o.usage?.windows) ? o.usage.windows : [];
-    const w7 = windows.find((w) => String(w?.id ?? '').toLowerCase() === '7d');
-    const used7d = pctOf(w7?.used_pct ?? o.used_7d ?? o.usage_7d ?? o.used_pct);
-    const active = o.active === true || o.current === true || (o.active == null && o.current == null && o.preferred === true);
-    return { name, state, tone, lanes: o.lanes ?? o.active_lanes ?? null, used7d, active, rateLimited, signedOut };
-  }).filter((a) => a.name);
+  return shedAccountGroups(status).flatMap((g) => g.accounts);
 }
 
 /**
@@ -1632,15 +1805,41 @@ function gatesHtml(ev) {
 }
 
 const holderLabel = (x) => (x.repo ? `${x.repo}${x.issue ? `#${x.issue}` : ''}` : x.lane);
-/** The account the strip leads with: the active one, else one running lanes, else the first. */
-const leadAccount = (accts) => accts.find((a) => a.active) || accts.find((a) => Number(a.lanes) > 0) || accts[0];
 
-/** One-line host / heavy-slot / Shed-account strip from /api/v1/status; taps open the barn / host sheet. Empty when drover reports none of it. */
+/** Format one account/provider quota chip for the 1-line strip and Settings summary. */
+function stripQuotaChip(label, a) {
+  if (a.leftPct != null) {
+    const tone = quotaTone(a.leftPct);
+    return `<span class="${tone}" data-strip-provider="${esc(label)}" data-strip-left="${a.leftPct}">${esc(label)} ${a.leftPct}%</span>`;
+  }
+  const flag = a.signedOut ? ' signed out' : a.rateLimited ? ' limited' : a.ending ? ' ending' : '';
+  const cls = a.tone === 'bad' ? 'r' : a.tone === 'warn' ? 'a' : a.tone === 'ok' ? 'g' : '';
+  return `<span${cls ? ` class="${cls}"` : ''} data-strip-provider="${esc(label)}">${esc(label)}${flag}</span>`;
+}
+
+/** Per-provider compact `% left` chips from /api/v1/status (shared by the strip and Settings). */
+function stripProviderParts(status) {
+  const groups = shedAccountGroups(status);
+  const parts = [];
+  for (const g of groups) {
+    if (!g.lead) continue;
+    if (g.provider) parts.push(stripQuotaChip(g.short || g.lead.account, g.lead));
+    else for (const a of g.signedIn) parts.push(stripQuotaChip(a.account, a));
+  }
+  if (!parts.length) {
+    for (const g of groups) {
+      if (g.signedOut.length) parts.push(stripQuotaChip(g.short || g.signedOut[0].account, g.signedOut[0]));
+    }
+  }
+  return parts;
+}
+
+/** One-line host / heavy-slot / provider-quota strip from /api/v1/status; taps open Limits & Barn. Empty when nothing is reported. */
 function hostStripHtml(status) {
   const hh = hostHealth(status);
   const heavy = heavySlots(status);
-  const accts = shedAccounts(status);
-  if (!hh && !heavy && !accts.length) return '';
+  const provParts = stripProviderParts(status);
+  if (!hh && !heavy && !provParts.length) return '';
   const parts = [];
   if (hh?.name) parts.push(`<span data-strip-host>${esc(hh.name)}</span>`);
   if (hh?.backup?.tone === 'bad') parts.push(`<span class="r" data-strip-backup>backup ${esc(hh.backup.state || 'error')}</span>`);
@@ -1648,30 +1847,93 @@ function hostStripHtml(status) {
     const who = heavy.holders.map(holderLabel).filter(Boolean);
     parts.push(`<span class="${heavy.full ? 'a' : ''}" data-strip-heavy>heavy ${heavy.active}${heavy.max != null ? `/${heavy.max}` : ''}${who.length ? ` (${esc(who.join(', '))})` : ''}</span>`);
   }
-  const lead = leadAccount(accts);
-  if (lead) {
-    const flag = lead.signedOut ? ' signed out' : lead.rateLimited ? ' limited' : '';
-    parts.push(`<span data-strip-account="${esc(lead.name)}">${esc(lead.name)}${lead.used7d != null ? ` ${lead.used7d}%` : ''}${flag} <i class="dot ${esc(lead.tone)}">●</i></span>`);
-    if (accts.length > 1) parts.push(`<span class="m" data-strip-more>+${accts.length - 1} account${accts.length > 2 ? 's' : ''}</span>`);
-  }
-  return `<button type="button" class="hoststrip" data-hoststrip aria-haspopup="dialog" aria-label="barn / host details"><span>${parts.join('<span class="m"> · </span>')}</span></button>`;
+  parts.push(...provParts);
+  return `<button type="button" class="hoststrip" data-hoststrip aria-haspopup="dialog" aria-label="limits &amp; barn details"><span class="hs-line">${parts.join('<span class="m"> · </span>')}</span><i class="hs-go" aria-hidden="true">▸</i></button>`;
 }
 
-/** The barn / host sheet: host and backup health, heavy-slot occupancy, every Shed account with its 7d usage. */
-function hostSheetHtml(status) {
+/** One segmented terminal quota bar showing remaining `% left`, with optional vertical linear-pace tick. */
+function limitBarHtml(leftPct, pace, label) {
+  const tone = quotaTone(leftPct);
+  const tick = pace != null
+    ? `<i class="lim-pace" style="left:${pace}%" data-lim-pace="${pace}" title="pace: ${pace}% left"></i>`
+    : '';
+  return `<div class="lim-track" role="progressbar" aria-valuenow="${leftPct}" aria-valuemin="0" aria-valuemax="100" aria-label="${esc(label)}"><div class="lim-fill ${tone}" style="width:${leftPct}%"></div>${tick}</div>`;
+}
+
+/** One signed-in account row inside a provider card: name, active/runs/warning badges, bar(s), reset countdown. */
+function accountLimitsHtml(a, nowSec) {
+  const badges = [
+    a.active ? '<span class="lbl ok" data-acct-active>* active</span>' : '',
+    a.runs > 0 ? `<span class="lim-runs" data-acct-runs>${a.runs} ${a.runs === 1 ? 'run' : 'runs'}</span>` : '',
+    a.ending ? '<span class="lbl paused" data-acct-ending>ending</span>' : '',
+    a.rateLimited ? '<span class="lbl bad" data-acct-limited>rate-limited</span>' : '',
+  ].filter(Boolean).join(' ');
+  const multi = a.windows.length > 1;
+  let body = '';
+  if (multi) {
+    body = a.windows.map((w) => {
+      const wtone = quotaTone(w.leftPct);
+      const pace = paceLeftPct(w, nowSec);
+      const reset = fmtResetIn(w.resetsAt, nowSec);
+      const pctTxt = w.leftPct != null ? `${w.leftPct}% left` : 'n/a';
+      return `<div class="lim-win" data-lim-win="${esc(w.id || 'quota')}">` +
+        `<div class="lim-wh"><span class="lim-wid">${esc(w.id || 'quota')}</span>` +
+        `${reset ? `<span class="m" data-lim-reset>${esc(reset)}</span>` : ''}` +
+        `<span class="lim-val ${wtone}" data-win-left="${w.leftPct ?? ''}">${pctTxt}</span></div>` +
+        `${w.leftPct != null ? limitBarHtml(w.leftPct, pace, `${a.account} ${w.id || 'quota'} remaining`) : ''}</div>`;
+    }).join('');
+  } else {
+    const w = a.windows[0] || null;
+    const left = a.leftPct ?? w?.leftPct ?? null;
+    const pace = w ? paceLeftPct(w, nowSec) : null;
+    const reset = w ? fmtResetIn(w.resetsAt, nowSec) : '';
+    const winTag = w?.id && w.id.toLowerCase() !== 'quota' ? w.id : '';
+    const extraState = a.state && !/^(signed.?in|ok)$/i.test(a.state) ? a.state : '';
+    const meta = [
+      winTag ? `<span>${esc(winTag)}</span>` : '',
+      reset ? `<span data-lim-reset>${esc(reset)}</span>` : '',
+      extraState ? `<span>${esc(extraState)}</span>` : '',
+    ].filter(Boolean).join('<span class="m"> · </span>');
+    body = `${left != null ? limitBarHtml(left, pace, `${a.account} remaining`) : ''}` +
+      `${meta ? `<div class="lim-meta">${meta}</div>` : ''}`;
+  }
+  const headRight = !multi
+    ? (a.leftPct != null
+      ? `<span class="lim-val ${quotaTone(a.leftPct)}" data-acct-left="${a.leftPct}">${a.leftPct}% left</span>`
+      : '<span class="lim-val m">n/a</span>')
+    : '';
+  return `<div class="lim-acct" data-acct="${esc(a.name)}">` +
+    `<div class="lim-top"><span class="lim-id"><span class="lim-name">${esc(a.account)}</span>${badges ? ` ${badges}` : ''}</span>${headRight}</div>` +
+    `${body}</div>`;
+}
+
+/** One T3-style terminal provider section: header + active summary, signed-in bars, collapsed signed-out rows. */
+function providerCardHtml(g, nowSec) {
+  const lead = g.lead;
+  const summary = lead
+    ? (lead.leftPct != null
+      ? `<span class="lim-val ${quotaTone(lead.leftPct)}" data-lim-summary="${lead.leftPct}">${lead.leftPct}% left</span>`
+      : `<span class="m">${esc(lead.state || 'signed in')}</span>`)
+    : `<span class="m">${g.signedOut.length ? 'signed out' : g.active ? `${esc(g.active)} · no data` : 'no accounts'}</span>`;
+  const signedInHtml = g.signedIn.map((a) => accountLimitsHtml(a, nowSec)).join('');
+  const signedOutHtml = g.signedOut.length
+    ? `<details class="lim-out" data-lim-signed-out><summary><span class="lim-tw">▸</span> signed out (${g.signedOut.length})</summary>` +
+      `<div class="lim-out-list">${g.signedOut.map((a) => `<div class="lim-out-row" data-acct="${esc(a.name)}"><span>${esc(a.account)}</span><span class="lbl bad" data-acct-out>signed out</span></div>`).join('')}</div></details>`
+    : '';
+  return `<section class="lim-card" data-lim-provider="${esc(g.short || g.provider || 'other')}">` +
+    `<div class="lim-h"><span class="lim-pt"><b>${esc(g.title)}</b>${lead ? ` <span class="m">· ${esc(lead.account)}</span>` : ''}</span>${summary}</div>` +
+    `${signedInHtml || (!g.signedOut.length ? '<p class="m lim-empty">no usage reported</p>' : '')}` +
+    `${signedOutHtml}</section>`;
+}
+
+/** The Limits & Barn sheet: T3-style provider quota cards, heavy-slot occupancy, and host / backup health. */
+function hostSheetHtml(status, nowSec = Math.floor(Date.now() / 1000)) {
   const hh = hostHealth(status);
   const heavy = heavySlots(status);
-  const accts = shedAccounts(status);
+  const groups = shedAccountGroups(status).filter((g) => g.accounts.length > 0 || g.active);
   const out = [];
-  if (hh) {
-    const bk = hh.backup;
-    out.push(`<p class="sh">host</p><div class="list" data-sheet-host>
-      ${hh.name || hh.facts.length ? `<div class="row"><div class="rm"><span class="rt"><b>${esc(hh.name || 'host')}</b></span>
-        ${hh.facts.length ? `<span class="rs wrap">${hh.facts.map(([k, v]) => `${esc(k)} ${esc(v)}`).join(' · ')}</span>` : ''}</div></div>` : ''}
-      ${bk ? `<div class="row" data-backup="${esc(bk.tone || 'unknown')}"><div class="rm"><span class="rt"><b>backup</b></span>
-        <span class="rs wrap">${esc([bk.state, bk.at ? `${relAge(bk.at)} ago` : '', bk.error].filter(Boolean).join(' · ') || 'reported')}</span></div>
-        ${bk.state ? `<span class="tag ${bk.tone === 'ok' ? 'ok' : bk.tone === 'bad' ? 'warn' : ''}">${esc(bk.state)}</span>` : ''}</div>` : ''}
-    </div>`);
+  if (groups.length) {
+    out.push(`<div class="lim-grid" data-sheet-limits>${groups.map((g) => providerCardHtml(g, nowSec)).join('')}</div>`);
   }
   if (heavy) {
     const n = heavy.max ?? Math.max(heavy.active, heavy.holders.length);
@@ -1684,17 +1946,20 @@ function hostSheetHtml(status) {
     out.push(`<p class="sh ${heavy.full ? 'a' : ''}">heavy slots ${heavy.active}${heavy.max != null ? `/${heavy.max}` : ''}</p>
       <div class="list" data-sheet-heavy>${rows || '<p class="m">no slots</p>'}</div>`);
   }
-  if (accts.length) {
-    out.push(`<p class="sh">shed accounts (${accts.length})</p><div class="list" data-sheet-accounts>${accts.map((a) => `
-      <div class="row" data-acct="${esc(a.name)}"><div class="rm">
-        <span class="rt"><b>${esc(a.name)}</b>${a.active ? ' <span class="lbl ok" data-acct-active>● active</span>' : ''}${a.rateLimited ? ' <span class="lbl paused" data-acct-limited>rate-limited</span>' : ''}${a.signedOut ? ' <span class="lbl bad" data-acct-out>signed out</span>' : ''}</span>
-        <span class="rs">${a.used7d != null ? `<progress class="u7 ${a.used7d >= 90 ? 'hi' : ''}" max="100" value="${a.used7d}"></progress> ${a.used7d}% 7d` : '7d usage n/a'}${a.state ? ` · ${esc(a.state)}` : ''}${a.lanes != null ? ` · ${esc(a.lanes)} lanes` : ''}</span>
-      </div></div>`).join('')}</div>`);
+  if (hh) {
+    const bk = hh.backup;
+    out.push(`<p class="sh">host</p><div class="list" data-sheet-host>
+      ${hh.name || hh.facts.length ? `<div class="row"><div class="rm"><span class="rt"><b>${esc(hh.name || 'host')}</b></span>
+        ${hh.facts.length ? `<span class="rs wrap">${hh.facts.map(([k, v]) => `${esc(k)} ${esc(v)}`).join(' · ')}</span>` : ''}</div></div>` : ''}
+      ${bk ? `<div class="row" data-backup="${esc(bk.tone || 'unknown')}"><div class="rm"><span class="rt"><b>backup</b></span>
+        <span class="rs wrap">${esc([bk.state, bk.at ? `${relAge(bk.at)} ago` : '', bk.error].filter(Boolean).join(' · ') || 'reported')}</span></div>
+        ${bk.state ? `<span class="tag ${bk.tone === 'ok' ? 'ok' : bk.tone === 'bad' ? 'warn' : ''}">${esc(bk.state)}</span>` : ''}</div>` : ''}
+    </div>`);
   }
   return out.join('') || '<p class="m">drover reports no host, heavy-slot or account data</p>';
 }
 
-/** Taps on any host strip open the barn / host sheet. */
+/** Taps on any host strip open the Limits & Barn sheet. */
 function bindHostStrip() {
   document.querySelectorAll('[data-hoststrip]').forEach((b) => b.addEventListener('click', () => openHostSheet()));
 }
@@ -2757,7 +3022,7 @@ function openFleetsSheet() {
 }
 
 function openHostSheet() {
-  openSheet('barn / host', hostSheetHtml(state.status));
+  openSheet('limits & barn', hostSheetHtml(state.status));
 }
 
 function openEventSheet(ev) {
@@ -2787,7 +3052,13 @@ async function openLaneTail(name) {
 }
 
 function openSettingsSheet() {
+  const limParts = stripProviderParts(state.status);
   openSheet('settings', `
+    <p class="sh">limits &amp; barn</p>
+    <div class="bar lim-entry">
+      <button type="button" data-open-limits><span>limits</span></button>
+      ${limParts.length ? `<span class="lim-sum" data-settings-limits>${limParts.join('<span class="m"> · </span>')}</span>` : ''}
+    </div>
     <p class="sh">sprite pack</p>
     <div class="chips">
       ${PACKS.map((p) => `<button type="button" class="${state.pack === p ? 'on' : ''}" data-set-pack="${p}"><span>${p}</span></button>`).join('')}
@@ -2810,6 +3081,7 @@ function openSettingsSheet() {
       </div>
     </div>` : ''}
   `, (root) => {
+    root.querySelector('[data-open-limits]')?.addEventListener('click', () => openHostSheet());
     const pushRow = root.querySelector('[data-push-toggle]');
     if (pushRow) bindPushRow(pushRow);
     root.querySelectorAll('[data-set-pack]').forEach((b) => {
