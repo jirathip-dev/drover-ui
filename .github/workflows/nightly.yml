@@ -1,0 +1,35 @@
+name: nightly
+# #60: daily scheduled and manually dispatched run of the gatekeeper nightly gates.
+on:
+  schedule:
+    - cron: '30 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: gates (nightly)
+        env:
+          DROVER_PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
+        run: ./.gatekeeper/run check --ci --nightly
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gatekeeper-nightly-logs
+          path: target/gatekeeper/
+          if-no-files-found: ignore
