@@ -10,6 +10,7 @@ test("app.js defines required view renderers and pause/resume controls", () => {
     "function renderQueue(",
     "function renderEvents(",
     "function renderLanes(",
+    "function renderJobs(",
     "async function toggleRepoPause(",
     "function bindPauseButtons(",
     "function esc(",
@@ -39,7 +40,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, isActiveQueueItem, activeQueueItems, pickQueueEntry, queueMapByKey, queuedKeySet, issueSheetActions, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, eventDrawerKind, extractVerdict, isActiveLane, heavySlots, shedAccounts, shedAccountGroups, providerShort, providerTitle, quotaTone, fmtResetIn, paceLeftPct, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, blockedHtml, dagLayout, dagNeighbors, dagShown, dagGeom, dagWidth, dagPath, dagSvg, DAG, DAG_TIGHT, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive, parseGapScope, parseGapIssue, normalizeGap, setupFromEvents, normalizeSetup, filterSetupGroups, DONE_WINDOWS, normalizeDoneHours, doneWindowLabel, fmtAge, fmtTokS, fmtBytes, laneTelemetry, recentDoneItems, filterBacklogIssues, verdictBodyMatches, issueVerdicts };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, isActiveQueueItem, activeQueueItems, pickQueueEntry, queueMapByKey, queuedKeySet, issueSheetActions, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, eventDrawerKind, extractVerdict, isActiveLane, heavySlots, shedAccounts, shedAccountGroups, providerShort, providerTitle, quotaTone, fmtResetIn, paceLeftPct, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, blockedHtml, dagLayout, dagNeighbors, dagShown, dagGeom, dagWidth, dagPath, dagSvg, DAG, DAG_TIGHT, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive, FLEET_OPS, JOB_RUN_HOLD_MS, isJobLaneLive, hasLiveJobLane, savedJobStatus, normalizeJobsPayload, fmtCadence, fmtCompactDur, jobTiming, effectiveJobStatus, jobToneTag, fmtMetricValue, metricTrend, jobOpenIssue, groupJobsByRepo, opsSummary, jobEventsFor, parseGapScope, parseGapIssue, normalizeGap, setupFromEvents, normalizeSetup, filterSetupGroups, DONE_WINDOWS, normalizeDoneHours, doneWindowLabel, fmtAge, fmtTokS, fmtBytes, laneTelemetry, recentDoneItems, filterBacklogIssues, verdictBodyMatches, issueVerdicts };",
     )
 );
 
@@ -83,15 +84,16 @@ test("moments: new merged / FAIL verdict / ask events since the last seq play", 
   assert.deepEqual(pure.uniqueMoments([{ key: "a", k: "fail" }, { key: "a", k: "merged" }]), [{ key: "a", k: "merged" }]);
 });
 
-test("keyboard: 1-3 tabs, s scene, / filter, Esc close; ignored while typing or with modifiers", () => {
+test("keyboard: 1-4 tabs, s scene, / filter, Esc close; ignored while typing or with modifiers", () => {
   assert.deepEqual(pure.keyAction({ key: "1" }), { type: "tab", tab: "queue" });
   assert.deepEqual(pure.keyAction({ key: "2" }), { type: "tab", tab: "events" });
   assert.deepEqual(pure.keyAction({ key: "3" }), { type: "tab", tab: "lanes" });
-  assert.equal(pure.keyAction({ key: "4" }), null, "no fourth tab (threads stays removed)");
+  assert.deepEqual(pure.keyAction({ key: "4" }), { type: "tab", tab: "jobs" });
+  assert.equal(pure.keyAction({ key: "5" }), null, "no fifth tab (threads stays removed)");
   assert.deepEqual(pure.keyAction({ key: "s" }), { type: "scene" });
   assert.deepEqual(pure.keyAction({ key: "/" }), { type: "filter" });
   assert.deepEqual(pure.keyAction({ key: "Escape" }), { type: "escape" });
-  for (const key of ["1", "s", "/"]) assert.equal(pure.keyAction({ key, typing: true }), null, `typing ${key}`);
+  for (const key of ["1", "4", "s", "/"]) assert.equal(pure.keyAction({ key, typing: true }), null, `typing ${key}`);
   assert.deepEqual(pure.keyAction({ key: "Escape", typing: true }), { type: "blur" });
   assert.equal(pure.keyAction({ key: "1", metaKey: true }), null);
   assert.equal(pure.keyAction({ key: "s", ctrlKey: true }), null);
@@ -3997,6 +3999,687 @@ test("#47: index.html includes 390px-safe CSS for the collapsible colour scheme 
   assert.match(html, /\.sch-fold>summary\{[^}]*display:flex[^}]*list-style:none/);
   assert.match(html, /\.sch-cur\{[^}]*min-width:0[^}]*overflow:hidden[^}]*text-overflow:ellipsis/);
   assert.match(html, /\.sch-fold\[open\] \.sch-tw\{transform:rotate\(90deg\)\}/);
+});
+
+// ---- #58: 4th bottom tab [jobs] with schedule/ratchet rows, metrics, fleet ops, and 1-tap async [run] ----
+const NOW_58 = 1_700_100_000;
+const SAMPLE_JOBS_58 = [
+  {
+    repo: "drover",
+    job: "nightly",
+    kind: "builtin",
+    builtin: true,
+    ratchet: false,
+    enabled: true,
+    repo_paused: false,
+    interval_secs: 86400,
+    last_run_at: NOW_58 - 4 * 3600,
+    next_run_at: NOW_58 + 20 * 3600,
+    due: false,
+    status: "ok",
+    last_summary: "all nightly checks green",
+  },
+  {
+    repo: "drover",
+    job: "speed-app",
+    kind: "ratchet",
+    builtin: false,
+    ratchet: true,
+    enabled: true,
+    repo_paused: false,
+    interval_secs: 604800,
+    last_run_at: NOW_58 - 2 * 86400,
+    next_run_at: NOW_58 + 5 * 86400,
+    due: false,
+    status: "ok",
+    open_issue: 42,
+    metrics: [
+      { name: "status-ms", value: 14, prev_value: 22, unit: "ms", better: "lower", slipped: false, history: [25, 22, 14] },
+      { name: "bundle-kb", value: 58, prev_value: 49, unit: "KB", better: "lower", slipped: true },
+    ],
+  },
+  {
+    repo: "drover",
+    job: "invariants",
+    kind: "ratchet",
+    builtin: false,
+    ratchet: true,
+    enabled: true,
+    repo_paused: false,
+    interval_secs: 604800,
+    last_run_at: NOW_58 - 8 * 86400,
+    next_run_at: NOW_58 - 3600,
+    due: true,
+    status: "skipped",
+    skip_reason: "no recipe",
+    metrics: [],
+  },
+  {
+    repo: "drover",
+    job: "hotspots",
+    kind: "builtin",
+    builtin: true,
+    ratchet: false,
+    enabled: true,
+    repo_paused: false,
+    interval_secs: 86400,
+    last_run_at: NOW_58 - 300,
+    next_run_at: NOW_58 + 86100,
+    due: false,
+    status: "running",
+    active_lane: "drv-drover-job-hotspots",
+  },
+  {
+    repo: "archived-repo",
+    job: "nightly",
+    kind: "builtin",
+    builtin: true,
+    ratchet: false,
+    enabled: true,
+    repo_paused: true,
+    interval_secs: 86400,
+    last_run_at: NOW_58 - 10 * 86400,
+    next_run_at: NOW_58,
+    due: true,
+    status: "error",
+    last_summary: "exit code 1",
+  },
+];
+
+test("#58: index.html has 4 bottom tabs including [jobs] and 390px-safe responsive nav + jobs CSS", () => {
+  const html = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  const navMatch = html.match(/<nav id="nav"[^>]*>([\s\S]*?)<\/nav>/);
+  assert.ok(navMatch, "#nav exists in index.html");
+  const tabs = [...navMatch[1].matchAll(/data-tab="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(tabs, ["queue", "events", "lanes", "jobs"]);
+  assert.ok(!tabs.includes("threads"), "threads tab stays removed");
+  assert.match(navMatch[1], /id="nav-jobs"/);
+  assert.match(html, /#nav a\{[^}]*min-width:0/);
+  assert.match(html, /@media \(max-width:430px\)\{#nav a>span\{[^}]*font-size:12px/);
+  assert.match(html, /\.jobs-ops\{[^}]*display:flex[^}]*flex-wrap:wrap/);
+  assert.match(html, /\.job-meta\{[^}]*flex-wrap:wrap/);
+  const m = html.match(/\/app\.js\?v=(\d+)/);
+  assert.ok(m && Number(m[1]) >= 26, `app.js cache buster bumped (got ${m?.[0]})`);
+});
+
+test("#58: pure cadence, timing, status reconciliation, metric trends, open_issue and repo grouping", () => {
+  assert.deepEqual(pure.TABS, ["queue", "events", "lanes", "jobs"]);
+  assert.deepEqual(pure.FLEET_OPS.map((o) => [o.id, o.path]), [
+    ["housekeep", "/api/v1/ops/housekeep"],
+    ["mirror", "/api/v1/ops/mirror-sync"],
+    ["watch", "/api/v1/ops/mirror-watch"],
+    ["run-due", "/api/v1/ops/jobs-run"],
+  ]);
+  assert.deepEqual(pure.normalizeJobsPayload([{ repo: "a", job: "nightly" }]), [{ repo: "a", job: "nightly" }]);
+  assert.deepEqual(pure.normalizeJobsPayload({ jobs: [{ repo: "a", job: "nightly" }] }), [{ repo: "a", job: "nightly" }]);
+  assert.deepEqual(pure.normalizeJobsPayload(null), []);
+
+  assert.equal(pure.fmtCadence(86400), "24h");
+  assert.equal(pure.fmtCadence(604800), "7d");
+  assert.equal(pure.fmtCadence(43200), "12h");
+  assert.equal(pure.fmtCadence(1800), "30m");
+  assert.equal(pure.fmtCadence(5400), "1h30m", "90-minute cadence does not round up to 2h");
+  assert.equal(pure.fmtCadence(129600), "1d12h", "36-hour cadence does not round up to 2d");
+  assert.equal(pure.fmtCadence(90), "1m30s", "90-second cadence does not round up to 2m");
+  assert.equal(pure.fmtCadence(0), "");
+
+  assert.deepEqual(pure.jobTiming(SAMPLE_JOBS_58[0], NOW_58), { lastText: "last 4h", nextText: "next 20h", due: false });
+  assert.deepEqual(pure.jobTiming(SAMPLE_JOBS_58[2], NOW_58), { lastText: "last 8d", nextText: "due now", due: true });
+  assert.deepEqual(pure.jobTiming(SAMPLE_JOBS_58[3], NOW_58, true), { lastText: "last 5m", nextText: "running now", due: false });
+  assert.deepEqual(pure.jobTiming(SAMPLE_JOBS_58[3], NOW_58, false), { lastText: "last 5m", nextText: "next 23h", due: false }, "reconciled non-running overrides stale status/active_lane");
+  assert.deepEqual(pure.jobTiming(SAMPLE_JOBS_58[4], NOW_58), { lastText: "last 10d", nextText: "paused", due: false });
+  assert.deepEqual(pure.jobTiming({ enabled: false }, NOW_58), { lastText: "never run", nextText: "disabled", due: false });
+
+  // Manual / one-shot jobs without interval_secs or next_run_at must never show "due now" forever
+  assert.deepEqual(pure.jobTiming({ repo: "drover", job: "oneshot", enabled: true }, NOW_58), { lastText: "never run", nextText: "manual", due: false });
+  assert.deepEqual(pure.jobTiming({ repo: "drover", job: "oneshot", enabled: true, interval_secs: 0, last_run_at: NOW_58 - 7200 }, NOW_58), { lastText: "last 2h", nextText: "manual", due: false });
+  assert.deepEqual(pure.jobTiming({ repo: "drover", job: "scheduled-new", enabled: true, interval_secs: 86400 }, NOW_58), { lastText: "never run", nextText: "due now", due: true });
+  assert.deepEqual(pure.jobTiming({ repo: "drover", job: "scheduled-new", enabled: true, interval_secs: 86400, due: false }, NOW_58), { lastText: "never run", nextText: "scheduled", due: false });
+
+  // idle / asleep lanes do NOT count as live for one-shot job lanes
+  assert.equal(pure.isJobLaneLive({ name: "drv-drover-job-x", state: "running" }), true);
+  assert.equal(pure.isJobLaneLive({ name: "drv-drover-job-x", state: "working" }), true);
+  assert.equal(pure.isJobLaneLive({ name: "drv-drover-job-x", state: "idle" }), false);
+  assert.equal(pure.isJobLaneLive({ name: "drv-drover-job-x", state: "asleep" }), false);
+  assert.equal(pure.isJobLaneLive({ name: "drv-drover-job-x", state: "running", exit: 0 }), false);
+
+  // Live lane reconciles running status even if job.status hasn't flipped yet
+  const effFromLane = pure.effectiveJobStatus(
+    { repo: "drover", job: "nightly", status: "ok" },
+    [{ name: "drv-drover-job-nightly", state: "running" }],
+  );
+  assert.deepEqual(effFromLane, { status: "running", activeLane: "drv-drover-job-nightly", isRunning: true });
+  const effOptimistic = pure.effectiveJobStatus(
+    { repo: "drover", job: "nightly", status: "ok" },
+    [],
+    new Set(["drover/nightly"]),
+  );
+  assert.equal(effOptimistic.status, "running");
+  assert.equal(effOptimistic.isRunning, true);
+
+  // Dead / exited / idle / asleep / stale lanes must NOT keep a job stuck as running (so it can be re-run)
+  const effDead = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running", active_lane: "drv-drover-job-hotspots" },
+    [{ name: "drv-drover-job-hotspots", state: "dead" }],
+  );
+  assert.deepEqual(effDead, { status: "error", activeLane: "", isRunning: false });
+
+  // Named dead lane takes precedence over previous saved "ok" status
+  const effDeadNamedOverridesSaved = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "ok", active_lane: "drv-drover-job-hotspots" },
+    [{ name: "drv-drover-job-hotspots", state: "dead" }],
+  );
+  assert.deepEqual(effDeadNamedOverridesSaved, { status: "error", activeLane: "", isRunning: false });
+
+  // Named exited-0 lane also takes precedence over previous saved "error" status
+  const effCleanNamedOverridesError = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "error", active_lane: "drv-drover-job-hotspots" },
+    [{ name: "drv-drover-job-hotspots", state: "exited", exit: 0 }],
+  );
+  assert.deepEqual(effCleanNamedOverridesError, { status: "ok", activeLane: "", isRunning: false });
+
+  // Completed job without active_lane keeps its saved status even if an old dead expected-name lane lingers
+  const effCompletedSavedKept = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "ok" },
+    [{ name: "drv-drover-job-hotspots", state: "dead" }],
+  );
+  assert.deepEqual(effCompletedSavedKept, { status: "ok", activeLane: "", isRunning: false });
+
+  // Idle / asleep job lanes are not live and clear "running"
+  const effIdleLane = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running", active_lane: "drv-drover-job-hotspots" },
+    [{ name: "drv-drover-job-hotspots", state: "idle" }],
+  );
+  assert.deepEqual(effIdleLane, { status: "ok", activeLane: "", isRunning: false });
+
+  const effAsleepLane = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running", active_lane: "drv-drover-job-hotspots" },
+    [{ name: "drv-drover-job-hotspots", state: "asleep" }],
+  );
+  assert.deepEqual(effAsleepLane, { status: "ok", activeLane: "", isRunning: false });
+
+  const effIdleFailedExit = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "ok", active_lane: "drv-drover-job-hotspots" },
+    [{ name: "drv-drover-job-hotspots", state: "idle", exit: 1 }],
+  );
+  assert.deepEqual(effIdleFailedExit, { status: "error", activeLane: "", isRunning: false });
+
+  const effExitedFail = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running", active_lane: "drv-drover-job-hotspots" },
+    [{ name: "drv-drover-job-hotspots", state: "working", exit: 1 }],
+  );
+  assert.deepEqual(effExitedFail, { status: "error", activeLane: "", isRunning: false });
+
+  const effExitedClean = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running", active_lane: "drv-drover-job-hotspots" },
+    [{ name: "drv-drover-job-hotspots", state: "exited", exit: 0 }],
+  );
+  assert.deepEqual(effExitedClean, { status: "ok", activeLane: "", isRunning: false });
+
+  const effExpectedDead = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running" },
+    [{ name: "drv-drover-job-hotspots", state: "failed" }],
+  );
+  assert.deepEqual(effExpectedDead, { status: "error", activeLane: "", isRunning: false });
+
+  // Multiple matching dead lanes: pick active_lane first, otherwise the newest (old exit-0 must not hide a newer crash)
+  const effMultiNewestCrash = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running" },
+    [
+      { name: "drv-drover-job-hotspots", state: "exited", exit: 0, since: NOW_58 - 7200 },
+      { name: "drv-drover-job-hotspots", state: "dead", since: NOW_58 - 60 },
+    ],
+  );
+  assert.deepEqual(effMultiNewestCrash, { status: "error", activeLane: "", isRunning: false });
+
+  const effMultiNamedWins = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running", active_lane: "drv-drover-job-hotspots-2" },
+    [
+      { name: "drv-drover-job-hotspots", state: "exited", exit: 0, since: NOW_58 - 10 },
+      { name: "drv-drover-job-hotspots-2", state: "dead", since: NOW_58 - 60 },
+    ],
+  );
+  assert.deepEqual(effMultiNamedWins, { status: "error", activeLane: "", isRunning: false });
+
+  const effStaleReaped = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running", active_lane: "drv-drover-job-hotspots" },
+    [],
+  );
+  assert.deepEqual(effStaleReaped, { status: "error", activeLane: "", isRunning: false });
+
+  const effRerunDead = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running", active_lane: "drv-drover-job-hotspots" },
+    [{ name: "drv-drover-job-hotspots", state: "dead" }],
+    new Set(["drover/hotspots"]),
+  );
+  assert.deepEqual(effRerunDead, { status: "running", activeLane: "", isRunning: true });
+
+  // When lane list is available and has no live lane for the job, treat status:"running" as stale
+  const effStaleRunningNoLane = pure.effectiveJobStatus(
+    { repo: "drover", job: "prune", status: "running" },
+    [],
+  );
+  assert.deepEqual(effStaleRunningNoLane, { status: "error", activeLane: "", isRunning: false });
+
+  const effNoLanesArg = pure.effectiveJobStatus(
+    { repo: "drover", job: "hotspots", status: "running", active_lane: "drv-drover-job-hotspots" },
+  );
+  assert.deepEqual(effNoLanesArg, { status: "running", activeLane: "drv-drover-job-hotspots", isRunning: true });
+
+  assert.deepEqual(pure.jobToneTag({ ratchet: true }), { text: "ratchet", cls: "jtag-ratchet" });
+  assert.deepEqual(pure.jobToneTag({ builtin: true }), { text: "built-in", cls: "jtag-builtin" });
+  assert.equal(pure.jobToneTag({ kind: "agent" }), null);
+
+  // Ratchet metric trends: improved sage ↓, slipped terracotta ↑, higher-is-better, steady muted
+  const imp = pure.metricTrend({ name: "status-ms", value: 14, prev_value: 22, unit: "ms", better: "lower", slipped: false });
+  assert.equal(imp.tone, "g");
+  assert.equal(imp.label, "status-ms 14ms ↓");
+  const reg = pure.metricTrend({ name: "status-ms", value: 28, prev_value: 14, unit: "ms", better: "lower", slipped: true });
+  assert.equal(reg.tone, "r");
+  assert.equal(reg.label, "status-ms 28ms slipped ↑");
+  const cov = pure.metricTrend({ name: "mut-score", value: 88, prev_value: 80, unit: "%", better: "higher", slipped: false });
+  assert.equal(cov.tone, "g");
+  assert.equal(cov.label, "mut-score 88% ↑");
+  const steady = pure.metricTrend({ name: "src-lines", value: 420, unit: "lines" });
+  assert.equal(steady.tone, "m");
+  assert.equal(steady.label, "src-lines 420 lines");
+
+  assert.deepEqual(pure.jobOpenIssue({ open_issue: 42 }), { number: 42, title: "", url: "" });
+  assert.deepEqual(pure.jobOpenIssue({ open_issue: { number: 7, title: "speed up", url: "https://x/7" } }), { number: 7, title: "speed up", url: "https://x/7" });
+  assert.equal(pure.jobOpenIssue({ open_issue: null }), null);
+
+  const grouped = pure.groupJobsByRepo(
+    [
+      ...SAMPLE_JOBS_58,
+      { repo: "drover", job: "oneshot-manual", enabled: true, status: "ok", last_run_at: NOW_58 - 3600 },
+    ],
+    [{ name: "drover", paused: false }, { name: "archived-repo", paused: true }],
+    [{ name: "drv-drover-job-hotspots", state: "running" }],
+    null,
+    NOW_58,
+  );
+  assert.deepEqual(grouped.active.map((g) => g.repo), ["drover"]);
+  assert.equal(grouped.active[0].running, 1);
+  assert.equal(grouped.active[0].due, 1, "manual one-shot job without next_run_at does not inflate due count");
+  assert.deepEqual(grouped.paused.map((g) => g.repo), ["archived-repo"]);
+
+  assert.equal(pure.opsSummary("housekeep", { pruned: 3 }), "housekeep: 3 pruned");
+  assert.equal(pure.opsSummary("run due", { started: ["a", "b"] }), "run due: 2 started");
+  assert.equal(pure.opsSummary("mirror", { summary: "all synced" }), "mirror: all synced");
+  assert.equal(pure.opsSummary("watch", {}), "watch: done");
+});
+
+test("#58: fetchJobs degrades gracefully on 404/501 and unwraps array or {jobs} payloads", async () => {
+  const ctx = vm.createContext({
+    builds: { seen() {} },
+    normalizeJobsPayload: pure.normalizeJobsPayload,
+  });
+  vm.runInContext(slice(appSrc, "/** Soft-failing GET /api/v1/jobs", "function syncSetup()"), ctx);
+
+  const r404 = await ctx.fetchJobs(async () => ({ status: 404, ok: false, headers: { get: () => null } }));
+  assert.deepEqual(JSON.parse(JSON.stringify(r404)), { status: "unsupported", jobs: [], error: "" });
+
+  const r501 = await ctx.fetchJobs(async () => ({ status: 501, ok: false, headers: { get: () => null } }));
+  assert.deepEqual(JSON.parse(JSON.stringify(r501)), { status: "unsupported", jobs: [], error: "" });
+
+  const r500 = await ctx.fetchJobs(async () => ({ status: 500, ok: false, headers: { get: () => null }, json: async () => ({ error: "db busy" }) }));
+  assert.deepEqual(JSON.parse(JSON.stringify(r500)), { status: "error", jobs: null, error: "db busy" });
+
+  const rOk = await ctx.fetchJobs(async () => ({ status: 200, ok: true, headers: { get: () => null }, json: async () => ({ jobs: SAMPLE_JOBS_58 }) }));
+  assert.equal(rOk.status, "ok");
+  assert.equal(rOk.jobs.length, SAMPLE_JOBS_58.length);
+});
+
+function jobsSandbox(overrides = {}) {
+  const main = { innerHTML: "" };
+  const sheet = overrides.sheet || { hidden: true };
+  const sheetBody = overrides.sheetBody || { scrollTop: 0 };
+  const clicks = {};
+  const timers = new Map();
+  let nextTimerId = 1;
+  const makeEl = (sel, dataset = {}) => {
+    const ls = {};
+    return {
+      dataset,
+      addEventListener: (k, f) => { ls[k] = f; },
+      click: (ev = { stopPropagation() {} }) => ls.click?.(ev),
+    };
+  };
+  const state = {
+    tab: "jobs",
+    repoFilter: "",
+    status: { repos: [{ name: "drover", paused: false }, { name: "archived-repo", paused: true }] },
+    issues: [{ repo: "drover", number: 42, title: "ratchet: speed-app" }],
+    events: [
+      { seq: 99, ts: NOW_58 - 120, repo: "drover", kind: "job-nightly", actor: "daemon", data: { status: "ok", detail: "nightly green tail" } },
+    ],
+    lanes: [{ name: "drv-drover-job-hotspots", state: "running" }],
+    jobs: SAMPLE_JOBS_58,
+    jobsStatus: "ok",
+    jobsError: "",
+    jobsPausedExpanded: false,
+    jobRunning: new Set(),
+    opsBusy: new Set(),
+    ...overrides.state,
+  };
+  const calls = { laneTail: [], jobSheet: [], issueSheet: [], toasts: [], refresh: 0, api: [], storage: {} };
+  const localStorage = {
+    setItem: (k, v) => { calls.storage[k] = v; },
+    getItem: (k) => calls.storage[k] ?? null,
+  };
+  const ctx = vm.createContext({
+    state,
+    ...pure,
+    localStorage,
+    builds: { seen() {} },
+    Date,
+    setTimeout: (fn, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout: (id) => { timers.delete(id); },
+    esc: (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
+    trunc: (s, n) => (String(s ?? "").length > n ? String(s).slice(0, n - 1) + "…" : String(s ?? "")),
+    relAge: (ts) => pure.fmtAge(ts, NOW_58),
+    sparkSvg: () => "<svg class=\"spark\"></svg>",
+    laneLogHtml: (t) => `<div class="lane-log">${String(t).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]))}</div>`,
+    $: (sel) => (sel === "#main" ? main : sel === "#sheet" ? sheet : sel === "#sheet-body" ? sheetBody : null),
+    document: {
+      querySelector: (sel) => {
+        if (overrides.querySelector) {
+          const hit = overrides.querySelector(sel);
+          if (hit !== undefined) return hit;
+        }
+        const el = makeEl(sel);
+        clicks[sel] = el;
+        return el;
+      },
+      querySelectorAll: (sel) => {
+        const list = overrides.elements?.[sel] || [];
+        clicks[sel] = list;
+        return list;
+      },
+    },
+    api: async (p, o) => {
+      calls.api.push([p, o]);
+      if (overrides.api) return overrides.api(p, o);
+      return { ok: true, pruned: 2 };
+    },
+    showToast: (msg, tone) => calls.toasts.push([msg, tone]),
+    refresh: async (...args) => {
+      calls.refresh++;
+      if (overrides.refresh) return overrides.refresh(...args);
+    },
+    syncHeader: () => {},
+    openLaneTail: (name) => calls.laneTail.push(name),
+    openIssueSheet: (it) => calls.issueSheet.push(it),
+    openSheet: (title, html, bind) => { calls.jobSheet.push({ title, html, bind }); },
+    closeSheet: () => {},
+  });
+  vm.runInContext(slice(appSrc, "function jobDotTone(", "function openSheet("), ctx);
+  const flushTimers = () => {
+    for (const [id, t] of [...timers.entries()]) {
+      timers.delete(id);
+      t.fn();
+    }
+  };
+  return { ctx, state, main, sheet, sheetBody, clicks, calls, timers, flushTimers, makeEl };
+}
+
+test("#58: renderJobs renders fleet ops, active repo pills, collapsed paused repos, metrics, issues and 1-tap [run]", () => {
+  const { ctx, state, main, clicks, calls } = jobsSandbox();
+  ctx.renderJobs(NOW_58);
+
+  // 1. Top fleet-ops strip
+  for (const [id, label] of [["housekeep", "housekeep"], ["mirror", "mirror"], ["watch", "watch"], ["run-due", "run due"]]) {
+    assert.match(main.innerHTML, new RegExp(`data-fleet-op="${id}"[^>]*><span>${label}<\\/span>`));
+  }
+  // 2. Active repo pills + collapsed paused repos disclosure
+  assert.match(main.innerHTML, /data-job-repo="drover"[^>]*><span>● drover 4 · 1▶<\/span>/);
+  assert.ok(!main.innerHTML.includes('data-job-repo="archived-repo"'), "paused repo hidden from active filter pills");
+  assert.match(main.innerHTML, /data-jobs-paused-toggle aria-expanded="false"[\s\S]*paused repos \(1\) ▸/);
+  assert.ok(!main.innerHTML.includes('data-jobs-paused-list'), "paused repos list collapsed by default");
+
+  // 3. Compact 1-row-per-job details: tone tags, cadence, last/next/due, metrics, open_issue, [run]
+  assert.match(main.innerHTML, /<b>nightly<\/b>[\s\S]*jtag-builtin">built-in<\/span>[\s\S]*jcad">24h<\/span>[\s\S]*jst-ok">ok<\/span>[\s\S]*last 4h · next 20h/);
+  assert.match(main.innerHTML, /<b>speed-app<\/b>[\s\S]*jtag-ratchet">ratchet<\/span>[\s\S]*jcad">7d<\/span>[\s\S]*data-job-issue-num="42"[^>]*>#42<\/button>/);
+  assert.match(main.innerHTML, /class="jmet g">status-ms 14ms ↓<\/span>/);
+  assert.match(main.innerHTML, /class="jmet r">bundle-kb 58KB slipped ↑<\/span>/);
+  assert.match(main.innerHTML, /<b>invariants<\/b>[\s\S]*class="jdue">due now<\/span>[\s\S]*class="jmet m">skip: no recipe<\/span>/);
+  assert.match(main.innerHTML, /data-job-run-repo="drover" data-job-run-name="nightly"><span>run<\/span>/);
+  assert.match(main.innerHTML, /data-job-run-repo="drover" data-job-run-name="hotspots" aria-busy="true" disabled><span>running<\/span>/);
+
+  // Expanding [paused repos (1) ▸] reveals archived-repo and persists state
+  clicks["[data-jobs-paused-toggle]"].click();
+  assert.equal(state.jobsPausedExpanded, true);
+  assert.equal(calls.storage["drover.jobs-paused-expanded"], "1");
+  assert.match(main.innerHTML, /data-jobs-paused-toggle aria-expanded="true"[\s\S]*paused repos \(1\) ▾/);
+  assert.match(main.innerHTML, /data-jobs-paused-list[\s\S]*archived-repo \(1\)/);
+});
+
+test("#58: tapping a running job opens its lane log drawer; non-running opens the job detail sheet", () => {
+  const rowRunning = { dataset: { jobRepoRow: "drover", jobName: "hotspots" }, addEventListener(k, f) { this[k] = f; } };
+  const rowIdle = { dataset: { jobRepoRow: "drover", jobName: "speed-app" }, addEventListener(k, f) { this[k] = f; } };
+  const issBtn = { dataset: { jobIssueRepo: "drover", jobIssueNum: "42" }, addEventListener(k, f) { this[k] = f; } };
+  const { ctx, calls } = jobsSandbox({
+    elements: {
+      "[data-job-name]": [rowRunning, rowIdle],
+      "[data-job-issue-num]": [issBtn],
+    },
+  });
+  ctx.renderJobs(NOW_58);
+
+  rowRunning.click();
+  assert.deepEqual(calls.laneTail, ["drv-drover-job-hotspots"], "running job row opens its lane log drawer");
+  assert.equal(calls.jobSheet.length, 0);
+
+  rowIdle.click();
+  assert.equal(calls.jobSheet.length, 1, "non-running job row opens the job detail sheet");
+  assert.equal(calls.jobSheet[0].title, "drover · speed-app");
+  assert.match(calls.jobSheet[0].html, /ratchet metrics \(2\)/);
+  assert.match(calls.jobSheet[0].html, /status-ms[\s\S]*14ms ↓/);
+  assert.match(calls.jobSheet[0].html, /bundle-kb[\s\S]*58KB slipped ↑/);
+  assert.match(calls.jobSheet[0].html, /<svg class="spark"><\/svg>/);
+  assert.match(calls.jobSheet[0].html, /data-sheet-job-issue="42"/);
+
+  let stopped = false;
+  issBtn.click({ stopPropagation: () => { stopped = true; } });
+  assert.equal(stopped, true, "tapping #42 stops propagation");
+  assert.equal(calls.issueSheet.length, 1);
+  assert.equal(calls.issueSheet[0].number, 42);
+});
+
+test("#58: dead lane clears running state so job can be re-run; empty repoFilter still shows clear chip", () => {
+  const rowHotspots = { dataset: { jobRepoRow: "drover", jobName: "hotspots" }, addEventListener(k, f) { this[k] = f; } };
+  const { ctx, state, main, calls } = jobsSandbox({
+    state: { lanes: [{ name: "drv-drover-job-hotspots", state: "dead" }] },
+    elements: { "[data-job-name]": [rowHotspots] },
+  });
+  ctx.renderJobs(NOW_58);
+
+  assert.match(main.innerHTML, /data-job-repo="drover"[^>]*><span>● drover 4 · 1 due<\/span>/, "dead lane is not counted as running");
+  assert.match(main.innerHTML, /<b>hotspots<\/b>[\s\S]*jst-error">error<\/span>[\s\S]*last 5m · next 23h/);
+  assert.match(main.innerHTML, /data-job-run-repo="drover" data-job-run-name="hotspots"><span>run<\/span>/, "[run] button enabled so dead-lane job can be re-run");
+  assert.ok(!main.innerHTML.includes('data-job-lane="drv-drover-job-hotspots"'), "dead lane not attached as active data-job-lane");
+
+  rowHotspots.click();
+  assert.deepEqual(calls.laneTail, [], "tapping dead-lane job does not jump to dead lane tail");
+  assert.equal(calls.jobSheet.length, 1, "tapping dead-lane job opens detail sheet");
+  assert.match(calls.jobSheet[0].html, /data-sheet-job-run="drover" data-sheet-job-name="hotspots"><span>run now<\/span>/, "sheet [run now] button is enabled");
+
+  state.repoFilter = "no-jobs-repo";
+  ctx.renderJobs(NOW_58);
+  assert.match(main.innerHTML, /data-job-repo=""><span>repo:no-jobs-repo ×<\/span>/, "filtered repo with 0 scheduled jobs still renders clear chip");
+});
+
+test("#58: job detail drawer shows skip reason, ISO metric history ages, last output tail, live refresh, and escapes XSS", () => {
+  const iso2h = new Date((NOW_58 - 7200) * 1000).toISOString();
+  const iso3m = new Date((NOW_58 - 180) * 1000).toISOString();
+  const { ctx } = jobsSandbox();
+  const skipHtml = ctx.jobSheetHtml(SAMPLE_JOBS_58[2], { events: [], lanes: [], nowSec: NOW_58 });
+  assert.match(skipHtml, /skip reason[\s\S]*no recipe/);
+
+  const nightlyWithHist = {
+    ...SAMPLE_JOBS_58[0],
+    metric_history: [
+      { ts: iso2h, value: 14, unit: "ms" },
+      { at: iso3m, value: 18, unit: "ms" },
+    ],
+  };
+  const nightlyHtml = ctx.jobSheetHtml(nightlyWithHist, {
+    events: [{ seq: 10, ts: NOW_58 - 60, repo: "drover", kind: "job-nightly", actor: "daemon", data: { status: "ok", detail: "nightly green tail" } }],
+    lanes: [],
+    nowSec: NOW_58,
+  });
+  assert.match(nightlyHtml, /data-job-sheet data-job-sheet-repo="drover" data-job-sheet-name="nightly"/);
+  assert.match(nightlyHtml, /metric history \(2\)[\s\S]*>2h<[\s\S]*14ms[\s\S]*>3m<[\s\S]*18ms/);
+  assert.ok(!nightlyHtml.includes("NaN"), "ISO timestamps in metric history never produce NaN");
+  assert.match(nightlyHtml, /last summary[\s\S]*all nightly checks green/);
+  assert.match(nightlyHtml, /last output tail[\s\S]*nightly green tail/);
+
+  // Open job sheet refreshes live when state changes (and skips when hidden)
+  const marker = { dataset: { jobSheetRepo: "drover", jobSheetName: "nightly" } };
+  const liveBox = jobsSandbox({
+    sheet: { hidden: false },
+    sheetBody: { scrollTop: 42 },
+    querySelector: (sel) => (sel === "#sheet-body [data-job-sheet]" ? marker : undefined),
+  });
+  liveBox.state.lanes = [{ name: "drv-drover-job-nightly", state: "running" }];
+  liveBox.ctx.refreshOpenJobSheet();
+  assert.equal(liveBox.calls.jobSheet.length, 1, "open job sheet re-renders on refresh");
+  assert.match(liveBox.calls.jobSheet[0].html, /jst-running">running<\/span>/);
+  assert.match(liveBox.calls.jobSheet[0].html, /data-sheet-job-lane="drv-drover-job-nightly"/);
+  assert.equal(liveBox.sheetBody.scrollTop, 42, "preserves sheet scroll position");
+
+  liveBox.sheet.hidden = true;
+  liveBox.ctx.refreshOpenJobSheet();
+  assert.equal(liveBox.calls.jobSheet.length, 1, "hidden sheet does not re-render");
+
+  // XSS check across both jobRowHtml and jobSheetHtml
+  const evilJob = {
+    repo: "<img src=x onerror=alert(1)>",
+    job: "<script>evil()</script>",
+    kind: "<b>k</b>",
+    ratchet: true,
+    enabled: true,
+    interval_secs: 86400,
+    status: "skipped",
+    skip_reason: "<svg onload=x>",
+    last_summary: "<script>sum()</script>",
+    last_tail: "<img src=y onerror=z>",
+    active_lane: "",
+    metrics: [{ name: "<b>m</b>", value: 10, prev_value: 20, unit: "<script>", better: "lower" }],
+  };
+  const rowHtml = ctx.jobRowHtml(evilJob, { nowSec: NOW_58 });
+  const sheetHtml = ctx.jobSheetHtml(evilJob, { nowSec: NOW_58 });
+  for (const out of [rowHtml, sheetHtml]) {
+    assert.ok(!out.includes("<script>"), "no unescaped <script>");
+    assert.ok(!out.includes("<img "), "no unescaped <img>");
+    assert.ok(!out.includes("<svg onload"), "no unescaped <svg onload>");
+  }
+});
+
+test("#58: sparkSvg scales small decimals without a floor of 1 and expands tight ratchet ranges", () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(slice(appSrc, "function sparkSvg(", "// 1-based scheduling rank"), ctx);
+
+  const tight = ctx.sparkSvg([0.81, 0.85, 0.92], { tight: true });
+  const ptsTight = tight.match(/<polyline points="([^"]+)"/)[1].split(" ").map((p) => Number(p.split(",")[1]));
+  assert.equal(ptsTight[0], 16, "lowest decimal maps to bottom of sparkline");
+  assert.equal(ptsTight[2], 2, "highest decimal maps to top of sparkline");
+  assert.ok(ptsTight[1] > 2 && ptsTight[1] < 16, "middle decimal sits between min and max");
+
+  const small = ctx.sparkSvg([0.02, 0.05, 0.1]);
+  const ptsSmall = small.match(/<polyline points="([^"]+)"/)[1].split(" ").map((p) => Number(p.split(",")[1]));
+  assert.equal(ptsSmall[2], 2, "small decimals scale to their max rather than floor 1");
+
+  const zeros = ctx.sparkSvg([0, 0, 0, 0, 0, 0, 0]);
+  assert.ok(!zeros.includes("NaN"), "all-zero series never produces NaN");
+});
+
+test("#58: renderJobs degrades gracefully when server does not expose /api/v1/jobs (keeps fleet ops usable)", () => {
+  const { ctx, main } = jobsSandbox({ state: { jobsStatus: "unsupported", jobs: [] } });
+  ctx.renderJobs(NOW_58);
+  assert.match(main.innerHTML, /data-jobs-ops[\s\S]*housekeep[\s\S]*mirror[\s\S]*watch[\s\S]*run due/);
+  assert.match(main.innerHTML, /data-jobs-unsupported/);
+  assert.ok(!main.innerHTML.includes("data-jobs-repos"), "repo filter pills hidden when /api/v1/jobs unsupported");
+});
+
+test("#58: triggerJobRun holds running mark until live lane or timeout, blocks duplicate runs, and clears on errors", async () => {
+  const { ctx, state, calls, timers, flushTimers } = jobsSandbox();
+  const seen = [];
+  await ctx.triggerJobRun("drover", "nightly", async (url, opts) => {
+    seen.push([url, opts.method, opts.body]);
+    assert.equal(state.jobRunning.has("drover/nightly"), true, "marks jobRunning while POST is in flight");
+    return { status: 202, ok: true, headers: { get: () => null }, json: async () => ({ ok: true, started: true }) };
+  });
+  assert.deepEqual(seen[0], ["/api/v1/jobs/drover/nightly/run", "POST", JSON.stringify({ force: true })]);
+  assert.equal(calls.refresh, 1);
+  assert.deepEqual(calls.toasts.at(-1), ["started drover/nightly", "g"]);
+  assert.equal(state.jobRunning.has("drover/nightly"), true, "keeps running mark when refresh has not shown live lane yet");
+  assert.equal(timers.size, 1, "schedules fallback timeout while waiting for live lane");
+
+  // Second tap before live lane arrives must NOT send a duplicate POST
+  await ctx.triggerJobRun("drover", "nightly", async () => {
+    seen.push(["DUPLICATE"]);
+    return { status: 202, ok: true, headers: { get: () => null } };
+  });
+  assert.equal(seen.length, 1, "blocks duplicate trigger while waiting for live lane");
+
+  // Once refresh delivers the live lane, reconcileJobRunning clears the optimistic mark and cancels the timer
+  state.lanes.push({ name: "drv-drover-job-nightly", state: "running" });
+  assert.equal(ctx.reconcileJobRunning(), true);
+  assert.equal(state.jobRunning.has("drover/nightly"), false, "clears optimistic mark once live lane appears");
+  assert.equal(timers.size, 0, "cancels hold timer once live lane appears");
+  assert.equal(pure.effectiveJobStatus(SAMPLE_JOBS_58[0], state.lanes, state.jobRunning).isRunning, true, "real live lane keeps job running");
+
+  // If no live lane ever appears, the fallback timeout clears the running mark
+  await ctx.triggerJobRun("drover", "speed-app", async () => ({ status: 202, ok: true, headers: { get: () => null } }));
+  assert.equal(state.jobRunning.has("drover/speed-app"), true, "holds running mark for speed-app");
+  flushTimers();
+  assert.equal(state.jobRunning.has("drover/speed-app"), false, "timeout releases running mark when lane never appears");
+
+  // 409 already running holds until live lane or timeout
+  await ctx.triggerJobRun("drover", "speed-app", async () => ({ status: 409, ok: false, headers: { get: () => null } }));
+  assert.deepEqual(calls.toasts.at(-1), ["drover/speed-app is already running", "a"]);
+  assert.equal(state.jobRunning.has("drover/speed-app"), true, "409 keeps running mark until lane or timeout");
+  flushTimers();
+  assert.equal(state.jobRunning.has("drover/speed-app"), false);
+
+  // 404 unsupported server clears immediately
+  await ctx.triggerJobRun("drover", "speed-app", async () => ({ status: 404, ok: false, headers: { get: () => null } }));
+  assert.deepEqual(calls.toasts.at(-1), ["single-job run not available on this drover server yet", "a"]);
+  assert.equal(state.jobRunning.has("drover/speed-app"), false, "404 clears running mark immediately");
+
+  // 500 failure clears immediately
+  await ctx.triggerJobRun("drover", "speed-app", async () => ({ status: 500, ok: false, headers: { get: () => null }, json: async () => ({ error: "boom" }) }));
+  assert.deepEqual(calls.toasts.at(-1), ["run speed-app failed: boom", "r"]);
+  assert.equal(state.jobRunning.has("drover/speed-app"), false, "500 clears running mark immediately");
+});
+
+test("#58: triggerFleetOp sets inline busy spinner, calls exact ops endpoints, and toasts results", async () => {
+  let busyDuringCall = false;
+  const { ctx, state, main, calls } = jobsSandbox({
+    api: async () => {
+      busyDuringCall = state.opsBusy.has("housekeep") && main.innerHTML.includes('data-fleet-op="housekeep" aria-busy="true" disabled');
+      return { pruned: 4 };
+    },
+  });
+  await ctx.triggerFleetOp("housekeep");
+  assert.equal(busyDuringCall, true, "fleet op button renders aria-busy spinner while running");
+  assert.equal(state.opsBusy.has("housekeep"), false, "busy flag clears after completion");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.api[0])), ["/api/v1/ops/housekeep", { method: "POST" }]);
+  assert.deepEqual(calls.toasts.at(-1), ["housekeep: 4 pruned", "g"]);
+
+  await ctx.triggerFleetOp("mirror");
+  await ctx.triggerFleetOp("watch");
+  await ctx.triggerFleetOp("run-due");
+  assert.deepEqual(calls.api.slice(1).map((c) => c[0]), [
+    "/api/v1/ops/mirror-sync",
+    "/api/v1/ops/mirror-watch",
+    "/api/v1/ops/jobs-run",
+  ]);
 });
 
 // ---- #56: Structured Events drawer with Anvil PR/Diff/Issue links, inline PR summary & diff viewer, collapsed raw JSON ----

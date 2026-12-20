@@ -243,6 +243,39 @@
   .df-add{color:var(--g);background:color-mix(in srgb,var(--g) 14%,transparent)}
   .df-del{color:var(--r);background:color-mix(in srgb,var(--r) 14%,transparent)}
   .df-ctx{color:var(--fg)}
+  /* 4-tab bottom nav + [jobs] tab (#58) */
+  #nav a{min-width:0;padding:0 2px}
+  #nav a>span{padding:0 .35ch}
+  #nav a .jrun{color:var(--g);font-weight:700}
+  #nav a.on .jrun{color:inherit}
+  @media (max-width:430px){#nav a>span{padding:0 .2ch;font-size:12px}}
+  .jobs-ops{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s3);margin:var(--s2) 0;padding:var(--s1) 0;border-bottom:1px solid var(--line)}
+  .jobs-ops button{font-size:var(--fs-meta)}
+  .jobs-paused-wrap{margin:var(--s3) 0 var(--s1)}
+  .jobs-paused-btn{color:var(--mute);font-size:var(--fs-meta)}
+  .job-row{align-items:flex-start;padding:var(--s2) 0}
+  .job-row.is-disabled{opacity:.65}
+  .jdot{flex:none;font-style:normal;font-size:10px;line-height:1.9;color:var(--mute)}
+  .jdot.ok{color:var(--g)}.jdot.run{color:var(--g);animation:wfp 1.4s ease-in-out infinite}.jdot.bad{color:var(--r)}.jdot.skip,.jdot.never{color:var(--mute);opacity:.6}
+  .job-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1)}
+  .jcad{font-size:var(--fs-meta);color:var(--mute);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .lbl.jtag-ratchet{color:var(--p);border-color:color-mix(in srgb,var(--p) 45%,transparent)}
+  .lbl.jtag-builtin{color:var(--c);border-color:color-mix(in srgb,var(--c) 45%,transparent)}
+  .lbl.jst-ok,.lbl.jst-running{color:var(--g);border-color:color-mix(in srgb,var(--g) 45%,transparent)}
+  .lbl.jst-error{color:var(--r);border-color:color-mix(in srgb,var(--r) 45%,transparent)}
+  .lbl.jst-skipped,.lbl.jst-never{opacity:.7;border-style:dashed}
+  button.job-iss{height:auto;min-width:0;padding:0 5px;font-size:10px;line-height:1.5;color:var(--link);border:1px solid color-mix(in srgb,var(--link) 45%,transparent);border-radius:4px;text-transform:none}
+  button.job-iss::before,button.job-iss::after{content:none}
+  .job-meta{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 .6ch;white-space:normal;line-height:1.45;font-variant-numeric:tabular-nums}
+  .job-meta .jdue{color:var(--a)}
+  .job-meta .jmet{white-space:nowrap}
+  .job-meta .jmet.g,.jmet-row .g{color:var(--g)}
+  .job-meta .jmet.r,.jmet-row .r{color:var(--r)}
+  .job-meta .jmet.m,.jmet-row .m{color:var(--mute)}
+  .job-run{font-size:var(--fs-meta)}
+  .jmet-row{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:var(--s1) var(--s2);padding:var(--s1) 0;border-bottom:1px solid var(--line);font-size:var(--fs-meta)}
+  .jmet-row:last-child{border-bottom:0}
+  .jmet-val{font-variant-numeric:tabular-nums;white-space:nowrap}
 </style>
 </head>
 <body>
@@ -266,6 +299,7 @@
   <a href="#queue" data-tab="queue" class="on"><span id="nav-queue">queue</span></a>
   <a href="#events" data-tab="events"><span>events</span></a>
   <a href="#lanes" data-tab="lanes"><span>lanes</span></a>
+  <a href="#jobs" data-tab="jobs"><span id="nav-jobs">jobs</span></a>
 </nav>
 <div id="sheet" hidden>
   <div class="sp">
@@ -273,6 +307,6 @@
     <div id="sheet-body" class="sb"></div>
   </div>
 </div>
-<script type="module" src="/app.js?v=25"></script>
+<script type="module" src="/app.js?v=26"></script>
 </body>
 </html>
