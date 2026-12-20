@@ -2322,3 +2322,284 @@ test("#45: index.html includes responsive 390px-safe CSS for the compact strip a
   assert.match(html, /\.lim-top\{[^}]*flex-wrap:wrap/);
 });
 
+// ---- #47: Settings order (push alerts & limits first), collapsed colour schemes, push timeout & retry ----
+function fakeTimers() {
+  let nextId = 1;
+  const pending = new Map();
+  return {
+    timers: {
+      setTimeout: (fn) => { const id = nextId++; pending.set(id, fn); return id; },
+      clearTimeout: (id) => { pending.delete(id); },
+    },
+    fireAll: () => {
+      for (const [id, fn] of [...pending.entries()]) {
+        pending.delete(id);
+        fn();
+      }
+    },
+    size: () => pending.size,
+  };
+}
+
+test("#47: Settings puts push alerts & limits at the top and collapses all colour schemes behind a summary row", () => {
+  const schemesMatch = appSrc.match(/const SCHEMES = (\[[\s\S]*?\]);/);
+  assert.ok(schemesMatch, "SCHEMES array found in app.js");
+  const allSchemes = vm.runInNewContext(schemesMatch[1]);
+  assert.ok(allSchemes.length >= 12, `expected >= 12 schemes, got ${allSchemes.length}`);
+
+  const s = sheetSandbox({ status: NESTED_STATUS, scheme: "dracula" });
+  let opened = null;
+  const applied = [];
+  let closed = 0;
+  let pushBound = 0;
+  const schemeRows = allSchemes.map((sc) => {
+    const ls = {};
+    return {
+      dataset: { setScheme: sc.id },
+      addEventListener: (k, f) => { ls[k] = f; },
+      click: () => ls.click?.(),
+    };
+  });
+  const fakePushRow = { marker: true };
+  const root = {
+    querySelector: (sel) => (sel === "[data-push-toggle]" ? fakePushRow : null),
+    querySelectorAll: (sel) => (sel === "[data-set-scheme]" ? schemeRows : []),
+  };
+  Object.assign(s.ctx, {
+    PACKS: ["farm", "bush", "garden", "kitchen", "terminal"],
+    SCHEMES: allSchemes,
+    window: {},
+    pushSupported: () => true,
+    pushLabel: push.pushLabel,
+    openSheet: (title, html, bind) => { opened = { title, html }; bind?.(root); },
+    openHostSheet() {},
+    bindPushRow: (r) => { assert.equal(r, fakePushRow); pushBound++; },
+    closeSheet: () => { closed++; },
+    applyPack() {},
+    applyScheme: (id) => applied.push(id),
+  });
+  vm.runInContext(slice(appSrc, "function openSettingsSheet(", "// Web Push opt-in"), s.ctx);
+  s.ctx.openSettingsSheet();
+
+  assert.equal(pushBound, 1, "push row bound when push is supported");
+  const html = opened.html;
+  const iPush = html.indexOf("data-push-toggle");
+  const iLimits = html.indexOf("data-open-limits");
+  const iScheme = html.indexOf("data-scheme-picker");
+  const iPack = html.indexOf("data-set-pack");
+  assert.ok(iPush >= 0 && iLimits > iPush && iScheme > iLimits && iPack > iScheme,
+    "Settings order must be: push alerts -> limits -> collapsed colour scheme -> sprite pack");
+
+  assert.match(html, /<details class="sch-fold" data-scheme-picker>/, "colour scheme picker starts collapsed (no open attr)");
+  assert.ok(!/<details[^>]*data-scheme-picker[^>]*\bopen\b/.test(html), "colour scheme picker must not be open by default");
+  assert.match(html, /colour scheme[\s\S]*data-scheme-current>Dracula<\/span>[\s\S]*▸/, "summary row shows current scheme and chevron");
+  for (const sc of allSchemes) {
+    assert.ok(html.includes(`data-set-scheme="${sc.id}"`), `scheme ${sc.id} missing from collapsed picker`);
+  }
+  const nordRow = schemeRows.find((r) => r.dataset.setScheme === "nord");
+  nordRow.click();
+  assert.deepEqual(applied, ["nord"]);
+  assert.equal(closed, 1);
+});
+
+test("#47: pushStatus surfaces vapid-key errors and timeouts when unsubscribed, and aborts hung fetches", async () => {
+  const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+  // 1. Immediate error when unsubscribed -> rejects instead of hiding behind `off`
+  const errRig = pushRig({ subscribed: false, keyFails: true });
+  await assert.rejects(push.pushStatus(errRig.deps), /key lookup down/);
+
+  // 2. Hung /vapid-key when unsubscribed -> times out and aborts signal
+  const clock1 = fakeTimers();
+  let seenSignal = null;
+  let enter1;
+  const entered1 = new Promise((r) => { enter1 = r; });
+  const hungApi = (onEnter) => async (p, o = {}) => {
+    if (p.endsWith("/vapid-key")) {
+      seenSignal = o.signal;
+      onEnter();
+      return new Promise(() => {});
+    }
+    return {};
+  };
+  const base1 = pushRig({ subscribed: false });
+  const p1 = push.pushStatus({ ...base1.deps, api: hungApi(enter1), timeoutMs: 5000, timers: clock1.timers });
+  await entered1;
+  await flush();
+  assert.equal(clock1.size(), 1, "only the hung vapid-key timer remains pending");
+  clock1.fireAll();
+  await assert.rejects(p1, /push key timed out/);
+  assert.equal(seenSignal?.aborted, true, "hung vapid-key fetch aborted on timeout");
+
+  // 3. Hung /vapid-key when ALREADY subscribed -> resolves {on:true, enabled:false} instead of hanging on `…`
+  const clock2 = fakeTimers();
+  let enter2;
+  const entered2 = new Promise((r) => { enter2 = r; });
+  const base2 = pushRig({ subscribed: true });
+  const p2 = push.pushStatus({ ...base2.deps, api: hungApi(enter2), timeoutMs: 5000, timers: clock2.timers });
+  await entered2;
+  await flush();
+  assert.equal(clock2.size(), 1, "only the hung vapid-key timer remains pending");
+  clock2.fireAll();
+  assert.deepEqual(await p2, { on: true, enabled: false });
+});
+
+test("#47: enablePush and disablePush time out on hung /vapid-key or /subscribe and clean up new subscriptions", async () => {
+  const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+
+  // 1. Hung /vapid-key during enablePush
+  const clock1 = fakeTimers();
+  let sig1 = null;
+  let enter1;
+  const entered1 = new Promise((r) => { enter1 = r; });
+  const r1 = pushRig();
+  const p1 = push.enablePush({
+    ...r1.deps,
+    api: async (p, o = {}) => {
+      if (p.endsWith("/vapid-key")) { sig1 = o.signal; enter1(); return new Promise(() => {}); }
+      return r1.deps.api(p, o);
+    },
+    timeoutMs: 5000,
+    timers: clock1.timers,
+  });
+  await entered1;
+  await flush();
+  clock1.fireAll();
+  await assert.rejects(p1, /push key timed out/);
+  assert.equal(sig1?.aborted, true);
+
+  // 2. Hung POST /subscribe during enablePush -> times out, aborts, and unsubscribes newly created browser sub
+  const clock2 = fakeTimers();
+  let sig2 = null;
+  let enter2;
+  const entered2 = new Promise((r) => { enter2 = r; });
+  const r2 = pushRig();
+  const p2 = push.enablePush({
+    ...r2.deps,
+    api: async (p, o = {}) => {
+      if (o.method === "POST") { sig2 = o.signal; enter2(); return new Promise(() => {}); }
+      return r2.deps.api(p, o);
+    },
+    timeoutMs: 5000,
+    timers: clock2.timers,
+  });
+  await entered2;
+  await flush();
+  clock2.fireAll();
+  await assert.rejects(p2, /push subscribe timed out/);
+  assert.equal(sig2?.aborted, true);
+  assert.deepEqual(r2.log.at(-1), ["unsubscribe", "https://push.example/new"], "timed-out POST drops newly created subscription");
+
+  // 3. Hung DELETE /subscribe during disablePush -> times out and keeps browser subscription
+  const clock3 = fakeTimers();
+  let enter3;
+  const entered3 = new Promise((r) => { enter3 = r; });
+  const r3 = pushRig({ subscribed: true });
+  const p3 = push.disablePush({
+    ...r3.deps,
+    api: async (p, o = {}) => {
+      if (o.method === "DELETE") { enter3(); return new Promise(() => {}); }
+      return r3.deps.api(p, o);
+    },
+    timeoutMs: 5000,
+    timers: clock3.timers,
+  });
+  await entered3;
+  await flush();
+  clock3.fireAll();
+  await assert.rejects(p3, /push unsubscribe timed out/);
+  assert.ok(!r3.log.some((l) => l[0] === "unsubscribe"), "timed-out DELETE keeps browser subscribed");
+});
+
+test("#47: pushLabel shows clear retry copy for timed-out and failed states", () => {
+  assert.equal(push.pushLabel(null), "…");
+  assert.equal(push.pushLabel({ error: "push key timed out" }), "timed out · retry ↻");
+  assert.equal(push.pushLabel({ error: "502" }), "failed · retry ↻");
+  assert.equal(push.pushLabel({ on: false, enabled: true, error: "push subscribe timed out" }), "timed out · retry ↻");
+});
+
+test("#47: bindPushRow displays tappable retry on failed/timed-out load and failed subscribe, then recovers on tap", async () => {
+  function makeClassList() {
+    const set = new Set();
+    return {
+      add: (c) => set.add(c),
+      remove: (c) => set.delete(c),
+      toggle: (c, on) => (on ? set.add(c) : set.delete(c)),
+      has: (c) => set.has(c),
+    };
+  }
+  function makeRow() {
+    const val = { textContent: "…", classList: makeClassList() };
+    const errEl = { textContent: "", hidden: true };
+    const handlers = {};
+    const row = {
+      dataset: {},
+      querySelector: (sel) => (sel === "[data-push-state]" ? val : sel === "[data-push-err]" ? errEl : null),
+      addEventListener: (k, f) => { handlers[k] = f; },
+    };
+    return { row, val, errEl, click: () => handlers.click?.() };
+  }
+  const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+
+  let statusImpl = async () => { throw new Error("push key timed out"); };
+  let enableImpl = async () => ({ on: true, enabled: true });
+  let disableImpl = async () => ({ on: false });
+  const toasts = [];
+  const ctx = vm.createContext({
+    navigator: {},
+    window: {},
+    api: () => {},
+    console: { warn() {} },
+    pushStatus: (d) => statusImpl(d),
+    enablePush: (d) => enableImpl(d),
+    disablePush: (d) => disableImpl(d),
+    pushLabel: push.pushLabel,
+    showToast: (msg, tone) => toasts.push([msg, tone]),
+  });
+  vm.runInContext(slice(appSrc, "function bindPushRow(", "async function toggleRepoPause("), ctx);
+
+  const ui = makeRow();
+  ctx.bindPushRow(ui.row);
+  assert.equal(ui.val.textContent, "…", "starts in loading state");
+  await flush();
+
+  // Initial load timed out -> shows tappable retry state instead of staying on `…`
+  assert.equal(ui.val.textContent, "timed out · retry ↻");
+  assert.equal(ui.val.classList.has("bad"), true);
+  assert.equal(ui.errEl.textContent, "push key timed out");
+  assert.equal(ui.errEl.hidden, false);
+
+  // User taps row to retry -> pushStatus succeeds -> transitions to `off`
+  statusImpl = async () => ({ on: false, enabled: true });
+  await ui.click();
+  assert.equal(ui.val.textContent, "off");
+  assert.equal(ui.val.classList.has("bad"), false);
+  assert.equal(ui.errEl.hidden, true);
+
+  // User taps row to enable -> /subscribe times out -> re-reads status and shows retry state + toast
+  let statusReads = 0;
+  statusImpl = async () => { statusReads++; return { on: false, enabled: true }; };
+  enableImpl = async () => { throw new Error("push subscribe timed out"); };
+  await ui.click();
+  assert.equal(statusReads, 1, "re-reads pushStatus after failed subscribe");
+  assert.equal(ui.val.textContent, "timed out · retry ↻");
+  assert.equal(ui.val.classList.has("bad"), true);
+  assert.equal(ui.errEl.textContent, "push subscribe timed out");
+  assert.deepEqual(toasts.at(-1), ["alerts: push subscribe timed out", "r"]);
+
+  // User taps row again to retry subscribe -> succeeds -> shows `● on`
+  enableImpl = async () => ({ on: true, enabled: true });
+  await ui.click();
+  assert.equal(ui.val.textContent, "● on");
+  assert.equal(ui.val.classList.has("bad"), false);
+  assert.equal(ui.errEl.hidden, true);
+});
+
+test("#47: index.html includes 390px-safe CSS for the collapsible colour scheme picker and push error tone", () => {
+  const html = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  assert.match(html, /\.rv\.bad\{color:var\(--r\)\}/);
+  assert.match(html, /\.sch-fold>summary\{[^}]*display:flex[^}]*list-style:none/);
+  assert.match(html, /\.sch-cur\{[^}]*min-width:0[^}]*overflow:hidden[^}]*text-overflow:ellipsis/);
+  assert.match(html, /\.sch-fold\[open\] \.sch-tw\{transform:rotate\(90deg\)\}/);
+});
+
+

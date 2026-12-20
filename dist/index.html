@@ -139,6 +139,17 @@
   .fd.blk>button{flex:none}
   .fd.blk.hl{animation:blkhl 1.2s ease-out}
   @keyframes blkhl{from{background:color-mix(in srgb,var(--a) 28%,transparent);box-shadow:inset 2px 0 0 var(--a)}to{background:transparent;box-shadow:inset 2px 0 0 transparent}}
+  /* Settings sheet: collapsible colour scheme picker + push error/retry tone */
+  .rv.bad{color:var(--r)}
+  .sch-fold{margin:var(--s2) 0;border-top:1px solid var(--line)}
+  .sch-fold>summary{display:flex;list-style:none;user-select:none}
+  .sch-fold>summary::-webkit-details-marker{display:none}
+  .sch-sum .rm{flex-wrap:nowrap;overflow:hidden}
+  .sch-sum .rt{flex:none}
+  .sch-cur{color:var(--mute);font-size:var(--fs-meta);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .sch-tw{display:inline-block;font-style:normal;transition:transform .15s}
+  .sch-fold[open] .sch-tw{transform:rotate(90deg)}
+  .sch-list{padding-left:var(--s2);border-left:1px solid var(--line)}
 </style>
 </head>
 <body>
@@ -169,6 +180,6 @@
     <div id="sheet-body" class="sb"></div>
   </div>
 </div>
-<script type="module" src="/app.js?v=21"></script>
+<script type="module" src="/app.js?v=22"></script>
 </body>
 </html>

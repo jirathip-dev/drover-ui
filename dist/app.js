@@ -1,7 +1,7 @@
 // Drover UI — authentic terminal theme + full-screen animated v1 Scene (zero Blocks, no Threads tab)
 import { updateScene, setSceneOpen } from '/scene.js?v=10';
 import { createBuildWatcher, probeFingerprint } from '/build.js?v=2';
-import { pushSupported, pushStatus, enablePush, disablePush, pushLabel } from '/push.js?v=2';
+import { pushSupported, pushStatus, enablePush, disablePush, pushLabel } from '/push.js?v=3';
 const $ = (s) => document.querySelector(s);
 const H = document.documentElement;
 
@@ -3053,70 +3053,116 @@ async function openLaneTail(name) {
 
 function openSettingsSheet() {
   const limParts = stripProviderParts(state.status);
+  const curScheme = SCHEMES.find((s) => s.id === state.scheme) || SCHEMES[0];
   openSheet('settings', `
+    ${pushSupported(window) ? `
+    <p class="sh">alerts</p>
+    <div class="list">
+      <div class="row tap" data-push-toggle>
+        <div class="rm">
+          <span class="rt">push alerts</span>
+          <span class="rs bad" data-push-err hidden></span>
+        </div>
+        <span class="rv" data-push-state>${pushLabel(null)}</span>
+      </div>
+    </div>` : ''}
     <p class="sh">limits &amp; barn</p>
     <div class="bar lim-entry">
       <button type="button" data-open-limits><span>limits</span></button>
       ${limParts.length ? `<span class="lim-sum" data-settings-limits>${limParts.join('<span class="m"> · </span>')}</span>` : ''}
     </div>
+    <details class="sch-fold" data-scheme-picker>
+      <summary class="row tap sch-sum">
+        <div class="rm"><span class="rt">colour scheme</span><span class="m">·</span><span class="sch-cur" data-scheme-current>${esc(curScheme ? curScheme.label : state.scheme || '')}</span></div>
+        <span class="rv"><i class="sch-tw" aria-hidden="true">▸</i></span>
+      </summary>
+      <div class="list sch-list">
+        ${SCHEMES.map((s) => `
+          <div class="row tap${state.scheme === s.id ? ' on' : ''}" data-set-scheme="${esc(s.id)}">
+            <div class="rm"><span class="rt">${esc(s.label)}</span></div>
+            <span class="rv">${state.scheme === s.id ? '● active' : ''}</span>
+          </div>
+        `).join('')}
+      </div>
+    </details>
     <p class="sh">sprite pack</p>
     <div class="chips">
       ${PACKS.map((p) => `<button type="button" class="${state.pack === p ? 'on' : ''}" data-set-pack="${p}"><span>${p}</span></button>`).join('')}
     </div>
-    <p class="sh">colour scheme</p>
-    <div class="list">
-      ${SCHEMES.map((s) => `
-        <div class="row tap" data-set-scheme="${esc(s.id)}">
-          <div class="rm"><span class="rt">${esc(s.label)}</span></div>
-          <span class="rv">${state.scheme === s.id ? '● active' : ''}</span>
-        </div>
-      `).join('')}
-    </div>
-    ${pushSupported(window) ? `
-    <p class="sh">alerts</p>
-    <div class="list">
-      <div class="row tap" data-push-toggle>
-        <div class="rm"><span class="rt">push alerts</span></div>
-        <span class="rv" data-push-state>${pushLabel(null)}</span>
-      </div>
-    </div>` : ''}
   `, (root) => {
-    root.querySelector('[data-open-limits]')?.addEventListener('click', () => openHostSheet());
     const pushRow = root.querySelector('[data-push-toggle]');
     if (pushRow) bindPushRow(pushRow);
-    root.querySelectorAll('[data-set-pack]').forEach((b) => {
-      b.addEventListener('click', () => {
-        applyPack(b.dataset.setPack);
-        closeSheet();
-      });
-    });
+    root.querySelector('[data-open-limits]')?.addEventListener('click', () => openHostSheet());
     root.querySelectorAll('[data-set-scheme]').forEach((row) => {
       row.addEventListener('click', () => {
         applyScheme(row.dataset.setScheme);
         closeSheet();
       });
     });
+    root.querySelectorAll('[data-set-pack]').forEach((b) => {
+      b.addEventListener('click', () => {
+        applyPack(b.dataset.setPack);
+        closeSheet();
+      });
+    });
   });
 }
 
-// Web Push opt-in row (drover#10): shows this browser's subscription, tap flips it.
+// Web Push opt-in row (drover#10, #47): shows this browser's subscription, tap flips it or retries on error.
 function bindPushRow(row) {
   const deps = { nav: navigator, api, Notification: window.Notification };
   const val = row.querySelector('[data-push-state]');
+  const errEl = row.querySelector('[data-push-err]');
   let st = null;
   let busy = false;
-  const show = (next) => { st = next; val.textContent = pushLabel(st); };
-  pushStatus(deps).then(show, (e) => { val.textContent = 'unavailable'; console.warn('push status failed', e); });
-  row.addEventListener('click', async () => {
-    if (busy || !st) return;
+  const setLoading = () => {
     busy = true;
     val.textContent = '…';
+    if (val.classList) val.classList.remove('bad');
+    if (errEl) { errEl.textContent = ''; errEl.hidden = true; }
+  };
+  const show = (next) => {
+    st = next;
+    val.textContent = pushLabel(st);
+    const err = st?.error || '';
+    if (val.classList) val.classList.toggle('bad', !!err);
+    if (row.dataset) {
+      if (err) row.dataset.pushError = err;
+      else delete row.dataset.pushError;
+    }
+    if (errEl) {
+      errEl.textContent = err;
+      errEl.hidden = !err;
+    }
+  };
+  const load = (announce = false) => {
+    setLoading();
+    return pushStatus(deps).then(show, (e) => {
+      const msg = e?.message || 'unavailable';
+      show({ error: msg });
+      console.warn('push status failed', e);
+      if (announce) showToast(`alerts: ${msg}`, 'r');
+    }).finally(() => { busy = false; });
+  };
+  load();
+  row.addEventListener('click', async () => {
+    if (busy) return;
+    if (!st || typeof st.on !== 'boolean') {
+      await load(true);
+      return;
+    }
+    const prevOn = st.on;
+    setLoading();
     try {
       show(st.on ? { ...(await disablePush(deps)), enabled: st.enabled } : await enablePush(deps));
     } catch (e) {
+      const msg = e?.message || 'failed';
       // Re-read the real state: a half-done flip must not leave the row showing the old value.
-      await pushStatus(deps).then(show, () => show(st));
-      showToast(`alerts: ${e.message}`, 'r');
+      await pushStatus(deps).then(
+        (real) => show(real.on === prevOn ? { ...real, error: msg } : real),
+        (err) => show({ error: err?.message || msg }),
+      );
+      showToast(`alerts: ${msg}`, 'r');
     } finally {
       busy = false;
     }
