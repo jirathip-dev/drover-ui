@@ -113,11 +113,20 @@ function codeLineHtml(line, lang = '') {
   return out + esc(String(line).slice(at));
 }
 
-/** Inline markdown on one line: `code` and **bold**, escaping everything first. */
+/** Inline markdown on one line: `code`, safe [links](https://…), and **bold**, escaping everything first. */
 function inlineMd(text) {
-  return String(text).split(/(`[^`\n]+`)/).map((part, i) =>
-    i % 2 ? `<code>${esc(part.slice(1, -1))}</code>` : esc(part).replace(/\*\*([^*]+?)\*\*/g, '<b>$1</b>')
-  ).join('');
+  const linkRe = /\[([^\]\n]+)\]\((https?:\/\/[^\s)<>"]+)\)/g;
+  return String(text).split(/(`[^`\n]+`)/).map((part, i) => {
+    if (i % 2) return `<code>${esc(part.slice(1, -1))}</code>`;
+    let out = '';
+    let at = 0;
+    for (const m of part.matchAll(linkRe)) {
+      out += esc(part.slice(at, m.index)).replace(/\*\*([^*]+?)\*\*/g, '<b>$1</b>');
+      out += `<a class="lnk" href="${esc(m[2])}" target="_blank" rel="noopener">${esc(m[1])}</a>`;
+      at = m.index + m[0].length;
+    }
+    return out + esc(part.slice(at)).replace(/\*\*([^*]+?)\*\*/g, '<b>$1</b>');
+  }).join('');
 }
 
 /** True when a tool title's first line leaves something open (heredoc, trailing `\\`, odd quote, unclosed bracket). */
@@ -152,28 +161,10 @@ function toolRowHtml(t) {
   return `<div class="lt-tool"><span class="lt-tt">${esc(first)}</span>${chip}${more}</div>`;
 }
 
-/**
- * Lane log tail → HTML: a leading `> ` prompt block collapsed behind `▸ prompt (N lines)`, markdown headings,
- * bullets, **bold**, `code`, fenced code with light highlighting, and `[tool] … (status)` rows with chips.
- */
-function laneLogHtml(text) {
-  const lines = String(text ?? '').replace(/\r\n?/g, '\n').replace(/\s+$/, '').split('\n');
-  if (lines.length === 1 && !lines[0]) return '<div class="lane-log"><p class="m">(empty log)</p></div>';
+/** Render markdown lines (fenced code, optional [tool] rows, headings, lists, blockquotes, paragraphs) into HTML fragments. */
+function renderMdBlocks(lines, start = 0, { tools = false } = {}) {
   const out = [];
-  let i = 0;
-  // Leading prompt: quote lines (and blank lines between them) from the top
-  let end = 0;
-  for (let j = 0; j < lines.length; j++) {
-    if (/^>/.test(lines[j])) end = j + 1;
-    else if (lines[j].trim()) break;
-  }
-  if (end) {
-    const body = lines.slice(0, end).map((l) => l.replace(/^> ?/, ''));
-    const n = body.filter((l) => l.trim()).length;
-    out.push(`<details class="lt-prompt"><summary><span class="lt-tw">▸</span> prompt (${n} line${n === 1 ? '' : 's'})</summary>` +
-      `<div class="lt-q">${body.map((l) => `<p>${inlineMd(l) || '&nbsp;'}</p>`).join('')}</div></details>`);
-    i = end;
-  }
+  let i = start;
   let list = null;
   const flush = () => { if (list) { out.push(`<${list.tag}>${list.items.join('')}</${list.tag}>`); list = null; } };
   while (i < lines.length) {
@@ -189,16 +180,21 @@ function laneLogHtml(text) {
       out.push(`<pre class="lt-code"${lang ? ` data-lang="${esc(lang)}"` : ''}><code>${code.map((l) => codeLineHtml(l, lang)).join('\n')}</code></pre>`);
       continue;
     }
-    const tool = toolCall(lines, i);
-    if (tool) {
-      flush();
-      out.push(toolRowHtml(tool));
-      i = tool.end + 1;
-      continue;
+    if (tools) {
+      const tool = toolCall(lines, i);
+      if (tool) {
+        flush();
+        out.push(toolRowHtml(tool));
+        i = tool.end + 1;
+        continue;
+      }
     }
     const h = /^(#{1,6})\s+(.*)$/.exec(line);
     const li = /^\s*(?:([-*+])|(\d+)[.)])\s+(.*)$/.exec(line);
-    if (h) {
+    if (!tools && /^\s*(?:---+|\*\*\*+)\s*$/.test(line)) {
+      flush();
+      out.push('<hr class="ev-hr">');
+    } else if (h) {
       flush();
       out.push(`<p class="lt-h h${h[1].length}">${inlineMd(h[2])}</p>`);
     } else if (li) {
@@ -218,7 +214,86 @@ function laneLogHtml(text) {
     i++;
   }
   flush();
-  return `<div class="lane-log">${out.join('')}</div>`;
+  return out.join('');
+}
+
+/**
+ * Lane log tail → HTML: a leading `> ` prompt block collapsed behind `▸ prompt (N lines)`, markdown headings,
+ * bullets, **bold**, `code`, fenced code with light highlighting, and `[tool] … (status)` rows with chips.
+ */
+function laneLogHtml(text) {
+  const lines = String(text ?? '').replace(/\r\n?/g, '\n').replace(/\s+$/, '').split('\n');
+  if (lines.length === 1 && !lines[0]) return '<div class="lane-log"><p class="m">(empty log)</p></div>';
+  let prefix = '';
+  let i = 0;
+  // Leading prompt: quote lines (and blank lines between them) from the top
+  let end = 0;
+  for (let j = 0; j < lines.length; j++) {
+    if (/^>/.test(lines[j])) end = j + 1;
+    else if (lines[j].trim()) break;
+  }
+  if (end) {
+    const body = lines.slice(0, end).map((l) => l.replace(/^> ?/, ''));
+    const n = body.filter((l) => l.trim()).length;
+    prefix = `<details class="lt-prompt"><summary><span class="lt-tw">▸</span> prompt (${n} line${n === 1 ? '' : 's'})</summary>` +
+      `<div class="lt-q">${body.map((l) => `<p>${inlineMd(l) || '&nbsp;'}</p>`).join('')}</div></details>`;
+    i = end;
+  }
+  return `<div class="lane-log">${prefix}${renderMdBlocks(lines, i, { tools: true })}</div>`;
+}
+
+/** Safe escaped markdown renderer for PR bodies, review findings, and ask questions. */
+function mdHtml(text) {
+  const clean = String(text ?? '').replace(/\r\n?/g, '\n').replace(/\s+$/, '');
+  if (!clean.trim()) return '';
+  return `<div class="ev-md lane-log">${renderMdBlocks(clean.split('\n'), 0, { tools: false })}</div>`;
+}
+
+/** Syntax-tinted unified diff renderer (`+`/`-`/`@@`/file headers) with safe escaping and line cap. */
+function diffHtml(diffText, { maxLines = 1500 } = {}) {
+  const clean = String(diffText ?? '').replace(/\r\n?/g, '\n').replace(/\s+$/, '');
+  if (!clean.trim()) return '<p class="m">(empty diff)</p>';
+  const all = clean.split('\n');
+  let files = 0;
+  let adds = 0;
+  let dels = 0;
+  let inHunk = false;
+  const lineClasses = all.map((line) => {
+    if (line.startsWith('diff --git ')) {
+      files++;
+      inHunk = false;
+      return 'df-file';
+    }
+    if (line.startsWith('@@ ')) {
+      inHunk = true;
+      return 'df-hunk';
+    }
+    if (!inHunk && /^(index |new file |deleted file |old mode |new mode |rename |similarity |---[ \t]|\+\+\+[ \t]|Binary files )/.test(line)) {
+      return 'df-meta';
+    }
+    if (line.startsWith('+')) {
+      adds++;
+      return 'df-add';
+    }
+    if (line.startsWith('-')) {
+      dels++;
+      return 'df-del';
+    }
+    return 'df-ctx';
+  });
+  if (!files && all.some((l) => l.startsWith('+++ '))) files = all.filter((l) => l.startsWith('+++ ')).length;
+  const shown = all.slice(0, maxLines);
+  const more = all.length - shown.length;
+  const rows = shown.map((line, i) => `<div class="df-l ${lineClasses[i]}">${line ? esc(line) : '&nbsp;'}</div>`).join('');
+  const statBits = [
+    files ? `<span>${files} file${files === 1 ? '' : 's'}</span>` : '',
+    `<span class="df-stat-add">+${adds}</span>`,
+    `<span class="df-stat-del">-${dels}</span>`,
+  ].filter(Boolean).join(' ');
+  const truncNote = more > 0
+    ? `<p class="m ev-diff-more">… ${more} more line${more === 1 ? '' : 's'} — open Diff ↗ for full diff</p>`
+    : '';
+  return `<div class="ev-diff" data-diff-rendered><div class="ev-diff-stat">${statBits}</div><div class="ev-diff-code" role="region" aria-label="unified diff">${rows}</div>${truncNote}</div>`;
 }
 
 // --- pure:begin (DOM-free helpers; scripts/ui.test.mjs imports this block directly)
@@ -636,27 +711,112 @@ const ANVIL_UI_PORT = 3443;
 const LOOPBACK = /^(localhost|127(\.\d+){3}|0\.0\.0\.0|\[?::1\]?)$/i;
 
 /**
- * The anvil-ui page for an issue or PR: `https://<host>:3443/<repo>/(issues|pulls)/<n>`. drover hands out the
- * anvil API URL (`http://127.0.0.1:7781/api/v1/repos/<repo>/pulls/<n>`) unless the repo sets `web_url`, so the
- * repo name and host come from that URL; a loopback host becomes the page's host (the board is often opened from
- * a phone), and `base` (`drover.anvilUi` in localStorage) overrides the origin. Non-anvil http(s) URLs pass
- * through; anything else gives ''.
+ * Build the web UI URL for an issue or PR (`issues` / `pulls`, with optional `sub: 'files'` for PR diffs).
+ * For non-Anvil forges (GitHub, GitLab, Forgejo/Gitea, etc.), maps repo `web_url`s onto each forge's
+ * native paths (`/pull/<n>[/files]`, `/-/merge_requests/<n>[/diffs]`, `/-/issues/<n>`, `/pulls/<n>[/files]`)
+ * and passes through already-resolved item URLs without letting `base` (`drover.anvilUi`) override them.
+ * For Anvil repos, maps API URLs (`:7781` / `/api/v1/repos/<repo>`) and loopback hosts onto `https://<host>:3443`
+ * (or `base` when set), and preserves non-loopback repo `web_url`s (e.g. reverse-proxied Anvil UI) when `base`
+ * is unset. Non-http(s) URLs return ''.
  */
-function anvilUiUrl(kind, repo, n, { url = '', provider = '', slug = '', base = '', pageHost = '' } = {}) {
+function anvilUiUrl(kind, repo, n, { url = '', provider = '', slug = '', base = '', pageHost = '', sub = '' } = {}) {
   const num = posInt(n);
   if (!num || (kind !== 'issues' && kind !== 'pulls')) return '';
-  const raw = String(url || '');
-  const isAnvil = provider === 'anvil' || /\/api\/v1\/repos\//.test(raw) || new RegExp(`:(7781|${ANVIL_UI_PORT})/`).test(raw);
-  if (!isAnvil) return /^https?:\/\//i.test(raw) ? raw : '';
+  const raw = String(url || '').trim();
+  const isHttp = /^https?:\/\//i.test(raw);
+  const b = String(base || '').trim().replace(/\/+$/, '');
+  const hasBase = /^https?:\/\//i.test(b);
+  const prov = String(provider || '').trim().toLowerCase();
+  const host = /^https?:\/\/(\[[^\]]+\]|[^/:?#]+)/i.exec(raw)?.[1] || '';
+  const isAnvilApi = /\/api\/v1\/repos\//.test(raw) || /:7781(?:\/|$)/.test(raw);
+  const isAnvil = prov === 'anvil' || (!prov && (isAnvilApi || new RegExp(`:${ANVIL_UI_PORT}(?:\\/|$)`).test(raw)));
+  const isGithub = !isAnvil && (prov === 'github' || (!prov && /(?:^|\.)github\.com$/i.test(host)));
+  const isGitlab = !isAnvil && (prov === 'gitlab' || (!prov && (/(?:^|\.)gitlab\.com$|^gitlab\./i.test(host) || /\/merge_requests\/\d+(?:[/?#]|$)/i.test(raw))));
+  const diffSuffix = kind === 'pulls' && sub === 'files' ? (isGitlab ? '/diffs' : '/files') : '';
+  const sameKindRe = kind === 'pulls' ? /\/(?:pulls?|merge_requests)\/(\d+)(?:[/?#]|$)/i : /\/issues\/(\d+)(?:[/?#]|$)/i;
+  const sameKindMatch = sameKindRe.exec(raw);
+  const isSameItem = Boolean(sameKindMatch && Number(sameKindMatch[1]) === num);
+  const stripItemTail = (u) => u.replace(/(?:\/-)?\/(?:issues|pulls?|merge_requests)\/\d+(?:\/.*)?$/i, '');
+
+  if (!isAnvil) {
+    if (!isHttp) return '';
+    const clean = raw.split(/[?#]/)[0].replace(/\/+$/, '');
+    if (isSameItem) {
+      if (!diffSuffix) return raw;
+      const m = /^(https?:\/\/.+?\/(?:pulls?|merge_requests)\/\d+)/i.exec(clean);
+      return m ? m[1] + diffSuffix : '';
+    }
+    const repoBase = stripItemTail(clean);
+    const seg = isGitlab
+      ? (kind === 'pulls' ? '-/merge_requests' : '-/issues')
+      : (isGithub && kind === 'pulls' ? 'pull' : kind);
+    return `${repoBase}/${seg}/${num}${diffSuffix}`;
+  }
+
+  if (!hasBase && isHttp && !isAnvilApi && host && !LOOPBACK.test(host)) {
+    const clean = raw.split(/[?#]/)[0].replace(/\/+$/, '');
+    if (isSameItem) {
+      if (!diffSuffix) return raw;
+      const m = /^(https?:\/\/.+?\/pulls?\/\d+)/i.exec(clean);
+      return m ? m[1] + diffSuffix : '';
+    }
+    return `${stripItemTail(clean)}/${kind}/${num}${diffSuffix}`;
+  }
+
   const fromUrl = /\/api\/v1\/repos\/([^/?#]+)/.exec(raw) || new RegExp(`:${ANVIL_UI_PORT}/([^/?#]+)`).exec(raw);
   const name = (fromUrl ? decodeURIComponent(fromUrl[1]) : '') || String(slug || '').split('/').pop() || String(repo || '');
   if (!name) return '';
-  const path = `/${encodeURIComponent(name)}/${kind}/${num}`;
-  const b = String(base || '').trim().replace(/\/+$/, '');
-  if (/^https?:\/\//i.test(b)) return b + path;
-  const host = /^https?:\/\/(\[[^\]]+\]|[^/:?#]+)/i.exec(raw)?.[1] || '';
+  const path = `/${encodeURIComponent(name)}/${kind}/${num}${diffSuffix}`;
+  if (hasBase) return b + path;
   const h = host && !LOOPBACK.test(host) ? host : (String(pageHost || '').trim() || 'localhost');
   return `https://${h.includes(':') && !h.startsWith('[') ? `[${h}]` : h}:${ANVIL_UI_PORT}${path}`;
+}
+
+/** Map an event kind to its structured drawer layout category. */
+function eventDrawerKind(kind) {
+  const k = String(kind || '').trim().toLowerCase();
+  if (k === 'merged' || k === 'pr-opened' || k === 'pr-edit') return 'pr';
+  if (k === 'checks-pass') return 'checks-pass';
+  if (k === 'checks-fail' || k === 'drive-error' || k === 'update-failed' || k === 'mirror-failed' || k === 'update-conflict' || /(?:^|-)(?:fail|failed|error)$/.test(k)) return 'error';
+  if (k === 'ask-opened' || k === 'ask-answered' || k === 'needs-decision') return 'ask';
+  if (k === 'lane-ended' || k === 'lane-stalled' || k === 'lane-spawned' || k === 'run-done' || k.startsWith('spawn-')) return 'lane';
+  if (k === 'verdict' || k === 'review' || k.includes('verdict')) return 'verdict';
+  return 'other';
+}
+
+/** Extract PASS / FAIL verdict tone and label from verdict or review-verdict event data. */
+function extractVerdict(data = {}) {
+  const d = data && typeof data === 'object' ? data : {};
+  const direct = String(d.verdict ?? d.status ?? d.result ?? '').trim().toUpperCase();
+  if (direct.startsWith('PASS')) return { label: 'PASS', tone: 'ok' };
+  if (direct.startsWith('FAIL')) return { label: 'FAIL', tone: 'bad' };
+  const body = String(d.body ?? '').trim();
+  if (/^PASS\b/i.test(body)) return { label: 'PASS', tone: 'ok' };
+  if (/^FAIL\b/i.test(body)) return { label: 'FAIL', tone: 'bad' };
+  const joined = `${body}\n${String(d.tail ?? '')}\n${String(d.reason ?? '')}`;
+  const matches = [...joined.matchAll(/\bVERDICT:\s*(PASS|FAIL)\b/gi)];
+  if (matches.length) {
+    const label = matches[matches.length - 1][1].toUpperCase();
+    return { label, tone: label === 'PASS' ? 'ok' : 'bad' };
+  }
+  return { label: 'REVIEW', tone: 'neutral' };
+}
+
+/** True when `laneName` appears as an active lane in `lanes` or `status.active_lanes`. */
+function isActiveLane(laneName, lanes = [], activeLanes = []) {
+  const name = String(laneName || '').trim();
+  if (!name) return false;
+  const closed = new Set(['dead', 'done', 'exited', 'stopped', 'failed', 'errored', 'crashed', 'killed', 'completed', 'closed']);
+  for (const list of [lanes, activeLanes]) {
+    if (!Array.isArray(list)) continue;
+    const hit = list.find((l) => String(l?.name ?? l?.lane ?? '').trim() === name);
+    if (hit) {
+      const exitRaw = hit.exit ?? hit.exit_code;
+      if (exitRaw != null && exitRaw !== '' && Number.isFinite(Number(exitRaw))) return false;
+      return !closed.has(String(hit.state || '').trim().toLowerCase());
+    }
+  }
+  return false;
 }
 
 /**
@@ -1631,19 +1791,62 @@ async function probeBuild() {
   } catch {}
 }
 
-async function api(path, opts = {}) {
-  const r = await fetch(path, {
-    cache: 'no-store',
-    headers: opts.body ? { 'content-type': 'application/json' } : undefined,
-    ...opts,
-  });
+async function checkOk(r) {
   builds.seen('x-build', r.headers.get('x-build'));
   if (!r.ok) {
     let txt = `${r.status}`;
     try { const j = await r.json(); txt = j.error || txt; } catch {}
     throw new Error(txt);
   }
+  return r;
+}
+
+async function api(path, opts = {}) {
+  const r = await checkOk(await fetch(path, {
+    cache: 'no-store',
+    headers: opts.body ? { 'content-type': 'application/json' } : undefined,
+    ...opts,
+  }));
   return r.json();
+}
+
+async function fetchPrDiff(repo, prNum) {
+  const r = await checkOk(await fetch(`/api/v1/repos/${encodeURIComponent(repo)}/prs/${prNum}/diff`, { cache: 'no-store' }));
+  const ct = r.headers.get('content-type') || '';
+  if (ct.includes('json')) {
+    const j = await r.json();
+    return typeof j === 'string' ? j : String(j?.diff ?? '');
+  }
+  const txt = await r.text();
+  try {
+    const j = JSON.parse(txt);
+    if (j && typeof j === 'object' && 'diff' in j) return String(j.diff ?? '');
+  } catch {}
+  return txt;
+}
+
+async function copyText(text) {
+  if (typeof navigator !== 'undefined' && navigator?.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {}
+  }
+  if (typeof document === 'undefined' || !document?.body) return false;
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  try {
+    ta.select();
+    return Boolean(document.execCommand?.('copy'));
+  } catch {
+    return false;
+  } finally {
+    ta.remove();
+  }
 }
 
 async function applyScheme(id) {
@@ -2265,13 +2468,13 @@ function askRoundTag(a) {
   return tag ? `${tag} ` : '';
 }
 
-function anvilLink(kind, repo, n, url) {
+function anvilLink(kind, repo, n, url, sub = '') {
   let base = '';
   let pageHost = '';
   try { base = localStorage.getItem('drover.anvilUi') || ''; } catch {}
   try { pageHost = location.hostname || ''; } catch {}
   const r = (state.status?.repos || []).find((x) => x.name === repo);
-  return anvilUiUrl(kind, repo, n, { url: url || r?.web_url || '', provider: r?.provider, slug: r?.slug, base, pageHost });
+  return anvilUiUrl(kind, repo, n, { url: url || r?.web_url || '', provider: r?.provider, slug: r?.slug, base, pageHost, sub });
 }
 
 function verdictBadge(v) {
@@ -3399,13 +3602,13 @@ function eventSummary(ev) {
   const k = String(ev.kind || '');
   const d = ev.data || {};
   const issueRef = ev.issue != null ? `${ev.repo}#${ev.issue}` : ev.repo;
-  const titleText = d.title ? ` ${d.title}` : '';
+  const titleText = typeof d.title === 'string' && d.title ? ` ${d.title}` : '';
   if (k === 'merged') {
     const pr = d.pr || d.pr_number ? ` · PR #${d.pr || d.pr_number}` : '';
     return {
       sprite: 'merged',
       ascii: '✓',
-      title: `merged into ${d.into || 'staging'}${pr}`,
+      title: `merged into ${d.into || d.integration || 'staging'}${pr}`,
       sub: `${issueRef}${titleText}`,
     };
   }
@@ -4044,20 +4247,372 @@ async function refreshSetup() {
   }
 }
 
+function evStr(v) {
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+function evLogText(v) {
+  if (typeof v !== 'string') return '';
+  return v.replace(/\r\n?/g, '\n').replace(/\s+$/, '');
+}
+
+function evValHtml(v) {
+  if (typeof v === 'boolean') return `<span class="lbl">${v ? 'yes' : 'no'}</span>`;
+  if (typeof v === 'number') return esc(String(v));
+  if (typeof v === 'string') {
+    const t = v.trim();
+    if (/^https?:\/\/\S+$/i.test(t)) return `<a class="lnk" href="${esc(t)}" target="_blank" rel="noopener">${esc(t)}</a>`;
+    if (/^[0-9a-f]{40}$/i.test(t) || /^[0-9a-f]{64}$/i.test(t) || (/^[0-9a-f]{12,64}$/i.test(t) && /[a-f]/i.test(t))) {
+      return `<button type="button" class="ev-sha-inline" data-copy-sha="${esc(t)}" title="copy ${esc(t)}"><span>${esc(t.slice(0, 7))}</span></button>`;
+    }
+    if (v.includes('\n')) return `<pre class="ev-log">${esc(v.replace(/\r\n?/g, '\n'))}</pre>`;
+    return esc(v);
+  }
+  if (Array.isArray(v)) {
+    if (!v.length) return '<span class="m">none</span>';
+    if (v.every((x) => x == null || ['string', 'number', 'boolean'].includes(typeof x))) return esc(v.map((x) => String(x)).join(', '));
+    return `<pre class="ev-log">${esc(JSON.stringify(v, null, 2))}</pre>`;
+  }
+  return `<pre class="ev-log">${esc(JSON.stringify(v, null, 2))}</pre>`;
+}
+
+function evKvHtml(pairs) {
+  const rows = pairs.filter(([, v]) => v !== null && v !== undefined && v !== '');
+  if (!rows.length) return '';
+  return `<dl class="ev-kv" data-ev-kv>${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${evValHtml(v)}</dd>`).join('')}</dl>`;
+}
+
+function evActionsHtml(ev, linkFn = anvilLink) {
+  const d = ev?.data && typeof ev.data === 'object' ? ev.data : {};
+  const prNum = posInt(d.pr ?? d.pr_number);
+  const issueNum = posInt(ev?.issue ?? d.issue);
+  const sha = evStr(d.merge_sha) || evStr(d.head_sha) || evStr(d.sha);
+  const rawUrl = evStr(d.url);
+  const items = [];
+  if (prNum) {
+    const prUrlHint = evStr(d.pr_url) || (/\/(?:pulls?|merge_requests)\/\d+(?:[/?#]|$)/i.test(rawUrl) ? rawUrl : '');
+    const prHref = linkFn('pulls', ev?.repo, prNum, prUrlHint);
+    const diffHref = linkFn('pulls', ev?.repo, prNum, prUrlHint, 'files');
+    if (prHref) items.push(`<a class="btn ev-lnk" href="${esc(prHref)}" target="_blank" rel="noopener" data-ev-pr-link><span>Open PR #${prNum} ↗</span></a>`);
+    if (diffHref) items.push(`<a class="btn ev-lnk" href="${esc(diffHref)}" target="_blank" rel="noopener" data-ev-diff-link><span>Diff ↗</span></a>`);
+  }
+  if (issueNum) {
+    const issueUrlHint = evStr(d.issue_url) || (/\/issues\/\d+(?:[/?#]|$)/i.test(rawUrl) ? rawUrl : '');
+    const issueHref = linkFn('issues', ev?.repo, issueNum, issueUrlHint);
+    if (issueHref) items.push(`<a class="btn ev-lnk" href="${esc(issueHref)}" target="_blank" rel="noopener" data-ev-issue-link><span>Issue #${issueNum} ↗</span></a>`);
+  }
+  if (sha) {
+    items.push(`<button type="button" class="ev-sha" data-copy-sha="${esc(sha)}" title="copy ${esc(sha)}"><span>${esc(sha.slice(0, 7))}</span></button>`);
+  }
+  return items.length ? `<div class="bar ev-act" data-ev-actions>${items.join('')}</div>` : '';
+}
+
+function prSummaryHtml(pr, { hadBody = false, eventTitle = '', eventBody = '' } = {}) {
+  if (!pr || typeof pr !== 'object') return '';
+  const st = pr.draft ? 'draft' : String(pr.state || 'open').toLowerCase();
+  const tone = st === 'open' || st === 'merged' ? 'ok' : st === 'closed' ? 'bad' : '';
+  const head = evStr(pr.head_branch);
+  const base = evStr(pr.base_branch);
+  const branchText = head && base ? `${head} → ${base}` : head || base;
+  const title = evStr(pr.title);
+  const body = evLogText(pr.body);
+  const showTitle = Boolean(title && title !== eventTitle);
+  const showBody = Boolean(body && (!eventBody || body !== eventBody));
+  return `
+    <div class="ev-card" data-ev-pr-summary>
+      <div class="ev-pr-head">
+        <span class="lbl${tone ? ` ${tone}` : ''}" data-ev-pr-state>${esc(st)}</span>
+        ${branchText ? `<span class="m">${esc(branchText)}</span>` : ''}
+      </div>
+      ${showTitle ? `<p class="ev-title" data-ev-pr-title><b>${esc(title)}</b></p>` : ''}
+      ${showBody ? mdHtml(body) : (!hadBody && !body ? '<p class="m">(no description)</p>' : '')}
+    </div>`;
+}
+
+function evFindingsText(d) {
+  const parts = [];
+  const pushUnique = (s) => {
+    const t = evLogText(s);
+    if (t && !parts.includes(t)) parts.push(t);
+  };
+  if (Array.isArray(d.findings) && d.findings.length) {
+    const lines = d.findings.map((f) => {
+      if (typeof f === 'string') return `- ${f}`;
+      if (f && typeof f === 'object') {
+        const loc = evStr(f.file || f.path || f.location);
+        const msg = evStr(f.message || f.reason || f.summary || f.body) || JSON.stringify(f);
+        return loc ? `- \`${loc}\`: ${msg}` : `- ${msg}`;
+      }
+      return `- ${String(f)}`;
+    });
+    pushUnique(lines.join('\n'));
+  } else {
+    pushUnique(d.findings);
+  }
+  pushUnique(d.reason);
+  pushUnique(d.summary);
+  pushUnique(d.body);
+  pushUnique(d.tail);
+  return parts.join('\n\n');
+}
+
+function eventBodyHtml(ev, { activeLanes = [], ask = null } = {}) {
+  const d = ev?.data && typeof ev.data === 'object' ? ev.data : {};
+  const k = String(ev?.kind || '').trim().toLowerCase();
+  const cat = eventDrawerKind(k);
+
+  if (cat === 'pr') {
+    const prNum = posInt(d.pr ?? d.pr_number);
+    const head = evStr(d.head_branch || d.branch);
+    const base = evStr(d.base_branch || d.integration || d.into || d.target);
+    const branchLabel = head && base ? `${head} → ${base}` : base ? `into ${base}` : head;
+    const mergeSha = evStr(d.merge_sha);
+    const headSha = evStr(d.head_sha);
+    const edited = k === 'pr-edit' ? ['title', 'body', 'base', 'draft'].filter((f) => d[f] === true) : [];
+    const kindLabel = k === 'merged' ? 'merged' : k === 'pr-opened' ? 'pr opened' : 'pr edited';
+    const badgeCls = k === 'pr-edit' ? 'lbl' : 'lbl ok';
+    const titleStr = evStr(d.title);
+    const bodyStr = evLogText(d.body);
+    const metaPairs = [
+      ['pr', prNum ? `#${prNum}` : ''],
+      ['branch', branchLabel],
+      ['merge sha', mergeSha],
+      ['head sha', headSha && headSha !== mergeSha ? headSha : (!mergeSha ? headSha : '')],
+      ['updated', edited.length ? edited.join(', ') : ''],
+    ];
+    return `
+      <div class="ev-card" data-ev-pr-meta>
+        <div class="ev-pr-head">
+          <span class="${badgeCls}">${esc(kindLabel)}</span>
+          ${branchLabel ? `<span class="m" data-ev-branch>${esc(branchLabel)}</span>` : '<span class="m" data-ev-branch></span>'}
+        </div>
+        ${evKvHtml(metaPairs)}
+      </div>
+      ${titleStr ? `<p class="ev-title"><b>${esc(titleStr)}</b></p>` : ''}
+      ${bodyStr ? mdHtml(bodyStr) : ''}
+      ${prNum && ev?.repo ? `
+        <div class="ev-pr-host" data-ev-pr-host="${prNum}"><p class="m">loading PR #${prNum}…</p></div>
+        <details class="ev-fold ev-diff-fold" data-ev-diff="${prNum}">
+          <summary class="ev-fold-sum"><span>view diff <i class="ev-tw" aria-hidden="true">▸</i></span></summary>
+          <div class="ev-diff-host" data-ev-diff-host><p class="m">expand to load diff…</p></div>
+        </details>
+      ` : ''}`;
+  }
+
+  if (cat === 'checks-pass') return gatesHtml(ev);
+
+  if (cat === 'error') {
+    const errText = evLogText(d.error || d.message || d.reason);
+    const tailText = evLogText(d.tail || d.stderr || d.output);
+    const isChecksFail = k === 'checks-fail';
+    const files = Array.isArray(d.files) ? d.files.filter(Boolean) : [];
+    const g = isChecksFail ? parseGates(tailText) : null;
+    const headline = isChecksFail && g?.failedNames.length
+      ? `checks failed: ${g.failedNames.join(', ')}`
+      : (errText.split('\n')[0] || (k === 'update-conflict' && files.length ? `update conflict (${files.length} file${files.length === 1 ? '' : 's'})` : (isChecksFail ? 'checks failed' : k || 'error')));
+    const pills = g ? gatePills(g) : [];
+    const gateBits = [];
+    if (g?.total) gateBits.push(`${g.passed}/${g.total - g.skipped} passed`, `${g.failed} failed`);
+    if (g?.skipped) gateBits.push(`${g.skipped} skipped`);
+    if (g?.secs != null) gateBits.push(fmtSecs(g.secs));
+    const extraKv = evKvHtml([
+      ['branch', evStr(d.branch)],
+      ['remote', evStr(d.remote_url)],
+      ['stage', evStr(d.stage)],
+      ['lane', evStr(d.lane)],
+      ['round', d.round],
+      ['exit', d.exit ?? d.exit_code],
+      ['files', files.length ? files : ''],
+    ]);
+    const showErrPre = errText && (errText.includes('\n') || errText.length > 140 || (isChecksFail && errText !== headline));
+    const logBlocks = [
+      showErrPre ? `<pre class="ev-log" data-ev-log>${esc(errText)}</pre>` : '',
+      tailText && tailText !== errText ? `<pre class="ev-log" data-ev-log>${esc(tailText)}</pre>` : '',
+    ].filter(Boolean).join('');
+    return `
+      <div class="ev-banner bad" data-ev-error-banner><b>✗</b> <span>${esc(trunc(headline, 180))}</span></div>
+      ${g?.total ? `<p class="m" data-gate-stats>${esc(gateBits.join(' · '))}</p>` : ''}
+      ${pills.length ? `<p class="gk-f" data-gate-pills>${pills.map(gatePillHtml).join(' ')}</p>` : ''}
+      ${extraKv}
+      ${logBlocks}`;
+  }
+
+  if (cat === 'verdict') {
+    const v = extractVerdict(d);
+    const findings = evFindingsText(d);
+    const meta = [
+      d.round != null ? `<span class="lbl">round ${esc(String(d.round))}</span>` : '',
+      evStr(d.agent || d.reviewer) ? `<span class="m">${esc(evStr(d.agent || d.reviewer))}</span>` : '',
+    ].filter(Boolean).join(' ');
+    return `
+      <div class="ev-pr-head">
+        <span class="ev-verdict ${v.tone}" data-ev-verdict="${v.label.toLowerCase()}">${esc(v.label)}</span>
+        ${meta}
+      </div>
+      ${findings ? mdHtml(findings) : '<p class="m">(no review findings)</p>'}`;
+  }
+
+  if (cat === 'ask') {
+    if (ask && k !== 'ask-answered') return '<div data-ask-sheet></div>';
+    if (k === 'ask-answered') {
+      const responder = evStr(d.answered_by || d.responder || ev?.actor) || 'owner';
+      const qText = evLogText(d.question);
+      const ansRaw = d.answer ?? d.choice ?? d.body;
+      const ansText = typeof ansRaw === 'string' ? evLogText(ansRaw) : (ansRaw != null ? String(ansRaw) : '');
+      return `
+        ${evKvHtml([['ask id', evStr(d.id)], ['responder', responder]])}
+        ${qText ? `<p class="sh">question</p>${mdHtml(qText)}` : ''}
+        <div class="ev-answer" data-ev-answer>
+          <p class="m">answered by <b>${esc(responder)}</b></p>
+          ${ansText ? mdHtml(ansText) : '<p class="m">(empty answer)</p>'}
+        </div>`;
+    }
+    const qText = evLogText(d.question || d.body || d.title);
+    const opts = Array.isArray(d.options) ? d.options.filter(Boolean) : [];
+    return `
+      ${evKvHtml([['kind', evStr(d.kind)], ['ask id', evStr(d.id)]])}
+      <div data-ev-question>${qText ? mdHtml(qText) : '<p class="m">(no question text)</p>'}</div>
+      ${opts.length ? `<p class="sh">options</p><ol class="ev-opts">${opts.map((o) => `<li>${esc(String(o))}</li>`).join('')}</ol>` : ''}`;
+  }
+
+  if (cat === 'lane') {
+    const laneName = evStr(d.lane || d.name);
+    const role = evStr(d.role) || (k.startsWith('spawn-') ? k.slice(6) : '');
+    const tail = evLogText(d.tail || d.output || d.error);
+    const active = isActiveLane(laneName, activeLanes);
+    const kv = evKvHtml([
+      ['lane', laneName],
+      ['role', role],
+      ['stage', evStr(d.stage)],
+      ['round', d.round],
+      ['branch', evStr(d.branch)],
+      ['agent', evStr(d.agent || d.acp)],
+      ['account', evStr(d.account)],
+      ['reason', evStr(d.reason || d.action)],
+      ['exit', d.exit ?? d.exit_code],
+      ['open pr', typeof d.has_open_pr === 'boolean' ? d.has_open_pr : ''],
+      ['silent', d.silent_secs != null && d.silent_secs !== '' ? fmtSecs(Number(d.silent_secs)) : ''],
+      ['respawns', d.respawns],
+    ]);
+    return `
+      <div class="ev-card" data-ev-lane>
+        ${kv || '<p class="m">(no lane details)</p>'}
+        ${active ? `<div class="bar"><button type="button" class="ev-jump-lane" data-jump-lane="${esc(laneName)}"><span>view lane log ↗</span></button></div>` : ''}
+      </div>
+      ${tail ? `<p class="sh">tail</p><div class="ev-card" data-ev-lane-tail>${laneLogHtml(tail)}</div>` : ''}`;
+  }
+
+  const titleStr = evStr(d.title);
+  const bodyStr = evLogText(d.body);
+  const rest = Object.entries(d).filter(([key]) => key !== 'title' && key !== 'body');
+  const kv = evKvHtml(rest);
+  return `
+    ${titleStr ? `<p class="ev-title"><b>${esc(titleStr)}</b></p>` : ''}
+    ${bodyStr ? mdHtml(bodyStr) : ''}
+    ${kv ? `<div class="ev-card">${kv}</div>` : (!titleStr && !bodyStr ? '<p class="m">(no details)</p>' : '')}`;
+}
+
+function eventSheetHtml(ev, { linkFn = anvilLink, activeLanes = [], ask = null } = {}) {
+  const tsText = ev?.ts ? new Date(ev.ts * 1000).toLocaleString() : '';
+  const metaBits = [
+    `${ev?.repo || ''}${ev?.issue != null ? `#${ev.issue}` : ''}`,
+    tsText,
+    ev?.actor ? `actor: ${ev.actor}` : '',
+  ].filter(Boolean);
+  const cat = eventDrawerKind(ev?.kind);
+  return `
+    <div class="ev-meta">
+      <span>${esc(metaBits.join(' · '))}</span>
+      ${ev?.kind ? `<span class="lbl">${esc(ev.kind)}</span>` : ''}
+    </div>
+    ${evActionsHtml(ev, linkFn)}
+    <div class="ev-body" data-ev-view="${esc(cat)}">${eventBodyHtml(ev, { activeLanes, ask })}</div>
+    <details class="ev-fold ev-raw" data-raw-json>
+      <summary class="ev-fold-sum"><span>raw json <i class="ev-tw" aria-hidden="true">▸</i></span></summary>
+      <pre class="ev-json">${esc(JSON.stringify(ev?.data ?? null, null, 2))}</pre>
+    </details>`;
+}
+
 function openEventSheet(ev) {
   const s = eventSummary(ev);
-  const body = ev.data?.body ? `<div class="body-md">${esc(ev.data.body)}</div>` : '';
+  const d = ev?.data && typeof ev.data === 'object' ? ev.data : {};
   // A still-open ask gets its full interactive card (gallery, approval verbs) in the sheet.
-  const ask = classifyEvent(ev) === 'asks' && ev.data?.id ? findAsk(ev.data.id) : null;
-  openSheet(`${s.title}`, `
-    <p class="m">${esc(ev.repo)}${ev.issue != null ? `#${ev.issue}` : ''} · ${new Date(ev.ts * 1000).toLocaleString()} · actor: ${esc(ev.actor)}</p>
-    ${ask ? '<div data-ask-sheet></div>' : ''}
-    ${ev.data?.title ? `<p><b>${esc(ev.data.title)}</b></p>` : ''}
-    ${ev.kind === 'checks-pass' || ev.kind === 'checks-fail' ? gatesHtml(ev) : ''}
-    ${body}
-    <p class="sh">payload</p>
-    <pre>${esc(JSON.stringify(ev.data, null, 2))}</pre>
-  `, (root) => { if (ask) renderAskCards(root.querySelector('[data-ask-sheet]'), [ask]); });
+  const kindNorm = String(ev?.kind || '').trim().toLowerCase();
+  const ask = eventDrawerKind(kindNorm) === 'ask' && kindNorm !== 'ask-answered' && d.id ? findAsk(d.id) : null;
+  const activeLanes = [...(state.lanes || []), ...(state.status?.active_lanes || [])];
+  openSheet(`${s.title}`, eventSheetHtml(ev, { linkFn: anvilLink, activeLanes, ask }), (root) => {
+    if (ask && root.querySelector('[data-ask-sheet]')) renderAskCards(root.querySelector('[data-ask-sheet]'), [ask]);
+
+    root.querySelectorAll('[data-copy-sha]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const sha = btn.dataset.copySha;
+        if (!sha) return;
+        try {
+          if (!(await copyText(sha))) throw new Error('copy failed');
+          btn.classList.add('ok');
+          showToast(`copied ${sha.slice(0, 7)}`, 'g');
+          setTimeout(() => btn.classList.remove('ok'), 1200);
+        } catch {
+          showToast('copy failed', 'r');
+        }
+      });
+    });
+
+    const jumpBtn = root.querySelector('[data-jump-lane]');
+    if (jumpBtn) {
+      jumpBtn.addEventListener('click', () => openLaneTail(jumpBtn.dataset.jumpLane));
+    }
+
+    const prHost = root.querySelector('[data-ev-pr-host]');
+    if (prHost && ev.repo) {
+      const prNum = Number(prHost.dataset.evPrHost);
+      const eventTitle = evStr(d.title);
+      const eventBody = evLogText(d.body);
+      const hadBody = Boolean(eventBody);
+      api(`/api/v1/repos/${encodeURIComponent(ev.repo)}/prs?open=false`).then((list) => {
+        if (!prHost.isConnected) return;
+        const prs = Array.isArray(list) ? list : [];
+        const match = prs.find((p) => Number(p.number) === prNum);
+        if (match) {
+          prHost.innerHTML = prSummaryHtml(match, { hadBody, eventTitle, eventBody });
+          const brEl = root.querySelector('[data-ev-branch]');
+          if (brEl && (match.head_branch || match.base_branch)) {
+            const full = match.head_branch && match.base_branch
+              ? `${match.head_branch} → ${match.base_branch}`
+              : (match.head_branch || match.base_branch);
+            if (!brEl.textContent || (brEl.textContent.startsWith('into ') && match.head_branch)) {
+              brEl.textContent = full;
+            }
+          }
+        } else {
+          prHost.innerHTML = hadBody
+            ? ''
+            : `<p class="m">PR #${prNum} details unavailable — open PR or expand diff below.</p>`;
+        }
+      }).catch((e) => {
+        if (prHost.isConnected) prHost.innerHTML = `<p class="m">could not load PR #${prNum}: ${esc(e.message)}</p>`;
+      });
+    }
+
+    const diffFold = root.querySelector('[data-ev-diff]');
+    if (diffFold && ev.repo) {
+      const prNum = Number(diffFold.dataset.evDiff);
+      const diffHost = diffFold.querySelector('[data-ev-diff-host]');
+      let loaded = false;
+      diffFold.addEventListener('toggle', async () => {
+        if (!diffFold.open || loaded || !diffHost) return;
+        loaded = true;
+        diffHost.innerHTML = '<p class="m">loading diff…</p>';
+        try {
+          const text = await fetchPrDiff(ev.repo, prNum);
+          if (diffHost.isConnected) diffHost.innerHTML = diffHtml(text);
+        } catch (e) {
+          loaded = false;
+          if (diffHost.isConnected) diffHost.innerHTML = `<p class="msg r">diff unavailable: ${esc(e.message)}</p>`;
+        }
+      });
+    }
+  });
 }
 
 async function openBacklogSheet(initialRepo = '') {
