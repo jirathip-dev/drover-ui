@@ -1,0 +1,52 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/drover-client",
+    "crates/drover-ffi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+drover-client = { path = "crates/drover-client" }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+thiserror = "=2.0.21"
+tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+reqwest = { version = "=0.13.5", default-features = false }
+uniffi = "=0.33.0"
+# Dev-dependencies for mock Drover server integration tests and manifest lint checks.
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "matched-path", "original-uri", "query", "tokio"] }
+futures-util = { version = "=0.3.34", default-features = false }
+toml = { version = "=1.2.1", default-features = false, features = ["parse", "serde"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -2 }
+pedantic = { level = "deny", priority = -1 }
+missing_errors_doc = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+indexing_slicing = "deny"
+as_conversions = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+allow_attributes_without_reason = "deny"
+let_underscore_must_use = "deny"
+undocumented_unsafe_blocks = "deny"

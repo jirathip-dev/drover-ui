@@ -857,6 +857,7 @@ function heavySlots(status, lanes = status?.active_lanes) {
 
 /** A usage percentage 0-100, else null. */
 function pctOf(v) {
+  if (typeof v === 'string' && !v.trim()) return null;
   const n = typeof v === 'string' ? Number(v.replace('%', '')) : v;
   return typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null;
 }
@@ -907,9 +908,14 @@ function epochSecs(v) {
 }
 
 const DUR_UNIT = { s: 1, m: 60, h: 3600, d: 86400, w: 604800 };
+const NAMED_DUR = { daily: 86400, weekly: 604800, monthly: 30 * 86400 };
 function parseDurationSecs(v) {
   if (typeof v === 'number') return Number.isFinite(v) && v > 0 ? v : null;
-  const m = /^(\d+(?:\.\d+)?)\s*([smhdw])$/i.exec(String(v ?? '').trim());
+  const s = String(v ?? '').trim();
+  if (!s) return null;
+  const low = s.toLowerCase();
+  if (NAMED_DUR[low]) return NAMED_DUR[low];
+  const m = /(?:^|[-_\s])(\d+(?:\.\d+)?)\s*([smhdw])(?:$|[-_\s])/i.exec(s);
   return m ? Number(m[1]) * DUR_UNIT[m[2].toLowerCase()] : null;
 }
 
@@ -921,7 +927,7 @@ function windowDurationSecs(w) {
   if (Number.isFinite(Number(w.duration_hours)) && Number(w.duration_hours) > 0) return Number(w.duration_hours) * 3600;
   if (Number.isFinite(Number(w.duration_mins)) && Number(w.duration_mins) > 0) return Number(w.duration_mins) * 60;
   if (Number.isFinite(Number(w.duration_days)) && Number(w.duration_days) > 0) return Number(w.duration_days) * 86400;
-  return parseDurationSecs(w.duration) ?? parseDurationSecs(w.id ?? w.name ?? w.window);
+  return parseDurationSecs(w.duration) ?? parseDurationSecs(w.id ?? w.name ?? w.window ?? w.label);
 }
 
 /** Human countdown for a reset timestamp: `resets in 5d 4h`, `resets in 4h 28m`, `resets in 12m`, `resets soon`, else ''. */
@@ -949,12 +955,25 @@ function paceLeftPct(w, nowSec = Math.floor(Date.now() / 1000)) {
   return Math.max(1, Math.min(99, Math.round((rem / w.durationSecs) * 100)));
 }
 
+function windowOrderRank(id) {
+  const low = String(id || '').trim().toLowerCase();
+  if (low === '5h') return 0;
+  if (low === '7d') return 1;
+  return 2;
+}
+
+function sortWindows(wins) {
+  if (wins.length < 2) return wins;
+  return [...wins].sort((a, b) => windowOrderRank(a.id) - windowOrderRank(b.id));
+}
+
 function normalizeWindow(w) {
   if (!w || typeof w !== 'object') return null;
-  const id = String(w.id ?? w.name ?? w.window ?? '').trim();
-  const usedPct = pctOf(w.used_pct ?? w.usedPct ?? (w.left_pct != null ? 100 - Number(w.left_pct) : null));
+  const id = String(w.id ?? w.name ?? w.window ?? w.label ?? '').trim();
+  const rawLeft = pctOf(w.left_pct ?? w.leftPct ?? w.remaining_pct ?? w.remainingPct);
+  const usedPct = pctOf(w.used_pct ?? w.usedPct ?? (rawLeft != null ? 100 - rawLeft : null));
   const leftPct = usedPct != null ? 100 - usedPct : null;
-  const resetsAt = epochSecs(w.resets_at ?? w.resetsAt);
+  const resetsAt = epochSecs(w.resets_at ?? w.resetsAt ?? w.reset_at ?? w.resetAt);
   const durationSecs = windowDurationSecs(w);
   if (!id && usedPct == null && resetsAt == null) return null;
   return { id, usedPct, leftPct, resetsAt, durationSecs };
@@ -977,14 +996,21 @@ function normalizeAccount(a, group = null) {
   const signedOut = o.signed_in === false || /signed.?out|logged.?out/i.test(state);
   const ending = o.ending === true;
   const rateLimited = o.rate_limited === true || /limit|throttl|exhaust/i.test(state);
-  const rawWins = Array.isArray(o.windows) ? o.windows : Array.isArray(o.usage?.windows) ? o.usage.windows : [];
-  const windows = rawWins.map(normalizeWindow).filter(Boolean);
+  const rawWins = Array.isArray(o.windows) && o.windows.length
+    ? o.windows
+    : Array.isArray(o.usage?.windows) ? o.usage.windows : [];
+  const windows = sortWindows(rawWins.map(normalizeWindow).filter(Boolean));
   const w7 = windows.find((w) => w.id.toLowerCase() === '7d');
   const winUsed = windows.map((w) => w.usedPct).filter((v) => v != null);
   const maxWinUsed = winUsed.length ? Math.max(...winUsed) : null;
-  const used7d = pctOf(w7?.usedPct ?? o.used_7d ?? o.usage_7d ?? o.max_used_pct ?? o.used_pct);
-  const usedPct = pctOf(o.max_used_pct ?? w7?.usedPct ?? maxWinUsed ?? o.used_7d ?? o.usage_7d ?? o.used_pct);
+  const explicitMax = pctOf(o.max_used_pct ?? o.usage?.max_used_pct);
+  const rawLeft = pctOf(o.left_pct ?? o.leftPct ?? o.remaining_pct ?? o.usage?.left_pct);
+  const used7d = pctOf(w7?.usedPct ?? o.used_7d ?? o.usage_7d ?? explicitMax ?? o.used_pct ?? o.usage?.used_pct);
+  const usedPct = maxWinUsed != null && explicitMax != null
+    ? Math.max(explicitMax, maxWinUsed)
+    : pctOf(maxWinUsed ?? explicitMax ?? o.used_pct ?? o.usage?.used_pct ?? o.used_7d ?? o.usage_7d ?? (rawLeft != null ? 100 - rawLeft : null));
   const leftPct = usedPct != null ? 100 - usedPct : null;
+  const resetsAt = epochSecs(o.resets_at ?? o.resetsAt ?? o.reset_at ?? o.usage?.resets_at ?? o.usage?.resetsAt);
   const groupActive = group?.active != null && String(group.active).trim() !== '' && account === String(group.active).trim();
   const active = groupActive || o.active === true || o.current === true
     || (group == null && o.active == null && o.current == null && o.preferred === true);
@@ -995,7 +1021,7 @@ function normalizeAccount(a, group = null) {
     : state ? 'ok' : '';
   return {
     name, account: account || name, provider, state, tone,
-    lanes: o.lanes ?? o.active_lanes ?? null, runs, ending, windows,
+    lanes: o.lanes ?? o.active_lanes ?? null, runs, ending, windows, resetsAt,
     used7d, usedPct, leftPct, active, rateLimited, signedOut,
   };
 }
@@ -2998,27 +3024,34 @@ function accountLimitsHtml(a, nowSec) {
     a.ending ? '<span class="lbl paused" data-acct-ending>ending</span>' : '',
     a.rateLimited ? '<span class="lbl bad" data-acct-limited>rate-limited</span>' : '',
   ].filter(Boolean).join(' ');
+  const extraState = a.state && !/^(signed.?in|ok)$/i.test(a.state) ? a.state : '';
   const multi = a.windows.length > 1;
   let body = '';
   if (multi) {
-    body = a.windows.map((w) => {
-      const wtone = quotaTone(w.leftPct);
+    const winLefts = a.windows.map((w) => w.leftPct).filter((v) => v != null);
+    const minLeft = winLefts.length ? Math.min(...winLefts) : null;
+    const hasTighter = minLeft != null && winLefts.some((v) => v > minLeft);
+    const rows = a.windows.map((w) => {
+      const wid = w.id || 'quota';
+      const wtone = w.leftPct != null ? quotaTone(w.leftPct) : 'm';
       const pace = paceLeftPct(w, nowSec);
       const reset = fmtResetIn(w.resetsAt, nowSec);
       const pctTxt = w.leftPct != null ? `${w.leftPct}% left` : 'n/a';
-      return `<div class="lim-win" data-lim-win="${esc(w.id || 'quota')}">` +
-        `<div class="lim-wh"><span class="lim-wid">${esc(w.id || 'quota')}</span>` +
+      const bindAttr = hasTighter && w.leftPct === minLeft ? ' data-lim-binding' : '';
+      return `<div class="lim-win" data-lim-win="${esc(wid)}"${bindAttr}>` +
+        `<div class="lim-wh"><span class="lim-wid">${esc(wid)}</span>` +
         `${reset ? `<span class="m" data-lim-reset>${esc(reset)}</span>` : ''}` +
-        `<span class="lim-val ${wtone}" data-win-left="${w.leftPct ?? ''}">${pctTxt}</span></div>` +
-        `${w.leftPct != null ? limitBarHtml(w.leftPct, pace, `${a.account} ${w.id || 'quota'} remaining`) : ''}</div>`;
+        `<span class="lim-val${wtone ? ` ${wtone}` : ''}" data-win-left="${w.leftPct ?? ''}">${pctTxt}</span></div>` +
+        `${w.leftPct != null ? limitBarHtml(w.leftPct, pace, `${a.account} ${wid} remaining`) : ''}</div>`;
     }).join('');
+    body = `<div class="lim-wins" data-lim-wins>${rows}</div>` +
+      `${extraState ? `<div class="lim-meta"><span>${esc(extraState)}</span></div>` : ''}`;
   } else {
     const w = a.windows[0] || null;
     const left = a.leftPct ?? w?.leftPct ?? null;
     const pace = w ? paceLeftPct(w, nowSec) : null;
-    const reset = w ? fmtResetIn(w.resetsAt, nowSec) : '';
+    const reset = fmtResetIn(w?.resetsAt ?? a.resetsAt, nowSec);
     const winTag = w?.id && w.id.toLowerCase() !== 'quota' ? w.id : '';
-    const extraState = a.state && !/^(signed.?in|ok)$/i.test(a.state) ? a.state : '';
     const meta = [
       winTag ? `<span>${esc(winTag)}</span>` : '',
       reset ? `<span data-lim-reset>${esc(reset)}</span>` : '',

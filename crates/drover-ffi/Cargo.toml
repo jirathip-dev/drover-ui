@@ -1,0 +1,62 @@
+[package]
+name = "drover-ffi"
+description = "Thin UniFFI 0.33 bridge exposing drover-client typed state, write actions, and SSE callbacks to Swift 6."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+# `staticlib` for XCFramework slices, `cdylib` for bindgen library mode, `lib` for Rust tests.
+crate-type = ["lib", "staticlib", "cdylib"]
+name = "drover_ffi"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[[test]]
+name = "ffi"
+path = "tests/main.rs"
+
+[features]
+# Swift bindings generator, enabled only for `uniffi-bindgen`, never linked into the app library.
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+drover-client.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uniffi.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+futures-util.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+toml.workspace = true
+
+# Identical to workspace lints except `unsafe_code = "deny"` (not `forbid`) because UniFFI's scaffolding expands
+# `extern "C"` FFI exports. `tests/lints.rs` enforces parity with root `Cargo.toml`.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -2 }
+pedantic = { level = "deny", priority = -1 }
+missing_errors_doc = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+indexing_slicing = "deny"
+as_conversions = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+allow_attributes_without_reason = "deny"
+let_underscore_must_use = "deny"
+undocumented_unsafe_blocks = "deny"

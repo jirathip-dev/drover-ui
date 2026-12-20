@@ -1,0 +1,143 @@
+//! Typed errors returned by [`crate::DroverClient`], [`crate::SnapshotCache`], and SSE streams.
+
+/// Why a Drover client operation failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ClientError {
+    /// The Drover server answered with a non-2xx HTTP status.
+    #[error("{}", if message.is_empty() { format!("HTTP {status}") } else { message.clone() })]
+    Http {
+        /// HTTP status code (e.g. `400`, `404`, `502`).
+        status: u16,
+        /// Server-supplied error message, if any.
+        message: String,
+    },
+    /// The request failed at the transport layer (DNS, refused, timeout, TLS).
+    #[error("{message}")]
+    Network {
+        /// Human-readable transport error description.
+        message: String,
+        /// `true` when the OS reported no local network connectivity.
+        offline: bool,
+    },
+    /// A `2xx` response body failed JSON decoding or exceeded the safety cap.
+    #[error("{message}")]
+    Decode {
+        /// Decode failure description.
+        message: String,
+    },
+    /// The configured server URL or an interpolated path segment was invalid.
+    #[error("bad URL: {url}")]
+    BadUrl {
+        /// The rejected URL or path.
+        url: String,
+    },
+    /// The request could not be built locally (e.g. invalid header value).
+    #[error("{message}")]
+    Local {
+        /// Local failure description.
+        message: String,
+    },
+    /// Reading, writing, or parsing the offline snapshot cache failed.
+    #[error("{message}")]
+    Cache {
+        /// Cache failure description.
+        message: String,
+    },
+}
+
+impl ClientError {
+    /// Whether retrying the same request or stream attempt may succeed.
+    #[must_use]
+    pub const fn retryable(&self) -> bool {
+        match self {
+            Self::Http { status, .. } => *status >= 500 || *status == 429,
+            Self::Network { .. } | Self::Decode { .. } => true,
+            Self::BadUrl { .. } | Self::Local { .. } | Self::Cache { .. } => false,
+        }
+    }
+
+    /// Whether the SSE reconnect loop should stop permanently on this error.
+    #[must_use]
+    pub const fn stops_stream(&self) -> bool {
+        match self {
+            Self::Http { status, .. } => matches!(*status, 401 | 404),
+            Self::BadUrl { .. } | Self::Local { .. } => true,
+            Self::Network { .. } | Self::Decode { .. } | Self::Cache { .. } => false,
+        }
+    }
+}
+
+impl From<reqwest::Error> for ClientError {
+    fn from(err: reqwest::Error) -> Self {
+        if err.is_builder() {
+            return Self::Local {
+                message: err.to_string(),
+            };
+        }
+        Self::Network {
+            offline: is_offline_error(&err),
+            message: err.to_string(),
+        }
+    }
+}
+
+impl From<serde_json::Error> for ClientError {
+    fn from(err: serde_json::Error) -> Self {
+        Self::Decode {
+            message: err.to_string(),
+        }
+    }
+}
+
+/// Inspects the error chain for `NetworkUnreachable` or `NetworkDown`.
+fn is_offline_error(err: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = Some(err);
+    while let Some(source) = current {
+        if let Some(io) = source.downcast_ref::<std::io::Error>() {
+            return matches!(
+                io.kind(),
+                std::io::ErrorKind::NetworkUnreachable | std::io::ErrorKind::NetworkDown
+            );
+        }
+        current = source.source();
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_error_formats_message_or_status_and_retryability() {
+        let with_msg = ClientError::Http {
+            status: 400,
+            message: "choice is required".into(),
+        };
+        assert_eq!(with_msg.to_string(), "choice is required");
+        assert!(!with_msg.retryable());
+        assert!(!with_msg.stops_stream());
+
+        let bare_503 = ClientError::Http {
+            status: 503,
+            message: String::new(),
+        };
+        assert_eq!(bare_503.to_string(), "HTTP 503");
+        assert!(bare_503.retryable());
+        assert!(!bare_503.stops_stream());
+
+        let unauth = ClientError::Http {
+            status: 401,
+            message: "unauthorized".into(),
+        };
+        assert!(unauth.stops_stream());
+    }
+
+    #[test]
+    fn offline_io_errors_are_detected() {
+        let unreachable = std::io::Error::from(std::io::ErrorKind::NetworkUnreachable);
+        assert!(is_offline_error(&unreachable));
+        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+        assert!(!is_offline_error(&refused));
+    }
+}

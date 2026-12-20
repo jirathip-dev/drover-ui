@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format follows
   and the `MIT OR Apache-2.0` licence files, `CONTRIBUTING.md`, `SECURITY.md` and this changelog.
 - The issue sheet's stage stepper shows a `↻ ×N/M` pill on checks once an issue loops checks ↔ review, against the
   repo's `max_rounds` (#31).
+- The Limits & Barn sheet renders stacked `5h` and `7d` quota bars with individual `% left`, linear pace ticks, and
+  reset countdowns whenever an account reports multiple `windows`, while keeping the compact top strip on one line
+  showing each provider's tightest (binding) window and falling back cleanly to a single bar when 0–1 windows are
+  present (#64).
 
 ### Changed
 

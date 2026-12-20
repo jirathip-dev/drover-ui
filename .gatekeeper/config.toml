@@ -1,4 +1,4 @@
-packs = ["core"]
+packs = ["core", "rust"]
 integration = "staging"
 
 [cache]
@@ -7,8 +7,15 @@ integration = "staging"
 platform = "macos"
 
 [scope]
-graphs = []
+graphs = ["cargo"]
 ignore = ["README.md", "docs/**"]
+
+[rust]
+unsafe_crates = ["drover-ffi"]
+
+[rust.exported]
+"crates/drover-client/src/**" = "public library API consumed by drover-ffi and wave 2 drover-desktop"
+"crates/drover-ffi/src/**" = "UniFFI 0.33 exports consumed from Swift 6 in wave 3 apple/"
 
 [pin]
 version = "1.15.0"

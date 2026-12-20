@@ -46,3 +46,14 @@ package manifest: what is reviewed is what runs. Logic that tests need (`build.j
 `scripts/check-ui.mjs` fails on: a syntax error; `dist/` and `web/src/` copies that differ; `eval`, `new Function`
 or inline `on*=` handlers; an invalid colour scheme or sprite pack. Every API string rendered into HTML goes through
 `esc(...)`.
+
+## Native client workspace
+
+Alongside `web/` and `dist/`, a Cargo workspace provides the shared native client core:
+
+| Path | What it is |
+|---|---|
+| `crates/drover-client` | Pure-Rust typed HTTP/SSE client for `/api/v1/*`, deterministic `BoardState` reducer, reconnecting stream loop, and atomic offline `SnapshotCache`. Uses Apple `native-tls` on macOS/iOS and plain HTTP on Linux CI. |
+| `crates/drover-ffi` | Thin UniFFI `0.33.0` bridge exposing typed `DroverFfiClient` state, write actions, `SseDecoder`, and async `BoardListener` callbacks to Swift 6. |
+| `scripts/build-apple-ffi.sh` | Builds `DroverFFIRust.xcframework` and generates `drover_ffi.swift` bindings via `uniffi-bindgen`. |
+
