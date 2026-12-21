@@ -40,7 +40,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, isActiveQueueItem, activeQueueItems, pickQueueEntry, queueMapByKey, queuedKeySet, issueSheetActions, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, eventDrawerKind, extractVerdict, isActiveLane, heavySlots, shedAccounts, shedAccountGroups, providerShort, providerTitle, quotaTone, fmtResetIn, paceLeftPct, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, blockedHtml, dagLayout, dagNeighbors, dagShown, dagGeom, dagWidth, dagPath, dagSvg, DAG, DAG_TIGHT, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive, FLEET_OPS, JOB_RUN_HOLD_MS, isJobLaneLive, hasLiveJobLane, savedJobStatus, normalizeJobsPayload, fmtCadence, fmtCompactDur, jobTiming, effectiveJobStatus, jobToneTag, fmtMetricValue, metricTrend, jobOpenIssue, groupJobsByRepo, opsSummary, jobEventsFor, parseGapScope, parseGapIssue, normalizeGap, setupFromEvents, normalizeSetup, filterSetupGroups, DONE_WINDOWS, normalizeDoneHours, doneWindowLabel, fmtAge, fmtTokS, fmtBytes, laneTelemetry, recentDoneItems, filterBacklogIssues, verdictBodyMatches, issueVerdicts, statusQueueItems, isPrDraft, normalizeExternalPr, collectExternalAndDraftPrs, tallyExternalPrs, repoPrCounts, prCountParts, markPrReadyPath, adoptPrPayload };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, isActiveQueueItem, activeQueueItems, pickQueueEntry, queueMapByKey, queuedKeySet, issueSheetActions, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, eventDrawerKind, extractVerdict, isActiveLane, heavySlots, shedAccounts, shedAccountGroups, providerShort, providerTitle, quotaTone, fmtResetIn, paceLeftPct, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, blockedHtml, dagLayout, dagNeighbors, dagShown, dagGeom, dagWidth, dagPath, dagSvg, DAG, DAG_TIGHT, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive, FLEET_OPS, JOB_RUN_HOLD_MS, isJobLaneLive, hasLiveJobLane, savedJobStatus, normalizeJobsPayload, fmtCadence, fmtCompactDur, jobTiming, effectiveJobStatus, jobToneTag, fmtMetricValue, metricTrend, jobOpenIssue, groupJobsByRepo, opsSummary, jobEventsFor, parseGapScope, parseGapIssue, normalizeGap, setupFromEvents, normalizeSetup, filterSetupGroups, DONE_WINDOWS, normalizeDoneHours, doneWindowLabel, fmtAge, fmtTokS, fmtBytes, laneTelemetry, normalizeLaneRole, parseJobLaneName, parseIssueLaneName, lookupLaneIssueTitle, laneDisplay, recentDoneItems, filterBacklogIssues, verdictBodyMatches, issueVerdicts, statusQueueItems, isPrDraft, normalizeExternalPr, collectExternalAndDraftPrs, tallyExternalPrs, repoPrCounts, prCountParts, markPrReadyPath, adoptPrPayload };",
     )
 );
 
@@ -800,7 +800,7 @@ function sheetSandbox(st = {}) {
   const b = boardSandbox(st);
   vm.runInContext(
     slice(appSrc, "function relAge(", "function dayBucket(") +
-      "globalThis.__g = { gatesHtml, hostStripHtml, hostSheetHtml, setupBadgeHtml, setupSummaryHtml, setupSheetHtml, repoCapsHtml, prInlineHtml, roundTag, askRoundTag, stepperHtml, ciChipHtml, laneMetaHtml, laneSheetHeaderHtml, doneSectionHtml, repoPrChipHintHtml, queuePrHeaderPillHtml, externalPrsSectionHtml, verdictsHtml, backlogListHtml };",
+      "globalThis.__g = { gatesHtml, hostStripHtml, hostSheetHtml, setupBadgeHtml, setupSummaryHtml, setupSheetHtml, repoCapsHtml, prInlineHtml, roundTag, askRoundTag, stepperHtml, ciChipHtml, laneHeadHtml, laneRoleBadge, laneStageRoleHtml, laneMetaHtml, laneSheetHeaderHtml, doneSectionHtml, repoPrChipHintHtml, queuePrHeaderPillHtml, externalPrsSectionHtml, verdictsHtml, backlogListHtml };",
     b.ctx,
   );
   return { ...b, g: b.ctx.__g };
@@ -1944,7 +1944,13 @@ test("scene backdrop: a failed fetch is retried later; a 404 is cached as no bac
 test("issue numbers rendered into scene and lane HTML go through esc()", () => {
   assert.ok(sceneSrc22.includes('data-scene-issue="${esc(qi.issue)}"') && sceneSrc22.includes("<span>#${esc(qi.issue)}"));
   assert.ok(!/\$\{qi\.issue\}/.test(sceneSrc22), "raw qi.issue in scene HTML");
-  assert.ok(appSrc.includes("`${esc(l.repo)}#${esc(l.issue)}`") && !appSrc.includes("`${esc(l.repo)}#${l.issue}`"));
+  const laneHtmlSrc = slice(appSrc, "function laneHeadHtml(", "function doneSectionHtml(") +
+    slice(appSrc, "function renderLanes(", "function openSheet(");
+  assert.ok(
+    laneHtmlSrc.includes('<b>${esc(disp.repo)}</b> <span class="m">·</span> <b>#${esc(disp.issue)}</b>') &&
+      !/\$\{(?:l|disp)\.issue\}/.test(laneHtmlSrc),
+    "lane issue numbers go through esc()",
+  );
 });
 
 test("loopInfo: checks ↔ review loop count from round or failed heads, against max_rounds", () => {
@@ -5465,6 +5471,283 @@ test("#64: index.html includes stacked window CSS and bumps app.js cache buster"
   assert.match(html, /\.lim-wid\{[^}]*min-width:2\.5ch/);
   const m = html.match(/\/app\.js\?v=(\d+)/);
   assert.ok(m && Number(m[1]) >= 27, `app.js cache buster bumped (got ${m?.[0]})`);
+});
+
+// ---- #73: structured lane rows (repo · #issue + title + role pill, job lanes, fallback, Shed tooltip & drawer) ----
+
+test("#73: normalizeLaneRole, parseJobLaneName, parseIssueLaneName, lookupLaneIssueTitle, and laneDisplay", () => {
+  assert.equal(pure.normalizeLaneRole("rev"), "review");
+  assert.equal(pure.normalizeLaneRole("review"), "review");
+  assert.equal(pure.normalizeLaneRole("arch"), "architect");
+  assert.equal(pure.normalizeLaneRole("impl"), "impl");
+  assert.equal(pure.normalizeLaneRole("fix"), "fix");
+  assert.equal(pure.normalizeLaneRole("design"), "design");
+  assert.equal(pure.normalizeLaneRole("spike"), "spike");
+  assert.equal(pure.normalizeLaneRole("job"), "job");
+  assert.equal(pure.normalizeLaneRole("lane"), "");
+  assert.equal(pure.normalizeLaneRole(""), "");
+
+  // Scheduled job lane parsing (including hyphenated repo names and repos containing `-job-`)
+  assert.deepEqual(pure.parseJobLaneName("drv-drover-job-hotspots"), { repo: "drover", job: "hotspots" });
+  assert.deepEqual(pure.parseJobLaneName("drv-acme-web-job-dead-code"), { repo: "acme-web", job: "dead-code" });
+  assert.deepEqual(
+    pure.parseJobLaneName("drv-my-job-runner-job-audit", "my-job-runner"),
+    { repo: "my-job-runner", job: "audit" },
+  );
+  assert.deepEqual(pure.parseJobLaneName("drv-drover-job-check-job-health"), { repo: "drover", job: "check-job-health" });
+  assert.equal(pure.parseJobLaneName("drv-drover-job-"), null);
+  assert.equal(pure.parseJobLaneName("drv-acme-web-42-review"), null);
+  assert.equal(pure.parseJobLaneName("custom-shell"), null);
+
+  // Issue lane name parsing
+  assert.deepEqual(
+    pure.parseIssueLaneName("drv-acme-apps-5037-review", "acme-apps", 5037),
+    { repo: "acme-apps", issue: 5037, role: "review" },
+  );
+  assert.deepEqual(
+    pure.parseIssueLaneName("drv-acme-apps-5037-rev"),
+    { repo: "acme-apps", issue: 5037, role: "review" },
+  );
+  assert.equal(pure.parseIssueLaneName("drv-drover-job-hotspots"), null);
+  assert.equal(pure.parseIssueLaneName("custom-shell"), null);
+
+  // Issue title lookup priority: q.title > titlesByKey > queue > issues > recentDone / status.recent_done
+  assert.equal(
+    pure.lookupLaneIssueTitle("drover-ui", 73, {
+      q: { repo: "drover-ui", issue: 73, title: "Title from queue entry" },
+      issues: [{ repo: "drover-ui", number: 73, title: "Title from issues" }],
+    }),
+    "Title from queue entry",
+  );
+  assert.equal(
+    pure.lookupLaneIssueTitle("drover-ui", 73, {
+      queue: [{ repo: "drover-ui", issue: 73, stage: "impl", title: "Title from queue list" }],
+    }),
+    "Title from queue list",
+  );
+  assert.equal(
+    pure.lookupLaneIssueTitle("drover-ui", 73, {
+      issues: [{ repo: "drover-ui", number: 73, title: "Title from issues list" }],
+    }),
+    "Title from issues list",
+  );
+  assert.equal(
+    pure.lookupLaneIssueTitle("drover-ui", 73, {
+      status: { recent_done: [{ repo: "drover-ui", issue: 73, title: "Title from status recent_done" }] },
+    }),
+    "Title from status recent_done",
+  );
+  assert.equal(
+    pure.lookupLaneIssueTitle("drover-ui", 73, {
+      status: { queue: [{ repo: "drover-ui", issue: 73, title: "Title from status queue" }] },
+    }),
+    "Title from status queue",
+  );
+  assert.equal(pure.lookupLaneIssueTitle("drover-ui", 999, { queue: [], issues: [] }), "");
+
+  // laneDisplay: issue lane, job lane (issue == 0), inferred issue lane, and non-drover fallback
+  assert.deepEqual(
+    pure.laneDisplay(
+      { name: "drv-acme-apps-5037-review", repo: "acme-apps", issue: 5037, role: "rev", state: "working" },
+      { queue: [{ repo: "acme-apps", issue: 5037, stage: "review", title: "Fix login timeout" }] },
+    ),
+    {
+      kind: "issue",
+      repo: "acme-apps",
+      issue: 5037,
+      job: "",
+      title: "Fix login timeout",
+      role: "review",
+      rawName: "drv-acme-apps-5037-review",
+    },
+  );
+  assert.deepEqual(
+    pure.laneDisplay({ name: "drv-drover-job-hotspots", repo: "drover", issue: 0, state: "running" }),
+    {
+      kind: "job",
+      repo: "drover",
+      issue: 0,
+      job: "hotspots",
+      title: "",
+      role: "job",
+      rawName: "drv-drover-job-hotspots",
+    },
+  );
+  assert.deepEqual(
+    pure.laneDisplay({ name: "drv-acme-web-73-spike", state: "working" }, {
+      issues: [{ repo: "acme-web", number: 73, title: "Investigate cache eviction" }],
+    }),
+    {
+      kind: "issue",
+      repo: "acme-web",
+      issue: 73,
+      job: "",
+      title: "Investigate cache eviction",
+      role: "spike",
+      rawName: "drv-acme-web-73-spike",
+    },
+  );
+  assert.deepEqual(
+    pure.laneDisplay({ name: "manual-debug-shell", state: "running" }),
+    {
+      kind: "fallback",
+      repo: "",
+      issue: 0,
+      job: "",
+      title: "",
+      role: "",
+      rawName: "manual-debug-shell",
+    },
+  );
+});
+
+test("#73: [lanes] renders structured issue headers with titles and role pills, job lanes, fallbacks, and Shed tooltips without redundant drv-* text", () => {
+  const { t, host } = sheetSandbox({
+    status: {
+      repos: [
+        { name: "acme-apps", provider: "anvil", slug: "acme-apps" },
+        { name: "drover", provider: "anvil", slug: "drover" },
+      ],
+      open_asks: [],
+      recent_done: [{ repo: "acme-apps", issue: 5039, title: "Clean up stale worker sockets" }],
+    },
+    queue: [
+      { repo: "acme-apps", issue: 5037, stage: "review", title: "Fix retry loop in webhook dispatcher" },
+      { repo: "acme-apps", issue: 5038, stage: "fix" },
+    ],
+    issues: [
+      { repo: "acme-apps", number: 5038, title: "Harden TLS cert reload on startup" },
+      { repo: "drover", number: 12, title: "Explore incremental index compaction" },
+    ],
+    lanes: [
+      { name: "drv-acme-apps-5037-review", repo: "acme-apps", issue: 5037, role: "rev", state: "working", model: "claude-opus-4-6" },
+      { name: "drv-acme-apps-5038-fix", repo: "acme-apps", issue: 5038, role: "fix", state: "working" },
+      { name: "drv-drover-12-spike", repo: "drover", issue: 12, role: "spike", state: "running" },
+      { name: "drv-acme-apps-5039-impl", repo: "acme-apps", issue: 5039, role: "impl", state: "exited", exit: 0 },
+      { name: "drv-drover-job-hotspots", repo: "drover", issue: 0, role: "job", state: "running" },
+      { name: "drv-acme-apps-job-dead-code", issue: 0, state: "running" },
+      { name: "manual-shell", state: "running" },
+    ],
+  });
+  t.renderLanes();
+  const rowOf = (name) => host.innerHTML.split(`data-lane-name="${name}"`)[1].split(/data-lane-name=|data-lane-group=|<p class="sh/)[0];
+  const visibleText = (frag) => frag.replace(/^[^>]*>/, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+  // Issue lane with title from queue: repo · #issue + title, single deduplicated [review] pill, no drv- or repo#issue duplication
+  const revRow = rowOf("drv-acme-apps-5037-review");
+  assert.match(revRow, /^ title="drv-acme-apps-5037-review"/, "row carries raw Shed session ID as hover tooltip");
+  assert.match(revRow, /data-lane-head="issue" title="drv-acme-apps-5037-review"/, "header carries raw Shed tooltip");
+  assert.match(revRow, /<b>acme-apps<\/b> <span class="m">·<\/span> <b>#5037<\/b>/);
+  assert.match(revRow, /data-lane-title>Fix retry loop in webhook dispatcher</);
+  assert.match(revRow, /data-stage="review" data-lane-role="review">review</, "deduplicated stage+role pill");
+  assert.equal((revRow.match(/data-lane-role=/g) || []).length, 1, "only one role pill rendered");
+  assert.ok(!visibleText(revRow).includes("drv-"), "no drv- prefix in visible issue lane text");
+  assert.ok(!visibleText(revRow).includes("acme-apps#5037"), "no duplicate repo#issue in visible text");
+
+  // Issue lane with title looked up from state.issues + [fix] pill
+  const fixRow = rowOf("drv-acme-apps-5038-fix");
+  assert.match(fixRow, /<b>acme-apps<\/b> <span class="m">·<\/span> <b>#5038<\/b>/);
+  assert.match(fixRow, /data-lane-title>Harden TLS cert reload on startup</);
+  assert.match(fixRow, /class="lbl stage role s-a" data-stage="fix" data-lane-role="fix">fix</);
+  assert.ok(!visibleText(fixRow).includes("drv-"), "no drv- prefix in visible fix lane text");
+
+  // Issue lane with [spike] role pill (no queue entry)
+  const spikeRow = rowOf("drv-drover-12-spike");
+  assert.match(spikeRow, /<b>drover<\/b> <span class="m">·<\/span> <b>#12<\/b>/);
+  assert.match(spikeRow, /data-lane-title>Explore incremental index compaction</);
+  assert.match(spikeRow, /class="lbl role s-p" data-lane-role="spike">spike</);
+
+  // Recent/exited issue lane with title from status.recent_done
+  const doneRow = rowOf("drv-acme-apps-5039-impl");
+  assert.match(doneRow, /<b>acme-apps<\/b> <span class="m">·<\/span> <b>#5039<\/b>/);
+  assert.match(doneRow, /data-lane-title>Clean up stale worker sockets</);
+  assert.match(doneRow, /class="lbl role s-g" data-lane-role="impl">impl</);
+
+  // Scheduled job lanes (issue == 0): repo · job + [job] pill, raw Shed ID preserved in tooltip
+  const jobRow = rowOf("drv-drover-job-hotspots");
+  assert.match(jobRow, /^ title="drv-drover-job-hotspots"/);
+  assert.match(jobRow, /data-lane-head="job" title="drv-drover-job-hotspots"/);
+  assert.match(jobRow, /<b>drover<\/b> <span class="m">·<\/span> <b>hotspots<\/b>/);
+  assert.match(jobRow, /class="lbl role s-c" data-lane-role="job">job</);
+  assert.ok(!visibleText(jobRow).includes("drv-"), "no drv- prefix in visible job lane text");
+
+  const jobRow2 = rowOf("drv-acme-apps-job-dead-code");
+  assert.match(jobRow2, /<b>acme-apps<\/b> <span class="m">·<\/span> <b>dead-code<\/b>/);
+  assert.match(jobRow2, /class="lbl role s-c" data-lane-role="job">job</);
+  assert.ok(!visibleText(jobRow2).includes("drv-"));
+
+  // Non-drover fallback lane: displays raw lane.name cleanly without a bogus role pill
+  const fbRow = rowOf("manual-shell");
+  assert.match(fbRow, /data-lane-head="fallback" title="manual-shell"/);
+  assert.match(fbRow, /<b>manual-shell<\/b>/);
+  assert.ok(!fbRow.includes("data-lane-role"), "fallback lane without role omits bogus role pill");
+});
+
+test("#73: lane detail drawer preserves raw Shed session ID alongside structured summary and escapes XSS", () => {
+  const { g, t, host } = sheetSandbox({
+    status: { repos: [{ name: "acme-apps", provider: "anvil", slug: "acme-apps" }], open_asks: [] },
+    queue: [{ repo: "acme-apps", issue: 5037, stage: "review", title: "Fix <script>xss()</script> in router" }],
+    lanes: [
+      {
+        name: 'drv-acme-apps-5037-review',
+        repo: "acme-apps",
+        issue: 5037,
+        role: "rev",
+        state: "working",
+      },
+      {
+        name: "drv-drover-job-hotspots",
+        repo: "drover",
+        issue: 0,
+        state: "running",
+      },
+      {
+        name: 'drv-<r>-job-<j>"x',
+        issue: 0,
+        state: "running",
+      },
+    ],
+  });
+
+  // Drawer header for issue lane shows both structured summary AND raw Shed ID for shed attach / stop / kill
+  const issueHdr = g.laneSheetHeaderHtml(
+    { name: "drv-acme-apps-5037-review", repo: "acme-apps", issue: 5037, role: "rev", state: "working" },
+    { repo: "acme-apps", issue: 5037, stage: "review", title: "Fix <script>xss()</script> in router" },
+    NOW48,
+  );
+  assert.match(issueHdr, /data-lane-sheet-summary><b>acme-apps<\/b> <span class="m">·<\/span> <b>#5037<\/b> <span class="lane-sheet-title">Fix &lt;script&gt;xss\(\)&lt;\/script&gt; in router<\/span><\/p>/);
+  assert.match(issueHdr, /data-lane-shed>drv-acme-apps-5037-review<\/code>/);
+  assert.match(issueHdr, /force kill <b>drv-acme-apps-5037-review<\/b>\?/);
+  assert.match(issueHdr, /data-stage="review" data-lane-role="review">review</);
+  assert.ok(!issueHdr.includes("<script>xss()"), "issue title escaped in drawer");
+
+  // Drawer header for job lane shows repo · job, [job] pill, and raw Shed ID
+  const jobHdr = g.laneSheetHeaderHtml(
+    { name: "drv-drover-job-hotspots", repo: "drover", issue: 0, state: "running" },
+    null,
+    NOW48,
+  );
+  assert.match(jobHdr, /data-lane-sheet-summary><b>drover<\/b> <span class="m">·<\/span> <b>hotspots<\/b><\/p>/);
+  assert.match(jobHdr, /data-lane-shed>drv-drover-job-hotspots<\/code>/);
+  assert.match(jobHdr, /data-lane-role="job">job</);
+
+  // XSS in job name, repo, and tooltip attributes
+  t.renderLanes();
+  assert.ok(!host.innerHTML.includes("<script>xss()"), "XSS title escaped in lane rows");
+  assert.ok(!host.innerHTML.includes("<r>") && !host.innerHTML.includes("<j>"), "XSS job/repo escaped");
+  assert.ok(host.innerHTML.includes("&lt;r&gt;") && host.innerHTML.includes("&lt;j&gt;&quot;x"));
+});
+
+test("#73: index.html includes 390px-safe structured lane header & role pill CSS and bumps app.js cache buster", () => {
+  const html = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  assert.match(html, /\.lbl\.stage\.s-g,\.lbl\.role\.s-g\{/);
+  assert.match(html, /\.lbl\.stage\.s-a,\.lbl\.role\.s-a\{/);
+  assert.match(html, /\.lane-head\{[^}]*display:flex[^}]*min-width:0[^}]*max-width:100%[^}]*overflow:hidden/);
+  assert.match(html, /\.lane-id\{[^}]*text-overflow:ellipsis[^}]*white-space:nowrap/);
+  assert.match(html, /\.lane-title\{[^}]*min-width:0[^}]*text-overflow:ellipsis[^}]*white-space:nowrap/);
+  assert.match(html, /\.lane-shed-row\{[^}]*overflow-wrap:anywhere/);
+  const m = html.match(/\/app\.js\?v=(\d+)/);
+  assert.ok(m && Number(m[1]) >= 29, `app.js cache buster bumped (got ${m?.[0]})`);
 });
 
 // ---- #70: outside-agent & draft PRs in Queue with 1-tap [adopt] and [mark ready] ----

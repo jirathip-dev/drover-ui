@@ -21,6 +21,10 @@ All notable changes to this project are documented here. The format follows
 
 - Queue rows no longer carry inline `top` / `park` / `block` / `remove` buttons; tap a row for the issue sheet, whose
   action bar now has `block`, which opens and highlights the `blocked by` editor (#31).
+- `[lanes]` rows replace redundant `drv-*` session names with a structured `<repo> · #<issue>` + truncated issue title
+  header (or `<repo> · <job>` + `[job]` pill for scheduled jobs, falling back to `name` for non-drover lanes) and a
+  structured role pill, while preserving the raw Shed session ID as a hover tooltip and inside the lane detail drawer
+  (#73).
 
 ## [0.1.0]
 

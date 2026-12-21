@@ -1933,6 +1933,126 @@ function laneTelemetry(lane, q = null, nowSec = Math.floor(Date.now() / 1000)) {
   };
 }
 
+const LANE_ROLE_ALIASES = { rev: 'review', arch: 'architect' };
+const KNOWN_LANE_ROLES = new Set(['impl', 'fix', 'review', 'rev', 'design', 'architect', 'arch', 'spike', 'verify', 'check', 'checking', 'gate', 'job']);
+
+/** Normalize a lane role string (`rev` → `review`, `arch` → `architect`); returns '' for empty or generic `'lane'`. */
+function normalizeLaneRole(role) {
+  const r = String(role || '').trim().toLowerCase();
+  if (!r || r === 'lane') return '';
+  return LANE_ROLE_ALIASES[r] || r;
+}
+
+/** Parse a scheduled job lane name (`drv-<repo>-job-<job>`) into `{ repo, job }`, or null. */
+function parseJobLaneName(name, repoHint = '') {
+  const raw = String(name || '').trim();
+  if (!raw) return null;
+  const hint = String(repoHint || '').trim();
+  if (hint) {
+    const prefix = `drv-${hint}-job-`;
+    if (raw.startsWith(prefix) && raw.length > prefix.length) {
+      return { repo: hint, job: raw.slice(prefix.length) };
+    }
+  }
+  const m = /^drv-(.+?)-job-(.+)$/.exec(raw);
+  if (m && m[1] && m[2]) return { repo: m[1], job: m[2] };
+  return null;
+}
+
+/** Parse a drover issue lane name (`drv-<repo>-<issue>-<role>`) into `{ repo, issue, role }`, or null. */
+function parseIssueLaneName(name, repoHint = '', issueHint = 0) {
+  const raw = String(name || '').trim();
+  if (!raw.startsWith('drv-')) return null;
+  const hintRepo = String(repoHint || '').trim();
+  const hintIssue = posInt(issueHint);
+  if (hintRepo && hintIssue > 0) {
+    const prefix = `drv-${hintRepo}-${hintIssue}-`;
+    if (raw.startsWith(prefix) && raw.length > prefix.length) {
+      return { repo: hintRepo, issue: hintIssue, role: normalizeLaneRole(raw.slice(prefix.length)) };
+    }
+  }
+  if (hintIssue > 0) {
+    const m = new RegExp(`^drv-(.+)-${hintIssue}(?:-([A-Za-z][A-Za-z0-9_-]*))?$`).exec(raw);
+    if (m && m[1]) return { repo: m[1], issue: hintIssue, role: normalizeLaneRole(m[2]) };
+  }
+  const m = /^drv-(.+)-(\d+)-([A-Za-z][A-Za-z0-9_-]*)$/.exec(raw);
+  if (m && m[1] && posInt(m[2]) > 0 && KNOWN_LANE_ROLES.has(m[3].toLowerCase())) {
+    return { repo: m[1], issue: posInt(m[2]), role: normalizeLaneRole(m[3]) };
+  }
+  return null;
+}
+
+/** Look up an issue's title from queue entry, prebuilt map, queue list, issues list, or status/recent_done. */
+function lookupLaneIssueTitle(repo, issue, { q = null, queue = [], issues = [], status = null, recentDone = [], titlesByKey = null } = {}) {
+  const r = String(repo || '').trim();
+  const num = posInt(issue);
+  if (!r || !num) return '';
+  const qt = String(q?.title || '').trim();
+  if (qt) return qt;
+  if (titlesByKey && typeof titlesByKey.get === 'function') {
+    const hit = String(titlesByKey.get(queueKey(r, num)) || '').trim();
+    if (hit) return hit;
+  }
+  const picked = pickQueueEntry(queue, r, num);
+  if (picked?.title && String(picked.title).trim()) return String(picked.title).trim();
+  for (const list of [issues, recentDone, status?.recent_done, status?.queue, status?.issues]) {
+    if (!Array.isArray(list)) continue;
+    for (const it of list) {
+      if (it?.repo === r && posInt(it?.issue ?? it?.number) === num) {
+        const t = String(it?.title || '').trim();
+        if (t) return t;
+      }
+    }
+  }
+  return '';
+}
+
+/**
+ * Structured display model for `[lanes]` rows (no redundant `drv-*` prefix or duplicate `repo#issue`):
+ * - Issue lane (`issue > 0`): `{ kind: 'issue', repo, issue, job: '', title, role, rawName }`
+ * - Scheduled job lane (`issue == 0` / `drv-<repo>-job-<job>`): `{ kind: 'job', repo, issue: 0, job, title: '', role: 'job', rawName }`
+ * - Non-drover / fallback lane: `{ kind: 'fallback', repo, issue: 0, job: '', title: '', role, rawName }`
+ */
+function laneDisplay(lane, opts = {}) {
+  const rawName = String(lane?.name || '').trim();
+  const repoField = String(lane?.repo || '').trim();
+  const rawIssue = lane?.issue;
+  const explicitZeroIssue = rawIssue === 0 || rawIssue === '0';
+  const issueNum = posInt(rawIssue);
+  const explicitRole = normalizeLaneRole(lane?.role);
+
+  if (issueNum > 0) {
+    const parsed = parseIssueLaneName(rawName, repoField, issueNum);
+    const repo = repoField || parsed?.repo || '';
+    if (repo) {
+      const title = String(lane?.title || '').trim() || lookupLaneIssueTitle(repo, issueNum, opts);
+      const role = explicitRole || parsed?.role || '';
+      return { kind: 'issue', repo, issue: issueNum, job: '', title, role, rawName };
+    }
+  }
+
+  const jobParsed = parseJobLaneName(rawName, repoField);
+  if (jobParsed) {
+    return { kind: 'job', repo: jobParsed.repo, issue: 0, job: jobParsed.job, title: '', role: 'job', rawName };
+  }
+  const jobField = String(lane?.job || '').trim();
+  if (repoField && jobField) {
+    return { kind: 'job', repo: repoField, issue: 0, job: jobField, title: '', role: 'job', rawName };
+  }
+
+  if (!explicitZeroIssue) {
+    const parsed = parseIssueLaneName(rawName, repoField, 0);
+    if (parsed) {
+      const repo = repoField || parsed.repo;
+      const title = String(lane?.title || '').trim() || lookupLaneIssueTitle(repo, parsed.issue, opts);
+      const role = explicitRole || parsed.role || '';
+      return { kind: 'issue', repo, issue: parsed.issue, job: '', title, role, rawName };
+    }
+  }
+
+  return { kind: 'fallback', repo: repoField, issue: 0, job: '', title: '', role: explicitRole, rawName };
+}
+
 /**
  * Recently merged issues within `hours` (default 24h), newest first. Reads `recentDone` / `status.recent_done`,
  * merged queue entries, and `merged` events (deduped by repo#issue) so it works with both drover#96 and older servers.
@@ -3435,19 +3555,63 @@ function laneStateTone(st) {
   return '';
 }
 
+const ROLE_TONES = {
+  impl: 'g',
+  fix: 'a',
+  review: 'l',
+  verify: 'l',
+  design: 'c',
+  architect: 'p',
+  spike: 'p',
+  job: 'c',
+};
+
+/** Structured lane role pill (`impl`, `fix`, `review`, `design`, `architect`, `spike`, `job`, …). */
+function laneRoleBadge(role) {
+  const r = normalizeLaneRole(role);
+  if (!r) return '';
+  const tone = ROLE_TONES[r] || '';
+  return `<span class="lbl role${tone ? ` s-${tone}` : ''}" data-lane-role="${esc(r)}">${esc(r)}</span>`;
+}
+
+/** Stage + role pill(s) for lane metadata rows, deduplicating into a single pill when stage and role match. */
+function laneStageRoleHtml(stage, role) {
+  const s = String(stage || '').trim();
+  const r = normalizeLaneRole(role);
+  if (s && r && s === r) {
+    const tone = ROLE_TONES[r] || STAGE_TONES[s] || 'g';
+    return `<span class="lbl stage role s-${tone}" data-stage="${esc(s)}" data-lane-role="${esc(r)}">${esc(r)}</span>`;
+  }
+  return [stageBadge(s), laneRoleBadge(r)].filter(Boolean).join(' ');
+}
+
+/** Structured primary header for a `[lanes]` row: `repo · #issue` + title, `repo · job`, or fallback `name`. */
+function laneHeadHtml(disp) {
+  const tip = disp.rawName ? ` title="${esc(disp.rawName)}"` : '';
+  if (disp.kind === 'issue') {
+    const titleHtml = disp.title ? `<span class="lane-title" data-lane-title>${esc(disp.title)}</span>` : '';
+    return `<span class="rt lane-head" data-lane-head="issue"${tip}><span class="lane-id"><b>${esc(disp.repo)}</b> <span class="m">·</span> <b>#${esc(disp.issue)}</b></span>${titleHtml}</span>`;
+  }
+  if (disp.kind === 'job') {
+    return `<span class="rt lane-head" data-lane-head="job"${tip}><span class="lane-id"><b>${esc(disp.repo)}</b> <span class="m">·</span> <b>${esc(disp.job)}</b></span></span>`;
+  }
+  return `<span class="rt lane-head" data-lane-head="fallback"${tip}><span class="lane-id"><b>${esc(disp.rawName)}</b></span></span>`;
+}
+
 /** Compact lane telemetry badges for [lanes] rows: stage, role, provider/account, model, effort, tok/s, age, PR # (no raw cwd). */
-function laneMetaHtml(lane, q = null, nowSec = Math.floor(Date.now() / 1000)) {
+function laneMetaHtml(lane, q = null, nowSec = Math.floor(Date.now() / 1000), disp = null) {
   const t = laneTelemetry(lane, q, nowSec);
-  const stage = q?.stage || (['architect', 'design', 'verify'].includes(lane?.role) ? lane.role : '');
-  const prHref = t.prNumber ? anvilLink('pulls', lane?.repo, t.prNumber, t.prUrl) : '';
+  const d = disp || laneDisplay(lane, { q });
+  const stage = d.kind === 'job' ? '' : (q?.stage || (['architect', 'design', 'verify'].includes(d.role) ? d.role : ''));
+  const repo = d.repo || lane?.repo || '';
+  const prHref = t.prNumber ? anvilLink('pulls', repo, t.prNumber, t.prUrl) : '';
   const prHtml = t.prNumber
     ? (prHref
       ? `<a class="lnk" href="${esc(prHref)}" target="_blank" rel="noopener" data-pr-link>PR #${t.prNumber}</a>`
       : `<span class="lbl" data-pr-link>PR #${t.prNumber}</span>`)
     : '';
   const parts = [
-    stageBadge(stage),
-    t.role && t.role !== stage ? `<span class="lbl" data-lane-role>${esc(t.role)}</span>` : '',
+    laneStageRoleHtml(stage, d.role),
     t.providerAccount ? `<span class="lbl" data-lane-acct>${esc(t.providerAccount)}</span>` : '',
     t.model ? `<span class="lbl lane-model" data-lane-model title="${esc(t.model)}">${esc(t.model)}</span>` : '',
     t.effort ? `<span class="lbl" data-lane-effort>${esc(t.effort)}</span>` : '',
@@ -3459,16 +3623,24 @@ function laneMetaHtml(lane, q = null, nowSec = Math.floor(Date.now() / 1000)) {
   return `<span class="rs wrap lane-meta">${parts.join(' ')}</span>`;
 }
 
-/** Lane detail drawer header: telemetry badges, issue/PR links, stop & kill (with confirmation) controls. */
+/** Lane detail drawer header: structured summary, raw Shed session ID, telemetry badges, issue/PR links, stop & kill controls. */
 function laneSheetHeaderHtml(lane, q = null, nowSec = Math.floor(Date.now() / 1000)) {
   const t = laneTelemetry(lane, q, nowSec);
-  const stage = q?.stage || (['architect', 'design', 'verify'].includes(lane?.role) ? lane.role : '');
-  const issueNum = posInt(lane?.issue);
-  const issueHref = lane?.repo && issueNum ? anvilLink('issues', lane.repo, issueNum, q?.issue_url) : '';
-  const prHref = t.prNumber ? anvilLink('pulls', lane?.repo, t.prNumber, t.prUrl) : '';
+  const disp = laneDisplay(lane, {
+    q,
+    queue: state.queue,
+    issues: state.issues,
+    status: state.status,
+    recentDone: state.recentDone,
+  });
+  const stage = disp.kind === 'job' ? '' : (q?.stage || (['architect', 'design', 'verify'].includes(disp.role) ? disp.role : ''));
+  const repo = disp.repo || lane?.repo || '';
+  const issueNum = disp.kind === 'issue' ? disp.issue : posInt(lane?.issue);
+  const issueHref = repo && issueNum ? anvilLink('issues', repo, issueNum, q?.issue_url) : '';
+  const prHref = t.prNumber ? anvilLink('pulls', repo, t.prNumber, t.prUrl) : '';
   const links = [
-    issueHref ? `<a class="lnk" href="${esc(issueHref)}" target="_blank" rel="noopener" data-issue-link>${esc(lane.repo)}#${issueNum}</a>`
-      : (lane?.repo && issueNum ? `<span class="lbl">${esc(lane.repo)}#${issueNum}</span>` : ''),
+    issueHref ? `<a class="lnk" href="${esc(issueHref)}" target="_blank" rel="noopener" data-issue-link>${esc(repo)}#${esc(issueNum)}</a>`
+      : (repo && issueNum ? `<span class="lbl">${esc(repo)}#${esc(issueNum)}</span>` : ''),
     t.prNumber ? (prHref
       ? `<a class="lnk" href="${esc(prHref)}" target="_blank" rel="noopener" data-pr-link>PR #${t.prNumber}</a>`
       : `<span class="lbl" data-pr-link>PR #${t.prNumber}</span>`) : '',
@@ -3476,8 +3648,7 @@ function laneSheetHeaderHtml(lane, q = null, nowSec = Math.floor(Date.now() / 10
   ].filter(Boolean);
   const badges = [
     t.state ? `<span class="tag ${laneStateTone(t.state)}" data-lane-state>${esc(t.state)}</span>` : '',
-    stageBadge(stage),
-    t.role && t.role !== stage ? `<span class="lbl" data-lane-role>${esc(t.role)}</span>` : '',
+    laneStageRoleHtml(stage, disp.role),
     t.providerAccount ? `<span class="lbl" data-lane-acct>${esc(t.providerAccount)}</span>` : '',
     t.model ? `<span class="lbl lane-model" data-lane-model title="${esc(t.model)}">${esc(t.model)}</span>` : '',
     t.effort ? `<span class="lbl" data-lane-effort>${esc(t.effort)}</span>` : '',
@@ -3487,8 +3658,18 @@ function laneSheetHeaderHtml(lane, q = null, nowSec = Math.floor(Date.now() / 10
     t.rss ? `<span class="lbl" data-lane-rss>${esc(t.rss)}</span>` : '',
     t.exit != null && !t.live ? `<span class="lbl ${t.exit === 0 ? 'ok' : 'bad'}" data-lane-exit>exit ${t.exit}</span>` : '',
   ].filter(Boolean);
+  const summaryHtml = disp.kind === 'issue'
+    ? `<p class="lane-sheet-sum" data-lane-sheet-summary><b>${esc(disp.repo)}</b> <span class="m">·</span> <b>#${esc(disp.issue)}</b>${disp.title ? ` <span class="lane-sheet-title">${esc(disp.title)}</span>` : ''}</p>`
+    : disp.kind === 'job'
+      ? `<p class="lane-sheet-sum" data-lane-sheet-summary><b>${esc(disp.repo)}</b> <span class="m">·</span> <b>${esc(disp.job)}</b></p>`
+      : '';
+  const shedHtml = disp.rawName
+    ? `<p class="lane-shed-row m">shed <code data-lane-shed>${esc(disp.rawName)}</code></p>`
+    : '';
   return `
     <div class="lane-hdr" data-lane-hdr="${esc(lane?.name || '')}">
+      ${summaryHtml}
+      ${shedHtml}
       ${badges.length ? `<div class="lane-meta-row" data-lane-meta>${badges.join(' ')}</div>` : ''}
       ${links.length ? `<p class="lnks">${links.join(' ')}</p>` : ''}
       <div class="bar lane-ctl" data-lane-controls>
@@ -3496,7 +3677,7 @@ function laneSheetHeaderHtml(lane, q = null, nowSec = Math.floor(Date.now() / 10
           <button id="lane-stop" type="button" data-lane-act="stop"><span>stop</span></button>
           <button id="lane-kill" type="button" class="bad" data-lane-act="kill"><span>kill</span></button>
         ` : ''}
-        ${lane?.repo && issueNum ? `<button id="lane-issue" type="button"><span>issue #${issueNum}</span></button>` : ''}
+        ${repo && issueNum ? `<button id="lane-issue" type="button"><span>issue #${issueNum}</span></button>` : ''}
         <button id="lane-refresh" type="button"><span>↻ tail</span></button>
       </div>
       ${t.live ? `
@@ -4643,14 +4824,33 @@ function renderLanes() {
   const activeN = groups.needs.length + groups.working.length + groups.gate.length;
 
   const qByKey = queueMapByKey(state.queue);
+  const titlesByKey = new Map();
+  const addTitle = (repo, num, title) => {
+    const r = String(repo || '').trim();
+    const n = posInt(num);
+    const t = String(title || '').trim();
+    if (r && n && t && !titlesByKey.has(queueKey(r, n))) titlesByKey.set(queueKey(r, n), t);
+  };
+  for (const it of state.issues || []) addTitle(it?.repo, it?.number ?? it?.issue, it?.title);
+  for (const it of state.closedIssues || []) addTitle(it?.repo, it?.number ?? it?.issue, it?.title);
+  for (const it of state.recentDone || []) addTitle(it?.repo, it?.issue ?? it?.number, it?.title);
+  for (const it of state.status?.recent_done || []) addTitle(it?.repo, it?.issue ?? it?.number, it?.title);
+  for (const it of state.status?.queue || []) addTitle(it?.repo, it?.issue ?? it?.number, it?.title);
+  for (const it of state.status?.issues || []) addTitle(it?.repo, it?.number ?? it?.issue, it?.title);
+
   const laneRow = (l) => {
-    const q = qByKey.get(queueKey(l.repo, l.issue)) || null;
+    const q = l.repo && posInt(l.issue) > 0 ? (qByKey.get(queueKey(l.repo, l.issue)) || null) : null;
+    const disp = laneDisplay(l, { q, titlesByKey, queue: state.queue });
+    const qEff = q || (disp.kind === 'issue' ? (qByKey.get(queueKey(disp.repo, disp.issue)) || null) : null);
+    const tip = l.name ? ` title="${esc(l.name)}"` : '';
+    const moKey = `${esc(`lane:${l.name}`)}${disp.kind === 'issue' ? ` ${esc(queueKey(disp.repo, disp.issue))}` : ''}`;
+    const spriteRole = ['rev', 'review', 'verify', 'architect', 'design'].includes(disp.role || l.role) ? 'rev' : 'impl';
     return `
-    <div class="row tap" data-lane-name="${esc(l.name)}" data-mo-key="${esc(`lane:${l.name}`)}${l.repo && l.issue ? ` ${esc(queueKey(l.repo, l.issue))}` : ''}">
-      ${spriteIcon(['rev', 'verify', 'architect', 'design'].includes(l.role) ? 'rev' : 'impl', '>')}
+    <div class="row tap" data-lane-name="${esc(l.name)}"${tip} data-mo-key="${moKey}">
+      ${spriteIcon(spriteRole, '>')}
       <div class="rm">
-        <span class="rt"><b>${esc(l.name)}</b> ${l.repo && l.issue ? `${esc(l.repo)}#${esc(l.issue)}` : ''}</span>
-        ${laneMetaHtml(l, q)}
+        ${laneHeadHtml(disp)}
+        ${laneMetaHtml(l, qEff, undefined, disp)}
       </div>
       <span class="tag ${laneStateTone(l.state)}">${esc(l.state)}</span>
     </div>`;
@@ -5895,7 +6095,10 @@ async function laneAction(act, name) {
 
 async function openLaneTail(name) {
   const lane = (state.lanes || []).find((l) => l.name === name) || { name };
-  const q = lane.repo && lane.issue ? queueEntry(lane.repo, lane.issue) : null;
+  const disp = laneDisplay(lane);
+  const issueRepo = disp.kind === 'issue' ? disp.repo : lane.repo;
+  const issueNum = disp.kind === 'issue' ? disp.issue : posInt(lane.issue);
+  const q = issueRepo && issueNum ? queueEntry(issueRepo, issueNum) : null;
   const loadTail = async (logHost) => {
     if (!logHost) return;
     logHost.innerHTML = '<p class="m">loading log tail…</p>';
@@ -5937,9 +6140,9 @@ async function openLaneTail(name) {
       else { killYes.disabled = false; killYes.removeAttribute('aria-busy'); }
     });
     root.querySelector('#lane-issue')?.addEventListener('click', () => {
-      if (!lane.repo || !lane.issue) return;
-      const iss = (state.issues || []).find((x) => x.repo === lane.repo && x.number === Number(lane.issue));
-      openIssueSheet(iss || { repo: lane.repo, number: Number(lane.issue), title: q?.title || `(issue #${lane.issue})`, body: '' });
+      if (!issueRepo || !issueNum) return;
+      const iss = (state.issues || []).find((x) => x.repo === issueRepo && x.number === issueNum);
+      openIssueSheet(iss || { repo: issueRepo, number: issueNum, title: q?.title || `(issue #${issueNum})`, body: '' });
     });
     root.querySelector('#lane-refresh')?.addEventListener('click', () => loadTail(logHost));
     loadTail(logHost);

@@ -52,12 +52,12 @@
   .row-act button{height:28px;padding:0 10px;font-size:var(--fs-meta)}
   .btn-resume{border-color:color-mix(in srgb,var(--g) 55%,var(--edge));color:var(--g)}
   .btn-pause{border-color:color-mix(in srgb,var(--a) 55%,var(--edge));color:var(--a)}
-  /* design / architect approval cards + stage badges */
-  .lbl.stage.s-g{color:var(--g);border-color:color-mix(in srgb,var(--g) 45%,transparent)}
-  .lbl.stage.s-p{color:var(--p);border-color:color-mix(in srgb,var(--p) 45%,transparent)}
-  .lbl.stage.s-c{color:var(--c);border-color:color-mix(in srgb,var(--c) 45%,transparent)}
-  .lbl.stage.s-l{color:var(--l);border-color:color-mix(in srgb,var(--l) 45%,transparent)}
-  .lbl.stage.s-a{color:var(--a);border-color:color-mix(in srgb,var(--a) 45%,transparent)}
+  /* design / architect approval cards + stage & lane role badges */
+  .lbl.stage.s-g,.lbl.role.s-g{color:var(--g);border-color:color-mix(in srgb,var(--g) 45%,transparent)}
+  .lbl.stage.s-p,.lbl.role.s-p{color:var(--p);border-color:color-mix(in srgb,var(--p) 45%,transparent)}
+  .lbl.stage.s-c,.lbl.role.s-c{color:var(--c);border-color:color-mix(in srgb,var(--c) 45%,transparent)}
+  .lbl.stage.s-l,.lbl.role.s-l{color:var(--l);border-color:color-mix(in srgb,var(--l) 45%,transparent)}
+  .lbl.stage.s-a,.lbl.role.s-a{color:var(--a);border-color:color-mix(in srgb,var(--a) 45%,transparent)}
   .ask-imgs{margin:var(--s2) 0;padding-bottom:var(--s1)}
   .ask-imgs img{display:block;max-width:70vw;object-fit:cover;border:1px solid var(--edge)}
   @media (min-width:700px){.ask-imgs img{height:calc(var(--hit) * 4)}}
@@ -152,6 +152,11 @@
   .sch-fold[open] .sch-tw{transform:rotate(90deg)}
   .sch-list{padding-left:var(--s2);border-left:1px solid var(--line)}
   /* #48: rich lane telemetry & controls, Queue done 24h, backlog drawer, verdict history */
+  .lane-head{display:flex;align-items:baseline;gap:var(--s2);flex:1 1 100%;min-width:0;max-width:100%;overflow:hidden}
+  .lane-id{flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .lane-title{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .lane-sheet-sum{margin:0 0 var(--s1);overflow-wrap:anywhere}
+  .lane-shed-row{margin:0 0 var(--s1);font-size:var(--fs-meta);overflow-wrap:anywhere}
   .lane-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1);white-space:normal;max-width:100%}
   .lane-meta .lbl,.lane-meta-row .lbl{max-width:100%;overflow:hidden;text-overflow:ellipsis}
   .lane-hdr{margin-bottom:var(--s2);padding-bottom:var(--s2);border-bottom:1px solid var(--line)}
@@ -324,6 +329,6 @@
     <div id="sheet-body" class="sb"></div>
   </div>
 </div>
-<script type="module" src="/app.js?v=28"></script>
+<script type="module" src="/app.js?v=29"></script>
 </body>
 </html>
