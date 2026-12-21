@@ -421,6 +421,7 @@ impl DesktopBackend {
                 actor: Some(actor),
                 spike: false,
                 spike_timebox_secs: None,
+                from_pr: None,
             };
             match session.client.queue_add(&req).await {
                 Ok(_) => {

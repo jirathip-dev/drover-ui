@@ -74,6 +74,8 @@ pub struct FfiQueueEntry {
     pub lane: Option<String>,
     pub pr_number: Option<u64>,
     pub pr_url: Option<String>,
+    #[uniffi(default = false)]
+    pub pr_draft: bool,
     pub issue_url: Option<String>,
     pub title: Option<String>,
     pub head_sha: Option<String>,
@@ -217,6 +219,20 @@ pub struct FfiAccountSummary {
     pub accounts: Vec<FfiAccountInfo>,
 }
 
+/// Open pull request on the forge not currently tracked in Drover's queue.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiExternalPrInfo {
+    pub number: u64,
+    pub title: String,
+    pub head_branch: String,
+    pub base_branch: String,
+    pub draft: bool,
+    pub issue: Option<u64>,
+    pub author: Option<String>,
+    pub url: String,
+    pub updated_at: Option<i64>,
+}
+
 /// Status summary for one managed repo.
 #[allow(
     clippy::struct_excessive_bools,
@@ -239,6 +255,8 @@ pub struct FfiRepoStatus {
     pub web_url: String,
     pub max_rounds: u32,
     pub heavy: bool,
+    #[uniffi(default = [])]
+    pub external_prs: Vec<FfiExternalPrInfo>,
 }
 
 /// Snapshot returned by `GET /api/v1/status`.
@@ -289,6 +307,8 @@ pub struct FfiFleetIssue {
     pub stage: Option<FfiIssueStage>,
     pub round: u32,
     pub pr_number: Option<u64>,
+    #[uniffi(default = false)]
+    pub pr_draft: bool,
     pub lane: Option<String>,
     pub blocked_by: Vec<u64>,
     pub waiting: Option<String>,

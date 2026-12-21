@@ -19,12 +19,13 @@ pub use client::{
 pub use error::ClientError;
 pub use models::{
     AccountInfo, AccountSummary, AskAnswerRequest, AskCreateRequest, AskRecord, DEFAULT_DONE_HOURS,
-    DEFAULT_EVENTS_LIMIT, DashboardStats, DriveReport, DriveRequest, EventRecord, EventsQuery, FleetIssue,
-    HealthResponse, HeavyHolder, HeavySlots, HostIssue, HostPr, IssueCreateRequest, IssueStage, JobInfo, JobMetric,
-    JobOpenIssue, JobRecord, LaneActionResult, LaneControlRequest, LaneInfo, LaneTail, OkResult, OpsRepoRequest,
-    PrDiff, QueueAddRequest, QueueBlockersRequest, QueueEntry, QueueParkRequest, QueueParkResult, QueueRemoveResult,
-    QueueReorderRequest, QueueResponse, RecentDoneItem, RepoPauseRequest, RepoSetupSnapshot, RepoStatus, SetupGap,
-    SetupSnapshot, SpikeDecision, SpikeState, StageVerdict, StatusSnapshot, UpdateConflict, UsageWindow, WorkflowState,
+    DEFAULT_EVENTS_LIMIT, DashboardStats, DriveReport, DriveRequest, EventRecord, EventsQuery, ExternalPrInfo,
+    FleetIssue, HealthResponse, HeavyHolder, HeavySlots, HostIssue, HostPr, IssueCreateRequest, IssueStage, JobInfo,
+    JobMetric, JobOpenIssue, JobRecord, LaneActionResult, LaneControlRequest, LaneInfo, LaneTail, OkResult,
+    OpsRepoRequest, PrDiff, QueueAddRequest, QueueBlockersRequest, QueueEntry, QueueParkRequest, QueueParkResult,
+    QueueRemoveResult, QueueReorderRequest, QueueResponse, RecentDoneItem, RepoPauseRequest, RepoSetupSnapshot,
+    RepoStatus, SetupGap, SetupSnapshot, SpikeDecision, SpikeState, StageVerdict, StatusSnapshot, UpdateConflict,
+    UsageWindow, WorkflowState,
 };
 pub use sha256::{Sha256Hasher, sha256_file, sha256_hex};
 pub use sse::{MAX_FRAME, SseEvent, SseFrame, SseParser};

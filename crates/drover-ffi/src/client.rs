@@ -336,6 +336,7 @@ impl DroverFfiClient {
             actor,
             spike,
             spike_timebox_secs,
+            from_pr: None,
         };
         runtime::run(async move { Ok(client.queue_add(&req).await?.into()) }).await
     }

@@ -277,6 +277,22 @@
   .jmet-row{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:var(--s1) var(--s2);padding:var(--s1) 0;border-bottom:1px solid var(--line);font-size:var(--fs-meta)}
   .jmet-row:last-child{border-bottom:0}
   .jmet-val{font-variant-numeric:tabular-nums;white-space:nowrap}
+  /* Outside-agent & draft PRs strip, pills, and 1-tap actions (#70) */
+  .lbl.draft{color:var(--a);border-color:color-mix(in srgb,var(--a) 55%,transparent)}
+  .lbl.outside{color:var(--c);border-color:color-mix(in srgb,var(--c) 55%,transparent)}
+  .chip-pr{font-style:normal;font-size:10px;padding:0 4px;border:1px solid currentColor;border-radius:4px;margin-left:2px;white-space:nowrap}
+  .chip-pr.draft{color:var(--a)}.chip-pr.outside{color:var(--c)}
+  .ext-hdr-pill{font-size:var(--fs-meta);text-transform:none}
+  .ext-sec{margin:var(--s2) 0 var(--s1);border:1px solid var(--line);border-radius:6px;padding:0 var(--s2);background:color-mix(in srgb,var(--card) 65%,transparent)}
+  .ext-sum{list-style:none;cursor:pointer;display:flex;flex-wrap:wrap;align-items:center;gap:.6ch;padding:6px 0;color:var(--fg);font-size:var(--fs-meta);user-select:none}
+  .ext-sum::-webkit-details-marker{display:none}
+  .ext-tw{display:inline-block;color:var(--mute);transition:transform .15s}
+  .ext-sec[open] .ext-tw{transform:rotate(90deg)}
+  .ext-row{align-items:flex-start;padding:var(--s2) 0}
+  .ext-row:last-child{border-bottom:0}
+  .ext-row .row-act{flex-wrap:wrap;justify-content:flex-end}
+  .ext-br{max-width:26ch;overflow:hidden;text-overflow:ellipsis}
+  .btn-ready{color:var(--a)}.btn-adopt{color:var(--g)}
 </style>
 </head>
 <body>
@@ -308,6 +324,6 @@
     <div id="sheet-body" class="sb"></div>
   </div>
 </div>
-<script type="module" src="/app.js?v=27"></script>
+<script type="module" src="/app.js?v=28"></script>
 </body>
 </html>

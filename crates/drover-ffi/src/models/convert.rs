@@ -1,19 +1,19 @@
 //! Conversions from `drover-client` domain models into `UniFFI` records and enums.
 
 use drover_client::models::{
-    AccountInfo, AccountSummary, AskRecord, DashboardStats, DriveReport, EventRecord, FleetIssue, HealthResponse,
-    HeavyHolder, HeavySlots, HostIssue, HostPr, IssueStage, JobMetric, JobOpenIssue, JobRecord, LaneActionResult,
-    LaneInfo, LaneTail, QueueEntry, QueueParkResult, QueueResponse, RecentDoneItem, RepoSetupSnapshot, RepoStatus,
-    SetupGap, SetupSnapshot, StatusSnapshot, UsageWindow,
+    AccountInfo, AccountSummary, AskRecord, DashboardStats, DriveReport, EventRecord, ExternalPrInfo, FleetIssue,
+    HealthResponse, HeavyHolder, HeavySlots, HostIssue, HostPr, IssueStage, JobMetric, JobOpenIssue, JobRecord,
+    LaneActionResult, LaneInfo, LaneTail, QueueEntry, QueueParkResult, QueueResponse, RecentDoneItem,
+    RepoSetupSnapshot, RepoStatus, SetupGap, SetupSnapshot, StatusSnapshot, UsageWindow,
 };
 use drover_client::{BoardSnapshot, BoardState, ConnectionState, SseEvent};
 
 use super::{
     FfiAccountInfo, FfiAccountSummary, FfiAskRecord, FfiBoardSnapshot, FfiBoardState, FfiConnectionState,
-    FfiDashboardStats, FfiDriveReport, FfiEventRecord, FfiFleetIssue, FfiHealth, FfiHeavyHolder, FfiHeavySlots,
-    FfiHostIssue, FfiHostPr, FfiIssueStage, FfiJobMetric, FfiJobOpenIssue, FfiJobRecord, FfiLaneActionResult,
-    FfiLaneInfo, FfiLaneTail, FfiQueueEntry, FfiQueueParkResult, FfiQueueResponse, FfiRecentDone, FfiRepoSetup,
-    FfiRepoStatus, FfiSetupGap, FfiSetupSnapshot, FfiStatusSnapshot, FfiStreamEvent, FfiUsageWindow,
+    FfiDashboardStats, FfiDriveReport, FfiEventRecord, FfiExternalPrInfo, FfiFleetIssue, FfiHealth, FfiHeavyHolder,
+    FfiHeavySlots, FfiHostIssue, FfiHostPr, FfiIssueStage, FfiJobMetric, FfiJobOpenIssue, FfiJobRecord,
+    FfiLaneActionResult, FfiLaneInfo, FfiLaneTail, FfiQueueEntry, FfiQueueParkResult, FfiQueueResponse, FfiRecentDone,
+    FfiRepoSetup, FfiRepoStatus, FfiSetupGap, FfiSetupSnapshot, FfiStatusSnapshot, FfiStreamEvent, FfiUsageWindow,
 };
 
 fn to_u64(value: usize) -> u64 {
@@ -85,6 +85,7 @@ impl From<QueueEntry> for FfiQueueEntry {
             lane: v.lane,
             pr_number: v.pr_number,
             pr_url: v.pr_url,
+            pr_draft: v.pr_draft,
             issue_url: v.issue_url,
             title: v.title,
             head_sha: v.head_sha,
@@ -256,6 +257,22 @@ impl From<AccountSummary> for FfiAccountSummary {
     }
 }
 
+impl From<ExternalPrInfo> for FfiExternalPrInfo {
+    fn from(v: ExternalPrInfo) -> Self {
+        Self {
+            number: v.number,
+            title: v.title,
+            head_branch: v.head_branch,
+            base_branch: v.base_branch,
+            draft: v.draft,
+            issue: v.issue,
+            author: v.author,
+            url: v.url,
+            updated_at: v.updated_at,
+        }
+    }
+}
+
 impl From<RepoStatus> for FfiRepoStatus {
     fn from(v: RepoStatus) -> Self {
         Self {
@@ -274,6 +291,7 @@ impl From<RepoStatus> for FfiRepoStatus {
             web_url: v.web_url,
             max_rounds: v.max_rounds,
             heavy: v.heavy,
+            external_prs: v.external_prs.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -330,6 +348,7 @@ impl From<FleetIssue> for FfiFleetIssue {
             stage: v.stage.map(Into::into),
             round: v.round,
             pr_number: v.pr_number,
+            pr_draft: v.pr_draft,
             lane: v.lane,
             blocked_by: v.blocked_by,
             waiting: v.waiting,

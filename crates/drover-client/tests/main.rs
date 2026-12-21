@@ -87,6 +87,7 @@ async fn write_actions_roundtrip() {
             actor: Some("ui".into()),
             spike: false,
             spike_timebox_secs: None,
+            from_pr: None,
         })
         .await
         .unwrap();
@@ -673,6 +674,58 @@ async fn watch_board_stops_permanently_on_update_refresh_401_and_403() {
         assert!(final_state.last_error.is_some());
         assert_eq!(mock_state.stream_hits.load(Ordering::SeqCst), 1);
     }
+}
+
+#[test]
+fn external_prs_and_pr_draft_deserialize_with_defaults_and_full_payload() {
+    let legacy_status: drover_client::StatusSnapshot =
+        serde_json::from_str(r#"{"now":100,"repos":[{"name":"drover-ui","paused":false}]}"#).unwrap();
+    assert_eq!(legacy_status.repos[0].external_prs, Vec::new());
+
+    let legacy_entry: drover_client::QueueEntry = serde_json::from_str(r#"{"repo":"drover-ui","issue":70}"#).unwrap();
+    assert!(!legacy_entry.pr_draft);
+
+    let full_status: drover_client::StatusSnapshot = serde_json::from_str(
+        r#"{
+            "now": 200,
+            "repos": [{
+                "name": "drover-ui",
+                "external_prs": [
+                    {
+                        "number": 71,
+                        "title": "feat: outside agent PR",
+                        "head_branch": "codex/feat-70",
+                        "base_branch": "staging",
+                        "draft": true,
+                        "issue": 70,
+                        "author": "codex",
+                        "url": "https://anvil.example/drover-ui/pulls/71",
+                        "updated_at": 190
+                    },
+                    { "number": 72, "author": null, "updated_at": null }
+                ]
+            }]
+        }"#,
+    )
+    .unwrap();
+    let prs = &full_status.repos[0].external_prs;
+    assert_eq!(prs.len(), 2);
+    assert_eq!(prs[0].number, 71);
+    assert!(prs[0].draft);
+    assert_eq!(prs[0].issue, Some(70));
+    assert_eq!(prs[0].author.as_deref(), Some("codex"));
+    assert_eq!(prs[1].number, 72);
+    assert!(!prs[1].draft);
+    assert_eq!(prs[1].author, None);
+    assert_eq!(prs[1].updated_at, None);
+
+    let draft_entry: drover_client::QueueEntry =
+        serde_json::from_str(r#"{"repo":"drover-ui","issue":70,"pr_number":71,"pr_draft":true}"#).unwrap();
+    assert!(draft_entry.pr_draft);
+
+    let draft_issue: drover_client::FleetIssue =
+        serde_json::from_str(r#"{"repo":"drover-ui","number":70,"title":"t","pr_number":71,"pr_draft":true}"#).unwrap();
+    assert!(draft_issue.pr_draft);
 }
 
 #[tokio::test]

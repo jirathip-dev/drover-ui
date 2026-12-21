@@ -181,6 +181,8 @@ pub struct QueueEntry {
     #[serde(default)]
     pub pr_url: Option<String>,
     #[serde(default)]
+    pub pr_draft: bool,
+    #[serde(default)]
     pub issue_url: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
@@ -440,6 +442,28 @@ pub struct AccountSummary {
     pub accounts: Vec<AccountInfo>,
 }
 
+/// Open pull request on the forge not currently tracked in Drover's queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalPrInfo {
+    pub number: u64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub head_branch: String,
+    #[serde(default)]
+    pub base_branch: String,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
+}
+
 /// Status summary for one managed repository.
 #[allow(
     clippy::struct_excessive_bools,
@@ -476,6 +500,8 @@ pub struct RepoStatus {
     pub max_rounds: u32,
     #[serde(default)]
     pub heavy: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_prs: Vec<ExternalPrInfo>,
 }
 
 /// Snapshot returned by `GET /api/v1/status`.
@@ -562,6 +588,8 @@ pub struct FleetIssue {
     pub round: u32,
     #[serde(default)]
     pub pr_number: Option<u64>,
+    #[serde(default)]
+    pub pr_draft: bool,
     #[serde(default)]
     pub lane: Option<String>,
     #[serde(default)]

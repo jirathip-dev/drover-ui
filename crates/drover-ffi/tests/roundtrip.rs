@@ -24,15 +24,34 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
 
+fn tiny_drover_status_payload() -> serde_json::Value {
+    json!({
+        "now": 500,
+        "repos": [{
+            "name": "demo",
+            "paused": false,
+            "external_prs": [{
+                "number": 91,
+                "title": "WIP from codex",
+                "head_branch": "codex/wip",
+                "base_branch": "staging",
+                "draft": true,
+                "issue": 7,
+                "author": "codex",
+                "url": "https://anvil.example/demo/pulls/91",
+                "updated_at": 495
+            }]
+        }]
+    })
+}
+
 async fn spawn_tiny_drover() -> String {
     let app = Router::new()
         .route("/api/v1/health", get(|| async { Json(json!({ "ok": true, "version": "0.9", "sha": "deadbeef" })) }))
-        .route("/api/v1/status", get(|| async {
-            Json(json!({ "now": 500, "repos": [{ "name": "demo", "paused": false }] }))
-        }))
+        .route("/api/v1/status", get(|| async { Json(tiny_drover_status_payload()) }))
         .route("/api/v1/stats", get(|| async { Json(json!({ "merged_7d": 4, "queued": 1 })) }))
         .route("/api/v1/queue", get(|| async {
-            Json(json!({ "items": [{ "repo": "demo", "issue": 7, "position": 0, "stage": "queued" }], "recent_done": [], "done_hours": 24 }))
+            Json(json!({ "items": [{ "repo": "demo", "issue": 7, "position": 0, "stage": "queued", "pr_number": 91, "pr_draft": true }], "recent_done": [], "done_hours": 24 }))
         }))
         .route("/api/v1/lanes", get(|| async { Json(json!([])) }))
         .route("/api/v1/asks", get(|| async {
@@ -101,6 +120,16 @@ impl BoardListener for TestListener {
     }
 }
 
+fn assert_refreshed_snapshot(refreshed: &FfiBoardState) {
+    assert!(!refreshed.stale && refreshed.snapshot.fetched_at == 500 && refreshed.snapshot.asks.len() == 1);
+    let status = refreshed.snapshot.status.as_ref().unwrap();
+    assert_eq!(status.repos[0].external_prs.len(), 1);
+    assert_eq!(status.repos[0].external_prs[0].number, 91);
+    assert!(status.repos[0].external_prs[0].draft);
+    assert!(refreshed.snapshot.queue[0].pr_draft);
+    assert_eq!(refreshed.snapshot.jobs.as_ref().map(Vec::len), Some(1));
+}
+
 #[tokio::test]
 async fn ffi_client_hydrates_cache_refreshes_and_mutates() {
     assert_eq!(ffi_version(), env!("CARGO_PKG_VERSION"));
@@ -129,8 +158,7 @@ async fn ffi_client_hydrates_cache_refreshes_and_mutates() {
     assert!(health.ok && health.sha == "deadbeef");
 
     let refreshed = client.refresh(24, 50).await.unwrap();
-    assert!(!refreshed.stale && refreshed.snapshot.fetched_at == 500 && refreshed.snapshot.asks.len() == 1);
-    assert_eq!(refreshed.snapshot.jobs.as_ref().map(Vec::len), Some(1));
+    assert_refreshed_snapshot(&refreshed);
     assert_eq!(client.jobs(None).await.unwrap().len(), 1);
     assert!(
         client

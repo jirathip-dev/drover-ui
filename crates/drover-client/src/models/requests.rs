@@ -13,6 +13,8 @@ pub struct QueueAddRequest {
     pub spike: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spike_timebox_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_pr: Option<u64>,
 }
 
 /// Body for `POST /api/v1/queue/{repo}/reorder`.

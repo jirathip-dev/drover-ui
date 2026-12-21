@@ -40,7 +40,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, isActiveQueueItem, activeQueueItems, pickQueueEntry, queueMapByKey, queuedKeySet, issueSheetActions, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, eventDrawerKind, extractVerdict, isActiveLane, heavySlots, shedAccounts, shedAccountGroups, providerShort, providerTitle, quotaTone, fmtResetIn, paceLeftPct, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, blockedHtml, dagLayout, dagNeighbors, dagShown, dagGeom, dagWidth, dagPath, dagSvg, DAG, DAG_TIGHT, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive, FLEET_OPS, JOB_RUN_HOLD_MS, isJobLaneLive, hasLiveJobLane, savedJobStatus, normalizeJobsPayload, fmtCadence, fmtCompactDur, jobTiming, effectiveJobStatus, jobToneTag, fmtMetricValue, metricTrend, jobOpenIssue, groupJobsByRepo, opsSummary, jobEventsFor, parseGapScope, parseGapIssue, normalizeGap, setupFromEvents, normalizeSetup, filterSetupGroups, DONE_WINDOWS, normalizeDoneHours, doneWindowLabel, fmtAge, fmtTokS, fmtBytes, laneTelemetry, recentDoneItems, filterBacklogIssues, verdictBodyMatches, issueVerdicts };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, isActiveQueueItem, activeQueueItems, pickQueueEntry, queueMapByKey, queuedKeySet, issueSheetActions, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, eventDrawerKind, extractVerdict, isActiveLane, heavySlots, shedAccounts, shedAccountGroups, providerShort, providerTitle, quotaTone, fmtResetIn, paceLeftPct, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, blockedHtml, dagLayout, dagNeighbors, dagShown, dagGeom, dagWidth, dagPath, dagSvg, DAG, DAG_TIGHT, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive, FLEET_OPS, JOB_RUN_HOLD_MS, isJobLaneLive, hasLiveJobLane, savedJobStatus, normalizeJobsPayload, fmtCadence, fmtCompactDur, jobTiming, effectiveJobStatus, jobToneTag, fmtMetricValue, metricTrend, jobOpenIssue, groupJobsByRepo, opsSummary, jobEventsFor, parseGapScope, parseGapIssue, normalizeGap, setupFromEvents, normalizeSetup, filterSetupGroups, DONE_WINDOWS, normalizeDoneHours, doneWindowLabel, fmtAge, fmtTokS, fmtBytes, laneTelemetry, recentDoneItems, filterBacklogIssues, verdictBodyMatches, issueVerdicts, statusQueueItems, isPrDraft, normalizeExternalPr, collectExternalAndDraftPrs, tallyExternalPrs, repoPrCounts, prCountParts, markPrReadyPath, adoptPrPayload };",
     )
 );
 
@@ -800,7 +800,7 @@ function sheetSandbox(st = {}) {
   const b = boardSandbox(st);
   vm.runInContext(
     slice(appSrc, "function relAge(", "function dayBucket(") +
-      "globalThis.__g = { gatesHtml, hostStripHtml, hostSheetHtml, setupBadgeHtml, setupSummaryHtml, setupSheetHtml, repoCapsHtml, prInlineHtml, roundTag, askRoundTag, stepperHtml, ciChipHtml, laneMetaHtml, laneSheetHeaderHtml, doneSectionHtml, verdictsHtml, backlogListHtml };",
+      "globalThis.__g = { gatesHtml, hostStripHtml, hostSheetHtml, setupBadgeHtml, setupSummaryHtml, setupSheetHtml, repoCapsHtml, prInlineHtml, roundTag, askRoundTag, stepperHtml, ciChipHtml, laneMetaHtml, laneSheetHeaderHtml, doneSectionHtml, repoPrChipHintHtml, queuePrHeaderPillHtml, externalPrsSectionHtml, verdictsHtml, backlogListHtml };",
     b.ctx,
   );
   return { ...b, g: b.ctx.__g };
@@ -5466,4 +5466,373 @@ test("#64: index.html includes stacked window CSS and bumps app.js cache buster"
   const m = html.match(/\/app\.js\?v=(\d+)/);
   assert.ok(m && Number(m[1]) >= 27, `app.js cache buster bumped (got ${m?.[0]})`);
 });
+
+// ---- #70: outside-agent & draft PRs in Queue with 1-tap [adopt] and [mark ready] ----
+
+const NOW70 = 1_750_000_000;
+const STATUS70 = {
+  repos: [
+    {
+      name: "alpha",
+      provider: "anvil",
+      slug: "alpha",
+      in_flight: 1,
+      configured_cap: 3,
+      external_prs: [
+        {
+          number: 41,
+          title: "Add caching layer",
+          head_branch: "claude/cache",
+          base_branch: "staging",
+          draft: true,
+          issue: 12,
+          author: "claude",
+          url: "http://127.0.0.1:7781/api/v1/repos/alpha/pulls/41",
+          updated_at: NOW70 - 1800,
+        },
+        {
+          number: 42,
+          title: "Fix retry backoff",
+          head_branch: "codex/retry",
+          base_branch: "staging",
+          draft: false,
+          issue: null,
+          author: "codex",
+          url: "http://127.0.0.1:7781/api/v1/repos/alpha/pulls/42",
+          updated_at: NOW70 - 600,
+        },
+      ],
+    },
+    {
+      name: "beta",
+      provider: "anvil",
+      slug: "beta",
+      in_flight: 0,
+      configured_cap: 2,
+      external_prs: [
+        {
+          number: 7,
+          title: "Refactor parser",
+          head_branch: "feat/parser",
+          base_branch: "main",
+          draft: false,
+          issue: 3,
+          author: "dev",
+          updated_at: NOW70 - 3600,
+        },
+      ],
+    },
+    {
+      name: "gamma",
+      provider: "anvil",
+      slug: "gamma",
+      in_flight: 0,
+      configured_cap: 2,
+    },
+  ],
+  queue_items: [
+    { repo: "alpha", issue: 19, stage: "impl", pr_number: 55, pr_draft: true },
+  ],
+  open_asks: [],
+};
+
+test("#70: pure helpers collect, dedupe, tally, filter outside/draft PRs and build action payloads", () => {
+  // Graceful empty fallback when external_prs / pr_draft are absent or null
+  assert.deepEqual(pure.collectExternalAndDraftPrs({ status: { repos: [{ name: "a" }] }, queue: [] }), []);
+  assert.deepEqual(pure.collectExternalAndDraftPrs({ status: { repos: [{ name: "a", external_prs: null }] }, queue: [] }), []);
+  assert.deepEqual(pure.tallyExternalPrs([]), { draft: 0, outside: 0, total: 0 });
+  assert.equal(pure.repoPrCounts({ repos: [{ name: "a" }] }, []).size, 0);
+  assert.equal(pure.isPrDraft({ repo: "a", issue: 1, pr_number: 2 }, { repos: [] }), false);
+
+  // isPrDraft checks item.pr_draft and /api/v1/status queue_items (top-level or per-repo)
+  assert.equal(pure.isPrDraft({ repo: "alpha", issue: 19, pr_number: 55 }, STATUS70), true);
+  assert.equal(pure.isPrDraft({ repo: "alpha", issue: 20, pr_number: 56, pr_draft: true }, {}), true);
+  assert.equal(
+    pure.isPrDraft(
+      { repo: "beta", issue: 9, pr_number: 90 },
+      { repos: [{ name: "beta", queue_items: [{ issue: 9, pr_number: 90, pr_draft: true }] }] },
+    ),
+    true,
+  );
+
+  // Collects external PRs + tracked draft PRs, deduping by repo#pr and sorting drafts first
+  const queue = [
+    { repo: "alpha", issue: 19, stage: "impl", pr_number: 55, title: "Tracked draft PR" },
+    { repo: "alpha", issue: 12, stage: "review", pr_number: 41, pr_draft: true },
+    { repo: "alpha", issue: 99, stage: "merged", pr_number: 88, pr_draft: true },
+  ];
+  const all = pure.collectExternalAndDraftPrs({ status: STATUS70, queue });
+  assert.deepEqual(
+    all.map((p) => `${p.repo}#${p.number}:d=${p.draft ? 1 : 0}:e=${p.external ? 1 : 0}:t=${p.tracked ? 1 : 0}`),
+    [
+      "alpha#41:d=1:e=1:t=1",
+      "alpha#55:d=1:e=0:t=1",
+      "alpha#42:d=0:e=1:t=0",
+      "beta#7:d=0:e=1:t=0",
+    ],
+    "drafts sort before ready outside PRs; merged drafts are excluded; duplicate repo#pr merges tracked state",
+  );
+  assert.deepEqual(pure.tallyExternalPrs(all), { draft: 2, outside: 2, total: 4 });
+
+  // Repo filter & search filter
+  assert.deepEqual(
+    pure.collectExternalAndDraftPrs({ status: STATUS70, queue, repoFilter: "beta" }).map((p) => p.number),
+    [7],
+  );
+  assert.deepEqual(
+    pure.collectExternalAndDraftPrs({ status: STATUS70, queue, search: "codex/retry" }).map((p) => p.number),
+    [42],
+  );
+  assert.deepEqual(
+    pure.collectExternalAndDraftPrs({ status: STATUS70, queue, search: "draft" }).map((p) => p.number),
+    [41, 55],
+  );
+
+  // Per-repo counts
+  const counts = pure.repoPrCounts(STATUS70, queue);
+  assert.deepEqual(counts.get("alpha"), { draft: 2, outside: 1, total: 3 });
+  assert.deepEqual(counts.get("beta"), { draft: 0, outside: 1, total: 1 });
+  assert.equal(counts.get("gamma"), undefined);
+  assert.deepEqual(
+    pure.prCountParts({ draft: 2, outside: 1 }).map((p) => p.text),
+    ["draft 2", "outside 1"],
+  );
+
+  // Action path & payload builders
+  assert.equal(pure.markPrReadyPath("my repo", 41), "/api/v1/repos/my%20repo/pulls/41/ready");
+  assert.deepEqual(pure.adoptPrPayload({ repo: "alpha", number: 41, issue: 12 }), {
+    repo: "alpha",
+    from_pr: 41,
+    actor: "ui",
+    issue: 12,
+  });
+  assert.deepEqual(pure.adoptPrPayload({ repo: "alpha", number: 42 }), {
+    repo: "alpha",
+    from_pr: 42,
+    actor: "ui",
+  });
+});
+
+test("#70: Queue hides outside/draft strip and pills when empty, and renders pills, strip, badges, and actions when present", () => {
+  // Empty fallback: zero pills, zero strip
+  const empty = sheetSandbox({
+    status: { repos: [{ name: "gamma", in_flight: 0, configured_cap: 2 }], open_asks: [] },
+    queueFilter: "queued",
+    queue: [{ repo: "gamma", issue: 1, stage: "impl", pr_number: 10 }],
+  });
+  empty.t.renderQueue();
+  assert.ok(!empty.host.innerHTML.includes("data-ext-prs-sec"), "empty status hides outside/draft strip");
+  assert.ok(!empty.host.innerHTML.includes("data-ext-prs-jump"), "empty status hides header pill");
+  assert.ok(!empty.host.innerHTML.includes("chip-pr"), "empty status adds no repo chip pill");
+  assert.ok(!empty.host.innerHTML.includes("data-pr-draft"), "non-draft PR row omits draft badge");
+
+  // Populated Queue: repo chip pills, header pill, collapsible strip, tracked draft row badge
+  const sb = sheetSandbox({
+    status: STATUS70,
+    queueFilter: "queued",
+    queue: [
+      { repo: "alpha", issue: 19, stage: "impl", pr_number: 55, pr_draft: true, title: "WIP draft feature" },
+      { repo: "alpha", issue: 21, stage: "review", pr_number: 58, pr_draft: false, title: "Ready PR" },
+    ],
+    issues: [{ repo: "alpha", number: 19, title: "WIP draft feature" }],
+  });
+  sb.t.renderQueue();
+  const html = sb.host.innerHTML;
+
+  // Repo chip pills: alpha has draft 2 + outside 1; beta has outside 1; gamma has none
+  const chip = (r) => html.split(`data-active-repo="${r}"`)[1].split("</button>")[0];
+  assert.match(chip("alpha"), /data-repo-draft="2">draft 2<\/i> <i class="chip-pr outside" data-repo-outside="1">outside 1<\/i>/);
+  assert.match(chip("beta"), /data-repo-outside="1">outside 1<\/i>/);
+  assert.ok(!chip("gamma").includes("chip-pr"), "repo with no external/draft PRs has clean chip");
+
+  // Queue header pill shows scoped total (draft 2, outside 2)
+  assert.match(html, /data-ext-prs-jump[^>]*><span><i class="chip-pr draft" data-hdr-draft="2">draft 2<\/i> <i class="chip-pr outside" data-hdr-outside="2">outside 2<\/i><\/span>/);
+
+  // Collapsible outside / draft PRs strip renders PR #, title, branch, tags, Anvil link, [mark ready], [adopt]
+  assert.match(html, /<details class="ext-sec" data-ext-prs-sec open>/);
+  assert.match(html, /outside \/ draft PRs \(4\)/);
+  const extRow = (r, n) => html.split(`data-ext-pr-repo="${r}" data-ext-pr-num="${n}"`)[1].split("</div>")[0] + html.split(`data-ext-pr-repo="${r}" data-ext-pr-num="${n}"`)[1].split("data-ext-pr-repo=")[0];
+  const r41 = extRow("alpha", 41);
+  assert.match(r41, /<a class="lnk" href="https:\/\/localhost:3443\/alpha\/pulls\/41" target="_blank" rel="noopener" data-ext-pr-link>PR #41<\/a>/);
+  assert.match(r41, /Add caching layer/);
+  assert.match(r41, /data-ext-tag="draft">draft<\/span> <span class="lbl outside" data-ext-tag="outside">outside<\/span>/);
+  assert.match(r41, /data-ext-branch title="claude\/cache → staging">claude\/cache<\/span>/);
+  assert.match(r41, /data-ext-issue>#12<\/span>/);
+  assert.match(r41, /data-pr-ready-repo="alpha" data-pr-ready-num="41"[^>]*><span>mark ready<\/span>/);
+  assert.match(r41, /data-pr-adopt-repo="alpha" data-pr-adopt-num="41" data-pr-adopt-issue="12"[^>]*><span>adopt<\/span>/);
+
+  const r42 = extRow("alpha", 42);
+  assert.ok(!r42.includes("data-pr-ready-repo"), "ready outside PR has no [mark ready] button");
+  assert.ok(!r42.includes("data-pr-adopt-repo"), "unlinked outside PR omits [adopt] button");
+
+  const r7 = extRow("beta", 7);
+  assert.ok(!r7.includes("data-pr-ready-repo"), "ready outside PR has no [mark ready] button");
+  assert.match(r7, /data-pr-adopt-repo="beta" data-pr-adopt-num="7" data-pr-adopt-issue="3"[^>]*><span>adopt<\/span>/);
+
+  const r55 = extRow("alpha", 55);
+  assert.match(r55, /data-ext-tag="draft">draft<\/span> <span class="lbl queued" data-ext-tag="tracked">tracked<\/span>/);
+  assert.match(r55, /data-pr-ready-repo="alpha" data-pr-ready-num="55"/, "tracked draft PR shows [mark ready]");
+  assert.ok(!r55.includes("data-pr-adopt-repo"), "already-tracked draft PR omits [adopt]");
+
+  // Tracked queue row shows draft badge on pr_draft: true, omits on pr_draft: false
+  const qRow = (n) => html.split(`data-issue-num="${n}"`)[1].split("data-issue-num=")[0];
+  assert.match(qRow(19), /<span class="lbl draft" data-pr-draft>draft<\/span>/);
+  assert.ok(!qRow(21).includes("data-pr-draft"));
+
+  // Repo filter scopes the strip & header pill; collapsed state hides rows; XSS payloads are escaped
+  sb.ctx.state.repoFilter = "beta";
+  sb.t.renderQueue();
+  assert.match(sb.host.innerHTML, /outside \/ draft PRs \(1\)/);
+  assert.ok(sb.host.innerHTML.includes('data-ext-pr-repo="beta" data-ext-pr-num="7"'));
+  assert.ok(!sb.host.innerHTML.includes('data-ext-pr-repo="alpha"'));
+
+  sb.ctx.state.extPrsExpanded = false;
+  sb.t.renderQueue();
+  assert.match(sb.host.innerHTML, /<details class="ext-sec" data-ext-prs-sec>/);
+  assert.ok(!sb.host.innerHTML.includes("data-ext-prs-list"), "collapsed strip omits rows");
+
+  const xssHtml = sb.g.externalPrsSectionHtml([{
+    repo: "r<1>",
+    number: 9,
+    title: "<img src=x onerror=alert(1)>",
+    head_branch: "feat/<bad>",
+    base_branch: "main",
+    draft: true,
+    issue: null,
+    author: "<script>",
+    url: "javascript:alert(1)",
+    updated_at: NOW70 - 60,
+    external: true,
+    tracked: false,
+  }], { expanded: true, nowSec: NOW70 });
+  assert.ok(!xssHtml.includes("<img") && !xssHtml.includes("<script>") && !xssHtml.includes("javascript:"), "XSS fields escaped and non-http URL dropped");
+});
+
+test("#70: renderQueue scopes [data-pr-ready-repo] and [data-pr-adopt-repo] listeners to #main, not open sheets", () => {
+  const { t, ctx, host } = boardSandbox({ tab: "queue", status: STATUS70, queue: [] });
+  let sheetReadyBindings = 0;
+  let mainReadyBindings = 0;
+  const sheetBtn = {
+    dataset: { prReadyRepo: "alpha", prReadyNum: "55" },
+    addEventListener: () => { sheetReadyBindings++; },
+  };
+  const mainBtn = {
+    dataset: { prReadyRepo: "alpha", prReadyNum: "41" },
+    addEventListener: () => { mainReadyBindings++; },
+  };
+  ctx.document.querySelectorAll = (sel) => (sel === "[data-pr-ready-repo]" ? [sheetBtn, mainBtn] : []);
+  host.querySelectorAll = (sel) => (sel === "[data-pr-ready-repo]" ? [mainBtn] : []);
+
+  t.renderQueue();
+  t.renderQueue();
+  assert.equal(sheetReadyBindings, 0, "renderQueue must not attach listeners to sheet buttons outside #main");
+  assert.equal(mainReadyBindings, 2, "renderQueue binds #main buttons on each render");
+});
+
+test("#70: Issue detail sheet shows draft badge and [mark ready] action for draft PRs", async () => {
+  const apiCalls = [];
+  const toasts = [];
+  let closed = 0;
+  let refreshed = 0;
+  const sb = issueSheetSandbox({
+    status: STATUS70,
+    queue: [
+      { repo: "alpha", issue: 19, stage: "impl", pr_number: 55, pr_draft: true },
+      { repo: "alpha", issue: 21, stage: "review", pr_number: 58, pr_draft: false },
+    ],
+    events: [],
+  });
+  Object.assign(sb.ctx, {
+    api: async (url, opts) => { apiCalls.push([url, opts?.method, opts?.body]); return { ok: true }; },
+    showToast: (m, t) => toasts.push([m, t]),
+    closeSheet: () => { closed++; },
+    refresh: () => { refreshed++; },
+  });
+
+  // Draft PR: shows draft badge and #iss-mark-ready button; clicking calls /ready and closes sheet
+  const draftSheet = sb.open({ repo: "alpha", number: 19, title: "WIP draft feature" });
+  assert.match(draftSheet.html, /<span class="lbl draft" data-pr-draft>draft<\/span>/);
+  assert.match(draftSheet.html, /id="iss-mark-ready"[^>]*data-pr-ready-repo="alpha" data-pr-ready-num="55"[^>]*><span>mark ready<\/span>/);
+  await sb.el("iss-mark-ready").click();
+  assert.deepEqual(apiCalls, [
+    ["/api/v1/repos/alpha/pulls/55/ready", "POST", JSON.stringify({ actor: "ui" })],
+  ]);
+  assert.equal(closed, 1, "sheet closes after successful mark ready");
+  assert.equal(refreshed, 1, "board refreshes after mark ready");
+  assert.deepEqual(toasts[0], ["marked alpha PR #55 ready", "g"]);
+
+  // Non-draft PR: omits draft badge and #iss-mark-ready button
+  const readySheet = sb.open({ repo: "alpha", number: 21, title: "Ready PR" });
+  assert.ok(!readySheet.html.includes("data-pr-draft"), "ready PR omits draft badge in sheet");
+  assert.equal(sb.el("iss-mark-ready"), null, "ready PR omits [mark ready] button in sheet");
+
+  // Malformed PR number from API is rejected by posInt and never injected into HTML attributes
+  const badPrSheet = sb.open({ repo: "alpha", number: 22, title: "Bad PR", pr_number: '55" onclick="alert(1)', pr_draft: true });
+  assert.ok(!badPrSheet.html.includes("onclick="), "malformed pr_number cannot inject HTML attributes");
+  assert.equal(sb.el("iss-mark-ready"), null, "malformed pr_number omits [mark ready] button");
+});
+
+test("#70: markPrReady and adoptExternalPr hit expected endpoints, guard busy state, and handle 422/errors", async () => {
+  const { ctx } = boardSandbox({ tab: "queue", status: STATUS70, queue: [] });
+  const calls = [];
+  const toasts = [];
+  let refreshed = 0;
+  let nextHandler = async () => ({ ok: true });
+  Object.assign(ctx, {
+    api: async (url, opts) => {
+      calls.push([url, opts?.method, opts?.body ? JSON.parse(opts.body) : null]);
+      return nextHandler(url, opts);
+    },
+    showToast: (m, t) => toasts.push([m, t]),
+    refresh: () => { refreshed++; },
+  });
+
+  // 1. adoptExternalPr with linked issue posts { repo, from_pr, issue, actor } to /api/v1/queue
+  assert.equal(await ctx.adoptExternalPr("alpha", 41, 12), true);
+  assert.deepEqual(calls.at(-1), ["/api/v1/queue", "POST", { repo: "alpha", from_pr: 41, actor: "ui", issue: 12 }]);
+  assert.deepEqual(toasts.at(-1), ["adopted alpha#12 (PR #41)", "g"]);
+  assert.equal(refreshed, 1);
+
+  // 2. adoptExternalPr without issue surfaces the backend's 422 without retrying /api/v1/queue/adopt
+  calls.length = 0;
+  nextHandler = async () => { throw new Error("422: missing field `issue`"); };
+  assert.equal(await ctx.adoptExternalPr("alpha", 42, null), false);
+  assert.deepEqual(calls, [
+    ["/api/v1/queue", "POST", { repo: "alpha", from_pr: 42, actor: "ui" }],
+  ]);
+  assert.deepEqual(toasts.at(-1), ["adopt failed: 422: missing field `issue`", "r"]);
+  assert.equal(refreshed, 1, "failed adopt does not trigger refresh");
+  assert.equal(ctx.state.prActionBusy.size, 0, "busy state cleared after 422 failure");
+
+  // 3. adoptExternalPr does NOT retry on semantic rejections (including errors mentioning 422)
+  calls.length = 0;
+  nextHandler = async () => { throw new Error("BASE_MISMATCH: PR #422 base branch must be staging"); };
+  assert.equal(await ctx.adoptExternalPr("alpha", 422, 12), false);
+  assert.equal(calls.length, 1, "semantic rejection must not retry");
+  assert.deepEqual(toasts.at(-1), ["adopt failed: BASE_MISMATCH: PR #422 base branch must be staging", "r"]);
+
+  // 4. markPrReady guards against concurrent duplicate clicks on the same PR
+  calls.length = 0;
+  let release;
+  nextHandler = () => new Promise((res) => { release = () => res({ ok: true }); });
+  const p1 = ctx.markPrReady("alpha", 41);
+  assert.equal(await ctx.markPrReady("alpha", 41), false, "second tap ignored while busy");
+  assert.equal(calls.length, 1);
+  release();
+  assert.equal(await p1, true);
+  assert.deepEqual(calls[0], ["/api/v1/repos/alpha/pulls/41/ready", "POST", { actor: "ui" }]);
+  assert.equal(ctx.state.prActionBusy.size, 0, "busy state cleared after completion");
+});
+
+test("#70: index.html includes outside/draft PR CSS and bumps app.js cache buster", () => {
+  const html = fs.readFileSync(path.join(process.cwd(), "dist/index.html"), "utf8");
+  assert.match(html, /\.lbl\.draft\{/);
+  assert.match(html, /\.lbl\.outside\{/);
+  assert.match(html, /\.ext-sec\{/);
+  assert.match(html, /\.btn-ready\{/);
+  assert.match(html, /\.btn-adopt\{/);
+  const m = html.match(/\/app\.js\?v=(\d+)/);
+  assert.ok(m && Number(m[1]) >= 28, `app.js cache buster bumped (got ${m?.[0]})`);
+});
+
 
