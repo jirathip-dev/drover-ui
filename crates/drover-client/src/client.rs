@@ -198,21 +198,19 @@ impl DroverClient {
 
     /// `GET /api/v1/health`.
     pub async fn health(&self) -> Result<HealthResponse, ClientError> {
-        self.get_json("/health").await
+        self.get_json("/health", &[]).await
     }
 
     /// `GET /api/v1/status` (with optional `done_hours` lookback).
     pub async fn status(&self, done_hours: Option<u64>) -> Result<StatusSnapshot, ClientError> {
-        let path = match done_hours {
-            Some(hours) => format!("/status?done_hours={hours}"),
-            None => "/status".to_owned(),
-        };
-        self.get_json(&path).await
+        let hours = done_hours.map(|h| h.to_string());
+        let q: Vec<_> = hours.as_deref().map(|h| ("done_hours", h)).into_iter().collect();
+        self.get_json("/status", &q).await
     }
 
     /// `GET /api/v1/stats`.
     pub async fn stats(&self) -> Result<DashboardStats, ClientError> {
-        self.get_json("/stats").await
+        self.get_json("/stats", &[]).await
     }
 
     /// `GET /api/v1/queue`, normalized whether the server returns a bare array or `{items, recent_done, done_hours}`.
@@ -222,110 +220,105 @@ impl DroverClient {
         all: bool,
         done_hours: Option<u64>,
     ) -> Result<QueueResponse, ClientError> {
-        let mut params = Vec::new();
-        if let Some(repo) = repo {
-            params.push(format!("repo={}", percent_encode(repo)));
+        let hours = done_hours.map(|h| h.to_string());
+        let mut q = Vec::new();
+        if let Some(r) = repo {
+            q.push(("repo", r));
         }
         if all {
-            params.push("all=true".to_owned());
+            q.push(("all", "true"));
         }
-        if let Some(hours) = done_hours {
-            params.push(format!("done_hours={hours}"));
+        if let Some(h) = hours.as_deref() {
+            q.push(("done_hours", h));
         }
-        let path = query_path("/queue", &params);
-        let wire: QueueWire = self.get_json(&path).await?;
+        let wire: QueueWire = self.get_json("/queue", &q).await?;
         Ok(wire.into())
     }
 
     /// `GET /api/v1/lanes`.
     pub async fn lanes(&self, repo: Option<&str>) -> Result<Vec<LaneInfo>, ClientError> {
-        let path = repo_query_path("/lanes", repo);
-        self.get_json(&path).await
+        self.get_repo_json("/lanes", repo).await
     }
 
     /// `GET /api/v1/lanes/{name}/tail`.
     pub async fn lane_tail(&self, name: &str, lines: Option<usize>) -> Result<LaneTail, ClientError> {
         let seg = safe_segment(name, "/lanes")?;
-        let path = match lines {
-            Some(count) => format!("/lanes/{seg}/tail?lines={count}"),
-            None => format!("/lanes/{seg}/tail"),
-        };
-        self.get_json(&path).await
+        let count = lines.map(|n| n.to_string());
+        let q: Vec<_> = count.as_deref().map(|n| ("lines", n)).into_iter().collect();
+        self.get_json(&format!("/lanes/{seg}/tail"), &q).await
     }
 
     /// `GET /api/v1/asks`.
     pub async fn asks(&self, repo: Option<&str>, open: bool) -> Result<Vec<AskRecord>, ClientError> {
-        let mut params = vec![format!("open={open}")];
-        if let Some(repo) = repo {
-            params.push(format!("repo={}", percent_encode(repo)));
-        }
-        self.get_json(&query_path("/asks", &params)).await
+        self.get_open_repo_json("/asks", repo, open).await
     }
 
     /// `GET /api/v1/asks/{id}/images/{name}` returning raw image bytes.
     pub async fn ask_image(&self, id: &str, name: &str) -> Result<Vec<u8>, ClientError> {
         let id_seg = safe_segment(id, "/asks")?;
         let name_seg = safe_segment(name, "/asks/images")?;
-        let path = format!("/asks/{id_seg}/images/{name_seg}");
-        self.get_bytes(&path).await
+        self.send_bytes(
+            reqwest::Method::GET,
+            &format!("/asks/{id_seg}/images/{name_seg}"),
+            &[],
+            None,
+        )
+        .await
     }
 
     /// `GET /api/v1/events`.
     pub async fn events(&self, query: &EventsQuery) -> Result<Vec<EventRecord>, ClientError> {
-        let mut params = Vec::new();
-        if let Some(repo) = &query.repo {
-            params.push(format!("repo={}", percent_encode(repo)));
+        let limit = query.limit.map(|n| n.to_string());
+        let before = query.before_seq.map(|n| n.to_string());
+        let kinds = (!query.kinds.is_empty()).then(|| query.kinds.join(","));
+        let mut q = Vec::new();
+        if let Some(r) = query.repo.as_deref() {
+            q.push(("repo", r));
         }
-        if let Some(limit) = query.limit {
-            params.push(format!("limit={limit}"));
+        if let Some(l) = limit.as_deref() {
+            q.push(("limit", l));
         }
-        if let Some(before_seq) = query.before_seq {
-            params.push(format!("before_seq={before_seq}"));
+        if let Some(b) = before.as_deref() {
+            q.push(("before_seq", b));
         }
-        if !query.kinds.is_empty() {
-            let joined = query.kinds.join(",");
-            params.push(format!("kind={}", percent_encode(&joined)));
+        if let Some(k) = kinds.as_deref() {
+            q.push(("kind", k));
         }
-        self.get_json(&query_path("/events", &params)).await
+        self.get_json("/events", &q).await
     }
 
     /// `GET /api/v1/issues`.
     pub async fn issues(&self, repo: Option<&str>, open: bool) -> Result<Vec<FleetIssue>, ClientError> {
-        let mut params = vec![format!("open={open}")];
-        if let Some(repo) = repo {
-            params.push(format!("repo={}", percent_encode(repo)));
-        }
-        self.get_json(&query_path("/issues", &params)).await
+        self.get_open_repo_json("/issues", repo, open).await
     }
 
     /// `GET /api/v1/repos/{repo}/issues`.
     pub async fn repo_issues(&self, repo: &str) -> Result<Vec<HostIssue>, ClientError> {
         let seg = safe_segment(repo, "/repos")?;
-        self.get_json(&format!("/repos/{seg}/issues")).await
+        self.get_json(&format!("/repos/{seg}/issues"), &[]).await
     }
 
     /// `GET /api/v1/repos/{repo}/prs`.
     pub async fn repo_prs(&self, repo: &str, open: bool) -> Result<Vec<HostPr>, ClientError> {
         let seg = safe_segment(repo, "/repos")?;
-        self.get_json(&format!("/repos/{seg}/prs?open={open}")).await
+        self.get_json(&format!("/repos/{seg}/prs"), &[("open", bool_str(open))])
+            .await
     }
 
     /// `GET /api/v1/repos/{repo}/prs/{number}/diff`.
     pub async fn pr_diff(&self, repo: &str, number: u64) -> Result<PrDiff, ClientError> {
         let seg = safe_segment(repo, "/repos")?;
-        self.get_json(&format!("/repos/{seg}/prs/{number}/diff")).await
+        self.get_json(&format!("/repos/{seg}/prs/{number}/diff"), &[]).await
     }
 
     /// `GET /api/v1/setup`.
     pub async fn setup(&self, repo: Option<&str>) -> Result<SetupSnapshot, ClientError> {
-        let path = repo_query_path("/setup", repo);
-        self.get_json(&path).await
+        self.get_repo_json("/setup", repo).await
     }
 
     /// `GET /api/v1/jobs`, normalized whether the server returns a bare array or `{ jobs: [...] }`.
     pub async fn jobs(&self, repo: Option<&str>) -> Result<Vec<JobInfo>, ClientError> {
-        let path = repo_query_path("/jobs", repo);
-        let wire: JobsWire = self.get_json(&path).await?;
+        let wire: JobsWire = self.get_repo_json("/jobs", repo).await?;
         Ok(wire.into())
     }
 
@@ -414,7 +407,8 @@ impl DroverClient {
     /// `DELETE /api/v1/queue/{repo}/{issue}`.
     pub async fn queue_remove(&self, repo: &str, issue: u64) -> Result<QueueRemoveResult, ClientError> {
         let seg = safe_segment(repo, "/queue")?;
-        self.delete_json(&format!("/queue/{seg}/{issue}")).await
+        self.send_json(reqwest::Method::DELETE, &format!("/queue/{seg}/{issue}"), &[], None)
+            .await
     }
 
     /// `POST /api/v1/queue/{repo}/reorder`.
@@ -462,19 +456,25 @@ impl DroverClient {
     /// `POST /api/v1/lanes/{name}/stop`.
     pub async fn lane_stop(&self, name: &str, actor: Option<&str>) -> Result<LaneActionResult, ClientError> {
         let seg = safe_segment(name, "/lanes")?;
-        let body = LaneControlRequest {
-            actor: actor.map(str::to_owned),
-        };
-        self.post_json(&format!("/lanes/{seg}/stop"), &body).await
+        self.post_json(
+            &format!("/lanes/{seg}/stop"),
+            &LaneControlRequest {
+                actor: actor.map(str::to_owned),
+            },
+        )
+        .await
     }
 
     /// `POST /api/v1/lanes/{name}/kill`.
     pub async fn lane_kill(&self, name: &str, actor: Option<&str>) -> Result<LaneActionResult, ClientError> {
         let seg = safe_segment(name, "/lanes")?;
-        let body = LaneControlRequest {
-            actor: actor.map(str::to_owned),
-        };
-        self.post_json(&format!("/lanes/{seg}/kill"), &body).await
+        self.post_json(
+            &format!("/lanes/{seg}/kill"),
+            &LaneControlRequest {
+                actor: actor.map(str::to_owned),
+            },
+        )
+        .await
     }
 
     /// `POST /api/v1/repos/{repo}/pause`.
@@ -494,10 +494,13 @@ impl DroverClient {
 
     /// `POST /api/v1/drive`.
     pub async fn drive(&self, repo: Option<&str>) -> Result<Vec<DriveReport>, ClientError> {
-        let body = DriveRequest {
-            repo: repo.map(str::to_owned),
-        };
-        self.post_json("/drive", &body).await
+        self.post_json(
+            "/drive",
+            &DriveRequest {
+                repo: repo.map(str::to_owned),
+            },
+        )
+        .await
     }
 
     /// `POST /api/v1/repos/{repo}/issues`.
@@ -531,18 +534,62 @@ impl DroverClient {
         self.job_run(repo, job, force).await
     }
 
-    async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, ClientError> {
-        let resp = self
-            .request(reqwest::Method::GET, path)
-            .timeout(self.timeout)
-            .send()
-            .await?;
-        read_checked_body(resp, self.max_body).await
+    async fn get_repo_json<T: DeserializeOwned>(&self, path: &str, repo: Option<&str>) -> Result<T, ClientError> {
+        let q: Vec<_> = repo.map(|r| ("repo", r)).into_iter().collect();
+        self.get_json(path, &q).await
     }
 
-    async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
-        let bytes = self.get_bytes(path).await?;
+    async fn get_open_repo_json<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        repo: Option<&str>,
+        open: bool,
+    ) -> Result<T, ClientError> {
+        let mut q = vec![("open", bool_str(open))];
+        if let Some(r) = repo {
+            q.push(("repo", r));
+        }
+        self.get_json(path, &q).await
+    }
+
+    async fn send_bytes(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, ClientError> {
+        let mut url = reqwest::Url::parse(&format!("{}{API_PREFIX}{path}", self.base_url))
+            .map_err(|_| ClientError::BadUrl { url: path.to_owned() })?;
+        if !query.is_empty() {
+            let mut pairs = url.query_pairs_mut();
+            for &(k, v) in query {
+                pairs.append_pair(k, v);
+            }
+        }
+        let mut req = self.http.request(method, url).timeout(self.timeout);
+        if let Some(token) = self.bearer_token() {
+            req = req.header(AUTHORIZATION, format!("Bearer {token}"));
+        }
+        if let Some(payload) = body {
+            req = req.header(CONTENT_TYPE, "application/json").body(payload);
+        }
+        read_checked_body(req.send().await?, self.max_body).await
+    }
+
+    async fn send_json<T: DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<Vec<u8>>,
+    ) -> Result<T, ClientError> {
+        let bytes = self.send_bytes(method, path, query, body).await?;
         Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    async fn get_json<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T, ClientError> {
+        self.send_json(reqwest::Method::GET, path, query, None).await
     }
 
     async fn post_json<B: Serialize + ?Sized, T: DeserializeOwned>(
@@ -553,49 +600,37 @@ impl DroverClient {
         let payload = serde_json::to_vec(body).map_err(|err| ClientError::Local {
             message: format!("encode request body: {err}"),
         })?;
-        let resp = self
-            .request(reqwest::Method::POST, path)
-            .header(CONTENT_TYPE, "application/json")
-            .body(payload)
-            .timeout(self.timeout)
-            .send()
-            .await?;
-        let bytes = read_checked_body(resp, self.max_body).await?;
-        Ok(serde_json::from_slice(&bytes)?)
+        self.send_json(reqwest::Method::POST, path, &[], Some(payload)).await
     }
+}
 
-    async fn delete_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
-        let resp = self
-            .request(reqwest::Method::DELETE, path)
-            .timeout(self.timeout)
-            .send()
-            .await?;
-        let bytes = read_checked_body(resp, self.max_body).await?;
-        Ok(serde_json::from_slice(&bytes)?)
+const fn bool_str(value: bool) -> &'static str {
+    if value { "true" } else { "false" }
+}
+
+fn parse_base_url(raw: &str) -> Result<reqwest::Url, ClientError> {
+    let bad = || ClientError::BadUrl { url: raw.to_owned() };
+    let parsed = reqwest::Url::parse(raw).map_err(|_| bad())?;
+    let forbidden = parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some();
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() || forbidden {
+        return Err(bad());
     }
+    Ok(parsed)
 }
 
 /// Validates and normalizes a Drover server base URL.
 pub(crate) fn validate_base_url(raw: &str) -> Result<String, ClientError> {
-    let bad = || ClientError::BadUrl { url: raw.to_owned() };
-    let parsed = reqwest::Url::parse(raw).map_err(|_| bad())?;
-    let has_forbidden_parts = parsed.query().is_some()
-        || parsed.fragment().is_some()
-        || !parsed.username().is_empty()
-        || parsed.password().is_some();
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() || has_forbidden_parts {
-        return Err(bad());
-    }
+    parse_base_url(raw)?;
     Ok(raw.trim_end_matches('/').to_owned())
 }
 
 /// Returns the canonical `scheme://host[:port]` origin for a valid `http`/`https` Drover server URL.
 #[must_use]
 pub fn server_origin(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    validate_base_url(trimmed).ok()?;
-    let parsed = reqwest::Url::parse(trimmed).ok()?;
-    let origin = parsed.origin();
+    let origin = parse_base_url(raw.trim()).ok()?.origin();
     origin.is_tuple().then(|| origin.ascii_serialization())
 }
 
@@ -603,10 +638,7 @@ pub fn server_origin(raw: &str) -> Option<String> {
 /// (scheme, normalized host, and effective port).
 #[must_use]
 pub fn same_server_origin(lhs: &str, rhs: &str) -> bool {
-    match (server_origin(lhs), server_origin(rhs)) {
-        (Some(a), Some(b)) => a == b,
-        _ => false,
-    }
+    matches!((server_origin(lhs), server_origin(rhs)), (Some(a), Some(b)) if a == b)
 }
 
 fn is_valid_segment_bytes(bytes: &[u8]) -> bool {
@@ -624,79 +656,31 @@ pub(crate) fn safe_segment(segment: &str, context: &str) -> Result<String, Clien
     Ok(segment.to_owned())
 }
 
-const fn hex_digit(nibble: u8) -> u8 {
-    match nibble {
-        0..=9 => b'0' + nibble,
-        _ => b'A' + (nibble - 10),
-    }
-}
-
-fn percent_encode_byte(byte: u8) -> ([u8; 3], usize) {
-    if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-        ([byte, 0, 0], 1)
-    } else {
-        ([b'%', hex_digit(byte >> 4), hex_digit(byte & 0x0f)], 3)
-    }
-}
-
-/// Percent-encodes a query parameter value (preserving RFC 3986 unreserved bytes).
-fn percent_encode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len().saturating_mul(3));
-    for byte in input.bytes() {
-        let (buf, len) = percent_encode_byte(byte);
-        for &b in buf.iter().take(len) {
-            out.push(char::from(b));
-        }
-    }
-    out
-}
-
-fn query_path(base: &str, params: &[String]) -> String {
-    if params.is_empty() {
-        base.to_owned()
-    } else {
-        format!("{base}?{}", params.join("&"))
-    }
-}
-
-fn repo_query_path(base: &str, repo: Option<&str>) -> String {
-    match repo {
-        Some(name) => format!("{base}?repo={}", percent_encode(name)),
-        None => base.to_owned(),
-    }
-}
-
 /// Reads an HTTP response body up to `max_body` bytes and maps non-2xx statuses to [`ClientError::Http`].
 async fn read_checked_body(mut resp: reqwest::Response, max_body: usize) -> Result<Vec<u8>, ClientError> {
     let status = resp.status().as_u16();
     let is_ok = (200..300).contains(&status);
+    let overflow_err = |body: &[u8]| {
+        if is_ok {
+            ClientError::Decode {
+                message: format!("response body exceeds {max_body} bytes"),
+            }
+        } else {
+            ClientError::Http {
+                status,
+                message: extract_error_message(body),
+            }
+        }
+    };
     if let Some(len) = resp.content_length()
         && u64::try_from(max_body).is_ok_and(|cap| len > cap)
     {
-        return if is_ok {
-            Err(ClientError::Decode {
-                message: format!("response body exceeds {max_body} bytes"),
-            })
-        } else {
-            Err(ClientError::Http {
-                status,
-                message: String::new(),
-            })
-        };
+        return Err(overflow_err(&[]));
     }
     let mut body = Vec::new();
     while let Some(chunk) = resp.chunk().await? {
         if body.len().saturating_add(chunk.len()) > max_body {
-            return if is_ok {
-                Err(ClientError::Decode {
-                    message: format!("response body exceeds {max_body} bytes"),
-                })
-            } else {
-                Err(ClientError::Http {
-                    status,
-                    message: extract_error_message(&body),
-                })
-            };
+            return Err(overflow_err(&body));
         }
         body.extend_from_slice(&chunk);
     }
@@ -725,13 +709,20 @@ pub(crate) fn extract_error_message(body: &[u8]) -> String {
     truncate_chars(text.trim(), MAX_ERROR_TEXT)
 }
 
+const fn is_optional_endpoint_absent(err: &ClientError) -> bool {
+    matches!(
+        err,
+        ClientError::Http {
+            status: 404 | 405 | 501,
+            ..
+        }
+    )
+}
+
 fn soft_optional_endpoint<T>(res: Result<T, ClientError>) -> (Option<T>, Option<String>) {
     match res {
         Ok(val) => (Some(val), None),
-        Err(ClientError::Http {
-            status: 404 | 405 | 501,
-            ..
-        }) => (None, None),
+        Err(err) if is_optional_endpoint_absent(&err) => (None, None),
         Err(err) => (None, Some(err.to_string())),
     }
 }
@@ -779,20 +770,19 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    fn verify_percent_encode_rfc3986_safe() {
-        let byte: u8 = kani::any();
-        let (buf, len) = percent_encode_byte(byte);
-        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
-        if unreserved {
-            assert_eq!(len, 1);
-            assert_eq!(buf[0], byte);
-        } else {
-            assert_eq!(len, 3);
-            assert_eq!(buf[0], b'%');
-            assert!(buf[1].is_ascii_hexdigit() && !buf[1].is_ascii_lowercase());
-            assert!(buf[2].is_ascii_hexdigit() && !buf[2].is_ascii_lowercase());
-            let hex_val = |h: u8| if h <= b'9' { h - b'0' } else { h - b'A' + 10 };
-            assert_eq!((hex_val(buf[1]) << 4) | hex_val(buf[2]), byte);
+    fn verify_optional_endpoint_absent_only_silences_unsupported_statuses() {
+        let err = crate::error::any_client_error();
+        let absent = is_optional_endpoint_absent(&err);
+        match &err {
+            ClientError::Http { status, .. } => {
+                assert_eq!(absent, matches!(*status, 404 | 405 | 501));
+                if matches!(*status, 401 | 403 | 429 | 500 | 502 | 503) {
+                    assert!(!absent);
+                }
+            }
+            _ => {
+                assert!(!absent);
+            }
         }
     }
 

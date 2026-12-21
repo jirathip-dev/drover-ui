@@ -5,20 +5,15 @@ use serde_json::Value;
 
 /// One held metric sample reported on a ratchet job (`GET /api/v1/jobs`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct JobMetric {
-    #[serde(default)]
     pub name: String,
-    #[serde(default)]
     pub value: Option<Value>,
-    #[serde(default)]
     pub prev_value: Option<Value>,
-    #[serde(default)]
     pub unit: String,
-    #[serde(default)]
     pub better: String,
-    #[serde(default)]
     pub slipped: bool,
-    #[serde(default, deserialize_with = "deserialize_metric_history")]
+    #[serde(deserialize_with = "deserialize_metric_history")]
     pub history: Vec<f64>,
 }
 

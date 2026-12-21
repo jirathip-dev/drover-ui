@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use drover_client::{FleetIssue, QueueEntry, RecentDoneItem, RepoStatus};
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, FontWeight, div, px};
+use gpui::{AnyElement, Context, Div, div, px};
 
 use crate::model::controller::{ActiveSheet, QueueFilter};
 use crate::model::fmt::board::{
@@ -17,93 +17,84 @@ use crate::model::theme::Palette;
 use super::DroverApp;
 use super::input::{InputTarget, text_field_box};
 use super::style::{
-    bracket_btn, card, empty_line, host_strip_summary, hsla, list_row, pill, section_heading, setup_badge_spec,
-    spark_bars, tone_hsla,
+    between, bold, bracket_btn, btn, card, chip, col, empty_line, fg, fg_bold, host_strip_summary, hsla, list_row,
+    muted, pill, row, section_heading, setup_badge_spec, spark_bars, tone_hsla, toned, wrap_row,
 };
 
 /// Renders the Queue tab body.
 pub(crate) fn render_queue_tab(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let now = now_unix_secs();
     let status = app.ui.board.snapshot.status.as_ref();
-    let mut col = div().w_full().flex().flex_col().gap(px(8.0));
-
-    col = col.child(render_queue_header(app, palette, cx));
-    if let Some(strip) = render_host_strip(status, "q-host-strip", palette, cx) {
-        col = col.child(strip);
-    }
-    col = col.child(render_filter_chips(app, palette, cx));
-    col = col.child(render_stats_grid(app, now, palette));
-    col = col.child(render_search_bar(app, palette, cx));
+    let mut body = col(8.0)
+        .child(render_queue_header(app, palette, cx))
+        .when_some(render_host_strip(status, "q-host-strip", palette, cx), Div::child)
+        .child(render_filter_chips(app, palette, cx))
+        .child(render_stats_grid(app, now, palette))
+        .child(render_search_bar(app, palette, cx));
 
     if app.ui.queue_filter == QueueFilter::Paused {
-        return col.child(render_paused_repos(app, palette, cx));
+        return body.child(render_paused_repos(app, palette, cx));
     }
-    col = col.child(render_queue_sections(app, now, palette, cx));
-    col = col.child(render_done_section(app, now, palette, cx));
+    body = body
+        .child(render_queue_sections(app, now, palette, cx))
+        .child(render_done_section(app, now, palette, cx));
     if app.ui.queue_filter == QueueFilter::All {
-        col = col.child(render_open_issues_section(app, palette, cx));
+        body = body.child(render_open_issues_section(app, palette, cx));
     }
-    col
+    body
+}
+
+/// Shared clickable Setup / Gaps header badge button.
+pub(crate) fn render_setup_badge(
+    id: &'static str,
+    app: &DroverApp,
+    palette: &Palette,
+    cx: &mut Context<DroverApp>,
+) -> Option<gpui::Stateful<Div>> {
+    let setup = normalize_setup(app.ui.board.snapshot.setup.as_ref(), &app.ui.board.snapshot.issues);
+    let (label, tone) = setup_badge_spec(&setup)?;
+    Some(
+        btn(id, label, palette, Some(tone)).on_click(cx.listener(|this, _, _, cx| {
+            this.ui.open_sheet(ActiveSheet::Setup {
+                filter: SetupFilter::All,
+                busy: false,
+            });
+            cx.notify();
+        })),
+    )
 }
 
 fn render_queue_header(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let setup = normalize_setup(app.ui.board.snapshot.setup.as_ref(), &app.ui.board.snapshot.issues);
-    let badge = setup_badge_spec(&setup);
-    let title = app.ui.prefs.pack.queue_title();
-
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
+    let busy = app.ui.drive_busy;
+    between(8.0)
+        .child(fg_bold(app.ui.prefs.pack.queue_title(), 14.0, palette))
         .child(
-            div()
-                .text_size(px(14.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(hsla(palette.fg))
-                .child(title),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .when_some(badge, |r, (label, tone)| {
-                    r.child(
-                        bracket_btn("q-setup-badge", label, palette, false, Some(tone), false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.ui.open_sheet(ActiveSheet::Setup {
-                                    filter: SetupFilter::All,
-                                    busy: false,
-                                });
-                                cx.notify();
-                            },
-                        )),
-                    )
-                })
+            row(6.0)
+                .when_some(render_setup_badge("q-setup-badge", app, palette, cx), Div::child)
                 .child(
-                    bracket_btn("q-fleets", "fleets…", palette, false, None, false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.ui.open_sheet(ActiveSheet::Fleets);
-                            cx.notify();
-                        },
-                    )),
+                    btn("q-fleets", "fleets…", palette, None).on_click(cx.listener(|this, _, _, cx| {
+                        this.ui.open_sheet(ActiveSheet::Fleets);
+                        cx.notify();
+                    })),
                 )
-                .child(render_queue_drive_btn(app.ui.drive_busy, palette, cx)),
+                .child(
+                    bracket_btn(
+                        "q-drive",
+                        if busy { "driving…" } else { "drive now" },
+                        palette,
+                        false,
+                        Some(Tone::Ok),
+                        busy,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.ui.begin_drive() {
+                            let repo = (!this.ui.repo_filter.is_empty()).then(|| this.ui.repo_filter.clone());
+                            this.backend.drive(repo);
+                            cx.notify();
+                        }
+                    })),
+                ),
         )
-}
-
-fn render_queue_drive_btn(busy: bool, palette: &Palette, cx: &mut Context<DroverApp>) -> gpui::Stateful<Div> {
-    let label = if busy { "driving…" } else { "drive now" };
-    bracket_btn("q-drive", label, palette, false, Some(Tone::Ok), busy).on_click(cx.listener(|this, _, _, cx| {
-        if this.ui.begin_drive() {
-            let repo = (!this.ui.repo_filter.is_empty()).then(|| this.ui.repo_filter.clone());
-            this.backend.drive(repo);
-            cx.notify();
-        }
-    }))
 }
 
 /// Shared clickable Host / Heavy-Slot / Provider-Quota strip opening the Limits & Barn sheet.
@@ -117,81 +108,60 @@ pub(crate) fn render_host_strip(
     if parts.is_empty() {
         return None;
     }
-    let mut row = div()
-        .id(id)
-        .w_full()
-        .px(px(10.0))
-        .py(px(6.0))
-        .rounded(px(6.0))
-        .bg(hsla(palette.card))
-        .border_1()
-        .border_color(hsla(palette.line))
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(10.0))
-        .cursor_pointer()
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.ui.open_sheet(ActiveSheet::Limits {
-                signed_out_expanded: HashSet::new(),
-            });
-            cx.notify();
-        }));
-    for (text, tone) in parts {
-        row = row.child(
-            div()
-                .text_size(px(11.0))
-                .text_color(tone_hsla(palette, tone))
-                .child(text),
-        );
-    }
-    Some(row)
+    let strip = parts.into_iter().fold(
+        wrap_row(10.0)
+            .id(id)
+            .w_full()
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(6.0))
+            .bg(hsla(palette.card))
+            .border_1()
+            .border_color(hsla(palette.line))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.ui.open_sheet(ActiveSheet::Limits {
+                    signed_out_expanded: HashSet::new(),
+                });
+                cx.notify();
+            })),
+        |r, (text, tone)| r.child(toned(text, 11.0, tone, palette)),
+    );
+    Some(strip)
 }
 
 fn render_filter_chips(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let repos: &[RepoStatus] = app
-        .ui
-        .board
-        .snapshot
-        .status
-        .as_ref()
-        .map_or(&[], |s| s.repos.as_slice());
+    let repos = app.ui.known_repos();
     let paused_count = repos.iter().filter(|r| r.paused).count();
-    let mut row = div().flex().flex_row().flex_wrap().items_center().gap(px(6.0));
-    row = add_queue_mode_chips(row, app, paused_count, palette, cx);
-    row = add_repo_filter_chips(row, app, repos, palette, cx);
-    add_selected_repo_actions(row, app, repos, palette, cx)
+    let r = add_queue_mode_chips(wrap_row(6.0), app, paused_count, palette, cx);
+    let r = add_repo_filter_chips(r, app, repos, palette, cx);
+    add_selected_repo_actions(r, app, repos, palette, cx)
 }
 
 fn add_queue_mode_chips(
-    mut row: Div,
+    mut r: Div,
     app: &DroverApp,
     paused_count: usize,
     palette: &Palette,
     cx: &mut Context<DroverApp>,
 ) -> Div {
-    let modes = [("all", QueueFilter::All), ("queued", QueueFilter::Queued)];
-    for (label, mode) in modes {
+    for (label, mode) in [("all", QueueFilter::All), ("queued", QueueFilter::Queued)] {
         let active = app.ui.queue_filter == mode && app.ui.repo_filter.is_empty();
-        row = row.child(
-            bracket_btn(format!("qf-{label}"), label, palette, active, None, false).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.ui.queue_filter = mode;
-                    this.ui.clear_repo_filter();
-                    cx.notify();
-                },
-            )),
+        r = r.child(
+            chip(format!("qf-{label}"), label, palette, active).on_click(cx.listener(move |this, _, _, cx| {
+                this.ui.queue_filter = mode;
+                this.ui.clear_repo_filter();
+                cx.notify();
+            })),
         );
     }
     if paused_count > 0 {
-        let active = app.ui.queue_filter == QueueFilter::Paused;
-        row = row.child(
+        r = r.child(
             bracket_btn(
                 "qf-paused",
                 format!("paused ({paused_count})"),
                 palette,
-                active,
+                app.ui.queue_filter == QueueFilter::Paused,
                 Some(Tone::Warn),
                 false,
             )
@@ -202,7 +172,7 @@ fn add_queue_mode_chips(
             })),
         );
     }
-    row.child(
+    r.child(
         bracket_btn(
             "qf-epics",
             if app.ui.prefs.epic_group {
@@ -224,7 +194,7 @@ fn add_queue_mode_chips(
 }
 
 fn add_repo_filter_chips(
-    mut row: Div,
+    mut r: Div,
     app: &DroverApp,
     repos: &[RepoStatus],
     palette: &Palette,
@@ -245,9 +215,8 @@ fn add_repo_filter_chips(
             repo.name.clone()
         };
         let name = repo.name.clone();
-        let active = app.ui.repo_filter == repo.name;
-        row = row.child(
-            bracket_btn(format!("qrepo-{name}"), label, palette, active, None, false).on_click(cx.listener(
+        r = r.child(
+            chip(format!("qrepo-{name}"), label, palette, app.ui.repo_filter == repo.name).on_click(cx.listener(
                 move |this, _, _, cx| {
                     if this.ui.toggle_repo_filter(&name) && this.ui.queue_filter == QueueFilter::Paused {
                         this.ui.queue_filter = QueueFilter::All;
@@ -257,38 +226,34 @@ fn add_repo_filter_chips(
             )),
         );
     }
-    row
+    r
 }
 
 fn add_selected_repo_actions(
-    mut row: Div,
+    r: Div,
     app: &DroverApp,
     repos: &[RepoStatus],
     palette: &Palette,
     cx: &mut Context<DroverApp>,
 ) -> Div {
     if app.ui.repo_filter.is_empty() {
-        return row;
+        return r;
     }
     let selected = app.ui.repo_filter.clone();
-    let is_paused = repos.iter().find(|r| r.name == selected).is_some_and(|r| r.paused);
+    let is_paused = repos.iter().find(|rp| rp.name == selected).is_some_and(|rp| rp.paused);
     let label = if is_paused { "resume repo" } else { "pause repo" };
-    row = row.child(
-        bracket_btn("qrepo-toggle-pause", label, palette, false, Some(Tone::Warn), false).on_click(cx.listener(
-            move |this, _, _, cx| {
-                let actor = this.ui.effective_actor().to_owned();
-                this.backend.set_repo_paused(selected.clone(), !is_paused, actor);
-                cx.notify();
-            },
-        )),
-    );
-    row.child(
-        bracket_btn("qrepo-clear", "clear filter", palette, false, Some(Tone::Muted), false).on_click(cx.listener(
-            |this, _, _, cx| {
-                this.ui.clear_repo_filter();
-                cx.notify();
-            },
-        )),
+    r.child(
+        btn("qrepo-toggle-pause", label, palette, Some(Tone::Warn)).on_click(cx.listener(move |this, _, _, cx| {
+            let actor = this.ui.effective_actor().to_owned();
+            this.backend.set_repo_paused(selected.clone(), !is_paused, actor);
+            cx.notify();
+        })),
+    )
+    .child(
+        btn("qrepo-clear", "clear filter", palette, Some(Tone::Muted)).on_click(cx.listener(|this, _, _, cx| {
+            this.ui.clear_repo_filter();
+            cx.notify();
+        })),
     )
 }
 
@@ -327,58 +292,33 @@ fn render_stats_grid(app: &DroverApp, now: i64, palette: &Palette) -> Div {
         ("setup gaps", gaps.to_string(), warn_if(gaps, Tone::Ok)),
     ];
 
-    let mut grid = div().w_full().flex().flex_row().flex_wrap().gap(px(6.0));
-    for (label, value, tone) in tiles {
-        grid = grid.child(stat_tile(label, &value, tone, palette));
-    }
-    grid.child(spark_stat_tile(done_7d.len(), &spark, palette))
-}
-
-fn spark_stat_tile(total_7d: usize, spark: &[usize], palette: &Palette) -> Div {
-    card(palette, None)
-        .w(px(148.0))
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(10.0))
-                        .text_color(hsla(palette.mute))
-                        .child("merged · 7d"),
+    tiles
+        .into_iter()
+        .fold(
+            div().w_full().flex().flex_row().flex_wrap().gap(px(6.0)),
+            |g, (l, v, t)| {
+                g.child(
+                    card(palette, None)
+                        .w(px(118.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(muted(l, 10.0, palette))
+                        .child(bold(v, 15.0, tone_hsla(palette, t))),
                 )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(hsla(palette.ok))
-                        .child(total_7d.to_string()),
-                ),
-        )
-        .child(spark_bars(spark, palette))
-}
-
-fn stat_tile(label: &str, value: &str, tone: Tone, palette: &Palette) -> Div {
-    card(palette, None)
-        .w(px(118.0))
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .child(
-            div()
-                .text_size(px(10.0))
-                .text_color(hsla(palette.mute))
-                .child(label.to_owned()),
+            },
         )
         .child(
-            div()
-                .text_size(px(15.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(tone_hsla(palette, tone))
-                .child(value.to_owned()),
+            card(palette, None)
+                .w(px(148.0))
+                .flex()
+                .flex_col()
+                .child(between(4.0).child(muted("merged · 7d", 10.0, palette)).child(bold(
+                    done_7d.len().to_string(),
+                    13.0,
+                    hsla(palette.ok),
+                )))
+                .child(spark_bars(&spark, palette)),
         )
 }
 
@@ -401,12 +341,8 @@ fn seven_day_spark(items: &[RecentDoneItem], now: i64) -> [usize; 7] {
 
 fn render_search_bar(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let focused = app.ui.active_input == Some(InputTarget::Search);
-    div()
+    row(8.0)
         .w_full()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
         .child(
             div().flex_1().child(
                 text_field_box(
@@ -426,30 +362,30 @@ fn render_search_bar(app: &DroverApp, palette: &Palette, cx: &mut Context<Drover
         )
         .when(!app.ui.search.is_empty(), |r| {
             r.child(
-                bracket_btn("q-search-clear", "×", palette, false, Some(Tone::Muted), false).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.ui.search.clear();
-                        cx.notify();
-                    },
-                )),
+                btn("q-search-clear", "×", palette, Some(Tone::Muted)).on_click(cx.listener(|this, _, _, cx| {
+                    this.ui.search.clear();
+                    cx.notify();
+                })),
             )
         })
         .child(
-            bracket_btn("q-backlog-btn", "backlog", palette, false, Some(Tone::Cyan), false).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.open_backlog_sheet(cx);
-                },
-            )),
+            btn("q-backlog-btn", "backlog", palette, Some(Tone::Cyan))
+                .on_click(cx.listener(|this, _, _, cx| this.open_backlog_sheet(cx))),
         )
         .child(
-            bracket_btn("q-new-issue-btn", "+ new issue", palette, false, Some(Tone::Ok), false).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.ui.open_new_issue_sheet();
-                    this.ui.active_input = Some(InputTarget::NewIssueTitle);
-                    cx.notify();
-                },
-            )),
+            btn("q-new-issue-btn", "+ new issue", palette, Some(Tone::Ok)).on_click(cx.listener(|this, _, _, cx| {
+                this.ui.open_new_issue_sheet();
+                this.ui.active_input = Some(InputTarget::NewIssueTitle);
+                cx.notify();
+            })),
         )
+}
+
+struct QueueRenderCtx<'a> {
+    app: &'a DroverApp,
+    labels_by_key: HashMap<String, &'a [String]>,
+    now: i64,
+    palette: &'a Palette,
 }
 
 fn render_queue_sections(app: &DroverApp, now: i64, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
@@ -467,250 +403,187 @@ fn render_queue_sections(app: &DroverApp, now: i64, palette: &Palette, cx: &mut 
         &app.ui.repo_filter,
         &app.ui.search,
     );
+    let ctx = QueueRenderCtx {
+        app,
+        labels_by_key,
+        now,
+        palette,
+    };
 
-    let mut col = div().w_full().flex().flex_col();
+    let mut list = col(0.0);
     if !active.is_empty() {
-        col = col.child(section_heading(
-            format!("in progress ({})", active.len()),
-            Tone::Ok,
-            palette,
-        ));
-        col = col.child(render_entry_group(
-            app,
-            "active",
-            &active,
-            &labels_by_key,
-            now,
-            palette,
-            cx,
-        ));
+        list = list
+            .child(section_heading(
+                format!("in progress ({})", active.len()),
+                Tone::Ok,
+                palette,
+            ))
+            .child(render_entry_group(&ctx, "active", &active, cx));
     }
-    col = col.child(section_heading(
+    list = list.child(section_heading(
         format!("queued ({})", queued.len()),
         Tone::Accent,
         palette,
     ));
     if queued.is_empty() {
-        col = col.child(empty_line("no queued items match filter", palette));
+        list.child(empty_line("no queued items match filter", palette))
     } else {
-        col = col.child(render_entry_group(
-            app,
-            "queued",
-            &queued,
-            &labels_by_key,
-            now,
-            palette,
-            cx,
-        ));
+        list.child(render_entry_group(&ctx, "queued", &queued, cx))
     }
-    col
 }
 
-#[allow(clippy::too_many_arguments, reason = "shared queue section renderer")]
 fn render_entry_group(
-    app: &DroverApp,
+    ctx: &QueueRenderCtx<'_>,
     section_id: &str,
     entries: &[RankedQueueEntry<'_>],
-    labels_by_key: &HashMap<String, &[String]>,
-    now: i64,
-    palette: &Palette,
     cx: &mut Context<DroverApp>,
 ) -> Div {
-    let segments = group_queue_segments(entries, labels_by_key, app.ui.prefs.epic_group);
-    let mut col = div().flex().flex_col();
+    let palette = ctx.palette;
+    let segments = group_queue_segments(entries, &ctx.labels_by_key, ctx.app.ui.prefs.epic_group);
+    let mut list = col(0.0);
     for segment in segments {
         match segment {
-            QueueSegment::Single(item) => {
-                col = col.child(render_queue_row(app, &item, false, now, palette, cx));
-            }
+            QueueSegment::Single(item) => list = list.child(render_queue_row(ctx, &item, false, cx)),
             QueueSegment::Epic { slug, items } => {
-                let collapsed = app.ui.epic_collapsed.contains(&slug);
+                let collapsed = ctx.app.ui.epic_collapsed.contains(&slug);
                 let slug_click = slug.clone();
                 let chevron = if collapsed { "▸" } else { "▾" };
-                col = col.child(
-                    div()
-                        .id(format!("epic-hdr-{section_id}-{slug}"))
-                        .px(px(6.0))
-                        .py(px(5.0))
-                        .bg(hsla(palette.card))
-                        .border_b_1()
-                        .border_color(hsla(palette.line))
-                        .cursor_pointer()
-                        .text_size(px(11.0))
-                        .text_color(hsla(palette.purple))
-                        .child(format!("{chevron} epic:{slug} ({})", items.len()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.ui.epic_collapsed.remove(&slug_click) {
-                                this.ui.epic_collapsed.insert(slug_click.clone());
-                            }
-                            cx.notify();
-                        })),
+                list = list.child(
+                    toned(
+                        format!("{chevron} epic:{slug} ({})", items.len()),
+                        11.0,
+                        Tone::Purple,
+                        palette,
+                    )
+                    .id(format!("epic-hdr-{section_id}-{slug}"))
+                    .px(px(6.0))
+                    .py(px(5.0))
+                    .bg(hsla(palette.card))
+                    .border_b_1()
+                    .border_color(hsla(palette.line))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.ui.epic_collapsed.remove(&slug_click) {
+                            this.ui.epic_collapsed.insert(slug_click.clone());
+                        }
+                        cx.notify();
+                    })),
                 );
                 if !collapsed {
                     for item in &items {
-                        col = col.child(render_queue_row(app, item, true, now, palette, cx));
+                        list = list.child(render_queue_row(ctx, item, true, cx));
                     }
                 }
             }
         }
     }
-    col
+    list
 }
 
 fn render_queue_row(
-    app: &DroverApp,
+    ctx: &QueueRenderCtx<'_>,
     item: &RankedQueueEntry<'_>,
     indented: bool,
-    now: i64,
-    palette: &Palette,
     cx: &mut Context<DroverApp>,
 ) -> gpui::Stateful<Div> {
+    let palette = ctx.palette;
     let q = item.entry;
-    let repo = q.repo.clone();
-    let issue = q.issue;
+    let (repo, issue) = (q.repo.clone(), q.issue);
     let title = q.title.clone().unwrap_or_else(|| format!("issue #{issue}"));
     let tone = stage_tone(q.stage);
     let parked = q.stage == drover_client::IssueStage::Parked;
-    let glyph = app.ui.prefs.pack.row_glyph(if parked { "needs" } else { "impl" });
-    let age = fmt_age(q.updated_at, now);
+    let glyph = ctx.app.ui.prefs.pack.row_glyph(if parked { "needs" } else { "impl" });
+    let age = fmt_age(q.updated_at, ctx.now);
 
     list_row(format!("qrow-{repo}-{issue}"), palette)
-        .when(indented, |row| row.pl(px(18.0)))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.open_issue_detail(&repo, issue, cx);
-        }))
+        .when(indented, |r| r.pl(px(18.0)))
+        .on_click(cx.listener(move |this, _, _, cx| this.open_issue_detail(&repo, issue, cx)))
         .child(
-            div()
+            row(8.0)
                 .flex_1()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .when_some(item.rank, |row, rank| {
-                    row.child(
-                        div()
-                            .min_w(px(20.0))
-                            .text_size(px(11.0))
-                            .text_color(hsla(palette.mute))
-                            .child(rank.to_string()),
-                    )
+                .when_some(item.rank, |r, rank| {
+                    r.child(muted(rank.to_string(), 11.0, palette).min_w(px(20.0)))
                 })
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(tone_hsla(palette, tone))
-                        .child(glyph),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(hsla(palette.accent))
-                        .child(format!("{}#{issue}", q.repo)),
-                )
-                .child(div().text_size(px(12.0)).text_color(hsla(palette.fg)).child(title)),
+                .child(toned(glyph, 11.0, tone, palette))
+                .child(bold(format!("{}#{issue}", q.repo), 12.0, hsla(palette.accent)))
+                .child(fg(title, 12.0, palette)),
         )
-        .child(render_queue_row_meta(q, tone, parked, &age, palette))
-}
-
-fn render_queue_row_meta(q: &QueueEntry, tone: Tone, parked: bool, age: &str, palette: &Palette) -> Div {
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .child(pill(q.stage.as_str(), tone_hsla(palette, tone)))
-        .when(parked, |r| r.child(pill("parked", hsla(palette.warn))))
-        .when(!q.blocked_by.is_empty(), |r| {
-            r.child(pill(format!("blocked({})", q.blocked_by.len()), hsla(palette.warn)))
-        })
-        .when_some(q.pr_number, |r, pr| {
-            r.child(pill(format!("PR #{pr}"), hsla(palette.cyan)))
-        })
-        .when(!age.is_empty(), |r| {
-            r.child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(hsla(palette.mute))
-                    .child(age.to_owned()),
-            )
-        })
+        .child(
+            row(6.0)
+                .child(pill(q.stage.as_str(), tone_hsla(palette, tone)))
+                .when(parked, |r| r.child(pill("parked", hsla(palette.warn))))
+                .when(!q.blocked_by.is_empty(), |r| {
+                    r.child(pill(format!("blocked({})", q.blocked_by.len()), hsla(palette.warn)))
+                })
+                .when_some(q.pr_number, |r, pr| {
+                    r.child(pill(format!("PR #{pr}"), hsla(palette.cyan)))
+                })
+                .when(!age.is_empty(), |r| r.child(muted(age, 11.0, palette))),
+        )
 }
 
 fn render_done_section(app: &DroverApp, now: i64, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let snap = &app.ui.board.snapshot;
+    let hours_cur = app.ui.prefs.done_hours;
     let items = recent_done_items(
         &snap.recent_done,
         snap.status.as_ref(),
         &snap.events,
         &app.ui.repo_filter,
         &app.ui.search,
-        app.ui.prefs.done_hours,
+        hours_cur,
         now,
     );
     let expanded = app.ui.prefs.done_expanded;
     let chevron = if expanded { "▾" } else { "▸" };
-    let win_lbl = done_window_label(app.ui.prefs.done_hours);
-
-    let hdr = div()
+    let win_lbl = done_window_label(hours_cur);
+    let wins = [24_u64, 72, 168].into_iter().fold(row(4.0), |r, h| {
+        let lbl = done_window_label(h);
+        r.child(
+            bracket_btn(
+                format!("done-win-{h}"),
+                lbl,
+                palette,
+                hours_cur == h,
+                Some(Tone::Ok),
+                false,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.ui.set_done_hours(h);
+                this.persist_prefs();
+                this.backend.set_done_hours(h);
+                cx.notify();
+            })),
+        )
+    });
+    let title = format!("{chevron} done {win_lbl} ({})", items.len());
+    let hdr = between(8.0)
         .mt(px(12.0))
         .pb(px(4.0))
         .border_b_1()
         .border_color(hsla(palette.line))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
         .child(
-            div()
+            bold(title, 11.0, hsla(palette.ok))
                 .id("done-toggle")
                 .cursor_pointer()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(hsla(palette.ok))
-                .child(format!("{chevron} done {win_lbl} ({})", items.len()))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.ui.prefs.done_expanded = !this.ui.prefs.done_expanded;
                     this.persist_prefs();
                     cx.notify();
                 })),
         )
-        .child(render_done_window_buttons(app.ui.prefs.done_hours, palette, cx));
+        .child(wins);
 
-    let mut col = div().w_full().flex().flex_col().child(hdr);
-    if expanded {
-        if items.is_empty() {
-            col = col.child(empty_line(format!("nothing merged in the last {win_lbl}"), palette));
-        } else {
-            for item in &items {
-                col = col.child(render_done_row(item, now, palette, cx));
-            }
-        }
+    let list = col(0.0).child(hdr);
+    if !expanded {
+        return list;
     }
-    col
-}
-
-fn render_done_window_buttons(current: u64, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let mut wins = div().flex().flex_row().gap(px(4.0));
-    for hours in [24_u64, 72, 168] {
-        wins = wins.child(
-            bracket_btn(
-                format!("done-win-{hours}"),
-                done_window_label(hours),
-                palette,
-                current == hours,
-                Some(Tone::Ok),
-                false,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.ui.set_done_hours(hours);
-                this.persist_prefs();
-                this.backend.set_done_hours(hours);
-                cx.notify();
-            })),
-        );
+    if items.is_empty() {
+        return list.child(empty_line(format!("nothing merged in the last {win_lbl}"), palette));
     }
-    wins
+    items
+        .iter()
+        .fold(list, |c, item| c.child(render_done_row(item, now, palette, cx)))
 }
 
 fn render_done_row(
@@ -733,32 +606,16 @@ fn render_done_row(
             cx.notify();
         }))
         .child(
-            div()
+            row(8.0)
                 .flex_1()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(div().text_size(px(12.0)).text_color(hsla(palette.ok)).child("✓"))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(hsla(palette.fg))
-                        .child(label),
-                )
-                .child(div().text_size(px(12.0)).text_color(hsla(palette.mute)).child(title)),
+                .child(toned("✓", 12.0, Tone::Ok, palette))
+                .child(fg_bold(label, 12.0, palette))
+                .child(muted(title, 12.0, palette)),
         )
         .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
+            row(6.0)
                 .when_some(sha_short, |r, s| r.child(pill(s, hsla(palette.cyan))))
-                .when(!age.is_empty(), |r| {
-                    r.child(div().text_size(px(11.0)).text_color(hsla(palette.mute)).child(age))
-                }),
+                .when(!age.is_empty(), |r| r.child(muted(age, 11.0, palette))),
         )
 }
 
@@ -788,37 +645,29 @@ fn render_open_issues_section(app: &DroverApp, palette: &Palette, cx: &mut Conte
         })
         .collect();
 
-    let mut col = div().w_full().flex().flex_col().child(section_heading(
+    let mut list = col(0.0).child(section_heading(
         format!("open issues ({})", filtered.len()),
         Tone::Muted,
         palette,
     ));
     if filtered.is_empty() {
-        return col.child(empty_line("no unqueued open issues", palette));
+        return list.child(empty_line("no unqueued open issues", palette));
     }
     for issue in filtered.iter().take(app.ui.issue_limit) {
-        col = col.child(render_open_issue_row(app, issue, palette, cx));
+        list = list.child(render_open_issue_row(app, issue, palette, cx));
     }
     if filtered.len() > app.ui.issue_limit {
         let rem = filtered.len() - app.ui.issue_limit;
-        col = col.child(
-            div().py(px(8.0)).child(
-                bracket_btn(
-                    "q-more-issues",
-                    format!("show more ({rem} left)"),
-                    palette,
-                    false,
-                    None,
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
+        list = list.child(div().py(px(8.0)).child(
+            btn("q-more-issues", format!("show more ({rem} left)"), palette, None).on_click(cx.listener(
+                |this, _, _, cx| {
                     this.ui.issue_limit += 80;
                     cx.notify();
-                })),
-            ),
-        );
+                },
+            )),
+        ));
     }
-    col
+    list
 }
 
 fn render_open_issue_row(
@@ -827,33 +676,15 @@ fn render_open_issue_row(
     palette: &Palette,
     cx: &mut Context<DroverApp>,
 ) -> gpui::Stateful<Div> {
-    let repo = issue.repo.clone();
-    let num = issue.number;
-    let repo_enq = issue.repo.clone();
+    let (repo, num, repo_enq) = (issue.repo.clone(), issue.number, issue.repo.clone());
     let enqueuing = app.ui.is_issue_enqueuing(&issue.repo, num);
     list_row(format!("open-{repo}-{num}"), palette)
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.open_issue_detail(&repo, num, cx);
-        }))
+        .on_click(cx.listener(move |this, _, _, cx| this.open_issue_detail(&repo, num, cx)))
         .child(
-            div()
+            row(8.0)
                 .flex_1()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(hsla(palette.mute))
-                        .child(format!("{}#{num}", issue.repo)),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(hsla(palette.fg))
-                        .child(issue.title.clone()),
-                ),
+                .child(muted(format!("{}#{num}", issue.repo), 12.0, palette))
+                .child(fg(issue.title.clone(), 12.0, palette)),
         )
         .child(
             bracket_btn(
@@ -866,10 +697,7 @@ fn render_open_issue_row(
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                if enqueuing {
-                    return;
-                }
-                if this.ui.begin_issue_enqueue(&repo_enq, num) {
+                if !enqueuing && this.ui.begin_issue_enqueue(&repo_enq, num) {
                     let actor = this.ui.effective_actor().to_owned();
                     this.backend.queue_add(repo_enq.clone(), num, actor, None);
                     cx.notify();
@@ -879,56 +707,38 @@ fn render_open_issue_row(
 }
 
 fn render_paused_repos(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> AnyElement {
-    let paused: Vec<&RepoStatus> = app
-        .ui
-        .board
-        .snapshot
-        .status
-        .as_ref()
-        .map_or_else(Vec::new, |st| st.repos.iter().filter(|r| r.paused).collect());
-    let mut col = div().w_full().flex().flex_col().child(section_heading(
+    let paused: Vec<&RepoStatus> = app.ui.known_repos().iter().filter(|r| r.paused).collect();
+    let mut list = col(0.0).child(section_heading(
         format!("paused repos ({})", paused.len()),
         Tone::Warn,
         palette,
     ));
     if paused.is_empty() {
-        return col
+        return list
             .child(empty_line("no paused repositories", palette))
             .into_any_element();
     }
     for repo in paused {
-        let name = repo.name.clone();
-        let name_btn = repo.name.clone();
-        col = col.child(
+        let (name, name_btn) = (repo.name.clone(), repo.name.clone());
+        list = list.child(
             list_row(format!("paused-repo-{name}"), palette)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.ui.set_repo_filter(&name);
                     this.ui.queue_filter = QueueFilter::All;
                     cx.notify();
                 }))
+                .child(fg(repo.name.clone(), 12.0, palette))
                 .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(hsla(palette.fg))
-                        .child(repo.name.clone()),
-                )
-                .child(
-                    bracket_btn(
-                        format!("resume-{name_btn}"),
-                        "resume",
-                        palette,
-                        false,
-                        Some(Tone::Ok),
-                        false,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        let actor = this.ui.effective_actor().to_owned();
-                        this.backend.set_repo_paused(name_btn.clone(), false, actor);
-                        cx.notify();
-                    })),
+                    btn(format!("resume-{name_btn}"), "resume", palette, Some(Tone::Ok)).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let actor = this.ui.effective_actor().to_owned();
+                            this.backend.set_repo_paused(name_btn.clone(), false, actor);
+                            cx.notify();
+                        },
+                    )),
                 ),
         );
     }
-    col.into_any_element()
+    list.into_any_element()
 }

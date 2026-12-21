@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{Context, Div, FontWeight, Image, ImageFormat, div, img, px};
+use gpui::{Context, Div, Image, ImageFormat, div, img, px};
 
 use crate::model::controller::{ActiveSheet, LightboxState, SettingsSheetState};
 use crate::model::fmt::ops::{SetupFilter, normalize_setup};
@@ -16,7 +16,22 @@ use crate::model::theme::{PackId, Palette, SchemeId};
 
 use super::DroverApp;
 use super::input::{InputTarget, text_field_box};
-use super::style::{bracket_btn, card, empty_line, hsla, pill, section_heading, tone_hsla};
+use super::style::{
+    between, bold, bracket_btn, btn, card, chip, col, empty_line, fg, fg_bold, hsla, muted, pill, row, section_heading,
+    tone_hsla, toned, wrap_row,
+};
+
+fn scrim_overlay(palette: &Palette) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(hsla(palette.scrim))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(24.0))
+}
 
 /// Renders the active modal sheet over a translucent backdrop scrim, if any.
 pub(crate) fn render_active_sheet(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Option<Div> {
@@ -38,37 +53,28 @@ pub(crate) fn render_active_sheet(app: &DroverApp, palette: &Palette, cx: &mut C
     };
 
     Some(
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(hsla(palette.scrim))
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(24.0))
-            .child(
-                div()
-                    .w(px(760.0))
-                    .max_w_full()
-                    .max_h_full()
-                    .rounded(px(8.0))
-                    .bg(hsla(palette.bg))
-                    .border_1()
-                    .border_color(hsla(palette.edge))
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .child(render_sheet_header(&title, palette, cx))
-                    .child(
-                        div()
-                            .id("sheet-scroll")
-                            .flex_1()
-                            .overflow_y_scroll()
-                            .p(px(14.0))
-                            .child(body),
-                    ),
-            ),
+        scrim_overlay(palette).child(
+            div()
+                .w(px(760.0))
+                .max_w_full()
+                .max_h_full()
+                .rounded(px(8.0))
+                .bg(hsla(palette.bg))
+                .border_1()
+                .border_color(hsla(palette.edge))
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(render_sheet_header(&title, palette, cx))
+                .child(
+                    div()
+                        .id("sheet-scroll")
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .p(px(14.0))
+                        .child(body),
+                ),
+        ),
     )
 }
 
@@ -88,102 +94,65 @@ fn sheet_title(sheet: &ActiveSheet) -> String {
 }
 
 fn render_sheet_header(title: &str, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    div()
+    between(8.0)
         .w_full()
         .px(px(14.0))
         .py(px(10.0))
         .bg(hsla(palette.card))
         .border_b_1()
         .border_color(hsla(palette.line))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
+        .child(fg_bold(title.to_owned(), 13.0, palette))
         .child(
-            div()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(hsla(palette.fg))
-                .child(title.to_owned()),
-        )
-        .child(
-            bracket_btn("sheet-close", "close (esc)", palette, false, Some(Tone::Muted), false).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.ui.close_sheet();
-                    cx.notify();
-                },
-            )),
+            btn("sheet-close", "close (esc)", palette, Some(Tone::Muted)).on_click(cx.listener(|this, _, _, cx| {
+                this.ui.close_sheet();
+                cx.notify();
+            })),
         )
 }
 
 fn render_fleets_sheet(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let repos = app
-        .ui
-        .board
-        .snapshot
-        .status
-        .as_ref()
-        .map_or(&[][..], |s| s.repos.as_slice());
+    let repos = app.ui.known_repos();
     if repos.is_empty() {
         return div().child(empty_line("no repositories configured on this server", palette));
     }
-    let mut col = div().flex().flex_col().gap(px(8.0));
-    for r in repos {
-        col = col.child(render_fleet_repo_card(r, palette, cx));
-    }
-    col
-}
-
-fn render_fleet_repo_card(r: &drover_client::RepoStatus, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let name = r.name.clone();
-    let paused = r.paused;
-    let meta = format!(
-        "{} · {} · in-flight {}/{} · queued {}",
-        r.provider, r.integration, r.in_flight, r.effective_cap, r.queued
-    );
-    card(palette, None)
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(
-            div()
+    repos.iter().fold(col(8.0), |c, r| {
+        let (name, paused) = (r.name.clone(), r.paused);
+        let meta = format!(
+            "{} · {} · in-flight {}/{} · queued {}",
+            r.provider, r.integration, r.in_flight, r.effective_cap, r.queued
+        );
+        let (lbl, tone) = if paused {
+            ("resume", Tone::Ok)
+        } else {
+            ("pause", Tone::Warn)
+        };
+        c.child(
+            card(palette, None)
                 .flex()
-                .flex_col()
-                .gap(px(3.0))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
                 .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
+                    col(3.0)
                         .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(hsla(palette.fg))
-                                .child(r.name.clone()),
+                            row(6.0)
+                                .child(fg_bold(r.name.clone(), 13.0, palette))
+                                .when(paused, |rw| rw.child(pill("paused", hsla(palette.warn)))),
                         )
-                        .when(paused, |row| row.child(pill("paused", hsla(palette.warn)))),
+                        .child(muted(meta, 11.0, palette)),
                 )
-                .child(div().text_size(px(11.0)).text_color(hsla(palette.mute)).child(meta)),
+                .child(
+                    btn(format!("flt-pause-{name}"), lbl, palette, Some(tone)).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let actor = this.ui.effective_actor().to_owned();
+                            this.backend.set_repo_paused(name.clone(), !paused, actor);
+                            cx.notify();
+                        },
+                    )),
+                ),
         )
-        .child(
-            bracket_btn(
-                format!("flt-pause-{name}"),
-                if paused { "resume" } else { "pause" },
-                palette,
-                false,
-                Some(if paused { Tone::Ok } else { Tone::Warn }),
-                false,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let actor = this.ui.effective_actor().to_owned();
-                this.backend.set_repo_paused(name.clone(), !paused, actor);
-                cx.notify();
-            })),
-        )
+    })
 }
 
 fn render_setup_sheet(
@@ -195,21 +164,16 @@ fn render_setup_sheet(
 ) -> Div {
     let setup = normalize_setup(app.ui.board.snapshot.setup.as_ref(), &app.ui.board.snapshot.issues);
     let now = now_unix_secs();
-    let mut col = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
+    let mut stack = col(8.0)
         .child(render_setup_header(&setup, now, busy, palette, cx))
         .child(render_setup_filters(filter, palette, cx));
 
     if !setup.available {
-        return col.child(empty_line("setup readiness data unavailable", palette));
+        return stack.child(empty_line("setup readiness data unavailable", palette));
     }
     if setup.groups.is_empty() {
-        return col.child(empty_line("all repositories passed setup readiness checks", palette));
+        return stack.child(empty_line("all repositories passed setup readiness checks", palette));
     }
-
     for (repo, _, gaps) in setup.groups {
         let shown: Vec<_> = gaps
             .into_iter()
@@ -219,19 +183,18 @@ fn render_setup_sheet(
                 SetupFilter::Tool => g.scope == "tool",
             })
             .collect();
-        if shown.is_empty() {
-            continue;
-        }
-        col = col.child(section_heading(
-            format!("{repo} ({})", shown.len()),
-            Tone::Warn,
-            palette,
-        ));
-        for g in shown {
-            col = col.child(render_setup_gap_card(&g, palette, cx));
+        if !shown.is_empty() {
+            stack = stack.child(section_heading(
+                format!("{repo} ({})", shown.len()),
+                Tone::Warn,
+                palette,
+            ));
+            for g in shown {
+                stack = stack.child(render_setup_gap_card(&g, palette, cx));
+            }
         }
     }
-    col
+    stack
 }
 
 fn render_setup_header(
@@ -244,15 +207,15 @@ fn render_setup_header(
     let scanned = setup
         .scanned_at
         .map_or_else(String::new, |ts| format!(" · scanned {} ago", fmt_age(ts, now)));
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .child(div().text_size(px(12.0)).text_color(hsla(palette.fg)).child(format!(
-            "{} gaps ({} required, {} optional) across {} repos{scanned}",
-            setup.total, setup.required, setup.optional, setup.scanned_repos
-        )))
+    between(8.0)
+        .child(fg(
+            format!(
+                "{} gaps ({} required, {} optional) across {} repos{scanned}",
+                setup.total, setup.required, setup.optional, setup.scanned_repos
+            ),
+            12.0,
+            palette,
+        ))
         .child(
             bracket_btn(
                 "setup-refresh",
@@ -280,25 +243,22 @@ fn render_setup_header(
 }
 
 fn render_setup_filters(filter: SetupFilter, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let filters = [
+    [
         ("all", SetupFilter::All),
         ("required", SetupFilter::Required),
         ("tool", SetupFilter::Tool),
-    ];
-    let mut frow = div().flex().flex_row().gap(px(6.0));
-    for (lbl, kind) in filters {
-        frow = frow.child(
-            bracket_btn(format!("sf-{lbl}"), lbl, palette, filter == kind, None, false).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    if let Some(ActiveSheet::Setup { filter: f, .. }) = &mut this.ui.sheet {
-                        *f = kind;
-                    }
-                    cx.notify();
-                },
-            )),
-        );
-    }
-    frow
+    ]
+    .into_iter()
+    .fold(row(6.0), |r, (lbl, kind)| {
+        r.child(
+            chip(format!("sf-{lbl}"), lbl, palette, filter == kind).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(ActiveSheet::Setup { filter: f, .. }) = &mut this.ui.sheet {
+                    *f = kind;
+                }
+                cx.notify();
+            })),
+        )
+    })
 }
 
 fn render_setup_gap_card(
@@ -307,35 +267,21 @@ fn render_setup_gap_card(
     cx: &mut Context<DroverApp>,
 ) -> Div {
     let tone = if g.required { Tone::Warn } else { Tone::Muted };
-    let mut top = div()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(6.0))
+    let mut top = wrap_row(6.0)
         .child(pill(g.status, tone_hsla(palette, tone)))
         .when(!g.feature.is_empty(), |r| {
             r.child(pill(g.feature.clone(), hsla(palette.purple)))
         })
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(hsla(palette.fg))
-                .child(g.gap.clone()),
-        );
+        .child(fg(g.gap.clone(), 12.0, palette));
     if let Some((ir, inum)) = g.linked_issue.clone() {
         top = top.child(
-            bracket_btn(
+            btn(
                 format!("gap-iss-{}-{inum}", g.id),
                 format!("{ir}#{inum}"),
                 palette,
-                false,
                 Some(Tone::Cyan),
-                false,
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.open_issue_detail(&ir, inum, cx);
-            })),
+            .on_click(cx.listener(move |this, _, _, cx| this.open_issue_detail(&ir, inum, cx))),
         );
     }
     card(palette, None)
@@ -343,14 +289,7 @@ fn render_setup_gap_card(
         .flex_col()
         .gap(px(4.0))
         .child(top)
-        .when(!g.fix.is_empty(), |c| {
-            c.child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(hsla(palette.mute))
-                    .child(g.fix.clone()),
-            )
-        })
+        .when(!g.fix.is_empty(), |c| c.child(muted(g.fix.clone(), 11.0, palette)))
 }
 
 fn render_settings_sheet(
@@ -359,12 +298,12 @@ fn render_settings_sheet(
     palette: &Palette,
     cx: &mut Context<DroverApp>,
 ) -> Div {
-    let mut col = div().w_full().flex().flex_col().gap(px(10.0));
-    col = col.child(render_settings_connection(app, st, palette, cx));
-    col = col.child(render_settings_quick_links(app, palette, cx));
-    col = col.child(render_settings_schemes(app, st.schemes_expanded, palette, cx));
-    col = col.child(render_settings_packs(app, palette, cx));
-    col.child(render_settings_updates(&app.ui.update, palette, cx))
+    col(10.0)
+        .child(render_settings_connection(app, st, palette, cx))
+        .child(render_settings_quick_links(app, palette, cx))
+        .child(render_settings_schemes(app, st.schemes_expanded, palette, cx))
+        .child(render_settings_packs(app, palette, cx))
+        .child(render_settings_updates(&app.ui.update, palette, cx))
 }
 
 fn render_settings_connection(
@@ -373,51 +312,34 @@ fn render_settings_connection(
     palette: &Palette,
     cx: &mut Context<DroverApp>,
 ) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
+    let field = |id, val: &str, ph, target: InputTarget, cx: &mut Context<DroverApp>| {
+        let focused = app.ui.active_input.as_ref() == Some(&target);
+        text_field_box(id, val, ph, focused, false, false, palette).on_click(cx.listener(move |this, _, _, cx| {
+            this.ui.active_input = Some(target.clone());
+            cx.notify();
+        }))
+    };
+    col(6.0)
         .child(section_heading("connection", Tone::Accent, palette))
-        .child(
-            text_field_box(
-                "set-url",
-                &st.url,
-                "server URL (http://127.0.0.1:7780)",
-                app.ui.active_input == Some(InputTarget::SettingsUrl),
-                false,
-                false,
-                palette,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.ui.active_input = Some(InputTarget::SettingsUrl);
-                cx.notify();
-            })),
-        )
+        .child(field(
+            "set-url",
+            &st.url,
+            "server URL (http://127.0.0.1:7780)",
+            InputTarget::SettingsUrl,
+            cx,
+        ))
         .child(render_settings_token_row(app, st, palette, cx))
+        .child(field(
+            "set-actor",
+            &st.actor,
+            "actor name (desktop)",
+            InputTarget::SettingsActor,
+            cx,
+        ))
+        .when_some(st.error.clone(), |c, err| c.child(toned(err, 11.0, Tone::Bad, palette)))
         .child(
-            text_field_box(
-                "set-actor",
-                &st.actor,
-                "actor name (desktop)",
-                app.ui.active_input == Some(InputTarget::SettingsActor),
-                false,
-                false,
-                palette,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.ui.active_input = Some(InputTarget::SettingsActor);
-                cx.notify();
-            })),
-        )
-        .when_some(st.error.clone(), |c, err| {
-            c.child(div().text_size(px(11.0)).text_color(hsla(palette.bad)).child(err))
-        })
-        .child(
-            bracket_btn("set-save", "connect & save", palette, false, Some(Tone::Ok), false).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.submit_settings(cx);
-                },
-            )),
+            btn("set-save", "connect & save", palette, Some(Tone::Ok))
+                .on_click(cx.listener(|this, _, _, cx| this.submit_settings(cx))),
         )
 }
 
@@ -429,7 +351,6 @@ fn render_settings_token_row(
 ) -> Div {
     let same_origin = drover_client::same_server_origin(app.ui.effective_server_url(), &st.url);
     let has_existing = app.ui.active_token().is_some();
-    let has_token_for_target = app.ui.token_for_url(&st.url).is_some();
     let placeholder = if !same_origin {
         "bearer token for new server (optional, session-only)"
     } else if has_existing && st.clear_token {
@@ -439,15 +360,14 @@ fn render_settings_token_row(
     } else {
         "bearer token (optional, session-only)"
     };
-    let show_clear_toggle = has_token_for_target && st.token.trim().is_empty();
-    let toggle_label = if st.clear_token { "keep token" } else { "clear token" };
-    let toggle_tone = if st.clear_token { Tone::Muted } else { Tone::Warn };
+    let show_clear = app.ui.token_for_url(&st.url).is_some() && st.token.trim().is_empty();
+    let (toggle_lbl, toggle_tone) = if st.clear_token {
+        ("keep token", Tone::Muted)
+    } else {
+        ("clear token", Tone::Warn)
+    };
 
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
+    row(6.0)
         .child(
             div().flex_1().child(
                 text_field_box(
@@ -465,11 +385,11 @@ fn render_settings_token_row(
                 })),
             ),
         )
-        .when(show_clear_toggle, |row| {
-            row.child(
+        .when(show_clear, |r| {
+            r.child(
                 bracket_btn(
                     "set-token-clear",
-                    toggle_label,
+                    toggle_lbl,
                     palette,
                     st.clear_token,
                     Some(toggle_tone),
@@ -487,35 +407,23 @@ fn render_settings_token_row(
 
 fn render_settings_quick_links(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let setup = normalize_setup(app.ui.board.snapshot.setup.as_ref(), &app.ui.board.snapshot.issues);
-    div()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .gap(px(8.0))
+    wrap_row(8.0)
         .child(
-            bracket_btn(
-                "set-open-limits",
-                "limits & barn →",
-                palette,
-                false,
-                Some(Tone::Cyan),
-                false,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.ui.open_sheet(ActiveSheet::Limits {
-                    signed_out_expanded: HashSet::new(),
-                });
-                cx.notify();
-            })),
+            btn("set-open-limits", "limits & barn →", palette, Some(Tone::Cyan)).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.ui.open_sheet(ActiveSheet::Limits {
+                        signed_out_expanded: HashSet::new(),
+                    });
+                    cx.notify();
+                },
+            )),
         )
         .child(
-            bracket_btn(
+            btn(
                 "set-open-setup",
                 format!("setup · {} gaps →", setup.total),
                 palette,
-                false,
                 Some(Tone::Warn),
-                false,
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.ui.open_sheet(ActiveSheet::Setup {
@@ -529,71 +437,62 @@ fn render_settings_quick_links(app: &DroverApp, palette: &Palette, cx: &mut Cont
 
 fn render_settings_schemes(app: &DroverApp, expanded: bool, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let chevron = if expanded { "▾" } else { "▸" };
-    let cur = app.ui.prefs.scheme;
-    let mut col = div().flex().flex_col().gap(px(6.0)).child(
-        div()
-            .id("set-schemes-toggle")
-            .cursor_pointer()
-            .text_size(px(12.0))
-            .font_weight(FontWeight::BOLD)
-            .text_color(hsla(palette.accent))
-            .child(format!("{chevron} colour scheme · {} (16 available)", cur.label()))
-            .on_click(cx.listener(|this, _, _, cx| {
-                if let Some(ActiveSheet::Settings(s)) = &mut this.ui.sheet {
-                    s.schemes_expanded = !s.schemes_expanded;
-                }
-                cx.notify();
-            })),
+    let mut stack = col(6.0).child(
+        bold(
+            format!(
+                "{chevron} colour scheme · {} (16 available)",
+                app.ui.prefs.scheme.label()
+            ),
+            12.0,
+            hsla(palette.accent),
+        )
+        .id("set-schemes-toggle")
+        .cursor_pointer()
+        .on_click(cx.listener(|this, _, _, cx| {
+            if let Some(ActiveSheet::Settings(s)) = &mut this.ui.sheet {
+                s.schemes_expanded = !s.schemes_expanded;
+            }
+            cx.notify();
+        })),
     );
     if expanded {
-        let mut grid = div().flex().flex_row().flex_wrap().gap(px(6.0));
-        for scheme in SchemeId::ALL {
-            let active = app.ui.prefs.scheme == scheme;
-            grid = grid.child(
-                bracket_btn(
+        let grid = SchemeId::ALL.into_iter().fold(wrap_row(6.0), |g, scheme| {
+            g.child(
+                chip(
                     format!("sch-{}", scheme.id()),
                     scheme.label(),
                     palette,
-                    active,
-                    None,
-                    false,
+                    app.ui.prefs.scheme == scheme,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.ui.prefs.scheme = scheme;
                     this.persist_prefs();
                     cx.notify();
                 })),
-            );
-        }
-        col = col.child(grid);
+            )
+        });
+        stack = stack.child(grid);
     }
-    col
+    stack
 }
 
 fn render_settings_packs(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let mut row = div().flex().flex_row().flex_wrap().gap(px(6.0));
-    for pack in PackId::ALL {
-        let active = app.ui.prefs.pack == pack;
-        row = row.child(
+    let r = PackId::ALL.into_iter().fold(wrap_row(6.0), |acc, pack| {
+        acc.child(
             bracket_btn(
                 format!("pack-{}", pack.id()),
                 pack.id(),
                 palette,
-                active,
+                app.ui.prefs.pack == pack,
                 Some(Tone::Purple),
                 false,
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.set_pack(pack, cx);
-            })),
-        );
-    }
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_pack(pack, cx))),
+        )
+    });
+    col(6.0)
         .child(section_heading("sprite & scene pack", Tone::Purple, palette))
-        .child(row)
+        .child(r)
 }
 
 fn render_settings_updates(
@@ -602,21 +501,15 @@ fn render_settings_updates(
     cx: &mut Context<DroverApp>,
 ) -> Div {
     let build = crate::model::updater::BuildInfo::current().display_version();
-    let header = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .child(section_heading("app updates", Tone::Accent, palette))
-        .child(pill(format!("v{build}"), hsla(palette.mute)));
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
+    col(6.0)
         .pt(px(8.0))
         .border_t_1()
         .border_color(hsla(palette.line))
-        .child(header)
+        .child(
+            between(8.0)
+                .child(section_heading("app updates", Tone::Accent, palette))
+                .child(pill(format!("v{build}"), hsla(palette.mute))),
+        )
         .child(render_updates_body(state, palette, cx))
 }
 
@@ -628,52 +521,38 @@ fn render_updates_body(
     use crate::model::updater::UpdateState;
 
     let check_btn = |id: &'static str, label: &'static str, cx: &mut Context<DroverApp>| {
-        bracket_btn(id, label, palette, false, Some(Tone::Cyan), false)
-            .on_click(cx.listener(|this, _, _, cx| this.check_for_updates(cx)))
+        btn(id, label, palette, Some(Tone::Cyan)).on_click(cx.listener(|this, _, _, cx| this.check_for_updates(cx)))
+    };
+    let row_msg = |msg: String, tone: Tone, action: Option<gpui::Stateful<Div>>| {
+        between(8.0)
+            .child(toned(msg, 11.0, tone, palette))
+            .when_some(action, ParentElement::child)
     };
     match state {
-        UpdateState::Idle => render_update_row(
-            "checks GitHub Releases (jirathip-dev/drover-ui)",
-            hsla(palette.mute),
+        UpdateState::Idle => row_msg(
+            "checks GitHub Releases (jirathip-dev/drover-ui)".to_owned(),
+            Tone::Muted,
             Some(check_btn("upd-check", "check for updates", cx)),
         ),
-        UpdateState::Checking => render_update_row("checking GitHub Releases…", hsla(palette.mute), None),
+        UpdateState::Checking => row_msg("checking GitHub Releases…".to_owned(), Tone::Muted, None),
         UpdateState::UpToDate { latest_tag } => {
             let text = latest_tag
                 .as_deref()
                 .map_or_else(|| "✓ up to date".to_owned(), |t| format!("✓ up to date ({t})"));
-            render_update_row(
-                &text,
-                hsla(palette.ok),
-                Some(check_btn("upd-recheck", "check again", cx)),
-            )
+            row_msg(text, Tone::Ok, Some(check_btn("upd-recheck", "check again", cx)))
         }
         UpdateState::Available(update) => render_available_update_row(update, palette, cx),
-        UpdateState::Installing { tag, stage } => render_update_row(
-            &format!("updating to {tag}: {}", stage.label()),
-            hsla(palette.warn),
-            None,
-        ),
-        UpdateState::Restarting { tag } => {
-            render_update_row(&format!("✓ installed {tag}, relaunching…"), hsla(palette.ok), None)
+        UpdateState::Installing { tag, stage } => {
+            row_msg(format!("updating to {tag}: {}", stage.label()), Tone::Warn, None)
         }
-        UpdateState::Error(msg) => div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(hsla(palette.bad))
-                    .child(msg.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_end()
-                    .child(check_btn("upd-retry", "retry check", cx)),
-            ),
+        UpdateState::Restarting { tag } => row_msg(format!("✓ installed {tag}, relaunching…"), Tone::Ok, None),
+        UpdateState::Error(msg) => col(6.0).child(toned(msg.clone(), 11.0, Tone::Bad, palette)).child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .child(check_btn("upd-retry", "retry check", cx)),
+        ),
     }
 }
 
@@ -683,23 +562,15 @@ fn render_available_update_row(
     cx: &mut Context<DroverApp>,
 ) -> Div {
     let upd = update.clone();
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
+    between(8.0)
+        .child(toned(
+            format!("update available: {}", update.tag),
+            12.0,
+            Tone::Accent,
+            palette,
+        ))
         .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(hsla(palette.accent))
-                .child(format!("update available: {}", update.tag)),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(6.0))
+            row(6.0)
                 .child(
                     bracket_btn(
                         "upd-install",
@@ -712,21 +583,10 @@ fn render_available_update_row(
                     .on_click(cx.listener(move |this, _, _, cx| this.install_update(upd.clone(), cx))),
                 )
                 .child(
-                    bracket_btn("upd-recheck-avail", "recheck", palette, false, Some(Tone::Muted), false)
+                    btn("upd-recheck-avail", "recheck", palette, Some(Tone::Muted))
                         .on_click(cx.listener(|this, _, _, cx| this.check_for_updates(cx))),
                 ),
         )
-}
-
-fn render_update_row(message: &str, color: gpui::Hsla, action: Option<gpui::Stateful<Div>>) -> Div {
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(div().text_size(px(11.0)).text_color(color).child(message.to_owned()))
-        .when_some(action, ParentElement::child)
 }
 
 /// Renders the Ask mockup image Lightbox overlay when active.
@@ -735,77 +595,54 @@ pub(crate) fn render_lightbox(lb: &LightboxState, palette: &Palette, cx: &mut Co
     let count_lbl = format!("{} ({}/{})", name, lb.index + 1, lb.images.len().max(1));
     let single = lb.images.len() <= 1;
 
-    div()
-        .absolute()
-        .inset_0()
-        .occlude()
-        .bg(hsla(palette.scrim))
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(px(24.0))
-        .child(
-            card(palette, Some(Tone::Cyan))
-                .max_w(px(780.0))
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(div().text_size(px(12.0)).text_color(hsla(palette.fg)).child(count_lbl))
+    scrim_overlay(palette).child(
+        card(palette, Some(Tone::Cyan))
+            .max_w(px(780.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                between(8.0).child(fg(count_lbl, 12.0, palette)).child(
+                    row(6.0)
                         .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .gap(px(6.0))
-                                .child(
-                                    bracket_btn("lb-prev", "←", palette, false, None, single).on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            if !single {
-                                                this.step_lightbox(-1, cx);
-                                            }
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    bracket_btn("lb-next", "→", palette, false, None, single).on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            if !single {
-                                                this.step_lightbox(1, cx);
-                                            }
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    bracket_btn("lb-close", "close", palette, false, Some(Tone::Muted), false)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.ui.lightbox = None;
-                                            cx.notify();
-                                        })),
-                                ),
+                            bracket_btn("lb-prev", "←", palette, false, None, single).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if !single {
+                                        this.step_lightbox(-1, cx);
+                                    }
+                                },
+                            )),
+                        )
+                        .child(
+                            bracket_btn("lb-next", "→", palette, false, None, single).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if !single {
+                                        this.step_lightbox(1, cx);
+                                    }
+                                },
+                            )),
+                        )
+                        .child(
+                            btn("lb-close", "close", palette, Some(Tone::Muted)).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.ui.lightbox = None;
+                                    cx.notify();
+                                },
+                            )),
                         ),
-                )
-                .child(render_lightbox_body(lb, name, palette)),
-        )
+                ),
+            )
+            .child(render_lightbox_body(lb, name, palette)),
+    )
 }
 
 fn render_lightbox_body(lb: &LightboxState, name: &str, palette: &Palette) -> gpui::AnyElement {
     if lb.loading {
         empty_line("loading attachment…", palette)
     } else if let Some(err) = &lb.error {
-        div()
-            .text_size(px(12.0))
-            .text_color(hsla(palette.bad))
-            .child(err.clone())
-            .into_any_element()
+        toned(err.clone(), 12.0, Tone::Bad, palette).into_any_element()
     } else if let Some(bytes) = lb.loaded.get(name) {
-        let fmt = detect_image_format(bytes, name);
-        let image = Arc::new(Image::from_bytes(fmt, bytes.clone()));
+        let image = Arc::new(Image::from_bytes(detect_image_format(bytes, name), bytes.clone()));
         img(image).max_w(px(720.0)).max_h(px(480.0)).into_any_element()
     } else {
         empty_line("no image bytes loaded", palette)

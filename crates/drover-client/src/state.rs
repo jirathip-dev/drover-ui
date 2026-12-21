@@ -24,39 +24,29 @@ pub enum ConnectionState {
 
 /// Complete point-in-time snapshot of a Drover server's board state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct BoardSnapshot {
     /// Server timestamp (`status.now`) when this snapshot was fetched, or `0` if unavailable.
-    #[serde(default)]
     pub fetched_at: i64,
-    #[serde(default)]
     pub status: Option<StatusSnapshot>,
-    #[serde(default)]
     pub stats: Option<DashboardStats>,
-    #[serde(default)]
     pub queue: Vec<QueueEntry>,
-    #[serde(default)]
     pub recent_done: Vec<RecentDoneItem>,
     #[serde(default = "default_done_hours")]
     pub done_hours: u64,
-    #[serde(default)]
     pub lanes: Vec<LaneInfo>,
-    #[serde(default)]
     pub asks: Vec<AskRecord>,
-    #[serde(default)]
     pub events: Vec<EventRecord>,
-    #[serde(default)]
     pub issues: Vec<FleetIssue>,
-    #[serde(default)]
     pub setup: Option<SetupSnapshot>,
     /// Transient fetch error from `GET /api/v1/setup` (`None` on success or `404`/`405`/`501` unsupported).
     /// When `Some`, [`BoardState::reduce`] preserves any previously loaded `setup` instead of clearing it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub setup_error: Option<String>,
-    #[serde(default)]
     pub jobs: Option<Vec<JobInfo>>,
     /// Transient fetch error from `GET /api/v1/jobs` (`None` on success or `404`/`405`/`501` unsupported).
     /// When `Some`, [`BoardState::reduce`] preserves any previously loaded `jobs` instead of clearing it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub jobs_error: Option<String>,
 }
 
@@ -176,6 +166,16 @@ pub struct StateChange {
     pub should_refresh: bool,
 }
 
+impl StateChange {
+    const fn only_changed(changed: bool) -> Self {
+        Self {
+            changed,
+            connection_changed: false,
+            should_refresh: false,
+        }
+    }
+}
+
 /// Outcome of merging an explicitly paginated older events page via [`BoardState::apply_older_events_page`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EventsPageOutcome {
@@ -281,11 +281,7 @@ impl BoardState {
                 self.trim_events();
                 self.events_history_gen = self.events_history_gen.wrapping_add(1);
                 self.stale = true;
-                StateChange {
-                    changed: true,
-                    connection_changed: false,
-                    should_refresh: false,
-                }
+                StateChange::only_changed(true)
             }
             ReducerAction::SnapshotReceived(snapshot) => self.apply_snapshot(snapshot),
             ReducerAction::EventsPageLoaded(page) => {
@@ -295,11 +291,7 @@ impl BoardState {
                 }
                 let changed = merged != self.snapshot.events;
                 self.snapshot.events = merged;
-                StateChange {
-                    changed,
-                    connection_changed: false,
-                    should_refresh: false,
-                }
+                StateChange::only_changed(changed)
             }
             ReducerAction::ConnectionChanged(next) => self.apply_connection(next),
             ReducerAction::SseEventReceived(event) => self.apply_sse_event(&event),
@@ -311,20 +303,9 @@ impl BoardState {
             ReducerAction::ErrorOccurred(message) => {
                 let changed = self.last_error.as_deref() != Some(message.as_str());
                 self.last_error = Some(message);
-                StateChange {
-                    changed,
-                    connection_changed: false,
-                    should_refresh: false,
-                }
+                StateChange::only_changed(changed)
             }
-            ReducerAction::ErrorCleared => {
-                let changed = self.last_error.take().is_some();
-                StateChange {
-                    changed,
-                    connection_changed: false,
-                    should_refresh: false,
-                }
-            }
+            ReducerAction::ErrorCleared => StateChange::only_changed(self.last_error.take().is_some()),
         };
         if change.changed {
             self.revision = self.revision.saturating_add(1);
@@ -398,11 +379,7 @@ impl BoardState {
         self.stale = false;
         self.refresh_needed = false;
         self.last_error = None;
-        StateChange {
-            changed: true,
-            connection_changed: false,
-            should_refresh: false,
-        }
+        StateChange::only_changed(true)
     }
 
     fn trim_events(&mut self) -> bool {
@@ -471,22 +448,14 @@ impl BoardState {
         if !answered.is_open() {
             let before = self.snapshot.asks.len();
             self.snapshot.asks.retain(|ask| ask.id != answered.id || ask.is_open());
-            if self.snapshot.asks.len() != before {
-                changed = true;
-            }
+            changed |= self.snapshot.asks.len() != before;
             if let Some(status) = &mut self.snapshot.status {
                 let open_before = status.open_asks.len();
                 status.open_asks.retain(|ask| ask.id != answered.id);
-                if status.open_asks.len() != open_before {
-                    changed = true;
-                }
+                changed |= status.open_asks.len() != open_before;
             }
         }
-        StateChange {
-            changed,
-            connection_changed: false,
-            should_refresh: false,
-        }
+        StateChange::only_changed(changed)
     }
 
     fn apply_repo_pause(&mut self, updated: &RepoStatus) -> StateChange {
@@ -499,11 +468,7 @@ impl BoardState {
                 }
             }
         }
-        StateChange {
-            changed,
-            connection_changed: false,
-            should_refresh: false,
-        }
+        StateChange::only_changed(changed)
     }
 
     fn apply_queue_removed(&mut self, repo: &str, issue: u64) -> StateChange {
@@ -511,11 +476,7 @@ impl BoardState {
         self.snapshot
             .queue
             .retain(|item| should_retain_queue_item(item, repo, issue));
-        StateChange {
-            changed: self.snapshot.queue.len() != before,
-            connection_changed: false,
-            should_refresh: false,
-        }
+        StateChange::only_changed(self.snapshot.queue.len() != before)
     }
 
     fn apply_queue_parked(&mut self, repo: &str, issue: u64, parked: bool) -> StateChange {
@@ -529,11 +490,7 @@ impl BoardState {
                 }
             }
         }
-        StateChange {
-            changed,
-            connection_changed: false,
-            should_refresh: false,
-        }
+        StateChange::only_changed(changed)
     }
 
     fn apply_queue_reordered(&mut self, repo: &str, order: &[u64]) -> StateChange {
@@ -561,11 +518,7 @@ impl BoardState {
                     .then(a.issue.cmp(&b.issue))
             });
         }
-        StateChange {
-            changed,
-            connection_changed: false,
-            should_refresh: false,
-        }
+        StateChange::only_changed(changed)
     }
 }
 

@@ -217,13 +217,13 @@ pub async fn watch_board_with_clocks<F>(
 
     let mut attempt: u32 = 0;
     let mut last_id = {
-        let guard = lock_state(&state);
+        let guard = lock_unpoisoned(&state);
         if client.auth_epoch() != initial_epoch {
             return;
         }
         guard.last_event_id.clone().unwrap_or_default()
     };
-    if set_connection_if_epoch(&ctx, ConnectionState::Connecting)
+    if reduce_and_notify_if_epoch(&ctx, ReducerAction::ConnectionChanged(ConnectionState::Connecting))
         .await
         .is_none()
     {
@@ -256,14 +256,14 @@ where
     F: Fn() -> WatchOptions + Send + Sync,
 {
     match outcome {
-        Ok(()) => set_connection_if_epoch(ctx, ConnectionState::Reconnecting)
+        Ok(()) => reduce_and_notify_if_epoch(ctx, ReducerAction::ConnectionChanged(ConnectionState::Reconnecting))
             .await
             .is_some(),
         Err(err) if err.stops_stream() => {
-            if apply_and_notify_if_epoch(ctx, ReducerAction::ErrorOccurred(err.to_string()))
+            if reduce_and_notify_if_epoch(ctx, ReducerAction::ErrorOccurred(err.to_string()))
                 .await
                 .is_some()
-                && set_connection_if_epoch(ctx, ConnectionState::Disconnected)
+                && reduce_and_notify_if_epoch(ctx, ReducerAction::ConnectionChanged(ConnectionState::Disconnected))
                     .await
                     .is_some()
                 && ctx.client.auth_epoch() == ctx.initial_epoch
@@ -274,10 +274,12 @@ where
         }
         Err(err) => {
             let next_conn = connection_for_error(&err);
-            apply_and_notify_if_epoch(ctx, ReducerAction::ErrorOccurred(err.to_string()))
+            reduce_and_notify_if_epoch(ctx, ReducerAction::ErrorOccurred(err.to_string()))
                 .await
                 .is_some()
-                && set_connection_if_epoch(ctx, next_conn).await.is_some()
+                && reduce_and_notify_if_epoch(ctx, ReducerAction::ConnectionChanged(next_conn))
+                    .await
+                    .is_some()
         }
     }
 }
@@ -297,7 +299,9 @@ where
         req = req.header("last-event-id", last_id.as_str());
     }
     let mut response = open_stream(req).await?;
-    let Some(conn_change) = set_connection_if_epoch(ctx, ConnectionState::Live).await else {
+    let Some(conn_change) =
+        reduce_and_notify_if_epoch(ctx, ReducerAction::ConnectionChanged(ConnectionState::Live)).await
+    else {
         return Ok(());
     };
     if conn_change.should_refresh {
@@ -315,7 +319,7 @@ where
             }
             parser.last_id().clone_into(last_id);
             ctx.callbacks.on_event(event.clone());
-            let Some(change) = apply_and_notify_if_epoch(ctx, ReducerAction::SseEventReceived(event)).await else {
+            let Some(change) = reduce_and_notify_if_epoch(ctx, ReducerAction::SseEventReceived(event)).await else {
                 return Ok(());
             };
             if change.should_refresh {
@@ -341,7 +345,7 @@ pub fn commit_refresh_with(
     snapshot: &BoardSnapshot,
     save_cache: impl FnOnce(&BoardSnapshot),
 ) -> (bool, BoardState) {
-    let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut guard = lock_unpoisoned(state);
     if client.is_current_refresh(seq, scope) {
         let change = guard.reduce(ReducerAction::SnapshotReceived(snapshot.clone()));
         save_cache(snapshot);
@@ -350,20 +354,167 @@ pub fn commit_refresh_with(
     (false, guard.clone())
 }
 
+struct RefreshRun<'a> {
+    client: &'a DroverClient,
+    state: &'a Arc<Mutex<BoardState>>,
+    cache: Option<&'a SnapshotCache>,
+    callbacks: &'a dyn StreamCallbacks,
+    seq: u64,
+    scope: CacheScope,
+    initial_epoch: u64,
+    cache_gen: Option<u64>,
+}
+
+impl<'a> RefreshRun<'a> {
+    fn begin(
+        client: &'a DroverClient,
+        state: &'a Arc<Mutex<BoardState>>,
+        cache: Option<&'a SnapshotCache>,
+        callbacks: &'a dyn StreamCallbacks,
+    ) -> Self {
+        Self {
+            client,
+            state,
+            cache,
+            callbacks,
+            seq: client.next_refresh_seq(),
+            scope: client.cache_scope(),
+            initial_epoch: client.auth_epoch(),
+            cache_gen: cache.map(SnapshotCache::generation),
+        }
+    }
+
+    async fn execute<P>(
+        self,
+        options: WatchOptions,
+        setup_clock: Option<&SetupClock>,
+        should_apply: P,
+    ) -> Result<(), ClientError>
+    where
+        P: Fn() -> bool,
+    {
+        let setup_seq = setup_clock.map(SetupClock::begin);
+        match self
+            .client
+            .fetch_board_snapshot(options.done_hours, options.events_limit)
+            .await
+        {
+            Ok(snapshot) => {
+                if !should_apply() || !self.client.is_current_refresh(self.seq, &self.scope) {
+                    return Ok(());
+                }
+                if let Some((ticket, next_state, saved_snapshot)) =
+                    self.reduce_snapshot(&should_apply, snapshot, setup_clock.zip(setup_seq))
+                {
+                    self.persist_and_deliver(ticket, next_state, saved_snapshot).await;
+                }
+                Ok(())
+            }
+            Err(err) => self.apply_error(&should_apply, err).await,
+        }
+    }
+
+    fn reduce_snapshot<P>(
+        &self,
+        should_apply: P,
+        mut snapshot: BoardSnapshot,
+        setup_guard: Option<(&SetupClock, u64)>,
+    ) -> Option<(DeliveryTicket, BoardState, BoardSnapshot)>
+    where
+        P: FnOnce() -> bool,
+    {
+        let mut guard = lock_unpoisoned(self.state);
+        if !should_apply() || !self.client.is_current_refresh(self.seq, &self.scope) {
+            return None;
+        }
+        if let Some((clock, setup_seq)) = setup_guard {
+            let superseded = if snapshot.setup_error.is_none() {
+                !clock.try_commit(setup_seq)
+            } else {
+                clock.is_stale(setup_seq)
+            };
+            if superseded {
+                snapshot.setup.clone_from(&guard.snapshot.setup);
+                snapshot.setup_error.clone_from(&guard.snapshot.setup_error);
+            }
+        }
+        if !guard.reduce(ReducerAction::SnapshotReceived(snapshot)).changed {
+            return None;
+        }
+        let next_state = guard.clone();
+        let saved_snapshot = next_state.snapshot.clone();
+        Some((DeliveryTicket::acquire(self.state), next_state, saved_snapshot))
+    }
+
+    async fn persist_and_deliver(&self, ticket: DeliveryTicket, next_state: BoardState, saved_snapshot: BoardSnapshot) {
+        if let (Some(store), Some(expected_gen)) = (self.cache.cloned(), self.cache_gen) {
+            let client_for_save = self.client.clone();
+            let scope_for_save = self.scope.clone();
+            let seq = self.seq;
+            tokio::task::spawn_blocking(move || {
+                store
+                    .save_if_current(expected_gen, &scope_for_save, &saved_snapshot, || {
+                        client_for_save.is_current_refresh(seq, &scope_for_save)
+                    })
+                    .ok();
+            })
+            .await
+            .ok();
+        }
+        self.deliver_state(ticket, next_state).await;
+    }
+
+    async fn apply_error<P>(&self, should_apply: &P, err: ClientError) -> Result<(), ClientError>
+    where
+        P: Fn() -> bool,
+    {
+        let (is_current, same_scope, pending) = {
+            let mut guard = lock_unpoisoned(self.state);
+            let is_current = should_apply() && self.client.is_current_refresh(self.seq, &self.scope);
+            let same_scope = self.client.cache_scope() == self.scope;
+            let pending = is_current
+                .then(|| {
+                    guard
+                        .reduce(ReducerAction::ErrorOccurred(err.to_string()))
+                        .changed
+                        .then(|| (DeliveryTicket::acquire(self.state), guard.clone()))
+                })
+                .flatten();
+            (is_current, same_scope, pending)
+        };
+        if let Some((ticket, next_state)) = pending {
+            self.deliver_state(ticket, next_state).await;
+        }
+        if is_current || (same_scope && err.stops_stream()) {
+            Err(err)
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn deliver_state(&self, ticket: DeliveryTicket, next_state: BoardState) {
+        ticket
+            .deliver(|| {
+                if self.client.auth_epoch() == self.initial_epoch {
+                    self.callbacks.on_state(next_state);
+                }
+            })
+            .await;
+    }
+}
+
 async fn refresh_from_stream<F>(ctx: &StreamContext<'_, F>) -> Result<(), ClientError>
 where
     F: Fn() -> WatchOptions + Send + Sync,
 {
-    refresh_into_state_with_clocks_checked(
-        ctx.client,
-        ctx.state,
-        ctx.cache,
-        ctx.options,
-        ctx.refresh_gen,
-        ctx.setup_clock,
-        || ctx.client.auth_epoch() == ctx.initial_epoch,
-        ctx.callbacks,
-    )
+    let req_gen = ctx.refresh_gen.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    let run = RefreshRun::begin(ctx.client, ctx.state, ctx.cache, ctx.callbacks);
+    let req_opts = (ctx.options)();
+    run.execute(req_opts, Some(ctx.setup_clock), || {
+        ctx.client.auth_epoch() == ctx.initial_epoch
+            && (ctx.options)() == req_opts
+            && ctx.refresh_gen.load(Ordering::SeqCst) == req_gen
+    })
     .await
 }
 
@@ -371,7 +522,7 @@ where
 /// before sampling `options()` so an intervening lookback/option change cannot invalidate both concurrent refreshes.
 #[allow(
     clippy::too_many_arguments,
-    reason = "forwards shared client, state, cache, options, generation guards, predicate, and callbacks"
+    reason = "public API forwarding shared client, state, cache, options, generation guards, predicate, and callbacks"
 )]
 pub async fn refresh_into_state_with_clocks<F, P>(
     client: &DroverClient,
@@ -386,55 +537,14 @@ pub async fn refresh_into_state_with_clocks<F, P>(
     F: Fn() -> WatchOptions,
     P: Fn() -> bool,
 {
-    if refresh_into_state_with_clocks_checked(
-        client,
-        state,
-        cache,
-        options,
-        refresh_gen,
-        setup_clock,
-        extra_guard,
-        callbacks,
-    )
-    .await
-    .is_err()
-    {
-        // Errors are already reduced into `state` and forwarded to `callbacks.on_state`.
-    }
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "forwards shared client, state, cache, options, generation guards, predicate, and callbacks"
-)]
-async fn refresh_into_state_with_clocks_checked<F, P>(
-    client: &DroverClient,
-    state: &Arc<Mutex<BoardState>>,
-    cache: Option<&SnapshotCache>,
-    options: F,
-    refresh_gen: &AtomicU64,
-    setup_clock: &SetupClock,
-    extra_guard: P,
-    callbacks: &dyn StreamCallbacks,
-) -> Result<(), ClientError>
-where
-    F: Fn() -> WatchOptions,
-    P: Fn() -> bool,
-{
     let req_gen = refresh_gen.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
-    let seq = client.next_refresh_seq();
+    let run = RefreshRun::begin(client, state, cache, callbacks);
     let req_opts = options();
-    refresh_into_state_inner(
-        client,
-        state,
-        cache,
-        req_opts,
-        seq,
-        Some(setup_clock),
-        || extra_guard() && options() == req_opts && refresh_gen.load(Ordering::SeqCst) == req_gen,
-        callbacks,
-    )
+    run.execute(req_opts, Some(setup_clock), || {
+        extra_guard() && options() == req_opts && refresh_gen.load(Ordering::SeqCst) == req_gen
+    })
     .await
+    .ok();
 }
 
 /// Refreshes the full board snapshot from HTTP, reduces it into `state`, persists to `cache`, and notifies listeners.
@@ -477,190 +587,10 @@ pub async fn refresh_into_state_with_setup_clock<P>(
 ) where
     P: Fn() -> bool,
 {
-    let seq = client.next_refresh_seq();
-    if refresh_into_state_inner(client, state, cache, options, seq, setup_clock, should_apply, callbacks)
-        .await
-        .is_err()
-    {
-        // Errors are already reduced into `state` and forwarded to `callbacks.on_state`.
-    }
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "coordinates refresh sequence, optional setup clock, predicate guard, cache, and callbacks"
-)]
-async fn refresh_into_state_inner<P>(
-    client: &DroverClient,
-    state: &Arc<Mutex<BoardState>>,
-    cache: Option<&SnapshotCache>,
-    options: WatchOptions,
-    seq: u64,
-    setup_clock: Option<&SetupClock>,
-    should_apply: P,
-    callbacks: &dyn StreamCallbacks,
-) -> Result<(), ClientError>
-where
-    P: Fn() -> bool,
-{
-    let initial_epoch = client.auth_epoch();
-    let scope = client.cache_scope();
-    let cache_gen = cache.map(SnapshotCache::generation);
-    let setup_seq = setup_clock.map(SetupClock::begin);
-    match client
-        .fetch_board_snapshot(options.done_hours, options.events_limit)
-        .await
-    {
-        Ok(snapshot) => {
-            if !should_apply() || !client.is_current_refresh(seq, &scope) {
-                return Ok(());
-            }
-            if let Some((ticket, next_state, saved_snapshot)) = reduce_snapshot_locked(
-                client,
-                state,
-                seq,
-                &scope,
-                &should_apply,
-                snapshot,
-                setup_clock.zip(setup_seq),
-            ) {
-                persist_and_deliver_snapshot(
-                    client,
-                    cache,
-                    cache_gen,
-                    seq,
-                    &scope,
-                    initial_epoch,
-                    ticket,
-                    next_state,
-                    saved_snapshot,
-                    callbacks,
-                )
-                .await;
-            }
-            Ok(())
-        }
-        Err(err) => apply_refresh_error(client, state, seq, &scope, initial_epoch, &should_apply, err, callbacks).await,
-    }
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "persists snapshot before ordered delivery using captured refresh sequence and epoch"
-)]
-async fn persist_and_deliver_snapshot(
-    client: &DroverClient,
-    cache: Option<&SnapshotCache>,
-    cache_gen: Option<u64>,
-    seq: u64,
-    scope: &CacheScope,
-    initial_epoch: u64,
-    ticket: DeliveryTicket,
-    next_state: BoardState,
-    saved_snapshot: BoardSnapshot,
-    callbacks: &dyn StreamCallbacks,
-) {
-    if let (Some(store), Some(expected_gen)) = (cache.cloned(), cache_gen) {
-        let client_for_save = client.clone();
-        let scope_for_save = scope.clone();
-        tokio::task::spawn_blocking(move || {
-            store
-                .save_if_current(expected_gen, &scope_for_save, &saved_snapshot, || {
-                    client_for_save.is_current_refresh(seq, &scope_for_save)
-                })
-                .ok();
-        })
+    RefreshRun::begin(client, state, cache, callbacks)
+        .execute(options, setup_clock, should_apply)
         .await
         .ok();
-    }
-    ticket
-        .deliver(|| {
-            if client.auth_epoch() == initial_epoch {
-                callbacks.on_state(next_state);
-            }
-        })
-        .await;
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "applies refresh error under state lock and delivers state transition in order"
-)]
-async fn apply_refresh_error<P>(
-    client: &DroverClient,
-    state: &Arc<Mutex<BoardState>>,
-    seq: u64,
-    scope: &CacheScope,
-    initial_epoch: u64,
-    should_apply: &P,
-    err: ClientError,
-    callbacks: &dyn StreamCallbacks,
-) -> Result<(), ClientError>
-where
-    P: Fn() -> bool,
-{
-    let (is_current, same_scope, pending) = {
-        let mut guard = lock_state(state);
-        let is_current = should_apply() && client.is_current_refresh(seq, scope);
-        let same_scope = client.cache_scope() == *scope;
-        let pending = if is_current {
-            let change = guard.reduce(ReducerAction::ErrorOccurred(err.to_string()));
-            change.changed.then(|| (DeliveryTicket::acquire(state), guard.clone()))
-        } else {
-            None
-        };
-        (is_current, same_scope, pending)
-    };
-    if let Some((ticket, next_state)) = pending {
-        ticket
-            .deliver(|| {
-                if client.auth_epoch() == initial_epoch {
-                    callbacks.on_state(next_state);
-                }
-            })
-            .await;
-    }
-    if is_current || (same_scope && err.stops_stream()) {
-        Err(err)
-    } else {
-        Ok(())
-    }
-}
-
-fn reduce_snapshot_locked<P>(
-    client: &DroverClient,
-    state: &Arc<Mutex<BoardState>>,
-    seq: u64,
-    scope: &CacheScope,
-    should_apply: P,
-    mut snapshot: BoardSnapshot,
-    setup_guard: Option<(&SetupClock, u64)>,
-) -> Option<(DeliveryTicket, BoardState, BoardSnapshot)>
-where
-    P: FnOnce() -> bool,
-{
-    let mut guard = lock_state(state);
-    if !should_apply() || !client.is_current_refresh(seq, scope) {
-        return None;
-    }
-    if let Some((clock, setup_seq)) = setup_guard {
-        let setup_superseded = if snapshot.setup_error.is_none() {
-            !clock.try_commit(setup_seq)
-        } else {
-            clock.is_stale(setup_seq)
-        };
-        if setup_superseded {
-            snapshot.setup.clone_from(&guard.snapshot.setup);
-            snapshot.setup_error.clone_from(&guard.snapshot.setup_error);
-        }
-    }
-    let change = guard.reduce(ReducerAction::SnapshotReceived(snapshot));
-    if !change.changed {
-        return None;
-    }
-    let next_state = guard.clone();
-    let saved_snapshot = next_state.snapshot.clone();
-    Some((DeliveryTicket::acquire(state), next_state, saved_snapshot))
 }
 
 /// Mutates `state` under its lock and delivers the resulting snapshot via `callbacks.on_state`
@@ -674,7 +604,7 @@ where
     F: FnOnce(&mut BoardState) -> (bool, R),
 {
     let (result, pending) = {
-        let mut guard = lock_state(state);
+        let mut guard = lock_unpoisoned(state);
         let (changed, result) = mutate(&mut guard);
         let pending = changed.then(|| (DeliveryTicket::acquire(state), guard.clone()));
         (result, pending)
@@ -718,8 +648,7 @@ async fn read_refusal_body(mut response: reqwest::Response, cap: usize, budget: 
             if remaining == 0 {
                 break;
             }
-            let take = remaining.min(chunk.len());
-            if let Some(slice) = chunk.get(..take) {
+            if let Some(slice) = chunk.get(..remaining.min(chunk.len())) {
                 out.extend_from_slice(slice);
             }
             if out.len() >= cap {
@@ -740,30 +669,30 @@ const fn connection_for_error(err: &ClientError) -> ConnectionState {
     }
 }
 
-async fn set_connection_if_epoch<F>(ctx: &StreamContext<'_, F>, next: ConnectionState) -> Option<StateChange> {
+async fn reduce_and_notify_if_epoch<F>(ctx: &StreamContext<'_, F>, action: ReducerAction) -> Option<StateChange> {
     let (change, pending) = {
-        let mut guard = lock_state(ctx.state);
+        let mut guard = lock_unpoisoned(ctx.state);
         if ctx.client.auth_epoch() != ctx.initial_epoch {
             return None;
         }
-        let change = guard.reduce(ReducerAction::ConnectionChanged(next));
-        let pending = if !change.connection_changed && !change.changed {
-            None
-        } else {
-            let ticket = DeliveryTicket::acquire(ctx.state);
-            let snapshot = change.changed.then(|| guard.clone());
-            Some((ticket, change.connection_changed, snapshot))
-        };
+        let change = guard.reduce(action);
+        let pending = (change.connection_changed || change.changed).then(|| {
+            (
+                DeliveryTicket::acquire(ctx.state),
+                change.connection_changed.then_some(guard.connection),
+                change.changed.then(|| guard.clone()),
+            )
+        });
         (change, pending)
     };
-    if let Some((ticket, conn_changed, snapshot)) = pending {
+    if let Some((ticket, next_conn, snapshot)) = pending {
         ticket
             .deliver(|| {
                 if ctx.client.auth_epoch() != ctx.initial_epoch {
                     return;
                 }
-                if conn_changed {
-                    ctx.callbacks.on_connection(next);
+                if let Some(conn) = next_conn {
+                    ctx.callbacks.on_connection(conn);
                 }
                 if let Some(snap) = snapshot
                     && ctx.client.auth_epoch() == ctx.initial_epoch
@@ -776,58 +705,20 @@ async fn set_connection_if_epoch<F>(ctx: &StreamContext<'_, F>, next: Connection
     (ctx.client.auth_epoch() == ctx.initial_epoch).then_some(change)
 }
 
-async fn apply_and_notify_if_epoch<F>(ctx: &StreamContext<'_, F>, action: ReducerAction) -> Option<StateChange> {
-    let (change, pending) = {
-        let mut guard = lock_state(ctx.state);
-        if ctx.client.auth_epoch() != ctx.initial_epoch {
-            return None;
-        }
-        let change = guard.reduce(action);
-        let pending = change
-            .changed
-            .then(|| (DeliveryTicket::acquire(ctx.state), guard.clone()));
-        (change, pending)
-    };
-    if let Some((ticket, snapshot)) = pending {
-        ticket
-            .deliver(|| {
-                if ctx.client.auth_epoch() == ctx.initial_epoch {
-                    ctx.callbacks.on_state(snapshot);
-                }
-            })
-            .await;
-    }
-    (ctx.client.auth_epoch() == ctx.initial_epoch).then_some(change)
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn lock_state(state: &Arc<Mutex<BoardState>>) -> std::sync::MutexGuard<'_, BoardState> {
-    state.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
+#[derive(Default)]
 struct DeliveryInner {
     next_ticket: u64,
     pending: BTreeSet<u64>,
 }
 
+#[derive(Default)]
 struct DeliveryQueue {
     inner: Mutex<DeliveryInner>,
     notify: tokio::sync::Notify,
-}
-
-impl DeliveryQueue {
-    fn new() -> Self {
-        Self {
-            inner: Mutex::new(DeliveryInner {
-                next_ticket: 0,
-                pending: BTreeSet::new(),
-            }),
-            notify: tokio::sync::Notify::new(),
-        }
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, DeliveryInner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
-    }
 }
 
 static DELIVERY_REGISTRY: LazyLock<Mutex<HashMap<usize, Arc<DeliveryQueue>>>> =
@@ -842,10 +733,10 @@ struct DeliveryTicket {
 impl DeliveryTicket {
     fn acquire(state: &Arc<Mutex<BoardState>>) -> Self {
         let key = Arc::as_ptr(state).addr();
-        let mut reg = DELIVERY_REGISTRY.lock().unwrap_or_else(PoisonError::into_inner);
-        let queue = Arc::clone(reg.entry(key).or_insert_with(|| Arc::new(DeliveryQueue::new())));
+        let mut reg = lock_unpoisoned(&DELIVERY_REGISTRY);
+        let queue = Arc::clone(reg.entry(key).or_insert_with(|| Arc::new(DeliveryQueue::default())));
         let ticket = {
-            let mut inner = queue.lock();
+            let mut inner = lock_unpoisoned(&queue.inner);
             let seq = inner.next_ticket;
             inner.next_ticket = inner.next_ticket.saturating_add(1);
             inner.pending.insert(seq);
@@ -859,7 +750,7 @@ impl DeliveryTicket {
         loop {
             let mut notified = pin!(self.queue.notify.notified());
             notified.as_mut().enable();
-            if self.queue.lock().pending.first() == Some(&self.ticket) {
+            if lock_unpoisoned(&self.queue.inner).pending.first() == Some(&self.ticket) {
                 return;
             }
             notified.await;
@@ -875,8 +766,8 @@ impl DeliveryTicket {
 
 impl Drop for DeliveryTicket {
     fn drop(&mut self) {
-        let mut reg = DELIVERY_REGISTRY.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut inner = self.queue.lock();
+        let mut reg = lock_unpoisoned(&DELIVERY_REGISTRY);
+        let mut inner = lock_unpoisoned(&self.queue.inner);
         inner.pending.remove(&self.ticket);
         if inner.pending.is_empty()
             && reg

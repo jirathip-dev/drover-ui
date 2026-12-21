@@ -4,88 +4,67 @@ use std::collections::HashMap;
 
 use drover_client::{LaneInfo, QueueEntry, RepoStatus};
 use gpui::prelude::*;
-use gpui::{Context, Div, FontWeight, div, px};
+use gpui::{Context, Div, div};
 
 use crate::model::config::Tab;
-use crate::model::controller::{ActiveSheet, QueueFilter};
+use crate::model::controller::QueueFilter;
 use crate::model::fmt::board::{LaneGroup, group_lanes, lane_state_tone, lane_telemetry_tags, queue_map_by_key};
-use crate::model::fmt::ops::{SetupFilter, normalize_setup};
 use crate::model::fmt::{Tone, now_unix_secs, queue_key};
 use crate::model::theme::Palette;
 
 use super::DroverApp;
-use super::queue::render_host_strip;
-use super::style::{bracket_btn, empty_line, hsla, list_row, pill, section_heading, setup_badge_spec, tone_hsla};
+use super::queue::{render_host_strip, render_setup_badge};
+use super::style::{
+    between, bracket_btn, btn, col, disclosure_heading, empty_line, fg_bold, hsla, list_row, muted, pill, row,
+    section_heading, tone_hsla, toned, wrap_row,
+};
+
+struct LaneCtx<'a> {
+    app: &'a DroverApp,
+    q_by_key: HashMap<String, &'a QueueEntry>,
+    now: i64,
+    palette: &'a Palette,
+}
 
 /// Renders the Lanes tab body.
 pub(crate) fn render_lanes_tab(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let now = now_unix_secs();
     let snap = &app.ui.board.snapshot;
     let grouped = group_lanes(&snap.lanes, &snap.queue, &snap.asks);
-    let q_by_key = queue_map_by_key(&snap.queue);
+    let ctx = LaneCtx {
+        app,
+        q_by_key: queue_map_by_key(&snap.queue),
+        now: now_unix_secs(),
+        palette,
+    };
 
-    let mut col = div().w_full().flex().flex_col().gap(px(8.0));
-    col = col.child(render_lanes_header(app, palette, cx));
+    let mut body = col(8.0).child(render_lanes_header(app, palette, cx));
     if let Some(strip) = render_host_strip(snap.status.as_ref(), "l-host-strip", palette, cx) {
-        col = col.child(strip);
+        body = body.child(strip);
     }
     if grouped.active_count() == 0 && grouped.recent.is_empty() {
-        col = col.child(empty_line("no lanes running", palette));
+        body = body.child(empty_line("no lanes running", palette));
     } else {
-        col = append_lane_group(col, app, LaneGroup::Needs, &grouped.needs, &q_by_key, now, palette, cx);
-        col = append_lane_group(
-            col,
-            app,
-            LaneGroup::Working,
-            &grouped.working,
-            &q_by_key,
-            now,
-            palette,
-            cx,
-        );
-        col = append_lane_group(col, app, LaneGroup::Gate, &grouped.gate, &q_by_key, now, palette, cx);
         let recent_capped: Vec<&LaneInfo> = grouped.recent.into_iter().take(15).collect();
-        col = append_lane_group(col, app, LaneGroup::Recent, &recent_capped, &q_by_key, now, palette, cx);
+        for (group, lanes) in [
+            (LaneGroup::Needs, grouped.needs.as_slice()),
+            (LaneGroup::Working, grouped.working.as_slice()),
+            (LaneGroup::Gate, grouped.gate.as_slice()),
+            (LaneGroup::Recent, recent_capped.as_slice()),
+        ] {
+            body = append_lane_group(body, &ctx, group, lanes, cx);
+        }
     }
-    col.child(render_repos_section(app, palette, cx))
+    body.child(render_repos_section(app, palette, cx))
 }
 
 fn render_lanes_header(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let setup = normalize_setup(app.ui.board.snapshot.setup.as_ref(), &app.ui.board.snapshot.issues);
-    let badge = setup_badge_spec(&setup);
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
+    let busy = app.ui.drive_busy;
+    between(8.0)
+        .child(fg_bold(app.ui.prefs.pack.lanes_title(), 14.0, palette))
         .child(
-            div()
-                .text_size(px(14.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(hsla(palette.fg))
-                .child(app.ui.prefs.pack.lanes_title()),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .when_some(badge, |r, (label, tone)| {
-                    r.child(
-                        bracket_btn("l-setup-badge", label, palette, false, Some(tone), false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.ui.open_sheet(ActiveSheet::Setup {
-                                    filter: SetupFilter::All,
-                                    busy: false,
-                                });
-                                cx.notify();
-                            },
-                        )),
-                    )
-                })
-                .child({
-                    let busy = app.ui.drive_busy;
+            row(6.0)
+                .when_some(render_setup_badge("l-setup-badge", app, palette, cx), Div::child)
+                .child(
                     bracket_btn(
                         "l-drive",
                         if busy { "driving…" } else { "drive now" },
@@ -99,52 +78,44 @@ fn render_lanes_header(app: &DroverApp, palette: &Palette, cx: &mut Context<Drov
                             this.backend.drive(None);
                             cx.notify();
                         }
-                    }))
-                }),
+                    })),
+                ),
         )
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "lane group rendering threads immutable snapshot lookups and GPUI context"
-)]
 fn append_lane_group(
-    mut col: Div,
-    app: &DroverApp,
+    mut list: Div,
+    ctx: &LaneCtx<'_>,
     group: LaneGroup,
     lanes: &[&LaneInfo],
-    q_by_key: &HashMap<String, &QueueEntry>,
-    now: i64,
-    palette: &Palette,
     cx: &mut Context<DroverApp>,
 ) -> Div {
     if lanes.is_empty() {
-        return col;
+        return list;
     }
-    col = col.child(section_heading(
+    list = list.child(section_heading(
         format!("{} ({})", group.label(), lanes.len()),
         group.tone(),
-        palette,
+        ctx.palette,
     ));
     for lane in lanes {
         let q = lane
             .repo
             .as_deref()
             .zip(lane.issue)
-            .and_then(|(r, n)| q_by_key.get(&queue_key(r, n)).copied());
-        col = col.child(render_lane_row(app, lane, q, now, palette, cx));
+            .and_then(|(r, n)| ctx.q_by_key.get(&queue_key(r, n)).copied());
+        list = list.child(render_lane_row(ctx, lane, q, cx));
     }
-    col
+    list
 }
 
 fn render_lane_row(
-    app: &DroverApp,
+    ctx: &LaneCtx<'_>,
     lane: &LaneInfo,
     q: Option<&QueueEntry>,
-    now: i64,
-    palette: &Palette,
     cx: &mut Context<DroverApp>,
 ) -> gpui::Stateful<Div> {
+    let palette = ctx.palette;
     let name = lane.name.clone();
     let tone = lane_state_tone(&lane.state);
     let glyph_kind = if tone == Tone::Warn {
@@ -154,117 +125,81 @@ fn render_lane_row(
     } else {
         "idle"
     };
-    let glyph = app.ui.prefs.pack.row_glyph(glyph_kind);
+    let glyph = ctx.app.ui.prefs.pack.row_glyph(glyph_kind);
     let target = match (lane.repo.as_deref(), lane.issue) {
         (Some(r), Some(n)) => format!("{r}#{n}"),
         (Some(r), None) => r.to_owned(),
         _ => String::new(),
     };
-    let tags = lane_telemetry_tags(lane, q, now);
-
-    let mut tag_row = div().flex().flex_row().flex_wrap().items_center().gap(px(4.0));
-    tag_row = tag_row.child(pill(lane.state.clone(), tone_hsla(palette, tone)));
-    for tag in tags {
-        tag_row = tag_row.child(pill(tag, hsla(palette.mute)));
-    }
+    let tag_row = lane_telemetry_tags(lane, q, ctx.now).into_iter().fold(
+        wrap_row(4.0).child(pill(lane.state.clone(), tone_hsla(palette, tone))),
+        |r, tag| r.child(pill(tag, hsla(palette.mute))),
+    );
 
     list_row(format!("lane-{name}"), palette)
         .on_click(cx.listener(move |this, _, _, cx| {
             this.open_lane_tail(name.clone(), cx);
         }))
         .child(
-            div()
+            col(4.0)
                 .flex_1()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
                 .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(tone_hsla(palette, tone))
-                                .child(glyph),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(hsla(palette.fg))
-                                .child(lane.name.clone()),
-                        )
+                    row(8.0)
+                        .child(toned(glyph, 11.0, tone, palette))
+                        .child(fg_bold(lane.name.clone(), 12.0, palette))
                         .when(!target.is_empty(), |r| {
-                            r.child(div().text_size(px(12.0)).text_color(hsla(palette.accent)).child(target))
+                            r.child(toned(target, 12.0, Tone::Accent, palette))
                         }),
                 )
                 .child(tag_row),
         )
-        .child(div().text_size(px(11.0)).text_color(hsla(palette.mute)).child("tail →"))
+        .child(muted("tail →", 11.0, palette))
 }
 
 fn render_repos_section(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let repos: &[RepoStatus] = app
-        .ui
-        .board
-        .snapshot
-        .status
-        .as_ref()
-        .map_or(&[], |st| st.repos.as_slice());
+    let repos = app.ui.known_repos();
     if repos.is_empty() {
         return div();
     }
-    let active: Vec<&RepoStatus> = repos.iter().filter(|r| !r.paused).collect();
-    let paused: Vec<&RepoStatus> = repos.iter().filter(|r| r.paused).collect();
-
-    let mut col = div().w_full().flex().flex_col();
-    col = col.child(section_heading(
+    let (paused, active): (Vec<&RepoStatus>, Vec<&RepoStatus>) = repos.iter().partition(|r| r.paused);
+    let mut list = col(0.0).child(section_heading(
         format!("active repos ({} of {})", active.len(), repos.len()),
         Tone::Cyan,
         palette,
     ));
     for repo in active {
-        col = col.child(render_repo_row(repo, palette, cx));
+        list = list.child(render_repo_row(repo, palette, cx));
     }
     if !paused.is_empty() {
         let expanded = app.ui.prefs.repos_expanded;
-        let chevron = if expanded { "▾" } else { "▸" };
-        col = col.child(
-            div()
-                .id("lanes-paused-toggle")
-                .mt(px(10.0))
-                .pb(px(4.0))
-                .border_b_1()
-                .border_color(hsla(palette.line))
-                .cursor_pointer()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(hsla(palette.warn))
-                .child(format!("{chevron} paused repos ({} of {})", paused.len(), repos.len()))
-                .on_click(cx.listener(|this, _, _, cx| {
+        let label = format!("paused repos ({} of {})", paused.len(), repos.len());
+        list = list.child(
+            disclosure_heading("lanes-paused-toggle", &label, expanded, Tone::Warn, palette).on_click(cx.listener(
+                |this, _, _, cx| {
                     this.ui.prefs.repos_expanded = !this.ui.prefs.repos_expanded;
                     this.persist_prefs();
                     cx.notify();
-                })),
+                },
+            )),
         );
         if expanded {
             for repo in paused {
-                col = col.child(render_repo_row(repo, palette, cx));
+                list = list.child(render_repo_row(repo, palette, cx));
             }
         }
     }
-    col
+    list
 }
 
 fn render_repo_row(repo: &RepoStatus, palette: &Palette, cx: &mut Context<DroverApp>) -> gpui::Stateful<Div> {
     let name_click = repo.name.clone();
     let name_btn = repo.name.clone();
     let paused = repo.paused;
-    let action_lbl = if paused { "resume" } else { "pause" };
-    let action_tone = if paused { Tone::Ok } else { Tone::Warn };
+    let (action_lbl, action_tone) = if paused {
+        ("resume", Tone::Ok)
+    } else {
+        ("pause", Tone::Warn)
+    };
 
     list_row(format!("lrepo-{}", repo.name), palette)
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -275,36 +210,19 @@ fn render_repo_row(repo: &RepoStatus, palette: &Palette, cx: &mut Context<Drover
             cx.notify();
         }))
         .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(hsla(palette.fg))
-                        .child(repo.name.clone()),
-                )
+            row(8.0)
+                .child(fg_bold(repo.name.clone(), 12.0, palette))
                 .when(paused, |r| r.child(pill("paused", hsla(palette.warn))))
                 .when(!repo.integration.is_empty(), |r| {
-                    r.child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(hsla(palette.mute))
-                            .child(repo.integration.clone()),
-                    )
+                    r.child(muted(repo.integration.clone(), 11.0, palette))
                 }),
         )
         .child(
-            bracket_btn(
+            btn(
                 format!("lrepo-pause-{name_btn}"),
                 action_lbl,
                 palette,
-                false,
                 Some(action_tone),
-                false,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();

@@ -31,67 +31,33 @@ const KITCHEN_THEME_JSON: &str = include_str!("../../../../../dist/packs/kitchen
 const KITCHEN_SPRITES_SVG: &str = include_str!("../../../../../dist/packs/kitchen/sprites.svg");
 const KITCHEN_SCENE_SVG: &str = include_str!("../../../../../dist/packs/kitchen/scene.svg");
 
+const COAT_KEYS: [&str; 4] = ["--c", "--d", "--m", "--b"];
+
 /// Default horse coat variables matching `dist/scene.js` (`lookStyle` fallback) plus ranch coats.
-const FARM_COATS: [[(&str, &str); 4]; 6] = [
-    [
-        ("--c", "#c89a56"),
-        ("--d", "#a37a3c"),
-        ("--m", "#e8dcc0"),
-        ("--b", "#efe7dc"),
-    ],
-    [
-        ("--c", "#8f5934"),
-        ("--d", "#6d4123"),
-        ("--m", "#2d231c"),
-        ("--b", "#e8dec8"),
-    ],
-    [
-        ("--c", "#b58b66"),
-        ("--d", "#8d6748"),
-        ("--m", "#f2ead8"),
-        ("--b", "#f4ede0"),
-    ],
-    [
-        ("--c", "#5c4d43"),
-        ("--d", "#3e332c"),
-        ("--m", "#231d19"),
-        ("--b", "#d6cfc2"),
-    ],
-    [
-        ("--c", "#b86b42"),
-        ("--d", "#914f2d"),
-        ("--m", "#46291a"),
-        ("--b", "#efe2ce"),
-    ],
-    [
-        ("--c", "#9da0a4"),
-        ("--d", "#74787d"),
-        ("--m", "#ebeef0"),
-        ("--b", "#f3f5f6"),
-    ],
+const FARM_COATS: [[&str; 4]; 6] = [
+    ["#c89a56", "#a37a3c", "#e8dcc0", "#efe7dc"],
+    ["#8f5934", "#6d4123", "#2d231c", "#e8dec8"],
+    ["#b58b66", "#8d6748", "#f2ead8", "#f4ede0"],
+    ["#5c4d43", "#3e332c", "#231d19", "#d6cfc2"],
+    ["#b86b42", "#914f2d", "#46291a", "#efe2ce"],
+    ["#9da0a4", "#74787d", "#ebeef0", "#f3f5f6"],
 ];
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 struct RawPackTheme {
-    #[serde(default)]
     actions: HashMap<String, String>,
-    #[serde(default)]
     rail: RawRail,
-    #[serde(default)]
     loading: Option<String>,
-    #[serde(default)]
     looks: Vec<HashMap<String, String>>,
-    #[serde(default)]
     plants: Vec<HashMap<String, String>>,
-    #[serde(default)]
     words: HashMap<String, String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 struct RawRail {
-    #[serde(default)]
     item: Option<String>,
-    #[serde(default)]
     needs: Option<String>,
 }
 
@@ -145,6 +111,20 @@ pub(crate) fn pack_assets(pack: PackId) -> Option<&'static PackAssets> {
     }
 }
 
+fn insert_hashed_css_vars(vars: &mut HashMap<String, String>, entries: &[HashMap<String, String>], key_hash: u32) {
+    if entries.is_empty() {
+        return;
+    }
+    let idx = usize::try_from(key_hash).unwrap_or(0) % entries.len();
+    if let Some(entry) = entries.get(idx) {
+        for (k, v) in entry {
+            if k.starts_with("--") {
+                vars.insert(k.clone(), v.clone());
+            }
+        }
+    }
+}
+
 /// Populates pack-specific CSS custom properties for a sprite or backdrop.
 pub(crate) fn populate_pack_vars(
     pack: PackId,
@@ -153,37 +133,19 @@ pub(crate) fn populate_pack_vars(
     fk_hex: &str,
     load: SceneLoadLevel,
 ) -> HashMap<String, String> {
-    let mut vars = HashMap::new();
-    vars.insert("--fk".to_owned(), fk_hex.to_owned());
+    let mut vars = HashMap::from([("--fk".to_owned(), fk_hex.to_owned())]);
 
     if pack == PackId::Farm {
         let coat_idx = usize::try_from(key_hash).unwrap_or(0) % FARM_COATS.len();
         if let Some(coat) = FARM_COATS.get(coat_idx) {
-            for (k, v) in coat {
-                vars.insert((*k).to_owned(), (*v).to_owned());
+            for (k, v) in COAT_KEYS.into_iter().zip(*coat) {
+                vars.insert(k.to_owned(), v.to_owned());
             }
         }
-    } else if !assets.looks.is_empty() {
-        let idx = usize::try_from(key_hash).unwrap_or(0) % assets.looks.len();
-        if let Some(look) = assets.looks.get(idx) {
-            for (k, v) in look {
-                if k.starts_with("--") {
-                    vars.insert(k.clone(), v.clone());
-                }
-            }
-        }
+    } else {
+        insert_hashed_css_vars(&mut vars, &assets.looks, key_hash);
     }
-
-    if !assets.plants.is_empty() {
-        let idx = usize::try_from(key_hash).unwrap_or(0) % assets.plants.len();
-        if let Some(plant) = assets.plants.get(idx) {
-            for (k, v) in plant {
-                if k.starts_with("--") {
-                    vars.insert(k.clone(), v.clone());
-                }
-            }
-        }
-    }
+    insert_hashed_css_vars(&mut vars, &assets.plants, key_hash);
 
     if pack == PackId::Kitchen {
         let (f1, f2) = match load {
@@ -245,40 +207,36 @@ fn load_pack(theme_json: &str, sprites_svg: &str, scene_svg: Option<&'static str
     }
 }
 
+fn next_xml_tag(input: &str, pos: usize) -> Option<(usize, usize, &str)> {
+    let tag_start = pos + input.get(pos..)?.find('<')?;
+    let tag_end = tag_start + input.get(tag_start..)?.find('>')? + 1;
+    Some((tag_start, tag_end, input.get(tag_start..tag_end)?))
+}
+
+fn is_open_g(tag: &str) -> bool {
+    tag.starts_with("<g ") || tag.starts_with("<g>")
+}
+
 /// Extracts every top-level `<g id="...">...</g>` fragment from a pack's `sprites.svg`.
 fn index_sprites(svg: &str) -> HashMap<String, SpriteFragment> {
     let mut out = HashMap::new();
     let mut pos = 0;
     let mut depth: usize = 0;
 
-    while let Some(rel) = svg.get(pos..).and_then(|s| s.find('<')) {
-        let tag_start = pos + rel;
-        let Some(end_rel) = svg.get(tag_start..).and_then(|s| s.find('>')) else {
-            break;
-        };
-        let tag_end = tag_start + end_rel + 1;
-        let tag = svg.get(tag_start..tag_end).unwrap_or("");
+    while let Some((_, tag_end, tag)) = next_xml_tag(svg, pos) {
         pos = tag_end;
-
-        if tag.starts_with("<g ") || tag.starts_with("<g>") {
+        if is_open_g(tag) {
             let self_closing = tag.ends_with("/>");
             if depth == 0
                 && !self_closing
                 && let Some(id) = extract_attr(tag, "id")
+                && let Some((body_end, next_pos)) = find_matching_g_close(svg, tag_end)
             {
                 let view_box = extract_attr(tag, "data-box").unwrap_or("0 0 132 100").to_owned();
-                if let Some((body_end, next_pos)) = find_matching_g_close(svg, tag_end) {
-                    let inner = svg.get(tag_end..body_end).unwrap_or("");
-                    out.insert(
-                        id.to_owned(),
-                        SpriteFragment {
-                            view_box,
-                            body: inner.to_owned(),
-                        },
-                    );
-                    pos = next_pos;
-                    continue;
-                }
+                let body = svg.get(tag_end..body_end).unwrap_or("").to_owned();
+                out.insert(id.to_owned(), SpriteFragment { view_box, body });
+                pos = next_pos;
+                continue;
             }
             if !self_closing {
                 depth = depth.saturating_add(1);
@@ -294,14 +252,9 @@ fn index_sprites(svg: &str) -> HashMap<String, SpriteFragment> {
 fn find_matching_g_close(svg: &str, start: usize) -> Option<(usize, usize)> {
     let mut pos = start;
     let mut depth: usize = 1;
-    while let Some(rel) = svg.get(pos..).and_then(|s| s.find('<')) {
-        let tag_start = pos + rel;
-        let end_rel = svg.get(tag_start..)?.find('>')?;
-        let tag_end = tag_start + end_rel + 1;
-        let tag = svg.get(tag_start..tag_end)?;
+    while let Some((tag_start, tag_end, tag)) = next_xml_tag(svg, pos) {
         pos = tag_end;
-
-        if (tag.starts_with("<g ") || tag.starts_with("<g>")) && !tag.ends_with("/>") {
+        if is_open_g(tag) && !tag.ends_with("/>") {
             depth = depth.saturating_add(1);
         } else if tag.starts_with("</g") {
             depth = depth.saturating_sub(1);
@@ -318,40 +271,23 @@ fn materialize_svg_stream(input: &str, ctx: &SvgMaterializeCtx<'_>, inject_backd
     let mut scope_stack: Vec<HashMap<String, String>> = Vec::new();
     let mut pos = 0;
 
-    while let Some(rel) = input.get(pos..).and_then(|s| s.find('<')) {
-        let tag_start = pos + rel;
+    while let Some((tag_start, tag_end, tag)) = next_xml_tag(input, pos) {
         if let Some(text) = input.get(pos..tag_start) {
             out.push_str(text);
         }
-        let Some(end_rel) = input.get(tag_start..).and_then(|s| s.find('>')) else {
-            if let Some(rest) = input.get(tag_start..) {
-                out.push_str(rest);
-            }
-            return out;
-        };
-        let tag_end = tag_start + end_rel + 1;
-        let tag = input.get(tag_start..tag_end).unwrap_or("");
         pos = tag_end;
 
         if tag.starts_with("</g") {
             scope_stack.pop();
             out.push_str(tag);
-            continue;
-        }
-        if tag.starts_with("</") || tag.starts_with("<?") || tag.starts_with("<!") {
+        } else if tag.starts_with("</") || tag.starts_with("<?") || tag.starts_with("<!") {
             out.push_str(tag);
-            continue;
+        } else {
+            if is_open_g(tag) && !tag.ends_with("/>") {
+                scope_stack.push(parse_inline_css_vars(tag));
+            }
+            out.push_str(&process_open_tag(tag, ctx, &scope_stack, inject_backdrop_size));
         }
-
-        let is_g = tag.starts_with("<g ") || tag.starts_with("<g>");
-        let self_closing = tag.ends_with("/>");
-        if is_g && !self_closing {
-            let scoped = parse_inline_css_vars(tag);
-            scope_stack.push(scoped);
-        }
-
-        let processed = process_open_tag(tag, ctx, &scope_stack, inject_backdrop_size);
-        out.push_str(&processed);
     }
 
     if let Some(rest) = input.get(pos..) {
@@ -382,85 +318,54 @@ fn process_open_tag(
     }
 
     if current.contains("var(") {
-        current = resolve_css_vars(&current, ctx.vars, scope_stack);
+        current = rewrite_css_calls(&current, "var(", |inner, out| {
+            let (name, fallback) = inner
+                .split_once(',')
+                .map_or((inner.trim(), None), |(n, fb)| (n.trim(), Some(fb.trim())));
+            out.push_str(
+                lookup_var(name, ctx.vars, scope_stack)
+                    .or(fallback)
+                    .unwrap_or("#888888"),
+            );
+        });
     }
     if current.contains("color-mix(") {
-        current = resolve_color_mix(&current);
+        current = rewrite_css_calls(&current, "color-mix(", |inner, out| {
+            out.push_str(eval_color_mix(inner).as_deref().unwrap_or("#2a6a34"));
+        });
     }
 
     current
 }
 
 fn should_hide_classes(classes: &str, ctx: &SvgMaterializeCtx<'_>) -> bool {
-    let mut has_kf = false;
-    let mut kf_match = false;
-    let mut has_sky = false;
-    let mut sky_match = false;
-    let mut has_load = false;
-    let mut load_match = false;
+    let mut kf = (false, false);
+    let mut sky = (false, false);
+    let mut load = (false, false);
+    let mark = |gate: &mut (bool, bool), active: bool| {
+        gate.0 = true;
+        gate.1 |= active;
+    };
 
     for token in classes.split_whitespace() {
         match token {
-            "kf1" => {
-                has_kf = true;
-                if !ctx.kf_second {
-                    kf_match = true;
-                }
-            }
-            "kf2" => {
-                has_kf = true;
-                if ctx.kf_second {
-                    kf_match = true;
-                }
-            }
-            "sky-day" => {
-                has_sky = true;
-                if !ctx.night {
-                    sky_match = true;
-                }
-            }
-            "sky-night" => {
-                has_sky = true;
-                if ctx.night {
-                    sky_match = true;
-                }
-            }
-            "h-calm" | "l-sun" | "s-moderate" => {
-                has_load = true;
-                if ctx.load == SceneLoadLevel::Calm {
-                    load_match = true;
-                }
-            }
-            "h-busy" | "l-overcast" | "s-high" => {
-                has_load = true;
-                if ctx.load == SceneLoadLevel::Busy {
-                    load_match = true;
-                }
-            }
-            "h-held" | "l-rain" | "s-catastrophic" => {
-                has_load = true;
-                if ctx.load == SceneLoadLevel::Held {
-                    load_match = true;
-                }
-            }
-            "s-up" => {
-                has_load = true;
-                if ctx.load != SceneLoadLevel::Calm {
-                    load_match = true;
-                }
-            }
+            "kf1" => mark(&mut kf, !ctx.kf_second),
+            "kf2" => mark(&mut kf, ctx.kf_second),
+            "sky-day" => mark(&mut sky, !ctx.night),
+            "sky-night" => mark(&mut sky, ctx.night),
+            "h-calm" | "l-sun" | "s-moderate" => mark(&mut load, ctx.load == SceneLoadLevel::Calm),
+            "h-busy" | "l-overcast" | "s-high" => mark(&mut load, ctx.load == SceneLoadLevel::Busy),
+            "h-held" | "l-rain" | "s-catastrophic" => mark(&mut load, ctx.load == SceneLoadLevel::Held),
+            "s-up" => mark(&mut load, ctx.load != SceneLoadLevel::Calm),
             _ => {}
         }
     }
 
-    (has_kf && !kf_match) || (has_sky && !sky_match) || (has_load && !load_match)
+    (kf.0 && !kf.1) || (sky.0 && !sky.1) || (load.0 && !load.1)
 }
 
 fn apply_farm_leg_rotation(tag: &str, classes: &str, gait_deg: f64) -> String {
-    let Some(style_val) = extract_attr(tag, "style") else {
-        return tag.to_owned();
-    };
-    let Some(base_deg) = parse_angle_var(style_val) else {
+    let Some(base_deg) = extract_attr(tag, "style").and_then(parse_angle_var) else {
         return tag.to_owned();
     };
     let sign = if classes.split_whitespace().any(|c| c == "leg-nf" || c == "leg-fh") {
@@ -468,17 +373,13 @@ fn apply_farm_leg_rotation(tag: &str, classes: &str, gait_deg: f64) -> String {
     } else {
         -1.0
     };
-    let rot = base_deg + sign * gait_deg;
-    let attr = format!("transform=\"rotate({rot:.1})\"");
-    inject_attr(tag, &attr)
+    inject_attr(tag, &format!("transform=\"rotate({:.1})\"", base_deg + sign * gait_deg))
 }
 
 fn parse_angle_var(style: &str) -> Option<f64> {
-    let pos = style.find("--a:")?;
-    let after = style.get(pos + 4..)?.trim_start();
+    let after = style.get(style.find("--a:")? + 4..)?.trim_start();
     let token = after.split(';').next()?.trim();
-    let num_str = token.strip_suffix("deg").unwrap_or(token).trim();
-    num_str.parse::<f64>().ok()
+    token.strip_suffix("deg").unwrap_or(token).trim().parse::<f64>().ok()
 }
 
 fn parse_inline_css_vars(tag: &str) -> HashMap<String, String> {
@@ -488,8 +389,7 @@ fn parse_inline_css_vars(tag: &str) -> HashMap<String, String> {
     };
     for decl in style.split(';') {
         if let Some((k, v)) = decl.split_once(':') {
-            let key = k.trim();
-            let val = v.trim();
+            let (key, val) = (k.trim(), v.trim());
             if key.starts_with("--") && !val.is_empty() {
                 map.insert(key.to_owned(), val.to_owned());
             }
@@ -506,14 +406,12 @@ fn extract_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
         let prev_ok = start == 0 || bytes.get(start.saturating_sub(1)).is_some_and(u8::is_ascii_whitespace);
         let after_name = start + name.len();
         if prev_ok && let Some(rest) = tag.get(after_name..) {
-            if let Some(after_eq) = rest.strip_prefix("=\"") {
-                if let Some(end) = after_eq.find('"') {
+            for (open, close) in [("=\"", '"'), ("='", '\'')] {
+                if let Some(after_eq) = rest.strip_prefix(open)
+                    && let Some(end) = after_eq.find(close)
+                {
                     return after_eq.get(..end);
                 }
-            } else if let Some(after_eq) = rest.strip_prefix("='")
-                && let Some(end) = after_eq.find('\'')
-            {
-                return after_eq.get(..end);
             }
         }
         pos = after_name;
@@ -531,37 +429,24 @@ fn inject_attr(tag: &str, attr: &str) -> String {
     }
 }
 
-fn resolve_css_vars(
-    input: &str,
-    base_vars: &HashMap<String, String>,
-    scope_stack: &[HashMap<String, String>],
-) -> String {
+fn rewrite_css_calls(input: &str, prefix: &str, mut eval: impl FnMut(&str, &mut String)) -> String {
     let mut out = String::with_capacity(input.len());
     let mut pos = 0;
 
-    while let Some(rel) = input.get(pos..).and_then(|s| s.find("var(")) {
+    while let Some(rel) = input.get(pos..).and_then(|s| s.find(prefix)) {
         let start = pos + rel;
         if let Some(before) = input.get(pos..start) {
             out.push_str(before);
         }
-        let body_start = start + 4;
+        let body_start = start + prefix.len();
         let Some(end_rel) = input.get(body_start..).and_then(|s| s.find(')')) else {
             if let Some(rest) = input.get(start..) {
                 out.push_str(rest);
             }
             return out;
         };
-        let inner = input.get(body_start..body_start + end_rel).unwrap_or("");
+        eval(input.get(body_start..body_start + end_rel).unwrap_or(""), &mut out);
         pos = body_start + end_rel + 1;
-
-        let (name, fallback) = match inner.split_once(',') {
-            Some((n, fb)) => (n.trim(), Some(fb.trim())),
-            None => (inner.trim(), None),
-        };
-        let resolved = lookup_var(name, base_vars, scope_stack)
-            .or(fallback)
-            .unwrap_or("#888888");
-        out.push_str(resolved);
     }
 
     if let Some(rest) = input.get(pos..) {
@@ -575,44 +460,12 @@ fn lookup_var<'a>(
     base_vars: &'a HashMap<String, String>,
     scope_stack: &'a [HashMap<String, String>],
 ) -> Option<&'a str> {
-    for scope in scope_stack.iter().rev() {
-        if let Some(v) = scope.get(name) {
-            return Some(v.as_str());
-        }
-    }
-    base_vars.get(name).map(String::as_str)
-}
-
-fn resolve_color_mix(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut pos = 0;
-
-    while let Some(rel) = input.get(pos..).and_then(|s| s.find("color-mix(")) {
-        let start = pos + rel;
-        if let Some(before) = input.get(pos..start) {
-            out.push_str(before);
-        }
-        let body_start = start + 10;
-        let Some(end_rel) = input.get(body_start..).and_then(|s| s.find(')')) else {
-            if let Some(rest) = input.get(start..) {
-                out.push_str(rest);
-            }
-            return out;
-        };
-        let inner = input.get(body_start..body_start + end_rel).unwrap_or("");
-        pos = body_start + end_rel + 1;
-
-        if let Some(hex) = eval_color_mix(inner) {
-            out.push_str(&hex);
-        } else {
-            out.push_str("#2a6a34");
-        }
-    }
-
-    if let Some(rest) = input.get(pos..) {
-        out.push_str(rest);
-    }
-    out
+    scope_stack
+        .iter()
+        .rev()
+        .find_map(|scope| scope.get(name))
+        .or_else(|| base_vars.get(name))
+        .map(String::as_str)
 }
 
 fn eval_color_mix(expr: &str) -> Option<String> {
@@ -623,8 +476,13 @@ fn eval_color_mix(expr: &str) -> Option<String> {
 
     let mut c1_tokens = c1_part.split_whitespace();
     let c1_hex = c1_tokens.next()?;
-    let pct_str = c1_tokens.next().and_then(|t| t.strip_suffix('%')).unwrap_or("50");
-    let pct = pct_str.parse::<u16>().ok()?.min(100);
+    let pct = c1_tokens
+        .next()
+        .and_then(|t| t.strip_suffix('%'))
+        .unwrap_or("50")
+        .parse::<u16>()
+        .ok()?
+        .min(100);
     let c2_hex = c2_part.split_whitespace().next()?;
 
     let (r1, g1, b1) = parse_hex_rgb(c1_hex)?;
@@ -640,18 +498,16 @@ fn eval_color_mix(expr: &str) -> Option<String> {
 fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
     let s = hex.trim().strip_prefix('#')?;
     match s.len() {
-        3 => {
-            let r = u8::from_str_radix(s.get(0..1)?, 16).ok()?;
-            let g = u8::from_str_radix(s.get(1..2)?, 16).ok()?;
-            let b = u8::from_str_radix(s.get(2..3)?, 16).ok()?;
-            Some((r * 17, g * 17, b * 17))
-        }
-        6 => {
-            let r = u8::from_str_radix(s.get(0..2)?, 16).ok()?;
-            let g = u8::from_str_radix(s.get(2..4)?, 16).ok()?;
-            let b = u8::from_str_radix(s.get(4..6)?, 16).ok()?;
-            Some((r, g, b))
-        }
+        3 => Some((
+            u8::from_str_radix(s.get(0..1)?, 16).ok()? * 17,
+            u8::from_str_radix(s.get(1..2)?, 16).ok()? * 17,
+            u8::from_str_radix(s.get(2..3)?, 16).ok()? * 17,
+        )),
+        6 => Some((
+            u8::from_str_radix(s.get(0..2)?, 16).ok()?,
+            u8::from_str_radix(s.get(2..4)?, 16).ok()?,
+            u8::from_str_radix(s.get(4..6)?, 16).ok()?,
+        )),
         _ => None,
     }
 }
