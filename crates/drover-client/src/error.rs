@@ -60,7 +60,7 @@ impl ClientError {
     #[must_use]
     pub const fn stops_stream(&self) -> bool {
         match self {
-            Self::Http { status, .. } => matches!(*status, 401 | 404),
+            Self::Http { status, .. } => matches!(*status, 401 | 403 | 404),
             Self::BadUrl { .. } | Self::Local { .. } => true,
             Self::Network { .. } | Self::Decode { .. } | Self::Cache { .. } => false,
         }
@@ -126,11 +126,14 @@ mod tests {
         assert!(bare_503.retryable());
         assert!(!bare_503.stops_stream());
 
-        let unauth = ClientError::Http {
-            status: 401,
-            message: "unauthorized".into(),
-        };
-        assert!(unauth.stops_stream());
+        for status in [401, 403, 404] {
+            let terminal = ClientError::Http {
+                status,
+                message: "refused".into(),
+            };
+            assert!(!terminal.retryable());
+            assert!(terminal.stops_stream());
+        }
     }
 
     #[test]

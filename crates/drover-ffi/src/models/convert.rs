@@ -2,18 +2,18 @@
 
 use drover_client::models::{
     AccountInfo, AccountSummary, AskRecord, DashboardStats, DriveReport, EventRecord, FleetIssue, HealthResponse,
-    HeavyHolder, HeavySlots, HostIssue, HostPr, IssueStage, LaneActionResult, LaneInfo, LaneTail, QueueEntry,
-    QueueParkResult, QueueResponse, RecentDoneItem, RepoSetupSnapshot, RepoStatus, SetupGap, SetupSnapshot,
-    StatusSnapshot, UsageWindow,
+    HeavyHolder, HeavySlots, HostIssue, HostPr, IssueStage, JobMetric, JobOpenIssue, JobRecord, LaneActionResult,
+    LaneInfo, LaneTail, QueueEntry, QueueParkResult, QueueResponse, RecentDoneItem, RepoSetupSnapshot, RepoStatus,
+    SetupGap, SetupSnapshot, StatusSnapshot, UsageWindow,
 };
 use drover_client::{BoardSnapshot, BoardState, ConnectionState, SseEvent};
 
 use super::{
     FfiAccountInfo, FfiAccountSummary, FfiAskRecord, FfiBoardSnapshot, FfiBoardState, FfiConnectionState,
     FfiDashboardStats, FfiDriveReport, FfiEventRecord, FfiFleetIssue, FfiHealth, FfiHeavyHolder, FfiHeavySlots,
-    FfiHostIssue, FfiHostPr, FfiIssueStage, FfiLaneActionResult, FfiLaneInfo, FfiLaneTail, FfiQueueEntry,
-    FfiQueueParkResult, FfiQueueResponse, FfiRecentDone, FfiRepoSetup, FfiRepoStatus, FfiSetupGap, FfiSetupSnapshot,
-    FfiStatusSnapshot, FfiStreamEvent, FfiUsageWindow,
+    FfiHostIssue, FfiHostPr, FfiIssueStage, FfiJobMetric, FfiJobOpenIssue, FfiJobRecord, FfiLaneActionResult,
+    FfiLaneInfo, FfiLaneTail, FfiQueueEntry, FfiQueueParkResult, FfiQueueResponse, FfiRecentDone, FfiRepoSetup,
+    FfiRepoStatus, FfiSetupGap, FfiSetupSnapshot, FfiStatusSnapshot, FfiStreamEvent, FfiUsageWindow,
 };
 
 fn to_u64(value: usize) -> u64 {
@@ -422,6 +422,59 @@ impl From<QueueParkResult> for FfiQueueParkResult {
     }
 }
 
+impl From<JobMetric> for FfiJobMetric {
+    fn from(v: JobMetric) -> Self {
+        let value = v.value_f64().unwrap_or(0.0);
+        let prev_value = v.prev_value_f64();
+        let better = (!v.better.is_empty()).then_some(v.better);
+        Self {
+            name: v.name,
+            value,
+            prev_value,
+            unit: v.unit,
+            better,
+            slipped: v.slipped,
+            history: v.history,
+        }
+    }
+}
+
+impl From<JobOpenIssue> for FfiJobOpenIssue {
+    fn from(v: JobOpenIssue) -> Self {
+        Self {
+            number: v.number,
+            title: v.title,
+            url: v.url,
+        }
+    }
+}
+
+impl From<JobRecord> for FfiJobRecord {
+    fn from(v: JobRecord) -> Self {
+        let open_issue = v.parsed_open_issue().map(Into::into);
+        Self {
+            repo: v.repo,
+            job: v.job,
+            kind: v.kind,
+            builtin: v.builtin,
+            ratchet: v.ratchet,
+            enabled: v.enabled,
+            repo_paused: v.repo_paused,
+            interval_secs: (v.interval_secs > 0).then_some(v.interval_secs),
+            last_run_at: v.last_run_at,
+            next_run_at: v.next_run_at,
+            due: v.due,
+            status: v.status,
+            active_lane: v.active_lane,
+            skip_reason: v.skip_reason,
+            last_summary: v.last_summary.or(v.summary),
+            last_tail: v.last_tail,
+            open_issue,
+            metrics: v.metrics.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 impl From<BoardSnapshot> for FfiBoardSnapshot {
     fn from(v: BoardSnapshot) -> Self {
         Self {
@@ -436,6 +489,7 @@ impl From<BoardSnapshot> for FfiBoardSnapshot {
             events: v.events.into_iter().map(Into::into).collect(),
             issues: v.issues.into_iter().map(Into::into).collect(),
             setup: v.setup.map(Into::into),
+            jobs: v.jobs.map(|list| list.into_iter().map(Into::into).collect()),
         }
     }
 }
@@ -443,6 +497,7 @@ impl From<BoardSnapshot> for FfiBoardSnapshot {
 impl From<BoardState> for FfiBoardState {
     fn from(v: BoardState) -> Self {
         Self {
+            revision: v.revision,
             connection: v.connection.into(),
             snapshot: v.snapshot.into(),
             stale: v.stale,

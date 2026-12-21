@@ -1,12 +1,15 @@
 //! Typed async HTTP client for Drover's `/api/v1/*` REST API.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use tokio::sync::watch;
 
+use crate::cache::CacheScope;
 use crate::error::ClientError;
 use crate::models::{
     AskAnswerRequest, AskCreateRequest, AskRecord, DashboardStats, DriveReport, DriveRequest, EventRecord, EventsQuery,
@@ -61,12 +64,20 @@ impl ClientConfig {
     }
 }
 
+#[derive(Debug)]
+struct AuthState {
+    token: Option<String>,
+    epoch: u64,
+}
+
 /// Async typed client for one Drover server.
 #[derive(Clone, Debug)]
 pub struct DroverClient {
     http: reqwest::Client,
     base_url: String,
-    bearer_token: Arc<Mutex<Option<String>>>,
+    auth: Arc<Mutex<AuthState>>,
+    auth_tx: Arc<watch::Sender<u64>>,
+    refresh_seq: Arc<AtomicU64>,
     retry_delay: Duration,
     timeout: Duration,
     max_body: usize,
@@ -83,10 +94,16 @@ impl DroverClient {
             .connect_timeout(Duration::from_secs(10).min(timeout))
             .read_timeout(timeout)
             .build()?;
+        let (auth_tx, _auth_rx) = watch::channel(0_u64);
         Ok(Self {
             http,
             base_url,
-            bearer_token: Arc::new(Mutex::new(config.bearer_token)),
+            auth: Arc::new(Mutex::new(AuthState {
+                token: config.bearer_token,
+                epoch: 0,
+            })),
+            auth_tx: Arc::new(auth_tx),
+            refresh_seq: Arc::new(AtomicU64::new(0)),
             retry_delay: Duration::from_millis(config.retry_ms.max(MIN_RETRY_MS)),
             timeout,
             max_body: MAX_BODY,
@@ -108,12 +125,57 @@ impl DroverClient {
     /// Returns the currently configured bearer token, if any.
     #[must_use]
     pub fn bearer_token(&self) -> Option<String> {
-        self.bearer_token.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.auth.lock().unwrap_or_else(PoisonError::into_inner).token.clone()
+    }
+
+    /// Returns the monotonic credential epoch, incremented whenever [`Self::set_bearer_token`] changes the token.
+    #[must_use]
+    pub fn auth_epoch(&self) -> u64 {
+        self.auth.lock().unwrap_or_else(PoisonError::into_inner).epoch
     }
 
     /// Replaces the bearer token used on subsequent HTTP and SSE requests.
+    ///
+    /// When the token changes, invalidates in-flight board refreshes and notifies active [`crate::watch_board`]
+    /// streams so connections authenticated under the previous token stop immediately.
     pub fn set_bearer_token(&self, token: Option<String>) {
-        *self.bearer_token.lock().unwrap_or_else(PoisonError::into_inner) = token;
+        let mut auth = self.auth.lock().unwrap_or_else(PoisonError::into_inner);
+        if auth.token == token {
+            return;
+        }
+        auth.token = token;
+        auth.epoch = auth.epoch.wrapping_add(1);
+        self.invalidate_refreshes();
+        self.auth_tx.send_replace(auth.epoch);
+    }
+
+    /// Subscribes to credential-epoch updates emitted when [`Self::set_bearer_token`] changes the token.
+    pub(crate) fn subscribe_auth_epoch(&self) -> watch::Receiver<u64> {
+        self.auth_tx.subscribe()
+    }
+
+    /// Acquires the next monotonic refresh sequence number shared across manual and SSE-triggered board refreshes.
+    #[must_use]
+    pub fn next_refresh_seq(&self) -> u64 {
+        self.refresh_seq.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
+    }
+
+    /// Invalidates any in-flight board refreshes started before this call.
+    pub fn invalidate_refreshes(&self) {
+        self.refresh_seq.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Returns `true` if `seq` is still the latest refresh sequence and the credential/server `scope` is unchanged.
+    #[must_use]
+    pub fn is_current_refresh(&self, seq: u64, scope: &CacheScope) -> bool {
+        self.refresh_seq.load(Ordering::SeqCst) == seq && self.cache_scope() == *scope
+    }
+
+    /// Returns the offline cache identity scope for the normalized base URL and current bearer token.
+    #[must_use]
+    pub fn cache_scope(&self) -> CacheScope {
+        let token = self.bearer_token();
+        CacheScope::new(&self.base_url, token.as_deref())
     }
 
     /// Overrides the maximum response body size in bytes (useful for tests or memory-constrained hosts).
@@ -270,7 +332,7 @@ impl DroverClient {
     /// `POST /api/v1/jobs/{repo}/{job}/run`.
     pub async fn job_run(&self, repo: &str, job: &str, force: bool) -> Result<Value, ClientError> {
         let repo_seg = safe_segment(repo, "/jobs")?;
-        let job_seg = safe_segment(job, "/jobs")?;
+        let job_seg = safe_segment(job, &format!("/jobs/{repo_seg}"))?;
         self.post_json(
             &format!("/jobs/{repo_seg}/{job_seg}/run"),
             &serde_json::json!({ "force": force }),
@@ -462,6 +524,11 @@ impl DroverClient {
     /// `POST /api/v1/ops/jobs-run`.
     pub async fn ops_jobs_run(&self, request: &OpsRepoRequest) -> Result<Value, ClientError> {
         self.post_json("/ops/jobs-run", request).await
+    }
+
+    /// Alias for [`Self::job_run`]: `POST /api/v1/jobs/{repo}/{job}/run`.
+    pub async fn run_job(&self, repo: &str, job: &str, force: bool) -> Result<Value, ClientError> {
+        self.job_run(repo, job, force).await
     }
 
     async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, ClientError> {

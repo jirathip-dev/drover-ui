@@ -21,7 +21,7 @@ pub trait BoardListener: Send + Sync {
     fn on_connection(&self, state: FfiConnectionState);
     /// Emitted for every decoded SSE frame on `/api/v1/stream`.
     fn on_event(&self, event: FfiStreamEvent);
-    /// Emitted once if the stream terminates permanently (`401`, `404`, `Local`, or panic).
+    /// Emitted once if the stream terminates permanently (`401`, `403`, `404`, `BadUrl`, `Local`, or panic).
     fn on_end(&self, error: Option<FfiError>);
 }
 

@@ -56,4 +56,7 @@ Alongside `web/` and `dist/`, a Cargo workspace provides the shared native clien
 | `crates/drover-client` | Pure-Rust typed HTTP/SSE client for `/api/v1/*`, deterministic `BoardState` reducer, reconnecting stream loop, and atomic offline `SnapshotCache`. Uses Apple `native-tls` on macOS/iOS and plain HTTP on Linux CI. |
 | `crates/drover-ffi` | Thin UniFFI `0.33.0` bridge exposing typed `DroverFfiClient` state, write actions, `SseDecoder`, and async `BoardListener` callbacks to Swift 6. |
 | `scripts/build-apple-ffi.sh` | Builds `DroverFFIRust.xcframework` and generates `drover_ffi.swift` bindings via `uniffi-bindgen`. |
+| `apple/DroverFFI` | Swift 6 package wrapping `DroverFFIRust.xcframework` and `drover_ffi.swift` with Swift Testing smoke tests. |
+| `apple/Sources/DroverUI` | Thin `@Observable` SwiftUI (Liquid Glass) iPhone, iPad, and macOS views over `DroverFFI` covering the board tabs and sheets (Queue + `done 24h`, Events + inline PR diffs, Lanes + live logs, Ops + scheduled/ratchet job rows, metrics, run times, individual job execution, and Setup gaps, instant Ask cards, Limits & Barn `5h`/`7d` meters, 16 colour schemes, Keychain credentials, and `UserNotifications`; animated SVG Scene mode remains Web-only). |
+| `apple/App/Drover.xcodeproj` | Universal iPhone, iPad, and macOS app target plus `scripts/testflight.sh` and `.github/workflows/testflight.yml`. |
 

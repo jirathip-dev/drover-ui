@@ -1,7 +1,10 @@
 //! Typed wire models for Drover's `/api/v1/*` JSON REST API.
 
+mod jobs;
 mod requests;
 
+pub(crate) use jobs::JobsWire;
+pub use jobs::{JobInfo, JobMetric, JobOpenIssue, JobRecord};
 pub use requests::{
     AskAnswerRequest, AskCreateRequest, DriveRequest, EventsQuery, IssueCreateRequest, LaneControlRequest,
     OpsRepoRequest, QueueAddRequest, QueueBlockersRequest, QueueParkRequest, QueueReorderRequest, RepoPauseRequest,
@@ -655,93 +658,6 @@ pub struct RepoSetupSnapshot {
 pub struct SetupSnapshot {
     #[serde(default)]
     pub repos: Vec<RepoSetupSnapshot>,
-}
-
-/// One held metric sample reported on a ratchet job (`GET /api/v1/jobs`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct JobMetric {
-    pub name: String,
-    #[serde(default)]
-    pub value: Option<Value>,
-    #[serde(default)]
-    pub prev_value: Option<Value>,
-    #[serde(default)]
-    pub unit: String,
-    #[serde(default)]
-    pub better: String,
-    #[serde(default)]
-    pub slipped: bool,
-}
-
-/// Linked open issue on a scheduled or ratchet job.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JobOpenIssue {
-    pub number: u64,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub url: String,
-}
-
-/// One scheduled or ratchet job returned by `GET /api/v1/jobs`.
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "mirrors Drover's flat JobInfo REST JSON contract"
-)]
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct JobInfo {
-    pub repo: String,
-    pub job: String,
-    #[serde(default)]
-    pub kind: String,
-    #[serde(default)]
-    pub ratchet: bool,
-    #[serde(default)]
-    pub builtin: bool,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub repo_paused: bool,
-    #[serde(default)]
-    pub interval_secs: u64,
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub active_lane: Option<String>,
-    #[serde(default)]
-    pub last_run_at: Option<i64>,
-    #[serde(default)]
-    pub next_run_at: Option<i64>,
-    #[serde(default)]
-    pub due: Option<bool>,
-    #[serde(default)]
-    pub summary: Option<String>,
-    #[serde(default)]
-    pub error: Option<String>,
-    #[serde(default)]
-    pub open_issue: Option<Value>,
-    #[serde(default)]
-    pub metrics: Vec<JobMetric>,
-}
-
-const fn default_true() -> bool {
-    true
-}
-
-/// Wire helper supporting both bare array and `{ jobs: [...] }` responses from `/api/v1/jobs`.
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub(crate) enum JobsWire {
-    Wrapped { jobs: Vec<JobInfo> },
-    Bare(Vec<JobInfo>),
-}
-
-impl From<JobsWire> for Vec<JobInfo> {
-    fn from(wire: JobsWire) -> Self {
-        match wire {
-            JobsWire::Wrapped { jobs } | JobsWire::Bare(jobs) => jobs,
-        }
-    }
 }
 
 /// Result of one repo tick returned by `POST /api/v1/drive`.

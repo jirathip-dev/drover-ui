@@ -238,7 +238,7 @@ impl DesktopBackend {
         let initial_id = 1;
 
         if let Some(ref c) = cache
-            && let Ok(Some(cached)) = c.load(client.base_url())
+            && let Ok(Some(cached)) = c.load(&client.cache_scope())
         {
             let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
             guard.reduce(ReducerAction::CacheLoaded(cached));
@@ -297,7 +297,7 @@ impl DesktopBackend {
         let next_client = DroverClient::new(config).map_err(|e| e.to_string())?;
         let mut next_state = BoardState::default();
         if let Some(ref c) = self.cache
-            && let Ok(Some(cached)) = c.load(next_client.base_url())
+            && let Ok(Some(cached)) = c.load(&next_client.cache_scope())
         {
             next_state.reduce(ReducerAction::CacheLoaded(cached));
         }

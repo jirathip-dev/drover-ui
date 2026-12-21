@@ -91,6 +91,9 @@ pub const DEFAULT_MAX_EVENTS: usize = 2_000;
 /// Default ceiling for merged events when the user explicitly paginates older logbook pages (`10_000`).
 pub const DEFAULT_MAX_PAGINATED_EVENTS: usize = 10_000;
 
+/// Default maximum number of live events retained by [`fold_live_events`] (`5_000`).
+pub const DEFAULT_MAX_RETAINED_EVENTS: usize = 5_000;
+
 const fn default_max_events() -> usize {
     DEFAULT_MAX_EVENTS
 }
@@ -98,6 +101,9 @@ const fn default_max_events() -> usize {
 /// Reduced client state driven by HTTP snapshots, SSE stream events, cache loads, and optimistic mutations.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoardState {
+    /// Monotonically increasing revision incremented on every state mutation so async UI listeners can reject older snapshots.
+    #[serde(default)]
+    pub revision: u64,
     pub connection: ConnectionState,
     pub snapshot: BoardSnapshot,
     /// `true` when displaying an offline cached snapshot or while disconnected/reconnecting after a drop.
@@ -119,6 +125,7 @@ pub struct BoardState {
 impl Default for BoardState {
     fn default() -> Self {
         Self {
+            revision: 0,
             connection: ConnectionState::default(),
             snapshot: BoardSnapshot::default(),
             stale: false,
@@ -195,7 +202,28 @@ impl BoardState {
     /// Updates the merged-events retention cap (`0` disables trimming) and trims retained events immediately.
     pub fn set_max_events(&mut self, max_events: usize) {
         self.max_events = max_events;
-        self.trim_events();
+        if self.trim_events() {
+            self.revision = self.revision.saturating_add(1);
+        }
+    }
+
+    /// Returns the maximum number of live events retained in [`Self::snapshot`].
+    #[must_use]
+    pub const fn max_retained_events(&self) -> usize {
+        self.max_events
+    }
+
+    /// Builder-style setter for the maximum number of retained live events (clamped to `>= 1`).
+    #[must_use]
+    pub fn with_max_retained_events(mut self, max_events: usize) -> Self {
+        self.set_max_retained_events(max_events);
+        self
+    }
+
+    /// Sets the maximum number of live events retained in [`Self::snapshot`] (clamped to `>= 1`),
+    /// trimming any excess older events immediately.
+    pub fn set_max_retained_events(&mut self, max_events: usize) {
+        self.set_max_events(max_events.max(1));
     }
 
     /// Merges an explicitly paginated older events page, expanding [`Self::max_events`] up to `max_ceiling` when
@@ -229,6 +257,9 @@ impl BoardState {
         }
         let changed = merged != self.snapshot.events;
         self.snapshot.events = merged;
+        if changed {
+            self.revision = self.revision.saturating_add(1);
+        }
         let retained = self.snapshot.events.len();
         let hit_ceiling = ceiling.is_some_and(|limit| retained >= limit);
         EventsPageOutcome {
@@ -241,8 +272,11 @@ impl BoardState {
 
     /// Applies `action` deterministically and returns what changed.
     pub fn reduce(&mut self, action: ReducerAction) -> StateChange {
-        match action {
-            ReducerAction::CacheLoaded(snapshot) => {
+        let change = match action {
+            ReducerAction::CacheLoaded(mut snapshot) => {
+                if !snapshot.events.is_empty() {
+                    snapshot.events = merge_events(&[], &snapshot.events);
+                }
                 self.snapshot = snapshot;
                 self.trim_events();
                 self.events_history_gen = self.events_history_gen.wrapping_add(1);
@@ -291,7 +325,11 @@ impl BoardState {
                     should_refresh: false,
                 }
             }
+        };
+        if change.changed {
+            self.revision = self.revision.saturating_add(1);
         }
+        change
     }
 
     /// Returns currently open asks from the latest snapshot.
@@ -344,15 +382,8 @@ impl BoardState {
     }
 
     fn apply_snapshot(&mut self, mut snapshot: BoardSnapshot) -> StateChange {
-        let history_replaced = match (self.snapshot.events.is_empty(), snapshot.events.is_empty()) {
-            (true, true) => false,
-            (true, false) | (false, true) => true,
-            (false, false) => {
-                let (folded, replaced) = fold_live_events_checked(&self.snapshot.events, &snapshot.events);
-                snapshot.events = folded;
-                replaced
-            }
-        };
+        let (folded, history_replaced) = fold_live_events_checked(&self.snapshot.events, &snapshot.events);
+        snapshot.events = folded;
         if history_replaced {
             self.events_history_gen = self.events_history_gen.wrapping_add(1);
         }
@@ -374,9 +405,12 @@ impl BoardState {
         }
     }
 
-    fn trim_events(&mut self) {
+    fn trim_events(&mut self) -> bool {
         if self.max_events > 0 && self.snapshot.events.len() > self.max_events {
             self.snapshot.events.truncate(self.max_events);
+            true
+        } else {
+            false
         }
     }
 
@@ -548,6 +582,14 @@ pub fn merge_events(existing: &[EventRecord], incoming: &[EventRecord]) -> Vec<E
     by_seq.into_values().rev().collect()
 }
 
+/// Merges two event slices deduplicated by `seq`, sorted newest (`seq` descending) first, retaining at most `max_events`.
+#[must_use]
+pub fn merge_events_bounded(existing: &[EventRecord], incoming: &[EventRecord], max_events: usize) -> Vec<EventRecord> {
+    let mut merged = merge_events(existing, incoming);
+    merged.truncate(max_events.max(1));
+    merged
+}
+
 fn event_seq_bounds(events: &[EventRecord]) -> Option<(i64, i64)> {
     let first = events.first()?.seq;
     let (mut min_seq, mut max_seq) = (first, first);
@@ -559,11 +601,11 @@ fn event_seq_bounds(events: &[EventRecord]) -> Option<(i64, i64)> {
 }
 
 fn fold_live_events_checked(existing: &[EventRecord], fresh: &[EventRecord]) -> (Vec<EventRecord>, bool) {
-    let Some((_, newest_existing)) = event_seq_bounds(existing) else {
-        return (merge_events(&[], fresh), !fresh.is_empty());
-    };
     let Some((oldest_fresh, newest_fresh)) = event_seq_bounds(fresh) else {
-        return (merge_events(existing, fresh), false);
+        return (Vec::new(), !existing.is_empty());
+    };
+    let Some((_, newest_existing)) = event_seq_bounds(existing) else {
+        return (merge_events(&[], fresh), true);
     };
     if oldest_fresh > newest_existing.saturating_add(1) || newest_fresh < newest_existing {
         return (merge_events(&[], fresh), true);
@@ -571,10 +613,24 @@ fn fold_live_events_checked(existing: &[EventRecord], fresh: &[EventRecord]) -> 
     (merge_events(existing, fresh), false)
 }
 
-/// Folds a fresh live window into an existing logbook, discarding stale history if a sequence gap or reset occurred.
+/// Folds a fresh live window into an existing logbook, discarding stale history if a sequence gap, rewind
+/// (including overlapping rewinds), or empty reset occurred, and retaining at most `max_events` newest events.
+#[must_use]
+pub fn fold_live_events_bounded(
+    existing: &[EventRecord],
+    fresh: &[EventRecord],
+    max_events: usize,
+) -> Vec<EventRecord> {
+    let mut folded = fold_live_events_checked(existing, fresh).0;
+    folded.truncate(max_events.max(1));
+    folded
+}
+
+/// Folds a fresh live window into an existing logbook, discarding stale history if a sequence gap, rewind,
+/// or empty reset occurred, capped at [`DEFAULT_MAX_RETAINED_EVENTS`].
 #[must_use]
 pub fn fold_live_events(existing: &[EventRecord], fresh: &[EventRecord]) -> Vec<EventRecord> {
-    fold_live_events_checked(existing, fresh).0
+    fold_live_events_bounded(existing, fresh, DEFAULT_MAX_RETAINED_EVENTS)
 }
 
 #[cfg(test)]
@@ -694,6 +750,189 @@ mod tests {
         let folded = fold_live_events(&old, &gapped);
         let seqs: Vec<i64> = folded.iter().map(|e| e.seq).collect();
         assert_eq!(seqs, vec![10, 9]);
+    }
+
+    #[test]
+    fn reducer_enforces_bounded_event_retention_across_overlapping_windows() {
+        let mut state = BoardState::default().with_max_retained_events(100);
+        for step in 0_i64..6 {
+            let start = step * 40 + 1;
+            let end = start + 79;
+            let window: Vec<EventRecord> = (start..=end).rev().map(sample_event).collect();
+            state.reduce(ReducerAction::SnapshotReceived(BoardSnapshot {
+                fetched_at: end,
+                events: window,
+                ..BoardSnapshot::default()
+            }));
+            assert!(state.snapshot.events.len() <= 100);
+        }
+
+        let seqs: Vec<i64> = state.snapshot.events.iter().map(|e| e.seq).collect();
+        let expected: Vec<i64> = (181..=280).rev().collect();
+        assert_eq!(seqs, expected);
+
+        // Lowering the retention cap trims existing retained history immediately.
+        state.set_max_retained_events(25);
+        let trimmed: Vec<i64> = state.snapshot.events.iter().map(|e| e.seq).collect();
+        assert_eq!(trimmed, (256..=280).rev().collect::<Vec<i64>>());
+    }
+
+    #[test]
+    fn default_fold_live_events_caps_at_default_max_retained_events() {
+        let mut retained = Vec::new();
+        for start in (1_i64..=5_401).step_by(200) {
+            let window: Vec<EventRecord> = (start..start + 250).rev().map(sample_event).collect();
+            retained = fold_live_events(&retained, &window);
+            assert!(retained.len() <= DEFAULT_MAX_RETAINED_EVENTS);
+        }
+        assert_eq!(retained.len(), DEFAULT_MAX_RETAINED_EVENTS);
+        assert_eq!(retained.first().map(|e| e.seq), Some(5_650));
+        assert_eq!(retained.last().map(|e| e.seq), Some(651));
+    }
+
+    #[test]
+    fn fold_live_events_and_reducer_reset_on_overlapping_and_disjoint_rewinds() {
+        let initial: Vec<EventRecord> = (1_i64..=100).rev().map(sample_event).collect();
+        let rewound: Vec<EventRecord> = (1_i64..=20).rev().map(sample_event).collect();
+
+        // Overlapping rewind (1..=100 -> 1..=20) must drop obsolete events 21..=100.
+        let folded = fold_live_events(&initial, &rewound);
+        let folded_seqs: Vec<i64> = folded.iter().map(|e| e.seq).collect();
+        assert_eq!(folded_seqs, (1_i64..=20).rev().collect::<Vec<i64>>());
+
+        // Partial overlapping rewind (50..=100 -> 1..=60) must drop obsolete events 61..=100.
+        let upper: Vec<EventRecord> = (50_i64..=100).rev().map(sample_event).collect();
+        let partial_rewind: Vec<EventRecord> = (1_i64..=60).rev().map(sample_event).collect();
+        let partial_seqs: Vec<i64> = fold_live_events(&upper, &partial_rewind)
+            .iter()
+            .map(|e| e.seq)
+            .collect();
+        assert_eq!(partial_seqs, (1_i64..=60).rev().collect::<Vec<i64>>());
+
+        // Same behavior through BoardState::reduce(SnapshotReceived).
+        let mut state = BoardState::default();
+        state.reduce(ReducerAction::SnapshotReceived(BoardSnapshot {
+            fetched_at: 100,
+            events: initial,
+            ..BoardSnapshot::default()
+        }));
+        state.reduce(ReducerAction::SnapshotReceived(BoardSnapshot {
+            fetched_at: 200,
+            events: rewound,
+            ..BoardSnapshot::default()
+        }));
+        let reduced_seqs: Vec<i64> = state.snapshot.events.iter().map(|e| e.seq).collect();
+        assert_eq!(reduced_seqs, (1_i64..=20).rev().collect::<Vec<i64>>());
+
+        // Disjoint rewind (50..=100 -> 1..=10) also resets cleanly.
+        let disjoint_seqs: Vec<i64> =
+            fold_live_events(&upper, &(1_i64..=10).rev().map(sample_event).collect::<Vec<_>>())
+                .iter()
+                .map(|e| e.seq)
+                .collect();
+        assert_eq!(disjoint_seqs, (1_i64..=10).rev().collect::<Vec<i64>>());
+    }
+
+    #[test]
+    fn fold_live_events_and_reducer_clear_history_on_empty_fresh_window() {
+        let initial: Vec<EventRecord> = (1_i64..=50).rev().map(sample_event).collect();
+
+        // Direct fold with empty fresh window clears obsolete retained history.
+        assert_eq!(fold_live_events(&initial, &[]), Vec::new());
+
+        // Reducer SnapshotReceived with empty events clears retained history and resumes cleanly on new events.
+        let mut state = BoardState::default();
+        state.reduce(ReducerAction::SnapshotReceived(BoardSnapshot {
+            fetched_at: 100,
+            events: initial,
+            ..BoardSnapshot::default()
+        }));
+        assert_eq!(state.snapshot.events.len(), 50);
+
+        state.reduce(ReducerAction::SnapshotReceived(BoardSnapshot {
+            fetched_at: 200,
+            events: Vec::new(),
+            ..BoardSnapshot::default()
+        }));
+        assert_eq!(state.snapshot.events, Vec::new());
+
+        state.reduce(ReducerAction::SnapshotReceived(BoardSnapshot {
+            fetched_at: 300,
+            events: (1_i64..=5).rev().map(sample_event).collect(),
+            ..BoardSnapshot::default()
+        }));
+        let seqs: Vec<i64> = state.snapshot.events.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, vec![5, 4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn connecting_to_live_always_requires_refresh_after_cold_warm_and_errored_states() {
+        // Cold state: Disconnected -> Connecting -> Live must trigger refresh so silent SSE cannot leave board empty.
+        let mut cold = BoardState::default();
+        let c1 = cold.reduce(ReducerAction::ConnectionChanged(ConnectionState::Connecting));
+        assert!(!c1.should_refresh);
+        let c2 = cold.reduce(ReducerAction::ConnectionChanged(ConnectionState::Live));
+        assert!(c2.should_refresh && cold.refresh_needed);
+
+        // Warm state: even after a fresh initial snapshot, Connecting -> Live must still require a post-subscribe
+        // refresh so changes between the initial HTTP snapshot and SSE connect are never lost on a quiet stream.
+        let mut warm = BoardState::default();
+        warm.reduce(ReducerAction::SnapshotReceived(BoardSnapshot {
+            fetched_at: 100,
+            ..BoardSnapshot::default()
+        }));
+        warm.reduce(ReducerAction::ConnectionChanged(ConnectionState::Connecting));
+        let c3 = warm.reduce(ReducerAction::ConnectionChanged(ConnectionState::Live));
+        assert!(c3.should_refresh && warm.refresh_needed);
+        // Redundant Live -> Live transition remains a no-op.
+        let c3_dup = warm.reduce(ReducerAction::ConnectionChanged(ConnectionState::Live));
+        assert!(!c3_dup.changed && !c3_dup.should_refresh);
+
+        // After an ErrorOccurred (e.g., failed refresh on resume), Connecting -> Live must require refresh.
+        let mut errored = BoardState::default();
+        errored.reduce(ReducerAction::SnapshotReceived(BoardSnapshot {
+            fetched_at: 100,
+            ..BoardSnapshot::default()
+        }));
+        errored.reduce(ReducerAction::ErrorOccurred("503 unavailable".into()));
+        errored.reduce(ReducerAction::ConnectionChanged(ConnectionState::Connecting));
+        let c4 = errored.reduce(ReducerAction::ConnectionChanged(ConnectionState::Live));
+        assert!(c4.should_refresh && errored.refresh_needed);
+    }
+
+    #[test]
+    fn revision_increments_monotonically_on_every_state_change() {
+        let mut state = BoardState::default();
+        assert_eq!(state.revision, 0);
+
+        state.reduce(ReducerAction::CacheLoaded(BoardSnapshot {
+            fetched_at: 10,
+            events: vec![sample_event(1), sample_event(2)],
+            ..BoardSnapshot::default()
+        }));
+        assert_eq!(state.revision, 1);
+
+        // No-op transition leaves revision unchanged.
+        state.reduce(ReducerAction::ConnectionChanged(ConnectionState::Disconnected));
+        assert_eq!(state.revision, 1);
+
+        state.reduce(ReducerAction::ConnectionChanged(ConnectionState::Connecting));
+        assert_eq!(state.revision, 2);
+
+        state.reduce(ReducerAction::SnapshotReceived(BoardSnapshot {
+            fetched_at: 20,
+            events: vec![sample_event(3), sample_event(2)],
+            ..BoardSnapshot::default()
+        }));
+        assert_eq!(state.revision, 3);
+
+        // Trimming retained events increments revision.
+        state.set_max_retained_events(1);
+        assert_eq!(state.revision, 4);
+
+        // Setting a larger cap without trimming leaves revision unchanged.
+        state.set_max_retained_events(10);
+        assert_eq!(state.revision, 4);
     }
 
     #[test]

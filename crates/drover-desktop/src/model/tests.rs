@@ -459,7 +459,9 @@ fn jobs_timing_ratchet_and_grouping_helpers() {
             value: Some(json!(14)),
             prev_value: Some(json!(20)),
             slipped: false,
+            ..JobMetric::default()
         }],
+        ..JobInfo::default()
     };
     let eff = effective_job_status(&job, &[], &HashSet::new());
     assert_eq!(eff.status, "ok");
@@ -1103,6 +1105,7 @@ fn disabled_job_run_refuses_live_lane_and_duplicate_optimistic_run() {
         error: None,
         open_issue: None,
         metrics: Vec::new(),
+        ..JobInfo::default()
     };
     ui.board.snapshot.jobs = Some(vec![job]);
     ui.board.snapshot.lanes = vec![LaneInfo {
