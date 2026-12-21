@@ -272,6 +272,22 @@ fn sse_decoder_tracks_cursor_across_chunks() {
     assert_eq!(decoder.last_id(), "9");
 }
 
+#[test]
+fn sse_decoder_preserves_split_crlf_across_empty_chunk() {
+    let decoder = SseDecoder::new(String::new());
+    assert_eq!(decoder.feed(b"id: 11\r\nevent: update\r\ndata: a\r".to_vec()), vec![]);
+    assert_eq!(decoder.feed(Vec::new()), vec![]);
+    let out = decoder.feed(b"\ndata: b\r\n\r\n".to_vec());
+    assert_eq!(
+        out,
+        vec![FfiStreamEvent::Update {
+            reason: "a\nb".into(),
+            id: "11".into(),
+        }]
+    );
+    assert_eq!(decoder.last_id(), "11");
+}
+
 #[tokio::test]
 async fn ffi_client_scopes_cache_by_credentials_and_clears_on_token_change() {
     let url = spawn_tiny_drover().await;

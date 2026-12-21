@@ -100,6 +100,9 @@ impl SseParser {
 
     /// Feeds one byte `chunk`, returning every complete [`SseFrame`] produced in order.
     pub fn feed(&mut self, chunk: &[u8]) -> Vec<SseFrame> {
+        if chunk.is_empty() {
+            return Vec::new();
+        }
         let mut scanned = self.buffer.len();
         self.buffer.extend_from_slice(chunk);
         let mut frames = Vec::new();
@@ -223,5 +226,130 @@ mod tests {
         let frames = parser.feed(b"tail\n\nevent: update\ndata: ok\n\n");
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].data, "ok");
+    }
+
+    type ParserState = (Vec<u8>, String, Vec<String>, String, bool, usize, usize, bool, bool);
+
+    fn parser_state(parser: &SseParser) -> ParserState {
+        (
+            parser.buffer.clone(),
+            parser.event.clone(),
+            parser.data.clone(),
+            parser.id.clone(),
+            parser.after_cr,
+            parser.limit,
+            parser.size,
+            parser.skipping,
+            parser.broken,
+        )
+    }
+
+    fn next_u8(seed: &mut u64) -> u8 {
+        let mut x = *seed;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *seed = x;
+        u8::try_from(x & 0xff).unwrap_or(0)
+    }
+
+    fn assert_empty_feed_is_noop(parser: &mut SseParser) {
+        let before = parser_state(parser);
+        assert_eq!(parser.feed(b""), vec![]);
+        assert_eq!(parser_state(parser), before);
+    }
+
+    fn assert_partition_invariance(payload: &[u8]) {
+        let mut single = SseParser::new("seed");
+        let expected = single.feed(payload);
+        let expected_id = single.last_id().to_owned();
+
+        // Single-byte chunks with empty chunks before and after every byte (including between \r and \n).
+        let mut byte_by_byte = SseParser::new("seed");
+        let mut actual = Vec::new();
+        assert_empty_feed_is_noop(&mut byte_by_byte);
+        for byte in payload {
+            actual.extend(byte_by_byte.feed(std::slice::from_ref(byte)));
+            assert_empty_feed_is_noop(&mut byte_by_byte);
+            assert_empty_feed_is_noop(&mut byte_by_byte);
+        }
+        assert_eq!(actual, expected);
+        assert_eq!(byte_by_byte.last_id(), expected_id);
+
+        // Every 2-way split with an empty chunk at the boundary.
+        for split_at in 0..=payload.len() {
+            let mut parser = SseParser::new("seed");
+            let mut frames = Vec::new();
+            frames.extend(parser.feed(&payload[..split_at]));
+            assert_empty_feed_is_noop(&mut parser);
+            frames.extend(parser.feed(&payload[split_at..]));
+            assert_eq!(frames, expected);
+            assert_eq!(parser.last_id(), expected_id);
+        }
+
+        // Deterministic pseudo-random partitions that inject empty chunks before/after \r, \n, and arbitrary bytes.
+        let mut seed = 0x5eed_0083_u64 ^ u64::try_from(payload.len()).unwrap_or(0);
+        for _ in 0..128 {
+            let mut parser = SseParser::new("seed");
+            let mut frames = Vec::new();
+            let mut offset = 0;
+            while offset < payload.len() {
+                let len = usize::from(next_u8(&mut seed) % 6);
+                if len == 0 {
+                    assert_empty_feed_is_noop(&mut parser);
+                } else {
+                    let end = (offset + len).min(payload.len());
+                    frames.extend(parser.feed(&payload[offset..end]));
+                    offset = end;
+                }
+            }
+            assert_empty_feed_is_noop(&mut parser);
+            assert_eq!(frames, expected);
+            assert_eq!(parser.last_id(), expected_id);
+        }
+    }
+
+    #[test]
+    fn bug_83_sse_empty_chunk_preserves_split_crlf() {
+        let payload = b"event: update\ndata: a\r\ndata: b\r\n\r\n";
+
+        let mut single = SseParser::new("");
+        let expected = single.feed(payload);
+        assert_eq!(expected.len(), 1);
+        assert_eq!(expected[0].event, "update");
+        assert_eq!(expected[0].data, "a\nb");
+
+        let mut split = SseParser::new("");
+        let mut actual = Vec::new();
+        actual.extend(split.feed(b"event: update\ndata: a\r"));
+        assert!(split.after_cr);
+        assert_empty_feed_is_noop(&mut split);
+        assert!(split.after_cr);
+        actual.extend(split.feed(b"\ndata: b\r\n\r\n"));
+        assert_eq!(actual, expected);
+
+        // Also preserve state when skipping an overlong line ending in split CRLF.
+        let mut limited = SseParser::with_limit("", 8);
+        assert_eq!(limited.feed(b"data: 0123456789"), vec![]);
+        assert!(limited.skipping);
+        assert_empty_feed_is_noop(&mut limited);
+        assert_eq!(limited.feed(b"tail\r"), vec![]);
+        assert!(limited.after_cr);
+        assert_empty_feed_is_noop(&mut limited);
+        let recovered = limited.feed(b"\n\r\nevent: update\r\ndata: ok\r\n\r\n");
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].data, "ok");
+
+        let corpus: &[&[u8]] = &[
+            payload,
+            b"id: 1\r\nevent: update\r\ndata: init\r\n\r\nid: 2\r\ndata: tick\r\n\r\n",
+            b"event: update\rdata: a\r\rdata: b\r\n\r\n",
+            b": keepalive\r\n\r\ndata: line1\r\ndata: line2\r\r\ndata: next\n\n",
+            b"id: 7\r\nevent: note\r\ndata: \xE2\x9C\x93 ok\r\ndata: \xF0\x9F\x9A\x80\r\n\r\n",
+            b"data: a\r\r\n",
+        ];
+        for sample in corpus {
+            assert_partition_invariance(sample);
+        }
     }
 }
