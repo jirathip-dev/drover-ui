@@ -58,8 +58,8 @@ if [[ ! "$max_retries" =~ ^[1-9][0-9]*$ ]]; then
     exit 2
 fi
 
-sha=$(printf '%s' "$sha" | tr 'A-F' 'a-f')
-dmg_sha=$(printf '%s' "$dmg_sha" | tr 'A-F' 'a-f')
+[[ "$sha" == *[A-F]* ]] && sha=$(printf '%s' "$sha" | tr 'A-F' 'a-f')
+[[ "$dmg_sha" == *[A-F]* ]] && dmg_sha=$(printf '%s' "$dmg_sha" | tr 'A-F' 'a-f')
 
 if [[ -z "$tap_url" ]]; then
     if [[ -z "${HOMEBREW_TAP_TOKEN:-}" ]]; then
@@ -110,10 +110,17 @@ should_update_cask() {
         return 0
     fi
 
-    local cur_ver cur_url cur_commit cur_tag
-    cur_ver=$(sed -n 's/^[[:space:]]*version "\([^"]*\)".*/\1/p' "$cask_file" | head -n 1)
-    cur_url=$(sed -n 's/^[[:space:]]*url "\([^"]*\)".*/\1/p' "$cask_file" | head -n 1)
-    cur_commit=$(sed -n 's/^[[:space:]]*# commit: \([0-9a-fA-F]\{40\}\)[[:space:]]*$/\1/p' "$cask_file" | head -n 1 | tr 'A-F' 'a-f')
+    local cur_ver="" cur_url="" cur_commit="" cur_tag="" line
+    while IFS= read -r line; do
+        if [[ -z "$cur_ver" && "$line" =~ ^[[:space:]]*version\ \"([^\"]*)\" ]]; then
+            cur_ver="${BASH_REMATCH[1]}"
+        elif [[ -z "$cur_url" && "$line" =~ ^[[:space:]]*url\ \"([^\"]*)\" ]]; then
+            cur_url="${BASH_REMATCH[1]}"
+        elif [[ -z "$cur_commit" && "$line" =~ ^[[:space:]]*#\ commit:\ ([0-9a-fA-F]{40})[[:space:]]*$ ]]; then
+            cur_commit="${BASH_REMATCH[1]}"
+        fi
+    done < "$cask_file"
+    [[ "$cur_commit" == *[A-F]* ]] && cur_commit=$(printf '%s' "$cur_commit" | tr 'A-F' 'a-f')
 
     if [[ -z "$cur_ver" ]]; then
         echo "bump-homebrew-cask.sh: existing Casks/drover.rb has unreadable version; refusing blind overwrite" >&2
@@ -187,7 +194,8 @@ write_cask() {
             ;;
     esac
 
-    mkdir -p "$(dirname "$cask_file")"
+    local cask_dir="${cask_file%/*}"
+    [[ -d "$cask_dir" ]] || mkdir -p "$cask_dir"
     cat > "$cask_file" <<EOF
 cask "drover" do
   arch arm: "aarch64"
@@ -216,28 +224,34 @@ EOF
 tap_dir=$(mktemp -d)
 trap 'rm -rf "${tap_dir:?}"' EXIT
 
-git clone --depth 1 "$tap_url" "$tap_dir"
-git -C "$tap_dir" config user.name "${GIT_AUTHOR_NAME:-Guy}"
-git -C "$tap_dir" config user.email "${GIT_AUTHOR_EMAIL:-115384744+jirathip-k@users.noreply.github.com}"
+if [[ "$tap_url" == *://* ]]; then
+    git clone --quiet --depth 1 --no-tags "$tap_url" "$tap_dir"
+else
+    git clone --quiet --no-tags "$tap_url" "$tap_dir"
+fi
 
 cask_file="$tap_dir/Casks/drover.rb"
+git_user_name="${GIT_AUTHOR_NAME:-Guy}"
+git_user_email="${GIT_AUTHOR_EMAIL:-115384744+jirathip-k@users.noreply.github.com}"
 
 for ((attempt = 1; attempt <= max_retries; attempt++)); do
     if ! should_update_cask "$cask_file"; then
         exit 0
     fi
 
+    prev_cask=""
+    [[ -f "$cask_file" ]] && prev_cask=$(<"$cask_file")
     write_cask "$cask_file"
 
-    if [[ -z "$(git -C "$tap_dir" status --porcelain Casks/drover.rb)" ]]; then
+    if [[ -n "$prev_cask" && "$prev_cask" == "$(<"$cask_file")" ]]; then
         echo "Casks/drover.rb already up to date for ${tag}"
         exit 0
     fi
 
     git -C "$tap_dir" add Casks/drover.rb
-    git -C "$tap_dir" commit -m "drover: bump to ${tag}"
+    git -C "$tap_dir" -c "user.name=${git_user_name}" -c "user.email=${git_user_email}" commit --quiet -m "drover: bump to ${tag}"
 
-    if git -C "$tap_dir" push origin HEAD; then
+    if git -C "$tap_dir" push --quiet origin HEAD; then
         echo "Updated Homebrew Cask to ${tag} (${sha})"
         exit 0
     fi

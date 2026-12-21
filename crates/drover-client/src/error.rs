@@ -1,10 +1,11 @@
 //! Typed errors returned by [`crate::DroverClient`], [`crate::SnapshotCache`], and SSE streams.
 
+use std::fmt;
+
 /// Why a Drover client operation failed.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientError {
     /// The Drover server answered with a non-2xx HTTP status.
-    #[error("{}", if message.is_empty() { format!("HTTP {status}") } else { message.clone() })]
     Http {
         /// HTTP status code (e.g. `400`, `404`, `502`).
         status: u16,
@@ -12,7 +13,6 @@ pub enum ClientError {
         message: String,
     },
     /// The request failed at the transport layer (DNS, refused, timeout, TLS).
-    #[error("{message}")]
     Network {
         /// Human-readable transport error description.
         message: String,
@@ -20,30 +20,42 @@ pub enum ClientError {
         offline: bool,
     },
     /// A `2xx` response body failed JSON decoding or exceeded the safety cap.
-    #[error("{message}")]
     Decode {
         /// Decode failure description.
         message: String,
     },
     /// The configured server URL or an interpolated path segment was invalid.
-    #[error("bad URL: {url}")]
     BadUrl {
         /// The rejected URL or path.
         url: String,
     },
     /// The request could not be built locally (e.g. invalid header value).
-    #[error("{message}")]
     Local {
         /// Local failure description.
         message: String,
     },
     /// Reading, writing, or parsing the offline snapshot cache failed.
-    #[error("{message}")]
     Cache {
         /// Cache failure description.
         message: String,
     },
 }
+
+impl fmt::Display for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Http { status, message } if message.is_empty() => write!(f, "HTTP {status}"),
+            Self::Http { message, .. }
+            | Self::Network { message, .. }
+            | Self::Decode { message }
+            | Self::Local { message }
+            | Self::Cache { message } => f.write_str(message),
+            Self::BadUrl { url } => write!(f, "bad URL: {url}"),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {}
 
 impl ClientError {
     /// Whether retrying the same request or stream attempt may succeed.

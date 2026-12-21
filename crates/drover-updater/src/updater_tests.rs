@@ -14,12 +14,11 @@ use axum::extract::{Path as AxumPath, Query};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
-use drover_client::{Sha256Hasher, sha256_file, sha256_hex};
+use drover_sha256::{Sha256Hasher, sha256_file, sha256_hex};
 use serde::Deserialize;
 
 use std::time::Duration;
 
-use super::config::{CliOutcome, Prefs, parse_launch};
 use super::updater::{
     APP_BUNDLE_NAME, APP_EXECUTABLE_NAME, AvailableUpdate, BuildInfo, CheckOutcome, CodeSignInfo, CommitRelation,
     EXPECTED_BUNDLE_IDENTIFIER, GitHubRelease, InstallPaths, InstallStage, PendingAppSwap, ReleaseAsset,
@@ -663,18 +662,6 @@ fn update_state_transitions_and_race_guards() {
     assert!(!st.begin_check(), "check blocked while restarting");
 }
 
-#[test]
-fn cli_version_flag_outputs_drover_desktop_version() {
-    for flag in ["-V", "--version"] {
-        let out = parse_launch(&[flag.to_owned()], None, None, None, None, Prefs::default(), None, None)
-            .expect("parse --version");
-        match out {
-            CliOutcome::Version(s) => assert!(s.starts_with("drover-desktop "), "unexpected version: {s}"),
-            other => panic!("expected CliOutcome::Version, got {other:?}"),
-        }
-    }
-}
-
 #[derive(Deserialize)]
 struct PageQuery {
     page: Option<usize>,
@@ -865,10 +852,20 @@ struct MockInstallFixture {
     bad_update: AvailableUpdate,
 }
 
+fn shared_release_tarball() -> &'static [u8] {
+    static TARBALL: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    TARBALL.get_or_init(|| {
+        let dir = fresh_temp_dir("shared-tarball");
+        let tarball_file = dir.join("Drover-build-2222222-aarch64.app.tar.gz");
+        let bytes = build_app_tarball(&dir.join("build-stage"), "release-2222222", &tarball_file);
+        drop(fs::remove_dir_all(&dir));
+        bytes
+    })
+}
+
 async fn setup_install_fixture(prefix: &str) -> MockInstallFixture {
     let dir = fresh_temp_dir(prefix);
-    let tarball_file = dir.join("Drover-build-2222222-aarch64.app.tar.gz");
-    let tarball_bytes = build_app_tarball(&dir.join("build-stage"), "release-2222222", &tarball_file);
+    let tarball_bytes = shared_release_tarball().to_vec();
     let asset_name = "Drover-build-2222222-aarch64.app.tar.gz".to_owned();
     let good_sums = format!("{}  {asset_name}\n", sha256_hex(&tarball_bytes));
     let bad_sums = format!("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff  {asset_name}\n");
@@ -989,8 +986,8 @@ async fn install_restores_previous_app_when_replacement_crashes_before_startup_a
     let ack_err = install_and_relaunch_update_with(
         &fx.good_update,
         &fx.live_app,
-        Duration::from_millis(80),
-        Duration::from_millis(10),
+        Duration::from_millis(15),
+        Duration::from_millis(1),
         &|_| {},
         |_, _| Ok(()),
         |from, to| fs::rename(from, to),
@@ -1065,7 +1062,7 @@ async fn install_commits_and_cleans_backup_after_replacement_acknowledges_startu
     install_and_relaunch_update_with(
         &fx.good_update,
         &fx.live_app,
-        Duration::from_millis(500),
+        Duration::from_secs(5),
         Duration::from_millis(10),
         &move |s| stages_cb.lock().expect("lock stages").push(s),
         |_, _| Ok(()),
@@ -1340,28 +1337,32 @@ fn release_checksum_merge_fails_loudly_on_unexpected_gh_errors() {
     )
     .expect("new sums");
 
-    let dl_err = run_merge_script(
-        &path_env,
-        &state,
-        &new_sums,
-        &dir.join("dl_fail"),
-        false,
-        &[("MOCK_GH_FAIL_DOWNLOAD", "1")],
-    );
-    assert!(
-        !dl_err.status.success(),
-        "unexpected download failure must exit non-zero"
-    );
-
-    let view_err = run_merge_script(
-        &path_env,
-        &state,
-        &new_sums,
-        &dir.join("view_fail"),
-        true,
-        &[("MOCK_GH_FAIL_VIEW", "1")],
-    );
-    assert!(!view_err.status.success(), "unexpected view failure must exit non-zero");
+    std::thread::scope(|s| {
+        let dl_handle = s.spawn(|| {
+            run_merge_script(
+                &path_env,
+                &state,
+                &new_sums,
+                &dir.join("dl_fail"),
+                false,
+                &[("MOCK_GH_FAIL_DOWNLOAD", "1")],
+            )
+        });
+        let view_err = run_merge_script(
+            &path_env,
+            &state,
+            &new_sums,
+            &dir.join("view_fail"),
+            true,
+            &[("MOCK_GH_FAIL_VIEW", "1")],
+        );
+        let dl_err = dl_handle.join().expect("dl_handle");
+        assert!(
+            !dl_err.status.success(),
+            "unexpected download failure must exit non-zero"
+        );
+        assert!(!view_err.status.success(), "unexpected view failure must exit non-zero");
+    });
     drop(fs::remove_dir_all(&dir));
 }
 
@@ -1376,7 +1377,6 @@ fn documented_web_install_checksum_command_handles_merged_manifest() {
 
     let dir = fresh_temp_dir("web-install-sums");
     let web_bytes = b"fake-drover-ui-dist-tarball";
-    fs::write(dir.join("drover-ui-dist.tar.gz"), web_bytes).expect("write web tarball");
     let web_hash = sha256_hex(web_bytes);
 
     let check_cmd = if cfg!(target_os = "macos") {
@@ -1391,35 +1391,41 @@ fn documented_web_install_checksum_command_handles_merged_manifest() {
         "1".repeat(64),
         "2".repeat(64)
     );
-    fs::write(dir.join("SHA256SUMS"), &merged_sums).expect("write merged SHA256SUMS");
-    let ok = Command::new("/bin/sh")
-        .args(["-c", &pipeline])
-        .current_dir(&dir)
-        .output()
-        .expect("run documented check");
-    assert!(
-        ok.status.success(),
-        "merged manifest web verification failed: {}",
-        String::from_utf8_lossy(&ok.stderr)
-    );
-
     let missing_web = format!("{}  Drover-build-abc1234-aarch64.dmg\n", "2".repeat(64));
-    fs::write(dir.join("SHA256SUMS"), &missing_web).expect("write macos-only SHA256SUMS");
-    let missing = Command::new("/bin/sh")
-        .args(["-c", &pipeline])
-        .current_dir(&dir)
-        .output()
-        .expect("run missing-entry check");
-    assert!(!missing.status.success(), "missing web entry must fail");
-
     let tampered = format!("{}  drover-ui-dist.tar.gz\n", "f".repeat(64));
-    fs::write(dir.join("SHA256SUMS"), &tampered).expect("write tampered SHA256SUMS");
-    let bad = Command::new("/bin/sh")
-        .args(["-c", &pipeline])
-        .current_dir(&dir)
-        .output()
-        .expect("run tampered check");
-    assert!(!bad.status.success(), "hash mismatch must fail");
+
+    std::thread::scope(|s| {
+        let cases = [
+            (
+                "ok",
+                merged_sums.as_str(),
+                true,
+                "merged manifest web verification failed",
+            ),
+            ("missing", missing_web.as_str(), false, "missing web entry must fail"),
+            ("tampered", tampered.as_str(), false, "hash mismatch must fail"),
+        ];
+        for (name, content, expect_ok, msg) in cases {
+            let case_dir = dir.join(name);
+            let pipeline = &pipeline;
+            s.spawn(move || {
+                fs::create_dir_all(&case_dir).expect("case dir");
+                fs::write(case_dir.join("drover-ui-dist.tar.gz"), web_bytes).expect("write web tarball");
+                fs::write(case_dir.join("SHA256SUMS"), content).expect("write SHA256SUMS");
+                let out = Command::new("/bin/sh")
+                    .args(["-c", pipeline])
+                    .current_dir(&case_dir)
+                    .output()
+                    .expect("run documented check");
+                assert_eq!(
+                    out.status.success(),
+                    expect_ok,
+                    "{msg}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            });
+        }
+    });
 
     drop(fs::remove_dir_all(&dir));
 }

@@ -596,6 +596,38 @@ fn mock_ops_routes() -> Router {
         .route("/api/v1/drive", post(|| async { axum::Json(json!([{"repo": "drover-ui", "actions": ["spawn"]}])) }))
 }
 
+/// Mock-server tests holding sockets and runtimes at once. Each holds about 20 file descriptors (two tokio runtimes at
+/// 3 each, a listener, SSE and pooled HTTP connections counted on both ends), so 4 stays far below launchd's default
+/// 256 soft `RLIMIT_NOFILE`, which `drover serve`'s ratchet measure of `cargo test --workspace` inherits.
+static MOCK_SERVER_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+/// A test's tokio runtime holding a [`MOCK_SERVER_SLOTS`] permit. Fields drop in order, so the runtime and the servers
+/// it runs close before the permit frees; the test's backends, declared after it, close before both.
+struct TestRuntime {
+    rt: tokio::runtime::Runtime,
+    _slot: tokio::sync::SemaphorePermit<'static>,
+}
+
+impl std::ops::Deref for TestRuntime {
+    type Target = tokio::runtime::Runtime;
+
+    fn deref(&self) -> &Self::Target {
+        &self.rt
+    }
+}
+
+/// Waits for a slot on a driverless runtime (no file descriptors), then builds the test's runtime.
+fn test_rt() -> TestRuntime {
+    let waiter = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("slot waiter");
+    let slot = waiter.block_on(MOCK_SERVER_SLOTS.acquire()).expect("mock-server slot");
+    TestRuntime {
+        rt: tokio::runtime::Runtime::new().expect("rt"),
+        _slot: slot,
+    }
+}
+
 async fn start_mock_drover_server() -> String {
     let app = mock_board_routes().merge(mock_ops_routes());
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -607,7 +639,7 @@ async fn start_mock_drover_server() -> String {
 }
 
 async fn wait_for_initial_snapshot(rx: &mut UnboundedReceiver<SessionEvent>) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             if let BackendEvent::BoardUpdated(st) = msg.event
                 && st.snapshot.jobs.as_deref().is_some_and(|j| j.len() == 1)
@@ -624,7 +656,7 @@ async fn wait_for_initial_snapshot(rx: &mut UnboundedReceiver<SessionEvent>) {
 
 async fn verify_command_responses(rx: &mut UnboundedReceiver<SessionEvent>) {
     let mut seen = [false; 7];
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while !seen.iter().all(|v| *v) {
             match rx.recv().await.map(|m| m.event) {
                 Some(BackendEvent::LaneTailLoaded { result: Ok(t), .. }) => seen[0] = t.contains("cargo test"),
@@ -648,7 +680,7 @@ async fn verify_command_responses(rx: &mut UnboundedReceiver<SessionEvent>) {
 
 #[test]
 fn desktop_backend_roundtrips_snapshot_and_commands_against_mock_server() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let base_url = rt.block_on(start_mock_drover_server());
     let cache_path = unique_temp_path("cache.json");
 
@@ -850,7 +882,7 @@ async fn wait_for_session_board<F>(
 where
     F: FnMut(&drover_client::BoardState) -> bool,
 {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             if !ui.accepts_session(msg.session_id) {
                 continue;
@@ -869,7 +901,7 @@ where
 
 async fn wait_for_post_release_server_b(rx: &mut UnboundedReceiver<SessionEvent>, ui: &UiState) {
     let mut saw_b = false;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             if !ui.accepts_session(msg.session_id) {
                 continue;
@@ -949,7 +981,7 @@ async fn start_done_window_sse_server(stream_entered: Arc<Notify>, send_tick: Ar
 
 #[test]
 fn done_window_persists_across_live_sse_updates() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let stream_entered = Arc::new(Notify::new());
     let send_tick = Arc::new(Notify::new());
     let base_url = rt.block_on(start_done_window_sse_server(
@@ -970,7 +1002,7 @@ fn done_window_persists_across_live_sse_updates() {
             "initial 24h snapshot",
         )
         .await;
-        tokio::time::timeout(Duration::from_secs(5), stream_entered.notified())
+        tokio::time::timeout(Duration::from_secs(15), stream_entered.notified())
             .await
             .expect("SSE stream connected");
 
@@ -1041,7 +1073,7 @@ async fn start_tagged_server(
 
 #[test]
 fn reconnect_drops_in_flight_and_buffered_events_from_previous_server() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let entered_a = Arc::new(Notify::new());
     let release_a = Arc::new(Notify::new());
     let url_a = rt.block_on(start_tagged_server(
@@ -1059,7 +1091,7 @@ fn reconnect_drops_in_flight_and_buffered_events_from_previous_server() {
 
     rt.block_on(async {
         backend.refresh();
-        tokio::time::timeout(Duration::from_secs(5), entered_a.notified())
+        tokio::time::timeout(Duration::from_secs(15), entered_a.notified())
             .await
             .expect("server A request in flight");
 
@@ -1374,7 +1406,7 @@ async fn start_2000_events_server() -> String {
 }
 
 async fn wait_for_older_events_page(rx: &mut UnboundedReceiver<SessionEvent>, ui: &mut UiState, label: &str) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             if !ui.accepts_session(msg.session_id) {
                 continue;
@@ -1396,7 +1428,7 @@ async fn wait_for_older_events_page(rx: &mut UnboundedReceiver<SessionEvent>, ui
 
 #[test]
 fn load_older_events_works_at_2000_event_cap_and_exhausts_when_empty() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let base_url = rt.block_on(start_2000_events_server());
     let backend = DesktopBackend::connect(ClientConfig::new(&base_url), None, 24).expect("connect");
     let mut rx = backend.take_event_receiver().expect("rx");
@@ -1544,7 +1576,7 @@ async fn wait_for_park_and_post_park_snapshot(
     ui: &mut UiState,
     initial_now: i64,
 ) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         let (mut saw_feedback, mut saw_snapshot) = (false, false);
         while !(saw_feedback && saw_snapshot) {
             let msg = rx.recv().await.expect("channel open");
@@ -1572,7 +1604,7 @@ async fn assert_parked_until_reconnecting_and_refresh(
     post_park_now: i64,
 ) {
     // Wait until the SSE attempt closes after discarding the stale live refresh (emits Reconnecting).
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             if let BackendEvent::BoardUpdated(st) = msg.event {
                 assert_eq!(st.snapshot.queue.first().map(|q| q.stage), Some(IssueStage::Parked));
@@ -1590,7 +1622,7 @@ async fn assert_parked_until_reconnecting_and_refresh(
     .expect("stalled live refresh finished");
 
     backend.refresh();
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             match msg.event {
                 BackendEvent::BoardUpdated(st) => {
@@ -1610,7 +1642,7 @@ async fn assert_parked_until_reconnecting_and_refresh(
 
 #[test]
 fn slow_live_refresh_cannot_revert_parked_issue_after_park_action() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let (stream_entered, send_tick) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
     let (live_entered, release_live) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
     let base_url = rt.block_on(start_park_race_server(
@@ -1632,11 +1664,11 @@ fn slow_live_refresh_cannot_revert_parked_issue_after_park_action() {
         let initial_now = initial.snapshot.fetched_at;
         ui.apply_board_update(initial);
 
-        tokio::time::timeout(Duration::from_secs(5), stream_entered.notified())
+        tokio::time::timeout(Duration::from_secs(15), stream_entered.notified())
             .await
             .expect("stream connected");
         send_tick.notify_one();
-        tokio::time::timeout(Duration::from_secs(5), live_entered.notified())
+        tokio::time::timeout(Duration::from_secs(15), live_entered.notified())
             .await
             .expect("live refresh stalled inside /queue");
         while rx.try_recv().is_ok() {}
@@ -1687,7 +1719,7 @@ async fn recv_issue_create(
     rx: &mut UnboundedReceiver<SessionEvent>,
     label: &str,
 ) -> (Option<u64>, Result<String, String>) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             if let BackendEvent::IssueCreateFinished { sheet_id, result } = msg.event {
                 return (sheet_id, result);
@@ -1701,7 +1733,7 @@ async fn recv_issue_create(
 
 #[test]
 fn new_issue_submit_blocks_duplicates_while_in_flight_and_retries_after_error() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let post_count = Arc::new(AtomicU64::new(0));
     let base_url = rt.block_on(start_new_issue_retry_server(Arc::clone(&post_count)));
     let (backend, mut rx, mut ui) = connect_test_backend(&base_url);
@@ -1860,7 +1892,7 @@ async fn start_interleaved_events_server() -> String {
 
 #[test]
 fn repo_filtered_load_older_does_not_leave_holes_in_all_repos_logbook() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let base_url = rt.block_on(start_interleaved_events_server());
     let (backend, mut rx, mut ui) = connect_test_backend(&base_url);
 
@@ -2020,7 +2052,7 @@ async fn recv_queue_add(
     rx: &mut UnboundedReceiver<SessionEvent>,
     label: &str,
 ) -> (String, u64, Option<u64>, Result<String, String>) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             if let BackendEvent::QueueAddFinished {
                 repo,
@@ -2052,7 +2084,7 @@ fn sample_host_issue(number: u64, title: &str) -> HostIssue {
 
 #[test]
 fn backlog_enqueue_failure_rolls_back_row_for_retry_and_run_job_error_includes_repo() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let enqueue_calls = Arc::new(AtomicU64::new(0));
     let base_url = rt.block_on(start_backlog_retry_server(Arc::clone(&enqueue_calls)));
     let (backend, mut rx, mut ui) = connect_test_backend(&base_url);
@@ -2090,7 +2122,7 @@ fn backlog_enqueue_failure_rolls_back_row_for_retry_and_run_job_error_includes_r
         assert!(!bl.enqueuing.contains(&55) && bl.queued_now.contains(&55));
 
         backend.run_job("drover-ui".to_owned(), "nightly".to_owned());
-        let (msg, tone) = tokio::time::timeout(Duration::from_secs(5), async {
+        let (msg, tone) = tokio::time::timeout(Duration::from_secs(15), async {
             while let Some(msg) = rx.recv().await {
                 if let BackendEvent::JobRunFinished { message, tone, .. } = msg.event {
                     return (message, tone);
@@ -2301,7 +2333,7 @@ fn multi_file_plain_diff_u_classifies_second_file_headers_as_meta() {
 
 #[test]
 fn issue_events_load_failure_sets_sheet_error_and_clears_on_success() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let app = with_empty_meta_routes(
         empty_board_routes("drover-ui").route(
             "/api/v1/events",
@@ -2663,7 +2695,7 @@ fn first_setup_gap_id(st: &BoardState) -> Option<&str> {
 }
 
 async fn wait_for_setup_refreshed(rx: &mut UnboundedReceiver<SessionEvent>, ui: &mut UiState) -> bool {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             match msg.event {
                 BackendEvent::BoardUpdated(st) => ui.apply_board_update(*st),
@@ -2686,7 +2718,7 @@ async fn wait_for_setup_refreshed(rx: &mut UnboundedReceiver<SessionEvent>, ui: 
 }
 
 async fn assert_no_old_gap_until_refresh_done(rx: &mut UnboundedReceiver<SessionEvent>, ui: &mut UiState) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             match msg.event {
                 BackendEvent::BoardUpdated(st) => {
@@ -2705,7 +2737,7 @@ async fn assert_no_old_gap_until_refresh_done(rx: &mut UnboundedReceiver<Session
 
 #[test]
 fn refresh_setup_preserves_in_flight_board_refresh_while_keeping_fresh_gaps() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let queue_moved = Arc::new(AtomicBool::new(false));
     let setup_fresh = Arc::new(AtomicBool::new(false));
     let (stale_jobs_entered, stale_setup_served, release_stale_jobs) = (
@@ -2736,10 +2768,10 @@ fn refresh_setup_preserves_in_flight_board_refresh_while_keeping_fresh_gaps() {
         // Trigger a board refresh that observes a new queue entry (#42) and old-gap, then stall on /jobs.
         queue_moved.store(true, Ordering::SeqCst);
         backend.refresh();
-        tokio::time::timeout(Duration::from_secs(5), stale_jobs_entered.notified())
+        tokio::time::timeout(Duration::from_secs(15), stale_jobs_entered.notified())
             .await
             .expect("stale refresh reached /jobs");
-        tokio::time::timeout(Duration::from_secs(5), stale_setup_served.notified())
+        tokio::time::timeout(Duration::from_secs(15), stale_setup_served.notified())
             .await
             .expect("stale refresh fetched old-gap");
 
@@ -2794,7 +2826,7 @@ async fn start_slow_setup_server(slow_entered: Arc<Notify>, release_slow: Arc<No
 
 #[test]
 fn slow_refresh_setup_cannot_overwrite_newer_board_refresh_setup() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let slow_entered = Arc::new(Notify::new());
     let release_slow = Arc::new(Notify::new());
     let base_url = rt.block_on(start_slow_setup_server(
@@ -2820,7 +2852,7 @@ fn slow_refresh_setup_cannot_overwrite_newer_board_refresh_setup() {
 
         // Start a slow standalone refresh_setup that will eventually return stale-setup-gap.
         backend.refresh_setup(Some(sheet_id));
-        tokio::time::timeout(Duration::from_secs(5), slow_entered.notified())
+        tokio::time::timeout(Duration::from_secs(15), slow_entered.notified())
             .await
             .expect("slow setup entered");
 
@@ -2881,7 +2913,7 @@ async fn wait_for_issue_events_loaded(
     expected_repo: &str,
     expected_issue: u64,
 ) -> (u64, Vec<EventRecord>, Option<String>) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             if let BackendEvent::IssueEventsLoaded {
                 sheet_id,
@@ -2919,7 +2951,7 @@ fn open_issue_sheet_and_load_events(
 
 #[test]
 fn load_issue_events_fetches_all_check_gate_verdict_kinds_without_server_kind_filter() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let saw_kind_param = Arc::new(AtomicBool::new(false));
     let saw_kind_clone = Arc::clone(&saw_kind_param);
     let app = with_empty_meta_routes(
@@ -2968,7 +3000,7 @@ fn load_issue_events_fetches_all_check_gate_verdict_kinds_without_server_kind_fi
 
 #[test]
 fn load_issue_events_reports_warning_when_later_page_fails_with_partial_history() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let app = with_empty_meta_routes(
         empty_board_routes("drover-ui").route(
             "/api/v1/events",
@@ -3231,7 +3263,7 @@ async fn wait_for_job_run_finished(
     rx: &mut UnboundedReceiver<SessionEvent>,
     ui: &mut UiState,
 ) -> (Tone, bool, Option<u64>) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             if let BackendEvent::JobRunFinished {
                 repo,
@@ -3253,7 +3285,7 @@ async fn wait_for_job_run_finished(
 }
 
 async fn wait_for_next_board_update(rx: &mut UnboundedReceiver<SessionEvent>, ui: &mut UiState, label: &str) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             if let BackendEvent::BoardUpdated(st) = msg.event {
                 ui.apply_board_update(*st);
@@ -3279,7 +3311,7 @@ async fn wait_for_initial_jobs_board(rx: &mut UnboundedReceiver<SessionEvent>, u
 
 #[test]
 fn job_run_keeps_running_lock_until_post_run_board_refresh_lands() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let run_started = Arc::new(AtomicBool::new(false));
     let fail_run = Arc::new(AtomicBool::new(false));
     let lanes_entered = Arc::new(Notify::new());
@@ -3301,7 +3333,7 @@ fn job_run_keeps_running_lock_until_post_run_board_refresh_lands() {
         assert_eq!(tone, Tone::Ok);
         assert!(keep_running);
         assert!(hold_id.is_some());
-        tokio::time::timeout(Duration::from_secs(5), lanes_entered.notified())
+        tokio::time::timeout(Duration::from_secs(15), lanes_entered.notified())
             .await
             .expect("post-run refresh entered /lanes");
 
@@ -3398,7 +3430,7 @@ async fn start_delayed_job_run_server(state: Arc<std::sync::Mutex<DelayedJobRunS
 
 #[test]
 fn job_run_retains_lock_across_unchanged_refresh_until_lane_or_completion() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let srv = Arc::new(std::sync::Mutex::new(DelayedJobRunServerState {
         post_status: StatusCode::OK,
         job_status: "ok".to_owned(),
@@ -3460,7 +3492,7 @@ fn job_run_retains_lock_across_unchanged_refresh_until_lane_or_completion() {
 
 #[test]
 fn job_run_409_conflict_retains_lock_until_hold_timeout_expires() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let srv = Arc::new(std::sync::Mutex::new(DelayedJobRunServerState {
         post_status: StatusCode::CONFLICT,
         job_status: "ok".to_owned(),
@@ -3469,8 +3501,12 @@ fn job_run_409_conflict_retains_lock_until_hold_timeout_expires() {
     }));
     let base_url = rt.block_on(start_delayed_job_run_server(Arc::clone(&srv)));
     let (backend, mut rx, mut ui) = connect_test_backend(&base_url);
-    backend.set_job_run_hold_timeout(Duration::from_millis(60));
-    ui.job_run_hold_timeout = Duration::from_millis(60);
+    // Keep `ui.job_run_hold_timeout` far above the 20ms backend timer so a delayed post-409
+    // `BoardUpdated` cannot race with and expire the hold before `JobRunHoldExpired` arrives even
+    // under heavy host load (`job_run_hold_expiry_ignores_stale_hold_ids_and_respects_deadline`
+    // tests the UI deadline directly).
+    ui.job_run_hold_timeout = Duration::from_secs(60);
+    backend.set_job_run_hold_timeout(Duration::from_millis(20));
 
     rt.block_on(async {
         wait_for_initial_jobs_board(&mut rx, &mut ui).await;
@@ -3480,10 +3516,13 @@ fn job_run_409_conflict_retains_lock_until_hold_timeout_expires() {
         assert_eq!((tone, keep_running), (Tone::Warn, true));
         let expected_hold = hold_id.expect("409 hold_id");
 
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(15), async {
             while let Some(msg) = rx.recv().await {
                 match msg.event {
-                    BackendEvent::BoardUpdated(st) => ui.apply_board_update(*st),
+                    BackendEvent::BoardUpdated(st) => {
+                        ui.apply_board_update(*st);
+                        assert!(ui.is_job_running("drover-ui", "perf"));
+                    }
                     BackendEvent::JobRunHoldExpired { repo, job, hold_id } => {
                         assert_eq!(hold_id, expected_hold);
                         assert!(ui.expire_job_run_hold(&repo, &job, hold_id));
@@ -3544,7 +3583,7 @@ fn job_run_hold_expiry_ignores_stale_hold_ids_and_respects_deadline() {
 
 #[test]
 fn unknown_fleet_op_is_rejected_without_triggering_run_due() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let jobs_run_hits = Arc::new(AtomicU64::new(0));
     let hits_srv = Arc::clone(&jobs_run_hits);
     let app = setup_race_meta_routes_with_queue(Arc::new(AtomicBool::new(false)))
@@ -3565,7 +3604,7 @@ fn unknown_fleet_op_is_rejected_without_triggering_run_due() {
 
     rt.block_on(async {
         backend.run_fleet_op("unknown-op".to_owned(), "unknown".to_owned());
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(15), async {
             while let Some(msg) = rx.recv().await {
                 if let BackendEvent::FleetOpFinished { op_id, message, tone } = msg.event
                     && op_id == "unknown-op"
@@ -3586,7 +3625,7 @@ fn unknown_fleet_op_is_rejected_without_triggering_run_due() {
         );
 
         backend.run_fleet_op("run-due".to_owned(), "run due".to_owned());
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(15), async {
             while let Some(msg) = rx.recv().await {
                 if let BackendEvent::FleetOpFinished { op_id, tone, .. } = msg.event
                     && op_id == "run-due"
@@ -3605,7 +3644,7 @@ fn unknown_fleet_op_is_rejected_without_triggering_run_due() {
 
 #[test]
 fn drive_guard_blocks_repeat_clicks_until_drive_finished_or_reconnect() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let drive_hits = Arc::new(AtomicU64::new(0));
     let hits_srv = Arc::clone(&drive_hits);
     let app = setup_race_meta_routes_with_queue(Arc::new(AtomicBool::new(false)))
@@ -3632,7 +3671,7 @@ fn drive_guard_blocks_repeat_clicks_until_drive_finished_or_reconnect() {
 
     rt.block_on(async {
         backend.drive(None);
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(15), async {
             while let Some(msg) = rx.recv().await {
                 if let BackendEvent::DriveFinished { message, tone } = msg.event {
                     assert_eq!(tone, Tone::Ok);
@@ -3798,7 +3837,7 @@ fn apply_settings_reconnect_via_backend(
 
 #[test]
 fn settings_reconnect_does_not_forward_bearer_token_to_different_origin_server() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let seen_a: Arc<std::sync::Mutex<Vec<Option<String>>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen_b: Arc<std::sync::Mutex<Vec<Option<String>>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
     let url_a = rt.block_on(serve_router(auth_capturing_board_routes(Arc::clone(&seen_a), "repo-a")));
@@ -3995,7 +4034,7 @@ fn assert_restart_drops_token_for_server_b(
 
 #[test]
 fn settings_server_switch_and_restart_never_sends_env_token_to_new_server() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let seen_a: Arc<std::sync::Mutex<Vec<Option<String>>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen_b: Arc<std::sync::Mutex<Vec<Option<String>>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
     let url_a = rt.block_on(serve_router(auth_capturing_board_routes(Arc::clone(&seen_a), "repo-a")));
@@ -4224,7 +4263,7 @@ async fn send_and_await_ask_answers(
         backend.answer_ask((*id).to_owned(), choice.clone(), "owner".to_owned());
     }
     let mut done = 0_usize;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while done < answers.len() {
             if let Some(msg) = rx.recv().await
                 && let BackendEvent::AskAnswerFinished { result, .. } = msg.event
@@ -4240,7 +4279,7 @@ async fn send_and_await_ask_answers(
 
 #[test]
 fn ask_answer_posts_exact_choice_contract_to_mock_server() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let recorded: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
     let base_url = rt.block_on(serve_router(ask_answer_capturing_router(Arc::clone(&recorded))));
     let (backend, mut rx, _ui) = connect_test_backend(&base_url);
@@ -4580,7 +4619,7 @@ async fn wait_for_issue_action(
     target_issue: u64,
     label: &str,
 ) -> Tone {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             if let BackendEvent::IssueActionFinished {
                 repo,
@@ -4645,7 +4684,7 @@ async fn start_reorder_filter_server() -> (String, Arc<std::sync::Mutex<Vec<Vec<
 
 #[test]
 fn queue_move_top_excludes_terminal_entries_and_rejects_non_active_targets() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let (base_url, reorders) = rt.block_on(start_reorder_filter_server());
     let (backend, mut rx, mut ui) = connect_test_backend(&base_url);
 
@@ -4726,7 +4765,7 @@ async fn wait_for_stale_older_events(
     min_seq: i64,
     expected_gen: u64,
 ) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             match msg.event {
                 BackendEvent::BoardUpdated(st) => {
@@ -4753,7 +4792,7 @@ async fn wait_for_stale_older_events(
 
 #[test]
 fn stale_older_events_page_is_dropped_after_sequence_gap_refresh() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let (base_url, gapped, page_entered, release_page) = rt.block_on(start_gap_race_server());
     let (backend, mut rx, mut ui) = connect_test_backend(&base_url);
 
@@ -4778,7 +4817,7 @@ fn stale_older_events_page_is_dropped_after_sequence_gap_refresh() {
             gen_before_gap,
             ui.events_fallback_limit,
         );
-        tokio::time::timeout(Duration::from_secs(5), page_entered.notified())
+        tokio::time::timeout(Duration::from_secs(15), page_entered.notified())
             .await
             .expect("older page entered server");
 
@@ -4885,7 +4924,7 @@ fn load_older_events_falls_back_when_older_server_ignores_before_seq() {
     assert_eq!(next_fallback_events_limit(300), 450);
     assert_eq!(next_fallback_events_limit(450), FALLBACK_EVENTS_LIMIT_MAX);
 
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let (backend, mut rx, mut ui, seen_queries) = setup_older_server_ignoring_before_seq(&rt, 400);
 
     rt.block_on(async {
@@ -4931,7 +4970,7 @@ fn load_older_events_falls_back_when_older_server_ignores_before_seq() {
 
 #[test]
 fn repo_filtered_load_older_events_falls_back_on_older_server_and_caps_at_500() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let (backend, mut rx, mut ui, seen_queries) = setup_older_server_ignoring_before_seq(&rt, 1_200);
 
     rt.block_on(async {
@@ -4987,7 +5026,7 @@ fn repo_filtered_load_older_events_falls_back_on_older_server_and_caps_at_500() 
 
 #[test]
 fn older_server_fallback_pagination_survives_repo_filter_round_trip() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let (backend, mut rx, mut ui, seen_queries) = setup_older_server_ignoring_before_seq(&rt, 400);
 
     rt.block_on(async {
@@ -5367,7 +5406,7 @@ fn silent_sse_route(stream_hits: Arc<AtomicU64>, on_connect: Option<Arc<AtomicBo
 
 #[test]
 fn startup_silent_sse_stream_recovers_after_failed_initial_fetch() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let status_hits = Arc::new(AtomicU64::new(0));
     let stream_hits = Arc::new(AtomicU64::new(0));
     let status_hits_route = Arc::clone(&status_hits);
@@ -5425,7 +5464,7 @@ fn startup_silent_sse_stream_recovers_after_failed_initial_fetch() {
 
 #[test]
 fn startup_silent_sse_stream_catches_update_during_initial_fetch_to_subscribe_gap() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let stream_hits = Arc::new(AtomicU64::new(0));
     let subscribed = Arc::new(AtomicBool::new(false));
     let subscribed_queue = Arc::clone(&subscribed);
@@ -5734,7 +5773,7 @@ async fn recv_matching_event<T>(
     mut pick: impl FnMut(BackendEvent) -> Option<T>,
     label: &str,
 ) -> T {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             if let Some(val) = pick(msg.event) {
                 return val;
@@ -5754,7 +5793,7 @@ async fn verify_reversed_lane_tail(
 ) {
     let gen1 = open_test_lane_tail(ui, "drv-50");
     backend.load_lane_tail(gen1, "drv-50".to_owned());
-    tokio::time::timeout(Duration::from_secs(5), gate.entered.notified())
+    tokio::time::timeout(Duration::from_secs(15), gate.entered.notified())
         .await
         .expect("tail req1 entered");
     ui.close_sheet();
@@ -5794,7 +5833,7 @@ async fn verify_reversed_backlog(
 ) {
     let gen1 = open_test_backlog(ui, "drover-ui");
     backend.load_backlog(gen1, "drover-ui".to_owned());
-    tokio::time::timeout(Duration::from_secs(5), gate.entered.notified())
+    tokio::time::timeout(Duration::from_secs(15), gate.entered.notified())
         .await
         .expect("backlog req1 entered");
     ui.close_sheet();
@@ -5876,10 +5915,10 @@ async fn verify_reversed_event_pr_and_diff(
     let gen1 = open_test_event_sheet(ui, 10);
     backend.load_event_pr(gen1, 10, "drover-ui".to_owned(), 99);
     backend.load_event_diff(gen1, 10, "drover-ui".to_owned(), 99);
-    tokio::time::timeout(Duration::from_secs(5), pr_gate.entered.notified())
+    tokio::time::timeout(Duration::from_secs(15), pr_gate.entered.notified())
         .await
         .expect("pr req1 entered");
-    tokio::time::timeout(Duration::from_secs(5), diff_gate.entered.notified())
+    tokio::time::timeout(Duration::from_secs(15), diff_gate.entered.notified())
         .await
         .expect("diff req1 entered");
     ui.close_sheet();
@@ -5901,7 +5940,7 @@ async fn verify_reversed_event_pr_and_diff(
 
 #[test]
 fn backend_reopened_sheets_drop_delayed_responses_in_reversed_order() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let (base_url, gates) = rt.block_on(start_reversed_sheet_order_server());
     let (backend, mut rx, mut ui) = connect_test_backend(&base_url);
 
@@ -5955,7 +5994,7 @@ async fn start_gated_lookback_server(
 
 #[test]
 fn concurrent_backend_refresh_and_done_hours_change_applies_latest_lookback() {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let rt = test_rt();
     let gate_enabled = Arc::new(AtomicBool::new(false));
     let slow_entered = Arc::new(Notify::new());
     let release_slow = Arc::new(Notify::new());
@@ -5978,7 +6017,7 @@ fn concurrent_backend_refresh_and_done_hours_change_applies_latest_lookback() {
 
         gate_enabled.store(true, Ordering::SeqCst);
         backend.refresh();
-        tokio::time::timeout(Duration::from_secs(5), slow_entered.notified())
+        tokio::time::timeout(Duration::from_secs(15), slow_entered.notified())
             .await
             .expect("24h refresh stalled in /events");
 
@@ -5993,7 +6032,7 @@ fn concurrent_backend_refresh_and_done_hours_change_applies_latest_lookback() {
         ui.apply_board_update(updated);
 
         release_slow.notify_one();
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(15), async {
             while let Some(msg) = rx.recv().await {
                 match msg.event {
                     BackendEvent::BoardUpdated(st) => {

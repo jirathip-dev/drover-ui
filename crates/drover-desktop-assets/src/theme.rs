@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 /// Packed RGBA color (`0xRRGGBB` + 8-bit alpha) independent of GPUI so `model` compiles cross-platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RgbaColor {
+pub struct RgbaColor {
     pub rgb: u32,
     pub alpha: u8,
 }
@@ -16,33 +16,32 @@ pub(crate) struct RgbaColor {
 impl RgbaColor {
     /// Opaque RGB color (`0xRRGGBB`).
     #[must_use]
-    pub(crate) const fn rgb(rgb: u32) -> Self {
+    pub const fn rgb(rgb: u32) -> Self {
         Self { rgb, alpha: 0xff }
     }
 
     /// Translucent RGBA color (`0xRRGGBB`, `alpha`).
     #[must_use]
-    pub(crate) const fn rgba(rgb: u32, alpha: u8) -> Self {
+    pub const fn rgba(rgb: u32, alpha: u8) -> Self {
         Self { rgb, alpha }
     }
 
     /// Returns a copy with overridden alpha (`0..=255`).
     #[must_use]
-    pub(crate) const fn with_alpha(self, alpha: u8) -> Self {
+    pub const fn with_alpha(self, alpha: u8) -> Self {
         Self { rgb: self.rgb, alpha }
     }
 
     /// Extracts `(r, g, b)` 8-bit channels without `as` casts.
-    #[cfg(test)]
     #[must_use]
-    pub(crate) const fn rgb_channels(self) -> (u8, u8, u8) {
+    pub const fn rgb_channels(self) -> (u8, u8, u8) {
         let [_, r, g, b] = self.rgb.to_be_bytes();
         (r, g, b)
     }
 
     /// Packs `0xRRGGBBAA` for `gpui::rgba` without `as` casts.
     #[must_use]
-    pub(crate) const fn packed_rgba(self) -> u32 {
+    pub const fn packed_rgba(self) -> u32 {
         let [_, r, g, b] = self.rgb.to_be_bytes();
         u32::from_be_bytes([r, g, b, self.alpha])
     }
@@ -50,7 +49,7 @@ impl RgbaColor {
 
 /// Complete colour palette matching the CSS custom properties in `dist/schemes/*.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Palette {
+pub struct Palette {
     pub dark: bool,
     pub bg: RgbaColor,
     pub card: RgbaColor,
@@ -113,29 +112,29 @@ macro_rules! define_schemes {
         /// All 16 colour schemes matching `SCHEMES` in `web/src/app.js`.
         #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
         #[serde(rename_all = "kebab-case")]
-        pub(crate) enum SchemeId {
+        pub enum SchemeId {
             $( $(#[$vattr])* $var, )+
         }
 
         impl SchemeId {
             /// Complete ordered list matching the Web UI Settings picker.
-            pub(crate) const ALL: [Self; 16] = [ $( Self::$var, )+ ];
+            pub const ALL: [Self; 16] = [ $( Self::$var, )+ ];
 
             /// Canonical kebab-case identifier matching `web/src/app.js`.
             #[must_use]
-            pub(crate) const fn id(self) -> &'static str {
+            pub const fn id(self) -> &'static str {
                 match self { $( Self::$var => $id, )+ }
             }
 
             /// Display label matching `SCHEMES` in `web/src/app.js`.
             #[must_use]
-            pub(crate) const fn label(self) -> &'static str {
+            pub const fn label(self) -> &'static str {
                 match self { $( Self::$var => $label, )+ }
             }
 
             /// Resolves this scheme's exact [`Palette`] tokens.
             #[must_use]
-            pub(crate) const fn palette(self) -> Palette {
+            pub const fn palette(self) -> Palette {
                 match self { $( Self::$var => Palette::from_hex($dark, $colors, $scrim), )+ }
             }
         }
@@ -166,7 +165,7 @@ define_schemes! {
 /// All 5 theme / sprite packs matching `PACKS` in `web/src/app.js`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum PackId {
+pub enum PackId {
     #[default]
     Farm,
     Bush,
@@ -189,7 +188,7 @@ struct PackMeta {
 
 impl PackId {
     /// Complete ordered list matching `PACKS`.
-    pub(crate) const ALL: [Self; 5] = [Self::Farm, Self::Bush, Self::Garden, Self::Kitchen, Self::Terminal];
+    pub const ALL: [Self; 5] = [Self::Farm, Self::Bush, Self::Garden, Self::Kitchen, Self::Terminal];
 
     const fn meta(self) -> &'static PackMeta {
         match self {
@@ -238,37 +237,37 @@ impl PackId {
 
     /// Canonical pack name.
     #[must_use]
-    pub(crate) const fn id(self) -> &'static str {
+    pub const fn id(self) -> &'static str {
         self.meta().id
     }
 
     /// Whether this pack has an outdoor sky supporting day/night lighting.
     #[must_use]
-    pub(crate) const fn has_outdoor_sky(self) -> bool {
+    pub const fn has_outdoor_sky(self) -> bool {
         matches!(self, Self::Farm | Self::Bush)
     }
 
     /// Whether this pack renders a themed Scene mode.
     #[must_use]
-    pub(crate) const fn has_scene(self) -> bool {
+    pub const fn has_scene(self) -> bool {
         !matches!(self, Self::Terminal)
     }
 
     /// Pack-localized title for the Queue tab header.
     #[must_use]
-    pub(crate) const fn queue_title(self) -> &'static str {
+    pub const fn queue_title(self) -> &'static str {
         self.meta().queue_title
     }
 
     /// Pack-localized title for the Lanes tab header.
     #[must_use]
-    pub(crate) const fn lanes_title(self) -> &'static str {
+    pub const fn lanes_title(self) -> &'static str {
         self.meta().lanes_title
     }
 
     /// Pack-localized word for a lane's state (`working`, `idle`, `needs`, `done`).
     #[must_use]
-    pub(crate) fn state_word(self, state: &str) -> &'static str {
+    pub fn state_word(self, state: &str) -> &'static str {
         let [working, idle, needs, done] = self.meta().states;
         match state {
             "working" => working,
@@ -281,7 +280,7 @@ impl PackId {
 
     /// Compact inline row glyph matching `ascii_rows` in `dist/packs/*/theme.json`.
     #[must_use]
-    pub(crate) fn row_glyph(self, kind: &str) -> &'static str {
+    pub fn row_glyph(self, kind: &str) -> &'static str {
         let [imp, rev, needs, idle, other] = self.meta().glyphs;
         match kind {
             "impl" => imp,
@@ -293,9 +292,8 @@ impl PackId {
     }
 
     /// Multi-line ASCII scene pose matching `ascii` in `dist/packs/*/theme.json`.
-    #[cfg(test)]
     #[must_use]
-    pub(crate) fn scene_ascii(self, pose: &str) -> &'static str {
+    pub fn scene_ascii(self, pose: &str) -> &'static str {
         let [imp, rev, blocked, done, idle] = match self {
             Self::Farm => [
                 "     _/>\n\\=~(___)\n \\ /  \\",
@@ -332,7 +330,7 @@ impl PackId {
 
     /// Scene backdrop sky and ground colors (`(sky, ground)`) for day or night.
     #[must_use]
-    pub(crate) const fn scene_backdrop(self, night: bool) -> (RgbaColor, RgbaColor) {
+    pub const fn scene_backdrop(self, night: bool) -> (RgbaColor, RgbaColor) {
         let [day, night_bg] = self.meta().backdrops;
         let (sky, ground) = if night { night_bg } else { day };
         (RgbaColor::rgb(sky), RgbaColor::rgb(ground))

@@ -1,6 +1,6 @@
 //! Keyboard shortcut state machine matching `docs/shortcuts.md` and `web/src/app.js` `keyAction`.
 
-use crate::model::config::Tab;
+use crate::Tab;
 
 /// Context passed into [`map_key`] describing the active modal/input state.
 #[allow(
@@ -8,7 +8,7 @@ use crate::model::config::Tab;
     reason = "four orthogonal UI focus predicates match the Web keyAction context"
 )]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct KeyContext {
+pub struct KeyContext {
     pub typing: bool,
     pub lightbox_open: bool,
     pub sheet_open: bool,
@@ -17,7 +17,7 @@ pub(crate) struct KeyContext {
 
 /// Normalized keyboard event input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct KeyInput<'a> {
+pub struct KeyInput<'a> {
     pub key: &'a str,
     pub ctrl: bool,
     pub alt: bool,
@@ -26,7 +26,7 @@ pub(crate) struct KeyInput<'a> {
 
 /// High-level action produced by a shortcut keystroke.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum KeyAction {
+pub enum KeyAction {
     SwitchTab(Tab),
     ToggleScene,
     FocusFilter,
@@ -42,7 +42,7 @@ pub(crate) enum KeyAction {
 
 /// Maps one key press to a [`KeyAction`], mirroring `docs/shortcuts.md`.
 #[must_use]
-pub(crate) fn map_key(input: KeyInput<'_>, ctx: KeyContext) -> Option<KeyAction> {
+pub fn map_key(input: KeyInput<'_>, ctx: KeyContext) -> Option<KeyAction> {
     if input.key.eq_ignore_ascii_case("escape") {
         if ctx.typing {
             return Some(KeyAction::BlurInput);
@@ -93,7 +93,7 @@ pub(crate) fn map_key(input: KeyInput<'_>, ctx: KeyContext) -> Option<KeyAction>
 }
 
 /// Applies one keystroke edit (`text` append, backspace, clear, newline) to a string buffer.
-pub(crate) fn apply_text_key(
+pub fn apply_text_key(
     buf: &mut String,
     key: &str,
     key_char: Option<&str>,
@@ -129,7 +129,7 @@ pub(crate) fn apply_text_key(
 
 /// Appends clipboard text into an active text field, normalizing line endings for multiline fields
 /// and stripping outer newlines / control characters for single-line fields (such as bearer tokens).
-pub(crate) fn apply_paste_text(buf: &mut String, text: &str, multiline: bool) -> bool {
+pub fn apply_paste_text(buf: &mut String, text: &str, multiline: bool) -> bool {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let cleaned: String = if multiline {
         normalized

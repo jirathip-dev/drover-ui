@@ -3,27 +3,37 @@
 use drover_client::ClientError;
 
 /// Why a `drover-ffi` call failed.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
 pub enum FfiError {
     /// Drover returned a non-2xx HTTP status.
-    #[error("{}", if message.is_empty() { format!("HTTP {status}") } else { message.clone() })]
     Http { status: u16, message: String },
     /// Transport failure (timeout, refused, DNS, TLS).
-    #[error("{message}")]
     Network { message: String, offline: bool },
     /// Response failed JSON decoding or exceeded the body cap.
-    #[error("{message}")]
     Decode { message: String },
     /// Server URL or interpolated path segment was invalid.
-    #[error("bad URL: {url}")]
     BadUrl { url: String },
     /// Local request/runtime failure that will not succeed on retry.
-    #[error("{message}")]
     Local { message: String },
     /// Offline snapshot cache read/write failure.
-    #[error("{message}")]
     Cache { message: String },
 }
+
+impl std::fmt::Display for FfiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadUrl { url } => write!(f, "bad URL: {url}"),
+            Self::Http { status, message } if message.is_empty() => write!(f, "HTTP {status}"),
+            Self::Http { message, .. }
+            | Self::Network { message, .. }
+            | Self::Decode { message }
+            | Self::Local { message }
+            | Self::Cache { message } => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for FfiError {}
 
 impl From<ClientError> for FfiError {
     fn from(err: ClientError) -> Self {

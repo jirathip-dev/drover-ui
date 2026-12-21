@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::model::config::SceneLight;
+use crate::SceneLight;
 
 /// How long cached local timezone data (`TZ` / `/etc/localtime`) stays fresh before re-checking disk.
 const TZ_CACHE_TTL: Duration = Duration::from_secs(60);
@@ -30,7 +30,7 @@ static TZ_CACHE: LazyLock<Mutex<Option<CachedTzEntry>>> = LazyLock::new(|| Mutex
 /// Matches Web UI `nightNow()` (`web/src/scene.js`): daylight is `07:00..19:00` local time,
 /// night is `< 7 || >= 19`.
 #[must_use]
-pub(crate) fn is_scene_night_at(light: SceneLight, unix_secs: i64, utc_offset_secs: i32) -> bool {
+pub fn is_scene_night_at(light: SceneLight, unix_secs: i64, utc_offset_secs: i32) -> bool {
     match light {
         SceneLight::Day => false,
         SceneLight::Night => true,
@@ -43,7 +43,7 @@ pub(crate) fn is_scene_night_at(light: SceneLight, unix_secs: i64, utc_offset_se
 
 /// Returns whether the Scene view should render night lighting right now in the system's local timezone.
 #[must_use]
-pub(crate) fn is_scene_night_now(light: SceneLight, now_unix: i64) -> bool {
+pub fn is_scene_night_now(light: SceneLight, now_unix: i64) -> bool {
     if light != SceneLight::Auto {
         return is_scene_night_at(light, now_unix, 0);
     }
@@ -52,7 +52,7 @@ pub(crate) fn is_scene_night_now(light: SceneLight, now_unix: i64) -> bool {
 
 /// Computes the local clock hour (`0..24`) for `unix_secs` given `utc_offset_secs` east of UTC.
 #[must_use]
-pub(crate) fn local_hour_at(unix_secs: i64, utc_offset_secs: i32) -> u32 {
+pub fn local_hour_at(unix_secs: i64, utc_offset_secs: i32) -> u32 {
     let local_secs = unix_secs.saturating_add(i64::from(utc_offset_secs));
     let secs_in_day = local_secs.rem_euclid(86_400);
     u32::try_from(secs_in_day / 3600).unwrap_or(12)
@@ -64,7 +64,7 @@ pub(crate) fn local_hour_at(unix_secs: i64, utc_offset_secs: i32) -> u32 {
 /// falls back to `/etc/localtime`, caching loaded timezone bytes for 60 seconds so renders avoid
 /// repeated filesystem reads. Returns `0` (UTC) if neither can be read.
 #[must_use]
-pub(crate) fn local_utc_offset_secs(unix_secs: i64) -> i32 {
+fn local_utc_offset_secs(unix_secs: i64) -> i32 {
     let tz_env = std::env::var("TZ")
         .ok()
         .map(|s| s.trim().to_owned())
@@ -175,7 +175,7 @@ fn tzif_body_len(hdr: TzifHeader, time_width: usize) -> Option<usize> {
 
 /// Parses an RFC 8536 `TZif` binary buffer (v1, v2, v3, or v4) and returns the UTC offset in seconds at `unix_secs`.
 #[must_use]
-pub(crate) fn tzif_utc_offset_secs(bytes: &[u8], unix_secs: i64) -> Option<i32> {
+pub fn tzif_utc_offset_secs(bytes: &[u8], unix_secs: i64) -> Option<i32> {
     let hdr1 = parse_tzif_header(bytes, 0)?;
     let (hdr, body_offset, time_width) = if hdr1.version >= b'2' {
         let v1_body = tzif_body_len(hdr1, 4)?;
@@ -248,7 +248,7 @@ fn extract_tzif_footer(bytes: &[u8], footer_offset: usize) -> Option<&str> {
 /// Parses a POSIX `TZ` string (e.g. `UTC0`, `<+07>-7`, `EST5`, `IST-5:30`, `EST5EDT,M3.2.0,M11.1.0`)
 /// and returns the UTC offset in seconds (positive east of UTC) at `unix_secs`.
 #[must_use]
-pub(crate) fn parse_posix_tz_offset(tz: &str, unix_secs: i64) -> Option<i32> {
+pub fn parse_posix_tz_offset(tz: &str, unix_secs: i64) -> Option<i32> {
     let (_, rest) = parse_tz_name(tz.trim())?;
     let (std_posix_offset, rest) = parse_tz_hms(rest)?;
     let std_utc_offset = std_posix_offset.checked_neg()?;

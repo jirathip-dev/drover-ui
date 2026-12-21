@@ -1,0 +1,19 @@
+[package]
+name = "drover-desktop-assets"
+description = "Layer-0 pure-Rust theme packs, SVG scene assets, keymaps, and localtime helpers for drover-desktop."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

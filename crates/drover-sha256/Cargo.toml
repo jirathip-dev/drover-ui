@@ -1,0 +1,15 @@
+[package]
+name = "drover-sha256"
+description = "Zero-dependency pure-Rust SHA-256 (FIPS 180-4) shared by drover-client and drover-updater."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+test = false
+doctest = false
+
+[lints]
+workspace = true

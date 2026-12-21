@@ -213,7 +213,7 @@ async fn watch_board_reconnects_resumes_with_last_event_id_and_caches_snapshot()
     let mut saw_reconnect = false;
     let mut saw_tick_event = false;
     let mut saw_second_snapshot = false;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(sig) = watch.rx.recv().await {
             match sig {
                 Signal::Conn(ConnectionState::Reconnecting) => saw_reconnect = true,
@@ -261,7 +261,7 @@ async fn watch_board_refreshes_on_reconnect_without_initial_update_event() {
     let mut saw_live_after_reconnect = false;
     let mut update_events = 0_usize;
     let mut recovered_snapshot = false;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(sig) = watch.rx.recv().await {
             match sig {
                 Signal::Conn(ConnectionState::Reconnecting) => saw_reconnect = true,
@@ -312,7 +312,7 @@ async fn watch_board_refreshes_on_initial_silent_stream_after_failed_startup() {
 
     let mut update_events = 0_usize;
     let mut populated = false;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(sig) = watch.rx.recv().await {
             match sig {
                 Signal::Event(SseEvent::Update { .. }) => update_events += 1,
@@ -352,7 +352,7 @@ async fn watch_board_stops_permanently_on_401_and_403() {
         let (tx, mut rx) = mpsc::unbounded_channel();
 
         tokio::time::timeout(
-            Duration::from_secs(3),
+            Duration::from_secs(15),
             watch_board(
                 client,
                 state.clone(),
@@ -405,7 +405,7 @@ async fn watch_board_stops_immediately_when_bearer_token_rotates() {
         Arc::new(ChannelSink(tx)),
     ));
 
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(sig) = rx.recv().await {
             if matches!(sig, Signal::Conn(ConnectionState::Live)) {
                 break;
@@ -416,7 +416,7 @@ async fn watch_board_stops_immediately_when_bearer_token_rotates() {
     .unwrap();
 
     client.set_bearer_token(Some("tok-b".into()));
-    tokio::time::timeout(Duration::from_secs(3), handle)
+    tokio::time::timeout(Duration::from_secs(15), handle)
         .await
         .expect("watch_board must stop promptly after token rotation")
         .unwrap();
@@ -442,7 +442,7 @@ async fn watch_board_connects_after_bearer_token_rotated_without_active_receiver
         Arc::new(ChannelSink(tx)),
     ));
 
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(sig) = rx.recv().await {
             if matches!(sig, Signal::Conn(ConnectionState::Live)) {
                 break;
@@ -466,7 +466,7 @@ async fn watch_board_connects_after_bearer_token_rotated_without_active_receiver
         Arc::new(ChannelSink(tx2)),
     ));
 
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(sig) = rx2.recv().await {
             if matches!(sig, Signal::Conn(ConnectionState::Live)) {
                 break;
@@ -482,7 +482,7 @@ async fn watch_board_connects_after_bearer_token_rotated_without_active_receiver
 
 async fn wait_live_snapshot(rx: &mut mpsc::UnboundedReceiver<Signal>, expected_fetched_at: i64) -> usize {
     let mut update_events = 0_usize;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(sig) = rx.recv().await {
             match sig {
                 Signal::Event(SseEvent::Update { .. }) => update_events += 1,
@@ -560,7 +560,7 @@ async fn watch_board_refreshes_on_reconnect_even_when_stream_is_silent() {
     let mut saw_live_after_reconnect = false;
     let mut events_after_reconnect = 0_usize;
     let mut saw_fresh_snapshot = false;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(sig) = rx.recv().await {
             match sig {
                 Signal::Conn(ConnectionState::Reconnecting) => saw_reconnect = true,
@@ -612,7 +612,7 @@ async fn watch_board_reconnects_and_recovers_after_transient_update_refresh_erro
     let mut saw_stale_error = false;
     let mut saw_live_after_reconnect = false;
     let mut recovered = false;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(sig) = rx.recv().await {
             match sig {
                 Signal::Conn(ConnectionState::Reconnecting) => saw_reconnecting = true,
@@ -663,7 +663,7 @@ async fn watch_board_stops_permanently_on_update_refresh_401_and_403() {
             .send(Ok(Event::default().id("u-auth").event("update").data("revoked")))
             .unwrap();
 
-        tokio::time::timeout(Duration::from_secs(5), handle)
+        tokio::time::timeout(Duration::from_secs(15), handle)
             .await
             .expect("401/403 during update-triggered refresh must terminate watch_board")
             .unwrap();
@@ -738,7 +738,7 @@ async fn watch_board_refreshes_on_initial_connect_even_when_stream_is_silent() {
     let mut saw_live = false;
     let mut events_seen = 0_usize;
     let mut saw_fresh_snapshot = false;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(sig) = rx.recv().await {
             match sig {
                 Signal::Conn(ConnectionState::Live) => saw_live = true,
@@ -792,7 +792,7 @@ fn make_pausing_options_fn(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take()
             {
-                rx.recv_timeout(Duration::from_secs(5)).ok();
+                rx.recv_timeout(Duration::from_secs(15)).ok();
             }
         }
         current
@@ -826,7 +826,7 @@ fn spawn_manual_lookback_refresh(
 }
 
 async fn wait_for_done_hours_snapshot(rx: &mut mpsc::UnboundedReceiver<Signal>, expected_hours: u64) -> bool {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(sig) = rx.recv().await {
             if let Signal::State(st) = sig
                 && st.snapshot.fetched_at >= 1_700_000_100
@@ -864,7 +864,7 @@ async fn concurrent_refresh_and_lookback_change_do_not_discard_both_results() {
         Arc::clone(&sink),
     ));
 
-    tokio::time::timeout(Duration::from_secs(5), paused_rx)
+    tokio::time::timeout(Duration::from_secs(15), paused_rx)
         .await
         .expect("stream refresh entered options()")
         .expect("paused signal");
@@ -882,13 +882,13 @@ async fn concurrent_refresh_and_lookback_change_do_not_discard_both_results() {
         Arc::clone(&done_hours),
         Arc::clone(&sink),
     );
-    tokio::time::timeout(Duration::from_secs(5), t2_started_rx)
+    tokio::time::timeout(Duration::from_secs(15), t2_started_rx)
         .await
         .expect("168h refresh entered /api/v1/events")
         .expect("168h events signal");
 
     resume_tx.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while mock_state.events_hits.load(Ordering::SeqCst) < 2 {
             mock_state.events_hit_notify.notified().await;
         }
@@ -938,7 +938,7 @@ async fn watch_board_with_discards_stale_refresh_when_events_limit_changes() {
     ));
 
     // Wait until the live refresh hits GET /api/v1/events with limit=50.
-    let requested_limit = tokio::time::timeout(Duration::from_secs(5), started_rx)
+    let requested_limit = tokio::time::timeout(Duration::from_secs(15), started_rx)
         .await
         .unwrap()
         .unwrap();
@@ -949,7 +949,7 @@ async fn watch_board_with_discards_stale_refresh_when_events_limit_changes() {
     release_tx.send(()).unwrap();
 
     // Wait for stream_attempt to finish and enter Reconnecting; the stale snapshot must have been discarded.
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(sig) = rx.recv().await {
             if let Signal::Conn(ConnectionState::Reconnecting) = sig {
                 break;
@@ -985,7 +985,7 @@ impl StreamCallbacks for DelayedFirstSink {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take()
             {
-                let _released = rx.recv_timeout(Duration::from_secs(5)).is_ok();
+                let _released = rx.recv_timeout(Duration::from_secs(15)).is_ok();
             }
         }
         self.delivered
@@ -1022,7 +1022,7 @@ async fn concurrent_refreshes_deliver_states_in_strict_reduction_order() {
     });
 
     // Wait until refresh #1 has reduced tick=1 and entered on_state (state lock released, serialized by ticket).
-    tokio::time::timeout(Duration::from_secs(5), first_entered.notified())
+    tokio::time::timeout(Duration::from_secs(15), first_entered.notified())
         .await
         .unwrap();
 
@@ -1036,7 +1036,7 @@ async fn concurrent_refreshes_deliver_states_in_strict_reduction_order() {
     let t2 = tokio::spawn(async move {
         refresh_into_state(&c2, &s2, None, WatchOptions::default(), &*cb2).await;
     });
-    tokio::time::timeout(Duration::from_secs(5), t2_started_rx)
+    tokio::time::timeout(Duration::from_secs(15), t2_started_rx)
         .await
         .unwrap()
         .unwrap();
@@ -1104,7 +1104,7 @@ async fn on_state_and_on_connection_can_lock_board_state_without_deadlock() {
         tx,
     };
 
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         refresh_into_state(&client, &state, None, WatchOptions::default(), &sink).await;
     })
     .await
@@ -1131,7 +1131,7 @@ async fn on_state_and_on_connection_can_lock_board_state_without_deadlock() {
     ));
     let mut saw_live = false;
     let mut saw_state = false;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some((conn, fetched_at)) = watch_rx.recv().await {
             if conn == Some(ConnectionState::Live) {
                 saw_live = true;

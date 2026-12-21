@@ -5,10 +5,10 @@
 use std::f64::consts::TAU;
 use std::fmt::Write as _;
 
-use super::SceneLoadLevel;
+use crate::SceneLoadLevel;
 
 /// Number of cached animation frames across one full Farm wind cycle (`5.2s`).
-pub(crate) const FARM_WIND_FRAMES: usize = 12;
+pub const FARM_WIND_FRAMES: usize = 12;
 
 const WIND_PERIOD: f64 = 5.2;
 const WIND_CANOPY: f64 = 2.8;
@@ -125,12 +125,7 @@ fn bend(t: f64, x: f64, amp: f64) -> f64 {
 
 /// Renders one frame of the procedural Farm Ranch SVG backdrop (`viewBox="0 100 780 220"`).
 #[must_use]
-pub(crate) fn build_farm_backdrop_svg(
-    load_level: SceneLoadLevel,
-    night: bool,
-    paused: bool,
-    frame_idx: usize,
-) -> String {
+pub fn build_farm_backdrop_svg(load_level: SceneLoadLevel, night: bool, paused: bool, frame_idx: usize) -> String {
     let pal = if night { &NIGHT_PAL } else { &DAY_PAL };
     let storm = load_level == SceneLoadLevel::Held;
     let wind = match load_level {

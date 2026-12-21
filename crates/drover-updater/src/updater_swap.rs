@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use drover_client::sha256_hex;
+use drover_sha256::sha256_hex;
 use serde::{Deserialize, Serialize};
 
 /// Environment variable passing the active update transaction ID to the relaunched app.
@@ -373,7 +373,7 @@ impl PendingAppSwap {
     /// Waits for the newly launched replacement process to write a verified startup ack file.
     pub(crate) async fn wait_for_startup_ack(&self, timeout: Duration, poll_interval: Duration) -> Result<(), String> {
         let deadline = tokio::time::Instant::now() + timeout;
-        let step = poll_interval.max(Duration::from_millis(5));
+        let step = poll_interval.max(Duration::from_millis(1));
         loop {
             if has_valid_startup_ack(
                 &self.paths,
@@ -477,7 +477,7 @@ impl PendingAppSwap {
 
 /// Checks environment variables set by `open -n --env` and writes the verified startup
 /// acknowledgement file for `live_app` when launched as a pending update replacement.
-pub(crate) fn acknowledge_startup_if_pending(live_app: &Path) -> Result<bool, String> {
+pub fn acknowledge_startup_if_pending(live_app: &Path) -> Result<bool, String> {
     let Ok(tx_id) = std::env::var(UPDATE_TX_ID_ENV) else {
         return Ok(false);
     };
@@ -536,7 +536,7 @@ pub(crate) fn acknowledge_pending_update(live_app: &Path, tx_id: &str, ack_token
 ///
 /// If another process currently holds the update lock, returns `Ok(0)` immediately without
 /// modifying any active installation's backup or transaction state.
-pub(crate) fn recover_interrupted_swaps(live_app: &Path) -> Result<usize, String> {
+pub fn recover_interrupted_swaps(live_app: &Path) -> Result<usize, String> {
     let paths = InstallPaths::from_live_app(live_app)?;
     let Some(lock) = UpdateLock::try_acquire(&paths)? else {
         return Ok(0);

@@ -13,26 +13,23 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use drover_client::sha256_file;
+use drover_sha256::sha256_file;
 #[cfg(test)]
-use drover_client::sha256_hex;
+use drover_sha256::sha256_hex;
 use reqwest::header::{ACCEPT, USER_AGENT};
 use serde::Deserialize;
 
-#[cfg(all(target_os = "macos", feature = "gui"))]
-pub(crate) use crate::model::updater_swap::acknowledge_startup_if_pending;
-#[cfg(any(test, all(target_os = "macos", feature = "gui")))]
-pub(crate) use crate::model::updater_swap::recover_interrupted_swaps;
-pub(crate) use crate::model::updater_swap::{
+pub(crate) use crate::updater_swap::{
     DEFAULT_STARTUP_ACK_POLL, DEFAULT_STARTUP_ACK_TIMEOUT, InstallPaths, PendingAppSwap, UpdateLock,
     generate_ack_token, next_tx_id, recover_interrupted_swaps_locked,
 };
 #[cfg(test)]
-pub(crate) use crate::model::updater_swap::{
+pub(crate) use crate::updater_swap::{
     SwapState, SwapTransactionRecord, acknowledge_pending_update, probe_effective_uid,
 };
 #[cfg(target_os = "macos")]
-use crate::model::updater_swap::{UPDATE_ACK_TOKEN_ENV, UPDATE_TX_ID_ENV};
+use crate::updater_swap::{UPDATE_ACK_TOKEN_ENV, UPDATE_TX_ID_ENV};
+pub use crate::updater_swap::{acknowledge_startup_if_pending, recover_interrupted_swaps};
 
 /// Default GitHub REST API base URL.
 pub(crate) const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
@@ -53,7 +50,7 @@ pub(crate) const EXPECTED_BUNDLE_IDENTIFIER: &str = "com.jirathip.drover.desktop
 pub(crate) const SHA256SUMS_ASSET: &str = "SHA256SUMS";
 
 /// Environment variable that disables the silent startup update check.
-pub(crate) const NO_UPDATE_CHECK_ENV: &str = "DROVER_NO_UPDATE_CHECK";
+pub const NO_UPDATE_CHECK_ENV: &str = "DROVER_NO_UPDATE_CHECK";
 
 const MIN_SHA_PREFIX: usize = 7;
 const TEAM_ID_LEN: usize = 10;
@@ -66,7 +63,7 @@ const DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Compile-time identity of the running `drover-desktop` binary.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BuildInfo {
+pub struct BuildInfo {
     /// Crate semver from `Cargo.toml` (e.g. `"0.1.0"`).
     pub version: String,
     /// Full or short git commit SHA injected via `DROVER_BUILD_SHA` in release builds.
@@ -80,7 +77,7 @@ pub(crate) struct BuildInfo {
 impl BuildInfo {
     /// Reads build identity from compile-time Cargo and release environment variables.
     #[must_use]
-    pub(crate) fn current() -> Self {
+    pub fn current() -> Self {
         let commit_sha = option_env!("DROVER_BUILD_SHA")
             .map(str::trim)
             .filter(|s| is_hex_sha(s))
@@ -102,7 +99,7 @@ impl BuildInfo {
 
     /// Short human-readable build stamp (e.g. `"0.1.0 (abc1234)"` or `"0.1.0 (dev)"`).
     #[must_use]
-    pub(crate) fn display_version(&self) -> String {
+    pub fn display_version(&self) -> String {
         let stamp = self
             .commit_sha
             .as_deref()
@@ -346,7 +343,7 @@ pub(crate) struct GitHubRelease {
 
 /// Metadata for a downloadable macOS desktop update.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AvailableUpdate {
+pub struct AvailableUpdate {
     pub tag: String,
     pub target_commitish: Option<String>,
     pub asset_name: String,
@@ -525,7 +522,7 @@ pub(crate) fn current_app_bundle_path(exe_path: &Path) -> Option<PathBuf> {
 
 /// Resolves the enclosing `.app` bundle path for the currently running executable, if any.
 #[must_use]
-pub(crate) fn running_app_bundle_path() -> Option<PathBuf> {
+pub fn running_app_bundle_path() -> Option<PathBuf> {
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.canonicalize().ok().or(Some(exe)))
@@ -536,17 +533,13 @@ pub(crate) fn running_app_bundle_path() -> Option<PathBuf> {
 /// not disabled via `DROVER_NO_UPDATE_CHECK`, built with a release commit SHA,
 /// and running from inside a macOS `.app` bundle.
 #[must_use]
-pub(crate) fn should_run_startup_update_check(
-    current: &BuildInfo,
-    app_bundle: Option<&Path>,
-    disabled_by_env: bool,
-) -> bool {
+pub fn should_run_startup_update_check(current: &BuildInfo, app_bundle: Option<&Path>, disabled_by_env: bool) -> bool {
     !disabled_by_env && current.commit_sha.is_some() && app_bundle.is_some()
 }
 
 /// Progress sub-step while downloading and installing an update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum InstallStage {
+pub enum InstallStage {
     Downloading,
     Verifying,
     Extracting,
@@ -557,7 +550,7 @@ pub(crate) enum InstallStage {
 impl InstallStage {
     /// Concise status label for Settings / header UI.
     #[must_use]
-    pub(crate) const fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Downloading => "downloading…",
             Self::Verifying => "verifying sha256…",
@@ -570,7 +563,7 @@ impl InstallStage {
 
 /// Reactive UI state for the in-app updater.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) enum UpdateState {
+pub enum UpdateState {
     #[default]
     Idle,
     Checking,
@@ -590,7 +583,7 @@ pub(crate) enum UpdateState {
 
 impl UpdateState {
     /// Synchronously enters [`Self::Checking`] unless a check or install is already running.
-    pub(crate) fn begin_check(&mut self) -> bool {
+    pub fn begin_check(&mut self) -> bool {
         if matches!(self, Self::Checking | Self::Installing { .. } | Self::Restarting { .. }) {
             return false;
         }
@@ -600,7 +593,7 @@ impl UpdateState {
 
     /// Synchronously enters [`Self::Installing`] to prevent double-click races before
     /// the background task emits its first progress event.
-    pub(crate) fn begin_install(&mut self, tag: &str) -> bool {
+    pub fn begin_install(&mut self, tag: &str) -> bool {
         if matches!(self, Self::Installing { .. } | Self::Restarting { .. }) {
             return false;
         }
@@ -613,7 +606,7 @@ impl UpdateState {
 
     /// Applies an async backend state transition without letting an older background check
     /// clobber an active install, relaunch, or non-idle manual check result.
-    pub(crate) fn apply_backend_state(&mut self, next: Self) -> bool {
+    pub fn apply_backend_state(&mut self, next: Self) -> bool {
         let active_install = matches!(self, Self::Installing { .. } | Self::Restarting { .. });
         let from_check = matches!(
             next,
@@ -632,7 +625,7 @@ impl UpdateState {
 
 /// Configuration for checking updates against GitHub Releases (overridable in tests).
 #[derive(Debug, Clone)]
-pub(crate) struct UpdaterConfig {
+pub struct UpdaterConfig {
     pub api_base: String,
     pub repo: String,
     pub current: BuildInfo,
@@ -641,7 +634,7 @@ pub(crate) struct UpdaterConfig {
 impl UpdaterConfig {
     /// Production config targeting `jirathip-dev/drover-ui` on `api.github.com`.
     #[must_use]
-    pub(crate) fn production() -> Self {
+    pub fn production() -> Self {
         Self {
             api_base: DEFAULT_GITHUB_API_BASE.to_owned(),
             repo: DEFAULT_GITHUB_REPO.to_owned(),
@@ -652,7 +645,7 @@ impl UpdaterConfig {
 
 /// Result of a single update check against GitHub Releases.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CheckOutcome {
+pub enum CheckOutcome {
     UpToDate { latest_tag: Option<String> },
     Available(AvailableUpdate),
 }
@@ -663,7 +656,7 @@ pub(crate) enum CheckOutcome {
 /// outcomes return `None` so they stay quiet and cannot clobber a concurrent or completed
 /// manual check.
 #[must_use]
-pub(crate) fn map_check_outcome(outcome: Result<CheckOutcome, String>, silent: bool) -> Option<UpdateState> {
+pub fn map_check_outcome(outcome: Result<CheckOutcome, String>, silent: bool) -> Option<UpdateState> {
     match outcome {
         Ok(CheckOutcome::UpToDate { latest_tag }) => (!silent).then_some(UpdateState::UpToDate { latest_tag }),
         Ok(CheckOutcome::Available(update)) => Some(UpdateState::Available(update)),
@@ -798,7 +791,7 @@ async fn fetch_release_page(
 
 /// Queries GitHub Releases (paging until a verified newer macOS desktop release is found)
 /// and compares candidates against `cfg.current` using commit ancestry and semver ordering.
-pub(crate) async fn check_for_update(cfg: &UpdaterConfig) -> Result<CheckOutcome, String> {
+pub async fn check_for_update(cfg: &UpdaterConfig) -> Result<CheckOutcome, String> {
     let client = build_check_client()?;
     let base = cfg.api_base.trim_end_matches('/');
     let ua = format!("drover-desktop/{}", cfg.current.version);
@@ -1213,7 +1206,7 @@ pub(crate) fn check_launcher_output(live_app: &Path, out: &std::process::Output)
 /// Downloads `SHA256SUMS` + `.app.tar.gz`, verifies SHA-256 and Developer ID code signatures,
 /// swaps `live_app` under a cross-process lock, relaunches and waits for replacement startup
 /// acknowledgement before committing, and rolls back on launch or startup failure.
-pub(crate) async fn install_and_relaunch_update(
+pub async fn install_and_relaunch_update(
     update: &AvailableUpdate,
     live_app: &Path,
     on_stage: impl Fn(InstallStage),

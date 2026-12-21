@@ -12,24 +12,24 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
-use crate::model::theme::PackId;
+use crate::theme::PackId;
 
-use super::SceneLoadLevel;
+use crate::SceneLoadLevel;
 
-const FARM_THEME_JSON: &str = include_str!("../../../../../dist/packs/farm/theme.json");
-const FARM_SPRITES_SVG: &str = include_str!("../../../../../dist/packs/farm/sprites.svg");
+const FARM_THEME_JSON: &str = include_str!("../../../dist/packs/farm/theme.json");
+const FARM_SPRITES_SVG: &str = include_str!("../../../dist/packs/farm/sprites.svg");
 
-const BUSH_THEME_JSON: &str = include_str!("../../../../../dist/packs/bush/theme.json");
-const BUSH_SPRITES_SVG: &str = include_str!("../../../../../dist/packs/bush/sprites.svg");
-const BUSH_SCENE_SVG: &str = include_str!("../../../../../dist/packs/bush/scene.svg");
+const BUSH_THEME_JSON: &str = include_str!("../../../dist/packs/bush/theme.json");
+const BUSH_SPRITES_SVG: &str = include_str!("../../../dist/packs/bush/sprites.svg");
+const BUSH_SCENE_SVG: &str = include_str!("../../../dist/packs/bush/scene.svg");
 
-const GARDEN_THEME_JSON: &str = include_str!("../../../../../dist/packs/garden/theme.json");
-const GARDEN_SPRITES_SVG: &str = include_str!("../../../../../dist/packs/garden/sprites.svg");
-const GARDEN_SCENE_SVG: &str = include_str!("../../../../../dist/packs/garden/scene.svg");
+const GARDEN_THEME_JSON: &str = include_str!("../../../dist/packs/garden/theme.json");
+const GARDEN_SPRITES_SVG: &str = include_str!("../../../dist/packs/garden/sprites.svg");
+const GARDEN_SCENE_SVG: &str = include_str!("../../../dist/packs/garden/scene.svg");
 
-const KITCHEN_THEME_JSON: &str = include_str!("../../../../../dist/packs/kitchen/theme.json");
-const KITCHEN_SPRITES_SVG: &str = include_str!("../../../../../dist/packs/kitchen/sprites.svg");
-const KITCHEN_SCENE_SVG: &str = include_str!("../../../../../dist/packs/kitchen/scene.svg");
+const KITCHEN_THEME_JSON: &str = include_str!("../../../dist/packs/kitchen/theme.json");
+const KITCHEN_SPRITES_SVG: &str = include_str!("../../../dist/packs/kitchen/sprites.svg");
+const KITCHEN_SCENE_SVG: &str = include_str!("../../../dist/packs/kitchen/scene.svg");
 
 const COAT_KEYS: [&str; 4] = ["--c", "--d", "--m", "--b"];
 
@@ -63,36 +63,36 @@ struct RawRail {
 
 /// Extracted sprite fragment (`<g id="...">...</g>`) from a pack's `sprites.svg`.
 #[derive(Debug, Clone)]
-pub(crate) struct SpriteFragment {
-    pub(crate) view_box: String,
-    pub(crate) body: String,
+pub struct SpriteFragment {
+    pub view_box: String,
+    pub body: String,
 }
 
 /// Parsed pack assets ready for zero-IO SVG materialization.
-pub(crate) struct PackAssets {
-    pub(crate) actions: HashMap<String, String>,
-    pub(crate) rail_item: Option<String>,
-    pub(crate) rail_needs: Option<String>,
-    pub(crate) loading: Option<String>,
-    pub(crate) looks: Vec<HashMap<String, String>>,
-    pub(crate) plants: Vec<HashMap<String, String>>,
-    pub(crate) words: HashMap<String, String>,
-    pub(crate) sprites: HashMap<String, SpriteFragment>,
-    pub(crate) scene_svg: Option<&'static str>,
+pub struct PackAssets {
+    pub actions: HashMap<String, String>,
+    pub rail_item: Option<String>,
+    pub rail_needs: Option<String>,
+    pub loading: Option<String>,
+    pub looks: Vec<HashMap<String, String>>,
+    pub plants: Vec<HashMap<String, String>>,
+    pub words: HashMap<String, String>,
+    pub sprites: HashMap<String, SpriteFragment>,
+    pub scene_svg: Option<&'static str>,
 }
 
 /// Rendering context controlling visibility classes, CSS variables, and farm leg gait.
-pub(crate) struct SvgMaterializeCtx<'a> {
-    pub(crate) kf_second: bool,
-    pub(crate) night: bool,
-    pub(crate) load: SceneLoadLevel,
-    pub(crate) gait_deg: f64,
-    pub(crate) vars: &'a HashMap<String, String>,
+pub struct SvgMaterializeCtx<'a> {
+    pub kf_second: bool,
+    pub night: bool,
+    pub load: SceneLoadLevel,
+    pub gait_deg: f64,
+    pub vars: &'a HashMap<String, String>,
 }
 
 /// Returns parsed assets for a scene-capable [`PackId`], or `None` for [`PackId::Terminal`].
 #[must_use]
-pub(crate) fn pack_assets(pack: PackId) -> Option<&'static PackAssets> {
+pub fn pack_assets(pack: PackId) -> Option<&'static PackAssets> {
     static FARM: OnceLock<PackAssets> = OnceLock::new();
     static BUSH: OnceLock<PackAssets> = OnceLock::new();
     static GARDEN: OnceLock<PackAssets> = OnceLock::new();
@@ -126,7 +126,8 @@ fn insert_hashed_css_vars(vars: &mut HashMap<String, String>, entries: &[HashMap
 }
 
 /// Populates pack-specific CSS custom properties for a sprite or backdrop.
-pub(crate) fn populate_pack_vars(
+#[must_use]
+pub fn populate_pack_vars(
     pack: PackId,
     assets: &PackAssets,
     key_hash: u32,
@@ -162,7 +163,7 @@ pub(crate) fn populate_pack_vars(
 
 /// Materializes a sprite fragment into a standalone full-color SVG document.
 #[must_use]
-pub(crate) fn materialize_sprite_svg(
+pub fn materialize_sprite_svg(
     fragment: &SpriteFragment,
     width: u32,
     height: u32,
@@ -181,7 +182,7 @@ pub(crate) fn materialize_sprite_svg(
 
 /// Materializes a pack's `scene.svg` backdrop into a standalone full-color SVG document.
 #[must_use]
-pub(crate) fn materialize_backdrop_svg(raw_svg: &str, paused: bool, ctx: &SvgMaterializeCtx<'_>) -> String {
+pub fn materialize_backdrop_svg(raw_svg: &str, paused: bool, ctx: &SvgMaterializeCtx<'_>) -> String {
     let mut materialized = materialize_svg_stream(raw_svg.trim(), ctx, true);
     if paused && let Some(pos) = materialized.rfind("</svg>") {
         materialized.insert_str(

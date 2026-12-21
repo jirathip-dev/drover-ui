@@ -11,6 +11,7 @@ autotests = false
 # `staticlib` for XCFramework slices, `cdylib` for bindgen library mode, `lib` for Rust tests.
 crate-type = ["lib", "staticlib", "cdylib"]
 name = "drover_ffi"
+doctest = false
 
 [[bin]]
 name = "uniffi-bindgen"
@@ -27,7 +28,6 @@ bindgen = ["uniffi/cli"]
 
 [dependencies]
 drover-client.workspace = true
-thiserror.workspace = true
 tokio.workspace = true
 uniffi.workspace = true
 
@@ -36,7 +36,6 @@ axum.workspace = true
 futures-util.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
-toml.workspace = true
 
 # Identical to workspace lints except `unsafe_code = "deny"` (not `forbid`) because UniFFI's scaffolding expands
 # `extern "C"` FFI exports. `tests/lints.rs` enforces parity with root `Cargo.toml`.

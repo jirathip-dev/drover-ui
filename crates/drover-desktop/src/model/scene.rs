@@ -1,14 +1,13 @@
 //! Scene mode view model: animated theme-pack backdrops and sprites, repo ordering,
 //! day/night & load states, walking/gait motion, and trackpad/swipe gesture navigation.
 
-mod assets;
-mod farm;
-#[cfg(test)]
-mod tests;
+use drover_desktop_assets::scene_assets as assets;
+use drover_desktop_assets::scene_farm as farm;
 
 use std::f64::consts::PI;
 
 use drover_client::{AskRecord, LaneInfo, QueueEntry, RepoStatus};
+pub(crate) use drover_desktop_assets::SceneLoadLevel;
 
 use crate::model::theme::{PackId, Palette, RgbaColor};
 
@@ -41,26 +40,6 @@ impl SceneRepoMode {
         match self {
             Self::Active => Self::All,
             Self::All => Self::Active,
-        }
-    }
-}
-
-/// Visual load level for a repo's scene environment (weather / fire sign / greenhouse light / kitchen heat).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SceneLoadLevel {
-    Calm,
-    Busy,
-    Held,
-}
-
-impl SceneLoadLevel {
-    /// Short cache key token.
-    #[must_use]
-    pub(crate) const fn key(self) -> &'static str {
-        match self {
-            Self::Calm => "calm",
-            Self::Busy => "busy",
-            Self::Held => "held",
         }
     }
 }
@@ -469,3 +448,6 @@ impl SceneNavGesture {
         false
     }
 }
+
+#[cfg(test)]
+mod tests;

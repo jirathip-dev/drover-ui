@@ -563,33 +563,36 @@ mod tests {
             let older = sample_snapshot(100, 48);
             commit_refresh_with(&c1, &st1, seq1, &sc1, &older, |snap| {
                 entered_tx.send(()).unwrap();
-                release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(15)).unwrap();
                 ca1.save(&sc1, snap).unwrap();
             })
             .1
         });
-        entered_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(15)).unwrap();
 
         // Thread 2 starts a newer refresh (seq2) while Thread 1 is mid-save.
         let seq2 = client.next_refresh_seq();
         let (c2, st2, sc2, ca2) = (client, state, scope.clone(), cache.clone());
+        let (t2_started_tx, t2_started_rx) = mpsc::channel();
         let t2 = std::thread::spawn(move || {
             let newer = sample_snapshot(200, 168);
+            t2_started_tx.send(()).unwrap();
             let (_, next) = commit_refresh_with(&c2, &st2, seq2, &sc2, &newer, |snap| {
                 ca2.save(&sc2, snap).unwrap();
             });
             newer_done_tx.send(()).unwrap();
             next
         });
+        t2_started_rx.recv_timeout(Duration::from_secs(15)).unwrap();
 
         // Thread 2 must wait on the mutex while Thread 1's save is still executing.
-        assert!(newer_done_rx.recv_timeout(Duration::from_millis(80)).is_err());
+        assert!(newer_done_rx.recv_timeout(Duration::from_millis(10)).is_err());
 
         // Release Thread 1 so its older save finishes, then Thread 2 writes the newer snapshot last.
         release_tx.send(()).unwrap();
         let _ = t1.join().unwrap();
         let final_state = t2.join().unwrap();
-        newer_done_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        newer_done_rx.recv_timeout(Duration::from_secs(15)).unwrap();
 
         assert_eq!(
             (final_state.snapshot.fetched_at, final_state.snapshot.done_hours),

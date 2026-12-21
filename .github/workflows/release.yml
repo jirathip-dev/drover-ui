@@ -119,14 +119,10 @@ jobs:
           INPUT_REF: ${{ inputs.ref }}
         run: |
           set -euo pipefail
-          # Snapshot trusted origin/main SHA before inspecting user input.
-          git fetch --no-tags origin +refs/heads/main:refs/trusted/main
-          main_sha=$(git rev-parse --verify "refs/trusted/main^{commit}")
-          git fetch --tags origin
-
-          input_ref=$(printf '%s' "$INPUT_REF" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          input_ref="${INPUT_REF#"${INPUT_REF%%[![:space:]]*}"}"
+          input_ref="${input_ref%"${input_ref##*[![:space:]]}"}"
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$input_ref" ]; then
-            # Reject refspecs (e.g. src:dst), flags, wildcards, traversal, or malformed refs.
+            # Reject refspecs (e.g. src:dst), flags, wildcards, traversal, or malformed refs before touching git.
             if [[ ! "$input_ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] \
               || [[ "$input_ref" == *".."* ]] \
               || [[ "$input_ref" == *"//"* ]] \
@@ -138,7 +134,17 @@ jobs:
               echo "::error::Invalid ref input: $input_ref" >&2
               exit 1
             fi
+            if [[ "$input_ref" == refs/* ]] && [[ "$input_ref" != refs/heads/* ]] && [[ "$input_ref" != refs/tags/* ]]; then
+              echo "::error::Unsupported ref namespace: $input_ref (expected commit SHA, branch, or tag)" >&2
+              exit 1
+            fi
+          fi
 
+          # Snapshot trusted origin/main SHA (and tags) before resolving user input.
+          git fetch --tags origin +refs/heads/main:refs/trusted/main
+          main_sha=$(git rev-parse --verify "refs/trusted/main^{commit}")
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$input_ref" ]; then
             sha=""
             if [[ "$input_ref" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
               sha=$(git rev-parse --verify -q "${input_ref}^{commit}" 2>/dev/null || true)
@@ -151,9 +157,6 @@ jobs:
               if [[ "$input_ref" == refs/heads/* ]] || [[ "$input_ref" == refs/tags/* ]]; then
                 git fetch --no-tags origin "+${input_ref}:refs/drover-resolve/target"
                 sha=$(git rev-parse --verify "refs/drover-resolve/target^{commit}")
-              elif [[ "$input_ref" == refs/* ]]; then
-                echo "::error::Unsupported ref namespace: $input_ref (expected commit SHA, branch, or tag)" >&2
-                exit 1
               elif git fetch --no-tags origin "+refs/heads/${input_ref}:refs/drover-resolve/target" 2>/dev/null; then
                 sha=$(git rev-parse --verify "refs/drover-resolve/target^{commit}")
               elif git fetch --no-tags origin "+refs/tags/${input_ref}:refs/drover-resolve/target" 2>/dev/null; then
@@ -172,7 +175,7 @@ jobs:
             exit 1
           fi
 
-          sha7=$(printf %.7s "$sha")
+          sha7="${sha:0:7}"
           commit_timestamp=$(git show -s --format=%ct "$sha")
           version=$(git show "${sha}:Cargo.toml" | sed -n '/^\[workspace\.package\]/,/^\[/{s/^version = "\([^"]*\)"/\1/p;}' | head -n 1)
           version=${version:-0.1.0}

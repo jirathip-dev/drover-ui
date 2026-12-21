@@ -20,61 +20,7 @@ pub(crate) const DEFAULT_ACTOR: &str = "desktop";
 /// Default lookback window in hours for the Queue `done` section (`24h`, `72h`, `168h`).
 pub(crate) const DEFAULT_DONE_HOURS: u64 = 24;
 
-/// Top-level primary tabs matching the 4-tab Web UI bottom navigation.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Tab {
-    #[default]
-    Queue,
-    Events,
-    Lanes,
-    Jobs,
-}
-
-impl Tab {
-    /// Short display label matching Web UI navigation.
-    #[must_use]
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::Queue => "queue",
-            Self::Events => "events",
-            Self::Lanes => "lanes",
-            Self::Jobs => "jobs",
-        }
-    }
-}
-
-/// Scene sky lighting mode for outdoor scenes (`A`, `day`, `night`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum SceneLight {
-    #[default]
-    Auto,
-    Day,
-    Night,
-}
-
-impl SceneLight {
-    /// Cycles `auto -> day -> night -> auto`, matching the Web UI header toggle.
-    #[must_use]
-    pub(crate) const fn next(self) -> Self {
-        match self {
-            Self::Auto => Self::Day,
-            Self::Day => Self::Night,
-            Self::Night => Self::Auto,
-        }
-    }
-
-    /// Short header badge label.
-    #[must_use]
-    pub(crate) const fn badge(self) -> &'static str {
-        match self {
-            Self::Auto => "A",
-            Self::Day => "day",
-            Self::Night => "night",
-        }
-    }
-}
+pub(crate) use drover_desktop_assets::{SceneLight, Tab};
 
 /// Normalizes a `done` lookback window to one of the supported values (`24`, `72`, `168`).
 #[must_use]
@@ -644,4 +590,21 @@ fn next_flag_value(args: &[String], idx: usize, flag: &str) -> Result<String, St
     args.get(idx)
         .cloned()
         .ok_or_else(|| format!("missing value for {flag}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_version_flag_outputs_drover_desktop_version() {
+        for flag in ["-V", "--version"] {
+            let out = parse_launch(&[flag.to_owned()], None, None, None, None, Prefs::default(), None, None)
+                .expect("parse --version");
+            match out {
+                CliOutcome::Version(s) => assert!(s.starts_with("drover-desktop "), "unexpected version: {s}"),
+                other => panic!("expected CliOutcome::Version, got {other:?}"),
+            }
+        }
+    }
 }

@@ -7,7 +7,7 @@ pub mod cache;
 pub mod client;
 pub mod error;
 pub mod models;
-pub mod sha256;
+pub use drover_sha256 as sha256;
 pub mod sse;
 pub mod state;
 pub mod stream;
