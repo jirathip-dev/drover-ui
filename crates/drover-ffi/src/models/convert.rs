@@ -1,19 +1,19 @@
 //! Conversions from `drover-client` domain models into `UniFFI` records and enums.
 
 use drover_client::models::{
-    AccountInfo, AccountSummary, AskRecord, DashboardStats, DriveReport, EventRecord, FleetIssue, HealthResponse,
-    HeavyHolder, HeavySlots, HostIssue, HostPr, IssueStage, LaneActionResult, LaneInfo, LaneTail, QueueEntry,
-    QueueParkResult, QueueResponse, RecentDoneItem, RepoSetupSnapshot, RepoStatus, SetupGap, SetupSnapshot,
-    StatusSnapshot, UsageWindow,
+    AccountInfo, AccountSummary, AskRecord, DashboardStats, DriveReport, EventRecord, ExternalPrInfo, FleetIssue,
+    HealthResponse, HeavyHolder, HeavySlots, HostIssue, HostPr, IssueStage, JobMetric, JobOpenIssue, JobRecord,
+    LaneActionResult, LaneInfo, LaneTail, QueueEntry, QueueParkResult, QueueResponse, RecentDoneItem,
+    RepoSetupSnapshot, RepoStatus, SetupGap, SetupSnapshot, StatusSnapshot, UsageWindow,
 };
 use drover_client::{BoardSnapshot, BoardState, ConnectionState, SseEvent};
 
 use super::{
     FfiAccountInfo, FfiAccountSummary, FfiAskRecord, FfiBoardSnapshot, FfiBoardState, FfiConnectionState,
-    FfiDashboardStats, FfiDriveReport, FfiEventRecord, FfiFleetIssue, FfiHealth, FfiHeavyHolder, FfiHeavySlots,
-    FfiHostIssue, FfiHostPr, FfiIssueStage, FfiLaneActionResult, FfiLaneInfo, FfiLaneTail, FfiQueueEntry,
-    FfiQueueParkResult, FfiQueueResponse, FfiRecentDone, FfiRepoSetup, FfiRepoStatus, FfiSetupGap, FfiSetupSnapshot,
-    FfiStatusSnapshot, FfiStreamEvent, FfiUsageWindow,
+    FfiDashboardStats, FfiDriveReport, FfiEventRecord, FfiExternalPrInfo, FfiFleetIssue, FfiHealth, FfiHeavyHolder,
+    FfiHeavySlots, FfiHostIssue, FfiHostPr, FfiIssueStage, FfiJobMetric, FfiJobOpenIssue, FfiJobRecord,
+    FfiLaneActionResult, FfiLaneInfo, FfiLaneTail, FfiQueueEntry, FfiQueueParkResult, FfiQueueResponse, FfiRecentDone,
+    FfiRepoSetup, FfiRepoStatus, FfiSetupGap, FfiSetupSnapshot, FfiStatusSnapshot, FfiStreamEvent, FfiUsageWindow,
 };
 
 fn to_u64(value: usize) -> u64 {
@@ -85,6 +85,7 @@ impl From<QueueEntry> for FfiQueueEntry {
             lane: v.lane,
             pr_number: v.pr_number,
             pr_url: v.pr_url,
+            pr_draft: v.pr_draft,
             issue_url: v.issue_url,
             title: v.title,
             head_sha: v.head_sha,
@@ -256,6 +257,22 @@ impl From<AccountSummary> for FfiAccountSummary {
     }
 }
 
+impl From<ExternalPrInfo> for FfiExternalPrInfo {
+    fn from(v: ExternalPrInfo) -> Self {
+        Self {
+            number: v.number,
+            title: v.title,
+            head_branch: v.head_branch,
+            base_branch: v.base_branch,
+            draft: v.draft,
+            issue: v.issue,
+            author: v.author,
+            url: v.url,
+            updated_at: v.updated_at,
+        }
+    }
+}
+
 impl From<RepoStatus> for FfiRepoStatus {
     fn from(v: RepoStatus) -> Self {
         Self {
@@ -274,6 +291,7 @@ impl From<RepoStatus> for FfiRepoStatus {
             web_url: v.web_url,
             max_rounds: v.max_rounds,
             heavy: v.heavy,
+            external_prs: v.external_prs.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -330,6 +348,7 @@ impl From<FleetIssue> for FfiFleetIssue {
             stage: v.stage.map(Into::into),
             round: v.round,
             pr_number: v.pr_number,
+            pr_draft: v.pr_draft,
             lane: v.lane,
             blocked_by: v.blocked_by,
             waiting: v.waiting,
@@ -422,6 +441,59 @@ impl From<QueueParkResult> for FfiQueueParkResult {
     }
 }
 
+impl From<JobMetric> for FfiJobMetric {
+    fn from(v: JobMetric) -> Self {
+        let value = v.value_f64().unwrap_or(0.0);
+        let prev_value = v.prev_value_f64();
+        let better = (!v.better.is_empty()).then_some(v.better);
+        Self {
+            name: v.name,
+            value,
+            prev_value,
+            unit: v.unit,
+            better,
+            slipped: v.slipped,
+            history: v.history,
+        }
+    }
+}
+
+impl From<JobOpenIssue> for FfiJobOpenIssue {
+    fn from(v: JobOpenIssue) -> Self {
+        Self {
+            number: v.number,
+            title: v.title,
+            url: v.url,
+        }
+    }
+}
+
+impl From<JobRecord> for FfiJobRecord {
+    fn from(v: JobRecord) -> Self {
+        let open_issue = v.parsed_open_issue().map(Into::into);
+        Self {
+            repo: v.repo,
+            job: v.job,
+            kind: v.kind,
+            builtin: v.builtin,
+            ratchet: v.ratchet,
+            enabled: v.enabled,
+            repo_paused: v.repo_paused,
+            interval_secs: (v.interval_secs > 0).then_some(v.interval_secs),
+            last_run_at: v.last_run_at,
+            next_run_at: v.next_run_at,
+            due: v.due,
+            status: v.status,
+            active_lane: v.active_lane,
+            skip_reason: v.skip_reason,
+            last_summary: v.last_summary.or(v.summary),
+            last_tail: v.last_tail,
+            open_issue,
+            metrics: v.metrics.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 impl From<BoardSnapshot> for FfiBoardSnapshot {
     fn from(v: BoardSnapshot) -> Self {
         Self {
@@ -436,6 +508,7 @@ impl From<BoardSnapshot> for FfiBoardSnapshot {
             events: v.events.into_iter().map(Into::into).collect(),
             issues: v.issues.into_iter().map(Into::into).collect(),
             setup: v.setup.map(Into::into),
+            jobs: v.jobs.map(|list| list.into_iter().map(Into::into).collect()),
         }
     }
 }
@@ -443,6 +516,7 @@ impl From<BoardSnapshot> for FfiBoardSnapshot {
 impl From<BoardState> for FfiBoardState {
     fn from(v: BoardState) -> Self {
         Self {
+            revision: v.revision,
             connection: v.connection.into(),
             snapshot: v.snapshot.into(),
             stale: v.stale,
@@ -451,5 +525,38 @@ impl From<BoardState> for FfiBoardState {
             sse_reconnects: v.sse_reconnects,
             last_event_id: v.last_event_id,
         }
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    const ALL_CONNS: [ConnectionState; 5] = [
+        ConnectionState::Disconnected,
+        ConnectionState::Connecting,
+        ConnectionState::Live,
+        ConnectionState::Reconnecting,
+        ConnectionState::Offline,
+    ];
+
+    #[kani::proof]
+    fn verify_ffi_issue_stage_and_connection_bijection() {
+        let i: usize = kani::any();
+        let j: usize = kani::any();
+        kani::assume(i < IssueStage::ALL.len() && j < IssueStage::ALL.len());
+        let lhs: FfiIssueStage = IssueStage::ALL[i].into();
+        let rhs: FfiIssueStage = IssueStage::ALL[j].into();
+        assert_eq!(lhs == rhs, i == j);
+
+        let a: usize = kani::any();
+        let b: usize = kani::any();
+        kani::assume(a < ALL_CONNS.len() && b < ALL_CONNS.len());
+        let ca: FfiConnectionState = ALL_CONNS[a].into();
+        let cb: FfiConnectionState = ALL_CONNS[b].into();
+        assert_eq!(ca == cb, a == b);
+
+        let val: usize = kani::any();
+        assert!(to_u64(val) <= u64::MAX);
     }
 }

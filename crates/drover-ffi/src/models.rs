@@ -74,6 +74,8 @@ pub struct FfiQueueEntry {
     pub lane: Option<String>,
     pub pr_number: Option<u64>,
     pub pr_url: Option<String>,
+    #[uniffi(default = false)]
+    pub pr_draft: bool,
     pub issue_url: Option<String>,
     pub title: Option<String>,
     pub head_sha: Option<String>,
@@ -217,6 +219,20 @@ pub struct FfiAccountSummary {
     pub accounts: Vec<FfiAccountInfo>,
 }
 
+/// Open pull request on the forge not currently tracked in Drover's queue.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiExternalPrInfo {
+    pub number: u64,
+    pub title: String,
+    pub head_branch: String,
+    pub base_branch: String,
+    pub draft: bool,
+    pub issue: Option<u64>,
+    pub author: Option<String>,
+    pub url: String,
+    pub updated_at: Option<i64>,
+}
+
 /// Status summary for one managed repo.
 #[allow(
     clippy::struct_excessive_bools,
@@ -239,6 +255,8 @@ pub struct FfiRepoStatus {
     pub web_url: String,
     pub max_rounds: u32,
     pub heavy: bool,
+    #[uniffi(default = [])]
+    pub external_prs: Vec<FfiExternalPrInfo>,
 }
 
 /// Snapshot returned by `GET /api/v1/status`.
@@ -289,6 +307,8 @@ pub struct FfiFleetIssue {
     pub stage: Option<FfiIssueStage>,
     pub round: u32,
     pub pr_number: Option<u64>,
+    #[uniffi(default = false)]
+    pub pr_draft: bool,
     pub lane: Option<String>,
     pub blocked_by: Vec<u64>,
     pub waiting: Option<String>,
@@ -365,6 +385,53 @@ pub struct FfiQueueParkResult {
     pub changed: bool,
 }
 
+/// One ratchet metric reported on a scheduled job.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiJobMetric {
+    pub name: String,
+    pub value: f64,
+    pub prev_value: Option<f64>,
+    pub unit: String,
+    pub better: Option<String>,
+    pub slipped: bool,
+    pub history: Vec<f64>,
+}
+
+/// Open issue associated with a scheduled or ratchet job.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiJobOpenIssue {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+}
+
+/// One scheduled or ratchet job returned by `GET /api/v1/jobs`.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "UniFFI record mirrors Drover /api/v1/jobs boolean fields"
+)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiJobRecord {
+    pub repo: String,
+    pub job: String,
+    pub kind: String,
+    pub builtin: bool,
+    pub ratchet: bool,
+    pub enabled: bool,
+    pub repo_paused: bool,
+    pub interval_secs: Option<u64>,
+    pub last_run_at: Option<i64>,
+    pub next_run_at: Option<i64>,
+    pub due: Option<bool>,
+    pub status: String,
+    pub active_lane: Option<String>,
+    pub skip_reason: Option<String>,
+    pub last_summary: Option<String>,
+    pub last_tail: Option<String>,
+    pub open_issue: Option<FfiJobOpenIssue>,
+    pub metrics: Vec<FfiJobMetric>,
+}
+
 /// Complete board snapshot held inside [`FfiBoardState`].
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiBoardSnapshot {
@@ -379,11 +446,13 @@ pub struct FfiBoardSnapshot {
     pub events: Vec<FfiEventRecord>,
     pub issues: Vec<FfiFleetIssue>,
     pub setup: Option<FfiSetupSnapshot>,
+    pub jobs: Option<Vec<FfiJobRecord>>,
 }
 
 /// Complete reduced board state pushed to Swift `@Observable` stores.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiBoardState {
+    pub revision: u64,
     pub connection: FfiConnectionState,
     pub snapshot: FfiBoardSnapshot,
     pub stale: bool,

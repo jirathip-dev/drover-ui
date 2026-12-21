@@ -3,7 +3,7 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -11,11 +11,13 @@ use axum::response::IntoResponse;
 use axum::response::sse::{Event, Sse};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use futures_util::stream;
+use futures_util::{StreamExt as _, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc};
+
+pub type MockSseTx = mpsc::UnboundedSender<Result<Event, Infallible>>;
 
 #[derive(Default)]
 pub struct MockState {
@@ -23,8 +25,26 @@ pub struct MockState {
     pub last_event_ids: Mutex<Vec<Option<String>>>,
     pub auth_headers: Mutex<Vec<Option<String>>>,
     pub stream_status: Mutex<Option<StatusCode>>,
+    pub status_override: Mutex<Option<StatusCode>>,
     pub setup_404: AtomicUsize,
+    pub jobs_404: AtomicUsize,
+    pub setup_status: Mutex<Option<StatusCode>>,
+    pub jobs_status: Mutex<Option<StatusCode>>,
+    pub jobs_body: Mutex<Option<Value>>,
     pub board_tick: AtomicUsize,
+    pub preserve_board_tick: AtomicBool,
+    pub keepalive_only_on_reconnect: AtomicBool,
+    pub keepalive_only: AtomicBool,
+    pub manual_sse: AtomicBool,
+    pub sse_senders: Mutex<Vec<MockSseTx>>,
+    pub status_failures_remaining: AtomicUsize,
+    pub silent_after_first_stream: AtomicBool,
+    pub silent_all_streams: AtomicBool,
+    pub empty_first_stream: AtomicBool,
+    pub events_hits: AtomicUsize,
+    pub events_hit_notify: tokio::sync::Notify,
+    pub events_started: Mutex<Option<tokio::sync::oneshot::Sender<usize>>>,
+    pub events_release: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
 pub async fn start_mock() -> (String, Arc<MockState>) {
@@ -48,10 +68,13 @@ pub async fn start_mock() -> (String, Arc<MockState>) {
         .route("/api/v1/events", get(events))
         .route("/api/v1/issues", get(issues))
         .route("/api/v1/repos/{repo}/pause", post(repo_pause))
+        .route("/api/v1/repos/{repo}/issues", get(repo_issues))
         .route("/api/v1/repos/{repo}/prs", get(repo_prs))
         .route("/api/v1/repos/{repo}/prs/{number}/diff", get(pr_diff))
         .route("/api/v1/drive", post(drive))
         .route("/api/v1/setup", get(setup))
+        .route("/api/v1/jobs", get(jobs))
+        .route("/api/v1/jobs/{repo}/{job}/run", post(job_run))
         .route("/api/v1/stream", get(sse_stream))
         .with_state(state.clone());
 
@@ -72,7 +95,22 @@ async fn health(State(st): State<Arc<MockState>>, headers: HeaderMap) -> Json<Va
     Json(json!({ "ok": true, "version": "0.9.0", "sha": "abc1234" }))
 }
 
-async fn status(State(st): State<Arc<MockState>>) -> Json<Value> {
+async fn status(State(st): State<Arc<MockState>>) -> impl IntoResponse {
+    if let Some(code) = *st.status_override.lock().await {
+        return (code, Json(json!({ "error": "status refused" }))).into_response();
+    }
+    let mut rem = st.status_failures_remaining.load(Ordering::SeqCst);
+    while rem > 0 {
+        match st
+            .status_failures_remaining
+            .compare_exchange(rem, rem - 1, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            Ok(_) => {
+                return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": "booting" }))).into_response();
+            }
+            Err(actual) => rem = actual,
+        }
+    }
     let tick = st.board_tick.load(Ordering::SeqCst);
     let now = i64::try_from(tick).unwrap_or(0) * 100 + 1_700_000_000;
     Json(json!({
@@ -95,6 +133,7 @@ async fn status(State(st): State<Arc<MockState>>) -> Json<Value> {
             "accounts": [{ "name": "main", "state": "signed_in", "left_pct": 82, "windows": [{ "label": "5h", "used_pct": 18 }] }]
         }]
     }))
+    .into_response()
 }
 
 async fn stats() -> Json<Value> {
@@ -183,7 +222,21 @@ async fn ask_image() -> impl IntoResponse {
     (StatusCode::OK, [("content-type", "image/png")], vec![137u8, 80, 78, 71])
 }
 
-async fn events(State(st): State<Arc<MockState>>) -> Json<Value> {
+#[derive(Deserialize)]
+struct EventsQ {
+    limit: Option<usize>,
+}
+
+async fn events(State(st): State<Arc<MockState>>, Query(q): Query<EventsQ>) -> Json<Value> {
+    st.events_hits.fetch_add(1, Ordering::SeqCst);
+    st.events_hit_notify.notify_waiters();
+    if let Some(tx) = st.events_started.lock().await.take()
+        && tx.send(q.limit.unwrap_or(0)).is_err()
+    {}
+    let release = st.events_release.lock().await.take();
+    if let Some(rx) = release {
+        drop(rx.await);
+    }
     let seq = i64::try_from(st.board_tick.load(Ordering::SeqCst)).unwrap_or(0) + 10;
     Json(json!([{
         "seq": seq, "ts": 1_700_000_010, "repo": "drover-ui", "issue": 49,
@@ -218,10 +271,66 @@ async fn drive() -> Json<Value> {
 }
 
 async fn setup(State(st): State<Arc<MockState>>) -> impl IntoResponse {
+    if let Some(status) = *st.setup_status.lock().await {
+        return (
+            status,
+            Json(json!({ "error": format!("setup status {}", status.as_u16()) })),
+        )
+            .into_response();
+    }
     if st.setup_404.load(Ordering::SeqCst) > 0 {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response();
     }
     Json(json!({ "repos": [{ "repo": "drover-ui", "scanned_at": 1_700_000_000, "gaps": [] }] })).into_response()
+}
+
+async fn repo_issues() -> Json<Value> {
+    Json(json!([{ "number": 51, "title": "Backlog item", "state": "open", "labels": ["feat"] }]))
+}
+
+async fn jobs(State(st): State<Arc<MockState>>) -> impl IntoResponse {
+    if let Some(status) = *st.jobs_status.lock().await {
+        return (
+            status,
+            Json(json!({ "error": format!("jobs status {}", status.as_u16()) })),
+        )
+            .into_response();
+    }
+    if st.jobs_404.load(Ordering::SeqCst) > 0 {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response();
+    }
+    if let Some(body) = st.jobs_body.lock().await.clone() {
+        return Json(body).into_response();
+    }
+    Json(json!({
+        "jobs": [{
+            "repo": "drover-ui",
+            "job": "speed-app",
+            "kind": "ratchet",
+            "ratchet": true,
+            "enabled": true,
+            "interval_secs": 604_800,
+            "last_run_at": 1_699_990_000,
+            "next_run_at": 1_700_594_800,
+            "due": false,
+            "status": "ok",
+            "open_issue": 49,
+            "metrics": [{
+                "name": "status-ms",
+                "value": 14,
+                "prev_value": 22,
+                "unit": "ms",
+                "better": "lower",
+                "slipped": false,
+                "history": [25, 22, 14]
+            }]
+        }]
+    }))
+    .into_response()
+}
+
+async fn job_run(Path((repo, job)): Path<(String, String)>, Json(body): Json<Value>) -> Json<Value> {
+    Json(json!({ "ok": true, "started": true, "repo": repo, "job": job, "force": body.get("force") }))
 }
 
 async fn sse_stream(State(st): State<Arc<MockState>>, headers: HeaderMap) -> impl IntoResponse {
@@ -234,7 +343,27 @@ async fn sse_stream(State(st): State<Arc<MockState>>, headers: HeaderMap) -> imp
         return (status, Json(json!({ "error": "stream refused" }))).into_response();
     }
     let hit = st.stream_hits.fetch_add(1, Ordering::SeqCst);
-    st.board_tick.store(hit + 1, Ordering::SeqCst);
+    if !st.preserve_board_tick.load(Ordering::SeqCst) {
+        st.board_tick.store(hit + 1, Ordering::SeqCst);
+    }
+    if st.manual_sse.load(Ordering::SeqCst) {
+        let (tx, rx) = mpsc::unbounded_channel::<Result<Event, Infallible>>();
+        st.sse_senders.lock().await.push(tx);
+        let body = stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|item| (item, rx)) });
+        return Sse::new(body).into_response();
+    }
+    if st.keepalive_only.load(Ordering::SeqCst) || (hit > 0 && st.keepalive_only_on_reconnect.load(Ordering::SeqCst)) {
+        let keepalive = stream::once(async { Ok::<Event, Infallible>(Event::default().comment("keep-alive")) })
+            .chain(stream::pending());
+        return Sse::new(keepalive).into_response();
+    }
+    if st.silent_all_streams.load(Ordering::SeqCst) || (hit >= 1 && st.silent_after_first_stream.load(Ordering::SeqCst))
+    {
+        return Sse::new(stream::pending::<Result<Event, Infallible>>()).into_response();
+    }
+    if hit == 0 && st.empty_first_stream.load(Ordering::SeqCst) {
+        return Sse::new(stream::empty::<Result<Event, Infallible>>()).into_response();
+    }
     let payload = if hit == 0 {
         vec![Ok::<Event, Infallible>(
             Event::default().id("1").event("update").data("init"),

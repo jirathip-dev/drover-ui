@@ -1,7 +1,10 @@
 //! Typed wire models for Drover's `/api/v1/*` JSON REST API.
 
+mod jobs;
 mod requests;
 
+pub(crate) use jobs::JobsWire;
+pub use jobs::{JobInfo, JobMetric, JobOpenIssue, JobRecord};
 pub use requests::{
     AskAnswerRequest, AskCreateRequest, DriveRequest, EventsQuery, IssueCreateRequest, LaneControlRequest,
     OpsRepoRequest, QueueAddRequest, QueueBlockersRequest, QueueParkRequest, QueueReorderRequest, RepoPauseRequest,
@@ -53,6 +56,25 @@ pub enum IssueStage {
 }
 
 impl IssueStage {
+    /// Every [`IssueStage`] variant in canonical pipeline order.
+    pub const ALL: [Self; 15] = [
+        Self::Queued,
+        Self::Spike,
+        Self::Design,
+        Self::Architect,
+        Self::Impl,
+        Self::Checking,
+        Self::Review,
+        Self::Verify,
+        Self::Fix,
+        Self::ReadyToMerge,
+        Self::Merged,
+        Self::WaitingAsk,
+        Self::Parked,
+        Self::Closed,
+        Self::Unknown,
+    ];
+
     /// Canonical kebab-case stage name matching Drover's wire format.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -159,7 +181,7 @@ pub struct WorkflowState {
 }
 
 /// One queued issue returned by `GET /api/v1/queue`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct QueueEntry {
     pub repo: String,
     pub issue: u64,
@@ -177,6 +199,8 @@ pub struct QueueEntry {
     pub pr_number: Option<u64>,
     #[serde(default)]
     pub pr_url: Option<String>,
+    #[serde(default)]
+    pub pr_draft: bool,
     #[serde(default)]
     pub issue_url: Option<String>,
     #[serde(default)]
@@ -437,6 +461,28 @@ pub struct AccountSummary {
     pub accounts: Vec<AccountInfo>,
 }
 
+/// Open pull request on the forge not currently tracked in Drover's queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalPrInfo {
+    pub number: u64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub head_branch: String,
+    #[serde(default)]
+    pub base_branch: String,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
+}
+
 /// Status summary for one managed repository.
 #[allow(
     clippy::struct_excessive_bools,
@@ -473,6 +519,8 @@ pub struct RepoStatus {
     pub max_rounds: u32,
     #[serde(default)]
     pub heavy: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_prs: Vec<ExternalPrInfo>,
 }
 
 /// Snapshot returned by `GET /api/v1/status`.
@@ -498,6 +546,10 @@ pub struct StatusSnapshot {
     pub recent_done: Vec<RecentDoneItem>,
     #[serde(default)]
     pub accounts: Vec<AccountSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<Value>,
 }
 
 /// Dashboard counters returned by `GET /api/v1/stats`.
@@ -555,6 +607,8 @@ pub struct FleetIssue {
     pub round: u32,
     #[serde(default)]
     pub pr_number: Option<u64>,
+    #[serde(default)]
+    pub pr_draft: bool,
     #[serde(default)]
     pub lane: Option<String>,
     #[serde(default)]
@@ -624,6 +678,16 @@ pub struct SetupGap {
     pub required: bool,
     #[serde(default)]
     pub feature: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_url: Option<String>,
 }
 
 /// Setup readiness snapshot for one repo.
@@ -675,4 +739,114 @@ pub struct QueueParkResult {
     pub ok: bool,
     pub parked: bool,
     pub changed: bool,
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(2)]
+    fn verify_issue_stage_in_flight_and_terminal_disjoint() {
+        let i: usize = kani::any();
+        let j: usize = kani::any();
+        kani::assume(i < IssueStage::ALL.len() && j < IssueStage::ALL.len());
+
+        let a = IssueStage::ALL[i];
+        let b = IssueStage::ALL[j];
+        assert!(!(a.is_in_flight() && a.is_terminal()));
+        assert!(!a.as_str().is_empty());
+        if i != j {
+            assert_ne!(a.as_str(), b.as_str());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn issue_stage_as_str_and_lifecycle_predicates() {
+        let cases = [
+            (IssueStage::Queued, "queued", false, false),
+            (IssueStage::Spike, "spike", true, false),
+            (IssueStage::Design, "design", true, false),
+            (IssueStage::Architect, "architect", true, false),
+            (IssueStage::Impl, "impl", true, false),
+            (IssueStage::Checking, "checking", true, false),
+            (IssueStage::Review, "review", true, false),
+            (IssueStage::Verify, "verify", true, false),
+            (IssueStage::Fix, "fix", true, false),
+            (IssueStage::ReadyToMerge, "ready-to-merge", true, false),
+            (IssueStage::Merged, "merged", false, true),
+            (IssueStage::WaitingAsk, "waiting-ask", false, false),
+            (IssueStage::Parked, "parked", false, false),
+            (IssueStage::Closed, "closed", false, true),
+            (IssueStage::Unknown, "unknown", false, false),
+        ];
+        for (stage, expected_str, expected_in_flight, expected_terminal) in cases {
+            assert_eq!(stage.as_str(), expected_str);
+            assert_eq!(stage.is_in_flight(), expected_in_flight, "{expected_str}");
+            assert_eq!(stage.is_terminal(), expected_terminal, "{expected_str}");
+        }
+    }
+
+    #[test]
+    fn lane_ask_event_and_job_defaults_match_wire_contract() {
+        for live in [
+            "starting",
+            "running",
+            "working",
+            "blocked",
+            "waiting-approval",
+            "rate-limited",
+        ] {
+            let lane = LaneInfo {
+                state: live.into(),
+                ..LaneInfo::default()
+            };
+            assert!(lane.is_live(), "{live} must be live");
+        }
+        for inactive in ["done", "dead", "failed", "idle", ""] {
+            let lane = LaneInfo {
+                state: inactive.into(),
+                ..LaneInfo::default()
+            };
+            assert!(!lane.is_live(), "{inactive} must not be live");
+        }
+
+        let open_ask = AskRecord {
+            id: "a1".into(),
+            repo: "r".into(),
+            issue: None,
+            kind: "owner".into(),
+            question: "?".into(),
+            options: Vec::new(),
+            status: "open".into(),
+            answer: None,
+            answered_by: None,
+            created_at: 0,
+            answered_at: None,
+            images: Vec::new(),
+        };
+        let mut closed_ask = open_ask.clone();
+        closed_ask.status = "answered".into();
+        assert!(open_ask.is_open());
+        assert!(!closed_ask.is_open());
+
+        let ev = EventRecord {
+            seq: 1,
+            ts: 10,
+            repo: "r".into(),
+            issue: None,
+            kind: "k".into(),
+            actor: "a".into(),
+            data: serde_json::json!({ "ok": true }),
+        };
+        assert_eq!(ev.data_json(), r#"{"ok":true}"#);
+
+        let job: JobInfo = serde_json::from_str(r#"{"repo":"drover-ui","job":"bug-tests"}"#).unwrap();
+        assert!(job.enabled, "JobInfo::enabled must default to true when omitted");
+    }
 }

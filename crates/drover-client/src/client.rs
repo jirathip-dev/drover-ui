@@ -1,19 +1,22 @@
 //! Typed async HTTP client for Drover's `/api/v1/*` REST API.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use tokio::sync::watch;
 
+use crate::cache::CacheScope;
 use crate::error::ClientError;
 use crate::models::{
     AskAnswerRequest, AskCreateRequest, AskRecord, DashboardStats, DriveReport, DriveRequest, EventRecord, EventsQuery,
-    FleetIssue, HealthResponse, HostIssue, HostPr, IssueCreateRequest, LaneActionResult, LaneControlRequest, LaneInfo,
-    LaneTail, OkResult, OpsRepoRequest, PrDiff, QueueAddRequest, QueueBlockersRequest, QueueEntry, QueueParkRequest,
-    QueueParkResult, QueueRemoveResult, QueueReorderRequest, QueueResponse, QueueWire, RepoPauseRequest, RepoStatus,
-    SetupSnapshot, StatusSnapshot,
+    FleetIssue, HealthResponse, HostIssue, HostPr, IssueCreateRequest, JobInfo, JobsWire, LaneActionResult,
+    LaneControlRequest, LaneInfo, LaneTail, OkResult, OpsRepoRequest, PrDiff, QueueAddRequest, QueueBlockersRequest,
+    QueueEntry, QueueParkRequest, QueueParkResult, QueueRemoveResult, QueueReorderRequest, QueueResponse, QueueWire,
+    RepoPauseRequest, RepoStatus, SetupSnapshot, StatusSnapshot,
 };
 use crate::state::BoardSnapshot;
 
@@ -61,12 +64,20 @@ impl ClientConfig {
     }
 }
 
+#[derive(Debug)]
+struct AuthState {
+    token: Option<String>,
+    epoch: u64,
+}
+
 /// Async typed client for one Drover server.
 #[derive(Clone, Debug)]
 pub struct DroverClient {
     http: reqwest::Client,
     base_url: String,
-    bearer_token: Arc<Mutex<Option<String>>>,
+    auth: Arc<Mutex<AuthState>>,
+    auth_tx: Arc<watch::Sender<u64>>,
+    refresh_seq: Arc<AtomicU64>,
     retry_delay: Duration,
     timeout: Duration,
     max_body: usize,
@@ -83,10 +94,16 @@ impl DroverClient {
             .connect_timeout(Duration::from_secs(10).min(timeout))
             .read_timeout(timeout)
             .build()?;
+        let (auth_tx, _auth_rx) = watch::channel(0_u64);
         Ok(Self {
             http,
             base_url,
-            bearer_token: Arc::new(Mutex::new(config.bearer_token)),
+            auth: Arc::new(Mutex::new(AuthState {
+                token: config.bearer_token,
+                epoch: 0,
+            })),
+            auth_tx: Arc::new(auth_tx),
+            refresh_seq: Arc::new(AtomicU64::new(0)),
             retry_delay: Duration::from_millis(config.retry_ms.max(MIN_RETRY_MS)),
             timeout,
             max_body: MAX_BODY,
@@ -108,12 +125,57 @@ impl DroverClient {
     /// Returns the currently configured bearer token, if any.
     #[must_use]
     pub fn bearer_token(&self) -> Option<String> {
-        self.bearer_token.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.auth.lock().unwrap_or_else(PoisonError::into_inner).token.clone()
+    }
+
+    /// Returns the monotonic credential epoch, incremented whenever [`Self::set_bearer_token`] changes the token.
+    #[must_use]
+    pub fn auth_epoch(&self) -> u64 {
+        self.auth.lock().unwrap_or_else(PoisonError::into_inner).epoch
     }
 
     /// Replaces the bearer token used on subsequent HTTP and SSE requests.
+    ///
+    /// When the token changes, invalidates in-flight board refreshes and notifies active [`crate::watch_board`]
+    /// streams so connections authenticated under the previous token stop immediately.
     pub fn set_bearer_token(&self, token: Option<String>) {
-        *self.bearer_token.lock().unwrap_or_else(PoisonError::into_inner) = token;
+        let mut auth = self.auth.lock().unwrap_or_else(PoisonError::into_inner);
+        if auth.token == token {
+            return;
+        }
+        auth.token = token;
+        auth.epoch = auth.epoch.wrapping_add(1);
+        self.invalidate_refreshes();
+        self.auth_tx.send_replace(auth.epoch);
+    }
+
+    /// Subscribes to credential-epoch updates emitted when [`Self::set_bearer_token`] changes the token.
+    pub(crate) fn subscribe_auth_epoch(&self) -> watch::Receiver<u64> {
+        self.auth_tx.subscribe()
+    }
+
+    /// Acquires the next monotonic refresh sequence number shared across manual and SSE-triggered board refreshes.
+    #[must_use]
+    pub fn next_refresh_seq(&self) -> u64 {
+        self.refresh_seq.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
+    }
+
+    /// Invalidates any in-flight board refreshes started before this call.
+    pub fn invalidate_refreshes(&self) {
+        self.refresh_seq.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Returns `true` if `seq` is still the latest refresh sequence and the credential/server `scope` is unchanged.
+    #[must_use]
+    pub fn is_current_refresh(&self, seq: u64, scope: &CacheScope) -> bool {
+        self.refresh_seq.load(Ordering::SeqCst) == seq && self.cache_scope() == *scope
+    }
+
+    /// Returns the offline cache identity scope for the normalized base URL and current bearer token.
+    #[must_use]
+    pub fn cache_scope(&self) -> CacheScope {
+        let token = self.bearer_token();
+        CacheScope::new(&self.base_url, token.as_deref())
     }
 
     /// Overrides the maximum response body size in bytes (useful for tests or memory-constrained hosts).
@@ -236,6 +298,12 @@ impl DroverClient {
         self.get_json(&query_path("/issues", &params)).await
     }
 
+    /// `GET /api/v1/repos/{repo}/issues`.
+    pub async fn repo_issues(&self, repo: &str) -> Result<Vec<HostIssue>, ClientError> {
+        let seg = safe_segment(repo, "/repos")?;
+        self.get_json(&format!("/repos/{seg}/issues")).await
+    }
+
     /// `GET /api/v1/repos/{repo}/prs`.
     pub async fn repo_prs(&self, repo: &str, open: bool) -> Result<Vec<HostPr>, ClientError> {
         let seg = safe_segment(repo, "/repos")?;
@@ -254,9 +322,31 @@ impl DroverClient {
         self.get_json(&path).await
     }
 
+    /// `GET /api/v1/jobs`, normalized whether the server returns a bare array or `{ jobs: [...] }`.
+    pub async fn jobs(&self, repo: Option<&str>) -> Result<Vec<JobInfo>, ClientError> {
+        let path = repo_query_path("/jobs", repo);
+        let wire: JobsWire = self.get_json(&path).await?;
+        Ok(wire.into())
+    }
+
+    /// `POST /api/v1/jobs/{repo}/{job}/run`.
+    pub async fn job_run(&self, repo: &str, job: &str, force: bool) -> Result<Value, ClientError> {
+        let repo_seg = safe_segment(repo, "/jobs")?;
+        let job_seg = safe_segment(job, &format!("/jobs/{repo_seg}"))?;
+        self.post_json(
+            &format!("/jobs/{repo_seg}/{job_seg}/run"),
+            &serde_json::json!({ "force": force }),
+        )
+        .await
+    }
+
     /// Fetches a full [`BoardSnapshot`] concurrently across Drover's core read endpoints.
     ///
-    /// Matches the Web UI's `refresh()` behavior: `setup` degrades softly to `None` on older Drover servers.
+    /// Matches the Web UI's `refresh()` behavior: `/setup` and `/jobs` never fail the rest of the board
+    /// refresh. `404`/`405`/`501` degrades softly to `None` with no error, while transient failures
+    /// (`5xx`, timeout, network) record `setup_error`/`jobs_error` so [`crate::BoardState::reduce`]
+    /// preserves any previously loaded `setup`/`jobs` while still updating status, queue, lanes, asks,
+    /// and events.
     pub async fn fetch_board_snapshot(
         &self,
         done_hours: u64,
@@ -275,7 +365,9 @@ impl DroverClient {
             self.events(&events_query),
             self.issues(None, true),
         )?;
-        let setup = self.setup(None).await.ok();
+        let (setup_res, jobs_res) = tokio::join!(self.setup(None), self.jobs(None));
+        let (setup, setup_error) = soft_optional_endpoint(setup_res);
+        let (jobs, jobs_error) = soft_optional_endpoint(jobs_res);
         let recent_done = if queue_res.recent_done.is_empty() {
             status.recent_done.clone()
         } else {
@@ -293,6 +385,9 @@ impl DroverClient {
             events,
             issues,
             setup,
+            setup_error,
+            jobs,
+            jobs_error,
         })
     }
 
@@ -431,6 +526,11 @@ impl DroverClient {
         self.post_json("/ops/jobs-run", request).await
     }
 
+    /// Alias for [`Self::job_run`]: `POST /api/v1/jobs/{repo}/{job}/run`.
+    pub async fn run_job(&self, repo: &str, job: &str, force: bool) -> Result<Value, ClientError> {
+        self.job_run(repo, job, force).await
+    }
+
     async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, ClientError> {
         let resp = self
             .request(reqwest::Method::GET, path)
@@ -489,10 +589,34 @@ pub(crate) fn validate_base_url(raw: &str) -> Result<String, ClientError> {
     Ok(raw.trim_end_matches('/').to_owned())
 }
 
+/// Returns the canonical `scheme://host[:port]` origin for a valid `http`/`https` Drover server URL.
+#[must_use]
+pub fn server_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    validate_base_url(trimmed).ok()?;
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    let origin = parsed.origin();
+    origin.is_tuple().then(|| origin.ascii_serialization())
+}
+
+/// Returns `true` when both URLs are valid Drover server URLs sharing the exact same origin
+/// (scheme, normalized host, and effective port).
+#[must_use]
+pub fn same_server_origin(lhs: &str, rhs: &str) -> bool {
+    match (server_origin(lhs), server_origin(rhs)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn is_valid_segment_bytes(bytes: &[u8]) -> bool {
+    let valid_byte = |&b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
+    bytes.first().is_some_and(|&first| first != b'.') && bytes.iter().all(valid_byte)
+}
+
 /// Validates a single URL path segment against traversal or injection.
 pub(crate) fn safe_segment(segment: &str, context: &str) -> Result<String, ClientError> {
-    let valid_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
-    if segment.is_empty() || segment.starts_with('.') || !segment.chars().all(valid_char) {
+    if !is_valid_segment_bytes(segment.as_bytes()) {
         return Err(ClientError::BadUrl {
             url: format!("{context}/{segment}"),
         });
@@ -500,15 +624,28 @@ pub(crate) fn safe_segment(segment: &str, context: &str) -> Result<String, Clien
     Ok(segment.to_owned())
 }
 
+const fn hex_digit(nibble: u8) -> u8 {
+    match nibble {
+        0..=9 => b'0' + nibble,
+        _ => b'A' + (nibble - 10),
+    }
+}
+
+fn percent_encode_byte(byte: u8) -> ([u8; 3], usize) {
+    if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+        ([byte, 0, 0], 1)
+    } else {
+        ([b'%', hex_digit(byte >> 4), hex_digit(byte & 0x0f)], 3)
+    }
+}
+
 /// Percent-encodes a query parameter value (preserving RFC 3986 unreserved bytes).
 fn percent_encode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+    let mut out = String::with_capacity(input.len().saturating_mul(3));
     for byte in input.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            out.push(char::from(byte));
-        } else {
-            use std::fmt::Write as _;
-            write!(out, "%{byte:02X}").ok();
+        let (buf, len) = percent_encode_byte(byte);
+        for &b in buf.iter().take(len) {
+            out.push(char::from(b));
         }
     }
     out
@@ -588,6 +725,17 @@ pub(crate) fn extract_error_message(body: &[u8]) -> String {
     truncate_chars(text.trim(), MAX_ERROR_TEXT)
 }
 
+fn soft_optional_endpoint<T>(res: Result<T, ClientError>) -> (Option<T>, Option<String>) {
+    match res {
+        Ok(val) => (Some(val), None),
+        Err(ClientError::Http {
+            status: 404 | 405 | 501,
+            ..
+        }) => (None, None),
+        Err(err) => (None, Some(err.to_string())),
+    }
+}
+
 fn truncate_chars(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
         return text.to_owned();
@@ -597,6 +745,79 @@ fn truncate_chars(text: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     text.get(..end).unwrap_or_default().to_owned()
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn verify_safe_segment_blocks_traversal_and_injection() {
+        let bytes: [u8; 6] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= bytes.len());
+        let slice = &bytes[..len];
+
+        if is_valid_segment_bytes(slice) {
+            assert!(!slice.is_empty());
+            assert_ne!(slice[0], b'.');
+            for &b in slice {
+                assert!(b < 128);
+                assert!(b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+                assert!(!matches!(b, b'/' | b'\\' | b'?' | b'#' | b'%' | b' '));
+                assert!(!b.is_ascii_control());
+            }
+        } else {
+            let valid = !slice.is_empty()
+                && slice[0] != b'.'
+                && slice
+                    .iter()
+                    .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+            assert!(!valid);
+        }
+    }
+
+    #[kani::proof]
+    fn verify_percent_encode_rfc3986_safe() {
+        let byte: u8 = kani::any();
+        let (buf, len) = percent_encode_byte(byte);
+        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
+        if unreserved {
+            assert_eq!(len, 1);
+            assert_eq!(buf[0], byte);
+        } else {
+            assert_eq!(len, 3);
+            assert_eq!(buf[0], b'%');
+            assert!(buf[1].is_ascii_hexdigit() && !buf[1].is_ascii_lowercase());
+            assert!(buf[2].is_ascii_hexdigit() && !buf[2].is_ascii_lowercase());
+            let hex_val = |h: u8| if h <= b'9' { h - b'0' } else { h - b'A' + 10 };
+            assert_eq!((hex_val(buf[1]) << 4) | hex_val(buf[2]), byte);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn verify_truncate_chars_utf8_prefix_bound() {
+        let choice: u8 = kani::any();
+        kani::assume(choice < 4);
+        // Covers 1-byte ASCII, 2-byte UTF-8, 3-byte UTF-8, and 4-byte emoji boundaries.
+        let sample = match choice {
+            0 => "abcdef",
+            1 => "a\u{00E9}b\u{00E9}",
+            2 => "\u{2713}ok\u{2713}",
+            _ => "\u{1F680}x\u{1F680}",
+        };
+        let max_bytes: usize = kani::any();
+        kani::assume(max_bytes <= 16);
+
+        let out = truncate_chars(sample, max_bytes);
+        assert!(out.len() <= max_bytes);
+        assert!(sample.starts_with(&out));
+        if sample.len() <= max_bytes {
+            assert_eq!(out, sample);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -636,5 +857,28 @@ mod tests {
         cfg.retry_ms = 0;
         let client = DroverClient::new(cfg).unwrap();
         assert_eq!(client.retry_delay(), Duration::from_millis(MIN_RETRY_MS));
+    }
+
+    #[test]
+    fn server_origin_and_same_origin_comparison() {
+        assert_eq!(
+            server_origin("https://Example.COM:443/sub/").as_deref(),
+            Some("https://example.com")
+        );
+        assert_eq!(
+            server_origin("http://127.0.0.1:7780/").as_deref(),
+            Some("http://127.0.0.1:7780")
+        );
+        assert_eq!(server_origin("http://[::1]:7780").as_deref(), Some("http://[::1]:7780"));
+        assert!(same_server_origin("http://127.0.0.1:7780", "http://127.0.0.1:7780/"));
+        assert!(same_server_origin("https://Example.COM:443", "https://example.com"));
+        assert!(!same_server_origin("http://127.0.0.1:7780", "http://127.0.0.1:7781"));
+        assert!(!same_server_origin("https://example.com", "http://example.com"));
+        assert!(!same_server_origin("http://127.0.0.1:7780", "http://localhost:7780"));
+        assert!(!same_server_origin("http://127.0.0.1:7780", "not-a-url"));
+        assert!(!same_server_origin(
+            "http://127.0.0.1:7780",
+            "http://user:pass@127.0.0.1:7780"
+        ));
     }
 }

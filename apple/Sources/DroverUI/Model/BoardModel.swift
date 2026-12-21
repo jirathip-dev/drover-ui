@@ -1,0 +1,1460 @@
+// Thin `@Observable` board model: owns presentation state and delegates every API/SSE/reducer concern to Rust `DroverFFI`.
+import DroverFFI
+import Foundation
+import SwiftUI
+
+/// Lightweight toast notification displayed above the board.
+public struct ToastNotice: Equatable, Sendable {
+    public let text: String
+    public let tone: Tone
+
+    public init(text: String, tone: Tone = .neutral) {
+        self.text = text
+        self.tone = tone
+    }
+}
+
+/// Identifies an attached ask image open in the pinch-to-zoom lightbox.
+public struct AskImageSelection: Identifiable, Equatable, Sendable {
+    public let askID: String
+    public let name: String
+    public var id: String { "\(askID)/\(name)" }
+}
+
+/// Summarized fleet setup readiness derived from `snapshot.setup`.
+public enum SetupReadiness: Equatable, Sendable {
+    /// Setup endpoint failed, is not supported by this server, or has not loaded yet.
+    case unavailable
+    /// Setup endpoint responded, but no repository setup scans have been recorded yet.
+    case unscanned
+    /// Some repositories were scanned with zero gaps, while others remain unscanned.
+    case partial(scanned: Int, total: Int)
+    /// Every reported repository was scanned and zero readiness gaps remain.
+    case ready(scannedRepos: Int)
+    /// One or more setup gaps were detected across reported repositories.
+    case gaps(total: Int, required: Int)
+
+    public var headline: String {
+        switch self {
+        case .unavailable:
+            "Setup scan unavailable"
+        case .unscanned:
+            "No setup scans yet"
+        case .partial(let scanned, let total):
+            "\(scanned)/\(total) repos scanned · 0 gaps"
+        case .ready:
+            "All repos ready"
+        case .gaps(let total, let required):
+            "\(total) readiness gap(s) (\(required) required)"
+        }
+    }
+
+    public var shortSummary: String {
+        switch self {
+        case .unavailable:
+            "Unavailable"
+        case .unscanned:
+            "No scans yet"
+        case .partial(let scanned, let total):
+            "\(scanned)/\(total) repos scanned"
+        case .ready:
+            "All repos ready"
+        case .gaps(let total, _):
+            "\(total) gap(s) detected"
+        }
+    }
+
+    public var detail: String {
+        switch self {
+        case .unavailable:
+            "Server did not report GET /api/v1/setup"
+        case .unscanned:
+            "No repository setup scans have run yet"
+        case .partial:
+            "Some repositories have not been scanned yet"
+        case .ready, .gaps:
+            "View required tools, secrets, and ratchet setup checks"
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .unavailable:
+            "info.circle"
+        case .unscanned:
+            "shield"
+        case .partial:
+            "shield.lefthalf.filled"
+        case .ready:
+            "checkmark.shield.fill"
+        case .gaps:
+            "exclamationmark.shield.fill"
+        }
+    }
+}
+
+/// Primary `@MainActor @Observable` view model for the Drover iPhone, iPad, and Mac app.
+@MainActor
+@Observable
+public final class BoardModel {
+    public private(set) var boardState: FfiBoardState = .empty
+    public private(set) var service: (any BoardService)?
+    public private(set) var isDemoMode: Bool = false
+    public private(set) var isRefreshing: Bool = false
+    public private(set) var isLoadingOlderEvents: Bool = false
+    public private(set) var busyIDs: Set<String> = []
+    public private(set) var toast: ToastNotice?
+    public private(set) var serverURL: String?
+
+    public var selectedTab: BoardTab = .queue
+    public var selectedRepo: String? = nil
+    public var searchText: String = ""
+    public var selectedEventKind: String? = nil
+
+    public var preferences: UserPreferences {
+        didSet {
+            preferencesStore.save(preferences)
+        }
+    }
+
+    public var selectedQueueItem: FfiQueueEntry?
+    public var selectedLane: FfiLaneInfo?
+    public var selectedEvent: FfiEventRecord?
+    public var selectedJob: FfiJobRecord?
+    public var selectedAskImage: AskImageSelection?
+    public private(set) var runningJobKeys: Set<String> = []
+    public var showBacklog: Bool = false
+    public var showNewIssue: Bool = false
+    public var showLimits: Bool = false
+    public var showSetup: Bool = false
+    public var showSettings: Bool = false
+    public var showServerSetup: Bool = false
+
+    public let notifications: NotificationCoordinator
+    private let credentials: any CredentialStore
+    private let preferencesStore: any PreferencesStore
+    private let cachePath: String?
+    private let actorName: String
+    private var subscription: (any BoardSubscription)?
+    private var listeningTask: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
+    private var reconnectAttempt: Int = 0
+    private let reconnectBaseDelay: Duration
+    private let reconnectSleep: @Sendable (Duration) async throws -> Void
+    internal private(set) var generation: UInt64 = 0
+    private var appliedStateRevision: UInt64 = 0
+    private var streamToken: UInt64 = 0
+    private var refreshToken: UInt64 = 0
+    private var manualRefreshToken: UInt64 = 0
+    private var connectAttemptToken: UInt64 = 0
+    private var pendingConnectAttempt: UInt64?
+    private var wantsLiveStream: Bool = false
+    private let serviceFactory: @Sendable (FfiServerConfig) throws -> any BoardService
+    private struct EventsFilterKey: Hashable {
+        let repo: String?
+        let kind: String?
+
+        func matches(_ event: FfiEventRecord) -> Bool {
+            if let repo, event.repo != repo { return false }
+            if let kind, event.kind != kind { return false }
+            return true
+        }
+    }
+
+    private struct PagedEventEntry {
+        let event: FfiEventRecord
+        var order: UInt64
+    }
+
+    private struct InFlightOlderEventsRequest {
+        let token: UInt64
+        let generation: UInt64
+        let filter: EventsFilterKey
+        var lostCoverage: Bool = false
+    }
+
+    private var liveRetainedEvents: [Int64: FfiEventRecord] = [:]
+    private var pagedEvents: [Int64: PagedEventEntry] = [:]
+    private var pagedEventOrder: UInt64 = 0
+    private var liveWindowOldestSeq: Int64?
+    private var liveWindowNewestSeq: Int64?
+    private var unfilteredCoverageOldestSeq: Int64?
+    private var eventCursors: [EventsFilterKey: Int64] = [:]
+    private var eventHistoryEpoch: UInt64 = 0
+    private var olderEventsRequestToken: UInt64 = 0
+    private var inFlightOlderEvents: InFlightOlderEventsRequest?
+    private var askImageCache: [String: Data] = [:]
+    private let maxRetainedEvents: Int
+    private let maxPagedEvents: Int
+
+    public var hasPendingConnect: Bool { pendingConnectAttempt != nil }
+
+    public static let defaultEventsLimit: UInt32 = 80
+    public static let defaultMaxRetainedEvents: Int = 5_000
+    public static let defaultMaxPagedEvents: Int = 5_000
+
+    public init(
+        service: (any BoardService)?,
+        isDemoMode: Bool = false,
+        credentials: any CredentialStore = ServerKeychain(),
+        preferencesStore: any PreferencesStore = DefaultsPreferencesStore(),
+        notifications: NotificationCoordinator = NotificationCoordinator(),
+        cachePath: String? = nil,
+        actorName: String = "ios",
+        initialTab: BoardTab = .queue,
+        reconnectBaseDelay: Duration = .seconds(2),
+        reconnectSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        maxRetainedEvents: Int = BoardModel.defaultMaxRetainedEvents,
+        maxPagedEvents: Int = BoardModel.defaultMaxPagedEvents,
+        serviceFactory: @escaping @Sendable (FfiServerConfig) throws -> any BoardService = {
+            try DroverFfiClient(config: $0)
+        }
+    ) {
+        self.service = service
+        self.isDemoMode = isDemoMode
+        self.credentials = credentials
+        self.preferencesStore = preferencesStore
+        self.notifications = notifications
+        self.cachePath = cachePath
+        self.actorName = actorName
+        self.reconnectBaseDelay = reconnectBaseDelay
+        self.reconnectSleep = reconnectSleep
+        self.maxRetainedEvents = max(1, maxRetainedEvents)
+        self.maxPagedEvents = max(1, maxPagedEvents)
+        self.notifications.setMaxSeenEventSeqs(min(self.notifications.maxSeenEventSeqs, self.maxRetainedEvents))
+        self.serviceFactory = serviceFactory
+        self.preferences = preferencesStore.load()
+        self.selectedTab = initialTab
+        self.serverURL = service?.baseURLString
+        if let service {
+            service.setMaxRetainedEvents(UInt32(min(self.maxRetainedEvents, Int(UInt32.max))))
+            self.applyBoardState(service.currentState())
+        } else {
+            self.showServerSetup = true
+        }
+    }
+
+    /// Creates a `BoardModel` from process launch arguments, environment variables, or Keychain credentials.
+    public static func launch(
+        arguments: [String],
+        environment: [String: String],
+        credentials: any CredentialStore = ServerKeychain(),
+        preferencesStore: any PreferencesStore = DefaultsPreferencesStore(),
+        notifications: NotificationCoordinator = NotificationCoordinator(),
+        cachePath: String? = nil,
+        actorName: String = "ios"
+    ) -> BoardModel {
+        let rawTab = flagValue("-tab", in: arguments)
+        let initialTab = (rawTab == "jobs" ? .ops : rawTab.flatMap(BoardTab.init(rawValue:))) ?? .queue
+        let lookOverride = flagValue("-look", in: arguments).flatMap(LookMode.init(rawValue:))
+        let schemeOverride = flagValue("-scheme", in: arguments).flatMap(SchemeID.init(rawValue:))
+
+        let model: BoardModel
+        if arguments.contains("-fixtures") {
+            model = BoardModel(
+                service: FixtureBoardService(),
+                isDemoMode: true,
+                credentials: credentials,
+                preferencesStore: preferencesStore,
+                notifications: notifications,
+                cachePath: cachePath,
+                actorName: actorName,
+                initialTab: initialTab
+            )
+        } else {
+            let envURL = trimmedNonEmpty(environment["DROVER_SERVER"])
+            let envToken = trimmedNonEmpty(environment["DROVER_TOKEN"])
+            let saved = credentials.load()
+            let chosenURL = envURL ?? trimmedNonEmpty(saved?.url)
+            let chosenToken = envToken ?? (chosenURL == saved?.url ? trimmedNonEmpty(saved?.token) : nil)
+
+            if let url = chosenURL {
+                let cfg = FfiServerConfig(
+                    baseUrl: url,
+                    bearerToken: chosenToken,
+                    retryMs: 2_000,
+                    timeoutSecs: 60,
+                    cachePath: cachePath
+                )
+                if let client = try? DroverFfiClient(config: cfg) {
+                    model = BoardModel(
+                        service: client,
+                        isDemoMode: false,
+                        credentials: credentials,
+                        preferencesStore: preferencesStore,
+                        notifications: notifications,
+                        cachePath: cachePath,
+                        actorName: actorName,
+                        initialTab: initialTab
+                    )
+                } else {
+                    model = BoardModel(
+                        service: nil,
+                        credentials: credentials,
+                        preferencesStore: preferencesStore,
+                        notifications: notifications,
+                        cachePath: cachePath,
+                        actorName: actorName,
+                        initialTab: initialTab
+                    )
+                    model.toast = ToastNotice(text: "Invalid saved server URL: \(url)", tone: .bad)
+                }
+            } else {
+                model = BoardModel(
+                    service: nil,
+                    credentials: credentials,
+                    preferencesStore: preferencesStore,
+                    notifications: notifications,
+                    cachePath: cachePath,
+                    actorName: actorName,
+                    initialTab: initialTab
+                )
+            }
+        }
+
+        if let lookOverride { model.preferences.mode = lookOverride }
+        if let schemeOverride { model.preferences.scheme = schemeOverride }
+        if arguments.contains("-limits") { model.showLimits = true }
+        if arguments.contains("-setup") { model.showSetup = true }
+        if arguments.contains("-settings") { model.showSettings = true }
+        return model
+    }
+
+    // MARK: - Derived Read-Only Projections (Thin Over Rust Snapshot)
+
+    public var look: Look {
+        Look(scheme: preferences.scheme, mode: preferences.mode, pack: preferences.pack)
+    }
+
+    public var snapshot: FfiBoardSnapshot { boardState.snapshot }
+
+    public var referenceNow: Int64 {
+        let serverNow = snapshot.status?.now ?? snapshot.fetchedAt
+        return serverNow > 0 ? serverNow : Int64(Date().timeIntervalSince1970)
+    }
+
+    public var repos: [FfiRepoStatus] {
+        snapshot.status?.repos ?? []
+    }
+
+    public var openAsks: [FfiAskRecord] {
+        let all = snapshot.asks.filter { $0.status == "open" }
+        guard let repo = selectedRepo else { return all }
+        return all.filter { $0.repo == repo }
+    }
+
+    public var allOpenAsksCount: Int {
+        snapshot.asks.filter { $0.status == "open" }.count
+    }
+
+    public var filteredQueue: [FfiQueueEntry] {
+        snapshot.queue.filter { entry in
+            if let repo = selectedRepo, entry.repo != repo { return false }
+            guard !searchText.isEmpty else { return true }
+            let q = searchText.lowercased()
+            return entry.repo.lowercased().contains(q)
+                || "#\(entry.issue)".contains(q)
+                || (entry.title?.lowercased().contains(q) ?? false)
+                || entry.stage.label.contains(q)
+                || (entry.lane?.lowercased().contains(q) ?? false)
+        }
+    }
+
+    public var filteredRecentDone: [FfiRecentDone] {
+        snapshot.recentDone.filter { done in
+            if let repo = selectedRepo, done.repo != repo { return false }
+            guard !searchText.isEmpty else { return true }
+            let q = searchText.lowercased()
+            return done.repo.lowercased().contains(q)
+                || "#\(done.issue)".contains(q)
+                || (done.title?.lowercased().contains(q) ?? false)
+        }
+    }
+
+    public var allEvents: [FfiEventRecord] {
+        var bySeq = pagedEvents.mapValues(\.event)
+        for (seq, ev) in liveRetainedEvents { bySeq[seq] = ev }
+        return bySeq.values.sorted { $0.seq > $1.seq }
+    }
+
+    public var eventKinds: [String] {
+        Array(Set(allEvents.map(\.kind))).sorted()
+    }
+
+    public var filteredEvents: [FfiEventRecord] {
+        allEvents.filter { ev in
+            if let repo = selectedRepo, ev.repo != repo { return false }
+            if let kind = selectedEventKind, ev.kind != kind { return false }
+            guard !searchText.isEmpty else { return true }
+            let q = searchText.lowercased()
+            return ev.repo.lowercased().contains(q)
+                || ev.kind.lowercased().contains(q)
+                || ev.actor.lowercased().contains(q)
+                || ev.dataJson.lowercased().contains(q)
+                || (ev.issue.map { "#\($0)".contains(q) } ?? false)
+        }
+    }
+
+    public var filteredLanes: [FfiLaneInfo] {
+        snapshot.lanes
+            .filter { lane in
+                if let repo = selectedRepo, lane.repo != repo { return false }
+                guard !searchText.isEmpty else { return true }
+                let q = searchText.lowercased()
+                return lane.name.lowercased().contains(q)
+                    || (lane.repo?.lowercased().contains(q) ?? false)
+                    || (lane.role?.lowercased().contains(q) ?? false)
+                    || (lane.model?.lowercased().contains(q) ?? false)
+                    || (lane.account?.lowercased().contains(q) ?? false)
+            }
+            .sorted { lhs, rhs in
+                if lhs.isLive != rhs.isLive { return lhs.isLive && !rhs.isLive }
+                return lhs.name < rhs.name
+            }
+    }
+
+    public var liveLaneCount: Int {
+        snapshot.lanes.filter(\.isLive).count
+    }
+
+    public var backlogIssues: [FfiFleetIssue] {
+        let queuedKeys = Set(snapshot.queue.map { "\($0.repo)#\($0.issue)" })
+        return snapshot.issues.filter { issue in
+            !issue.queued && !queuedKeys.contains("\(issue.repo)#\(issue.number)")
+        }
+    }
+
+    public var totalSetupGaps: Int {
+        snapshot.setup?.repos.reduce(0) { $0 + $1.gaps.count } ?? 0
+    }
+
+    public var requiredSetupGaps: Int {
+        snapshot.setup?.repos.reduce(0) { $0 + $1.gaps.filter(\.required).count } ?? 0
+    }
+
+    public var setupReadiness: SetupReadiness {
+        guard let setup = snapshot.setup else { return .unavailable }
+        guard !setup.repos.isEmpty else { return .unscanned }
+        let total = setup.repos.reduce(0) { $0 + $1.gaps.count }
+        let required = setup.repos.reduce(0) { $0 + $1.gaps.filter(\.required).count }
+        if total > 0 {
+            return .gaps(total: total, required: required)
+        }
+        let scannedCount = setup.repos.filter { $0.scannedAt != nil }.count
+        if scannedCount == 0 {
+            return .unscanned
+        }
+        if scannedCount < setup.repos.count {
+            return .partial(scanned: scannedCount, total: setup.repos.count)
+        }
+        return .ready(scannedRepos: scannedCount)
+    }
+
+    public var jobs: [FfiJobRecord]? {
+        snapshot.jobs
+    }
+
+    public var jobsSupported: Bool {
+        snapshot.jobs != nil
+    }
+
+    public var runningJobsCount: Int {
+        guard let jobs = snapshot.jobs else { return 0 }
+        return jobs.filter {
+            JobFormatting.effectiveStatus(for: $0, lanes: snapshot.lanes, runningKeys: runningJobKeys).isRunning
+        }.count
+    }
+
+    public func groupedJobs(now nowSecs: Int64? = nil) -> (active: [JobRepoGroup], paused: [JobRepoGroup]) {
+        guard let jobs = snapshot.jobs else { return ([], []) }
+        let refNow = nowSecs ?? (snapshot.fetchedAt > 0 ? snapshot.fetchedAt : Int64(Date().timeIntervalSince1970))
+        return JobFormatting.groupByRepo(
+            jobs: jobs,
+            repos: repos,
+            lanes: snapshot.lanes,
+            runningKeys: runningJobKeys,
+            now: refNow
+        )
+    }
+
+    public func queuedCount(for repo: String) -> Int {
+        snapshot.queue.filter { $0.repo == repo }.count
+    }
+
+    public func maxRounds(for repo: String) -> UInt32 {
+        repos.first(where: { $0.name == repo })?.maxRounds ?? 0
+    }
+
+    public func repoStatus(named name: String) -> FfiRepoStatus? {
+        repos.first(where: { $0.name == name })
+    }
+
+    // MARK: - Lifecycle & Live SSE Stream
+
+    private func isCurrentConnection(_ captured: any BoardService, generation gen: UInt64) -> Bool {
+        generation == gen && service === captured
+    }
+
+    @discardableResult
+    private func applyBoardState(_ next: FfiBoardState) -> Bool {
+        guard next.revision >= appliedStateRevision else { return false }
+        appliedStateRevision = next.revision
+        boardState = next
+        mergeLiveEvents(next.snapshot.events)
+        if let openJob = selectedJob,
+            let latest = next.snapshot.jobs?.first(where: { $0.id == openJob.id })
+        {
+            selectedJob = latest
+        }
+        return true
+    }
+
+    private func resetEventHistory() {
+        eventHistoryEpoch &+= 1
+        inFlightOlderEvents?.lostCoverage = true
+        liveRetainedEvents = [:]
+        pagedEvents = [:]
+        pagedEventOrder = 0
+        liveWindowOldestSeq = nil
+        liveWindowNewestSeq = nil
+        unfilteredCoverageOldestSeq = nil
+        eventCursors = [:]
+        notifications.resetEventDeduplication()
+    }
+
+    private func mergeLiveEvents(_ events: [FfiEventRecord]) {
+        guard !events.isEmpty else {
+            if !liveRetainedEvents.isEmpty || !pagedEvents.isEmpty
+                || liveWindowOldestSeq != nil || liveWindowNewestSeq != nil
+            {
+                resetEventHistory()
+            }
+            return
+        }
+        let seqs = events.map(\.seq)
+        guard let nextMin = seqs.min(), let nextMax = seqs.max() else { return }
+
+        if let oldest = liveWindowOldestSeq, let newest = liveWindowNewestSeq {
+            // If the live window jumped past our observed range without overlap (e.g. >80 events
+            // elapsed while offline) or the server's newest sequence rewound below our observed
+            // newest sequence (including overlapping rewinds like 1...100 -> 1...20), discard
+            // prior history so `allEvents` never displays stale events or an unfillable hole and
+            // "Load older" walks continuously back from `nextMin`.
+            let jumpedForward = newest < Int64.max && nextMin > newest + 1
+            let rewound = nextMax < newest
+            if jumpedForward || rewound {
+                resetEventHistory()
+                liveWindowOldestSeq = nextMin
+                liveWindowNewestSeq = nextMax
+            } else {
+                liveWindowOldestSeq = min(oldest, nextMin)
+                liveWindowNewestSeq = max(newest, nextMax)
+            }
+        } else {
+            liveWindowOldestSeq = nextMin
+            liveWindowNewestSeq = nextMax
+        }
+
+        for ev in events {
+            liveRetainedEvents[ev.seq] = ev
+        }
+        trimLiveRetainedEventsIfNeeded()
+    }
+
+    private func trimLiveRetainedEventsIfNeeded() {
+        guard liveRetainedEvents.count > maxRetainedEvents else { return }
+        let keepSeqs = liveRetainedEvents.keys.sorted(by: >).prefix(maxRetainedEvents)
+        guard let floorSeq = keepSeqs.last else { return }
+        var evicted: [FfiEventRecord] = []
+        liveRetainedEvents = liveRetainedEvents.filter { seq, event in
+            if seq >= floorSeq {
+                return true
+            }
+            if pagedEvents[seq] == nil {
+                evicted.append(event)
+            }
+            return false
+        }
+        if let oldest = liveWindowOldestSeq, oldest < floorSeq {
+            liveWindowOldestSeq = floorSeq
+            unfilteredCoverageOldestSeq = nil
+        }
+        guard !evicted.isEmpty else { return }
+        unfilteredCoverageOldestSeq = nil
+        for key in Array(eventCursors.keys) {
+            if evicted.contains(where: { key.matches($0) }) {
+                eventCursors.removeValue(forKey: key)
+            }
+        }
+        if let inFlight = inFlightOlderEvents,
+            evicted.contains(where: { inFlight.filter.matches($0) })
+        {
+            inFlightOlderEvents?.lostCoverage = true
+        }
+    }
+
+    private func trimPagedEventsIfNeeded(activeFilter: EventsFilterKey) {
+        guard pagedEvents.count > maxPagedEvents else { return }
+        // Evict the least-recently-fetched paged events so the newly fetched page for any filter
+        // (even when switching from older sparse history to newer history) is always retained.
+        let removeCount = pagedEvents.count - maxPagedEvents
+        let evicted = pagedEvents.values
+            .sorted { $0.order < $1.order }
+            .prefix(removeCount)
+        for entry in evicted {
+            pagedEvents.removeValue(forKey: entry.event.seq)
+        }
+        unfilteredCoverageOldestSeq = nil
+        for key in Array(eventCursors.keys) where key != activeFilter {
+            if evicted.contains(where: { key.matches($0.event) }) {
+                eventCursors.removeValue(forKey: key)
+            }
+        }
+    }
+
+    public func start() async {
+        await notifications.refreshPermission()
+        guard service != nil else { return }
+        wantsLiveStream = true
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        await performRefresh()
+    }
+
+    public func stop() {
+        suspendSubscription()
+        wantsLiveStream = false
+        reconnectAttempt = 0
+    }
+
+    private func suspendSubscription() {
+        streamToken &+= 1
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        subscription?.cancel()
+        subscription = nil
+        listeningTask?.cancel()
+        listeningTask = nil
+    }
+
+    private func startSubscription(for captured: any BoardService, generation gen: UInt64) {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        let ear = Ear()
+        streamToken &+= 1
+        let token = streamToken
+        do {
+            guard let sub = try captured.subscribe(
+                doneHours: preferences.doneWindow.rawValue,
+                eventsLimit: Self.defaultEventsLimit,
+                listener: ear
+            ) else {
+                return
+            }
+            subscription = sub
+            listeningTask = Task { [weak self] in
+                for await update in ear.stream {
+                    await self?.handleStreamUpdate(update, generation: gen, streamToken: token)
+                }
+                self?.handleStreamFinished(generation: gen, streamToken: token)
+            }
+        } catch {
+            showToast(error.localizedDescription, tone: .bad)
+            if wantsLiveStream, Self.shouldAutoReconnect(after: error as? FfiError) {
+                scheduleReconnect(for: captured, generation: gen)
+            }
+        }
+    }
+
+    private func handleStreamUpdate(_ update: BoardUpdate, generation gen: UInt64, streamToken token: UInt64) async {
+        guard generation == gen, streamToken == token else { return }
+        switch update {
+        case .state(let next):
+            guard applyBoardState(next) else { return }
+            if next.connection == .live {
+                reconnectAttempt = 0
+            }
+            await notifications.process(state: next, settings: preferences.alerts)
+        case .connection(let conn):
+            if conn == .live {
+                reconnectAttempt = 0
+            }
+            boardState = FfiBoardState(
+                revision: boardState.revision,
+                connection: conn,
+                snapshot: boardState.snapshot,
+                stale: conn != .live,
+                refreshNeeded: boardState.refreshNeeded,
+                lastError: boardState.lastError,
+                sseReconnects: boardState.sseReconnects,
+                lastEventId: boardState.lastEventId
+            )
+        case .event:
+            break
+        case .end(let err):
+            clearEndedStream(generation: gen, streamToken: token, error: err)
+            if let err {
+                showToast("Stream ended: \(err.localizedDescription)", tone: .bad)
+            }
+        }
+    }
+
+    private func handleStreamFinished(generation gen: UInt64, streamToken token: UInt64) {
+        clearEndedStream(generation: gen, streamToken: token, error: nil)
+    }
+
+    private func clearEndedStream(generation gen: UInt64, streamToken token: UInt64, error: FfiError?) {
+        guard generation == gen, streamToken == token else { return }
+        guard subscription != nil || listeningTask != nil else { return }
+        subscription?.cancel()
+        subscription = nil
+        listeningTask = nil
+        boardState = FfiBoardState(
+            revision: boardState.revision,
+            connection: .disconnected,
+            snapshot: boardState.snapshot,
+            stale: true,
+            refreshNeeded: boardState.refreshNeeded,
+            lastError: error?.localizedDescription ?? boardState.lastError,
+            sseReconnects: boardState.sseReconnects,
+            lastEventId: boardState.lastEventId
+        )
+        if wantsLiveStream, let captured = service, isCurrentConnection(captured, generation: gen),
+            Self.shouldAutoReconnect(after: error)
+        {
+            scheduleReconnect(for: captured, generation: gen)
+        }
+    }
+
+    private func scheduleReconnect(for captured: any BoardService, generation gen: UInt64) {
+        guard wantsLiveStream, isCurrentConnection(captured, generation: gen), subscription == nil else { return }
+        reconnectTask?.cancel()
+        let multiplier = min(1 << min(reconnectAttempt, 4), 16)
+        reconnectAttempt += 1
+        let delay = reconnectBaseDelay * multiplier
+        let sleep = reconnectSleep
+        reconnectTask = Task { [weak self] in
+            do {
+                try await sleep(delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await self?.attemptReconnect(for: captured, generation: gen)
+        }
+    }
+
+    private func attemptReconnect(for captured: any BoardService, generation gen: UInt64) async {
+        reconnectTask = nil
+        guard wantsLiveStream, isCurrentConnection(captured, generation: gen), subscription == nil else { return }
+        refreshToken &+= 1
+        let reqToken = refreshToken
+        let requestedDoneHours = preferences.doneWindow.rawValue
+        boardState = FfiBoardState(
+            revision: boardState.revision,
+            connection: .reconnecting,
+            snapshot: boardState.snapshot,
+            stale: true,
+            refreshNeeded: boardState.refreshNeeded,
+            lastError: boardState.lastError,
+            sseReconnects: boardState.sseReconnects + 1,
+            lastEventId: boardState.lastEventId
+        )
+        do {
+            let next = try await captured.refresh(
+                doneHours: requestedDoneHours,
+                eventsLimit: Self.defaultEventsLimit
+            )
+            guard wantsLiveStream, isCurrentConnection(captured, generation: gen),
+                refreshToken == reqToken
+            else { return }
+            guard preferences.doneWindow.rawValue == requestedDoneHours else {
+                if subscription == nil, reconnectTask == nil {
+                    scheduleReconnect(for: captured, generation: gen)
+                }
+                return
+            }
+            if applyBoardState(next) {
+                await notifications.process(state: next, settings: preferences.alerts)
+            }
+            if wantsLiveStream, subscription == nil, isCurrentConnection(captured, generation: gen),
+                refreshToken == reqToken, preferences.doneWindow.rawValue == requestedDoneHours
+            {
+                startSubscription(for: captured, generation: gen)
+            }
+        } catch {
+            guard wantsLiveStream, isCurrentConnection(captured, generation: gen),
+                refreshToken == reqToken, subscription == nil
+            else { return }
+            boardState = FfiBoardState(
+                revision: boardState.revision,
+                connection: .disconnected,
+                snapshot: boardState.snapshot,
+                stale: true,
+                refreshNeeded: boardState.refreshNeeded,
+                lastError: error.localizedDescription,
+                sseReconnects: boardState.sseReconnects,
+                lastEventId: boardState.lastEventId
+            )
+            if Self.shouldAutoReconnect(after: error as? FfiError) {
+                scheduleReconnect(for: captured, generation: gen)
+            }
+        }
+    }
+
+    /// Mirrors Rust `ClientError::stops_stream()` (`401`, `403`, `404`, `BadUrl`, `Local`).
+    private static func shouldAutoReconnect(after error: FfiError?) -> Bool {
+        guard let error else { return true }
+        switch error {
+        case .Http(let status, _):
+            return status != 401 && status != 403 && status != 404
+        case .BadUrl, .Local:
+            return false
+        case .Network, .Decode, .Cache:
+            return true
+        }
+    }
+
+    public func refresh() async {
+        await performRefresh()
+    }
+
+    private func performRefresh() async {
+        guard let captured = service else { return }
+        let gen = generation
+        refreshToken &+= 1
+        let reqToken = refreshToken
+        manualRefreshToken &+= 1
+        let manualToken = manualRefreshToken
+        let requestedDoneHours = preferences.doneWindow.rawValue
+        isRefreshing = true
+        defer { if generation == gen, manualRefreshToken == manualToken { isRefreshing = false } }
+        do {
+            let next = try await captured.refresh(
+                doneHours: requestedDoneHours,
+                eventsLimit: Self.defaultEventsLimit
+            )
+            guard isCurrentConnection(captured, generation: gen), refreshToken == reqToken else { return }
+            guard preferences.doneWindow.rawValue == requestedDoneHours else {
+                if wantsLiveStream, subscription == nil, reconnectTask == nil {
+                    scheduleReconnect(for: captured, generation: gen)
+                }
+                return
+            }
+            if applyBoardState(next) {
+                if next.connection == .live {
+                    reconnectAttempt = 0
+                }
+                await notifications.process(state: next, settings: preferences.alerts)
+            }
+            if wantsLiveStream, subscription == nil, isCurrentConnection(captured, generation: gen),
+                refreshToken == reqToken, preferences.doneWindow.rawValue == requestedDoneHours
+            {
+                startSubscription(for: captured, generation: gen)
+            }
+        } catch {
+            guard isCurrentConnection(captured, generation: gen), refreshToken == reqToken else { return }
+            let windowMatches = preferences.doneWindow.rawValue == requestedDoneHours
+            if windowMatches {
+                showToast(error.localizedDescription, tone: .bad)
+            }
+            if wantsLiveStream, subscription == nil {
+                boardState = FfiBoardState(
+                    revision: boardState.revision,
+                    connection: .disconnected,
+                    snapshot: boardState.snapshot,
+                    stale: true,
+                    refreshNeeded: boardState.refreshNeeded,
+                    lastError: error.localizedDescription,
+                    sseReconnects: boardState.sseReconnects,
+                    lastEventId: boardState.lastEventId
+                )
+                if Self.shouldAutoReconnect(after: error as? FfiError) {
+                    if reconnectTask == nil {
+                        scheduleReconnect(for: captured, generation: gen)
+                    }
+                } else {
+                    reconnectTask?.cancel()
+                    reconnectTask = nil
+                }
+            }
+        }
+    }
+
+    public func setDoneWindow(_ window: DoneWindow) async {
+        guard preferences.doneWindow != window else { return }
+        preferences.doneWindow = window
+        if service != nil {
+            let shouldResumeStream = wantsLiveStream || subscription != nil
+            suspendSubscription()
+            wantsLiveStream = shouldResumeStream
+            await performRefresh()
+        }
+    }
+
+    // MARK: - Connection & Demo Switching
+
+    public func cancelPendingConnect() {
+        connectAttemptToken &+= 1
+        pendingConnectAttempt = nil
+    }
+
+    public func connect(url rawURL: String, token rawToken: String?) async throws {
+        try Task.checkCancellation()
+        let trimmedURL = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedToken = Self.trimmedNonEmpty(rawToken)
+        connectAttemptToken &+= 1
+        let attempt = connectAttemptToken
+        pendingConnectAttempt = attempt
+        let gen = generation
+        defer {
+            if pendingConnectAttempt == attempt {
+                pendingConnectAttempt = nil
+            }
+        }
+        let cfg = FfiServerConfig(
+            baseUrl: trimmedURL,
+            bearerToken: trimmedToken,
+            retryMs: 2_000,
+            timeoutSecs: 60,
+            cachePath: cachePath
+        )
+        let client = try serviceFactory(cfg)
+        let health = try await client.health()
+        try Task.checkCancellation()
+        guard connectAttemptToken == attempt, generation == gen else {
+            throw CancellationError()
+        }
+        guard health.ok else {
+            throw FfiError.Local(message: "Server health check failed for \(client.baseURLString)")
+        }
+        pendingConnectAttempt = nil
+        let previousCredentials = credentials.load()
+        let nextCredentials = StoredServer(url: client.baseURLString, token: trimmedToken)
+        let credentialsChanged: Bool = if let previousCredentials {
+            Self.normalizedServerURL(previousCredentials.url) != Self.normalizedServerURL(nextCredentials.url)
+                || Self.trimmedNonEmpty(previousCredentials.token) != nextCredentials.token
+        } else if let currentURL = serverURL {
+            Self.normalizedServerURL(currentURL) != Self.normalizedServerURL(nextCredentials.url)
+        } else {
+            false
+        }
+        try credentials.save(nextCredentials)
+        if credentialsChanged {
+            invalidateOfflineCache()
+        }
+        replaceService(client, isDemo: false)
+        showServerSetup = false
+        showToast("Connected to \(client.baseURLString)", tone: .good)
+        await start()
+    }
+
+    public func useDemoFixtures() async {
+        replaceService(FixtureBoardService(), isDemo: true)
+        showServerSetup = false
+        showToast("Demo mode active (offline fixtures)", tone: .accent)
+        await start()
+    }
+
+    public func disconnect() {
+        cancelPendingConnect()
+        stop()
+        generation &+= 1
+        appliedStateRevision = 0
+        refreshToken &+= 1
+        manualRefreshToken &+= 1
+        olderEventsRequestToken &+= 1
+        notifications.reset()
+        isRefreshing = false
+        isLoadingOlderEvents = false
+        inFlightOlderEvents = nil
+        busyIDs.removeAll()
+        runningJobKeys.removeAll()
+        invalidateOfflineCache()
+        var clearError: Error?
+        do {
+            try credentials.clear()
+        } catch {
+            clearError = error
+        }
+        service = nil
+        isDemoMode = false
+        serverURL = nil
+        boardState = .empty
+        resetEventHistory()
+        askImageCache = [:]
+        resetConnectionScopedUIState()
+        showSettings = false
+        showServerSetup = true
+        if let clearError {
+            showToast("Disconnected, but failed to clear saved credentials: \(clearError.localizedDescription)", tone: .bad)
+        }
+    }
+
+    public func clearOfflineCache() {
+        do {
+            try service?.clearCache()
+            if let cachePath, FileManager.default.fileExists(atPath: cachePath) {
+                try FileManager.default.removeItem(atPath: cachePath)
+            }
+            showToast("Offline cache cleared", tone: .good)
+        } catch {
+            showToast(error.localizedDescription, tone: .bad)
+        }
+    }
+
+    private func invalidateOfflineCache() {
+        try? service?.clearCache()
+        if let cachePath {
+            try? FileManager.default.removeItem(atPath: cachePath)
+        }
+    }
+
+    private static func normalizedServerURL(_ url: String) -> String {
+        url.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    private func replaceService(_ next: any BoardService, isDemo: Bool) {
+        cancelPendingConnect()
+        stop()
+        generation &+= 1
+        appliedStateRevision = 0
+        refreshToken &+= 1
+        manualRefreshToken &+= 1
+        olderEventsRequestToken &+= 1
+        notifications.reset()
+        isRefreshing = false
+        isLoadingOlderEvents = false
+        inFlightOlderEvents = nil
+        busyIDs.removeAll()
+        runningJobKeys.removeAll()
+        service = next
+        isDemoMode = isDemo
+        serverURL = next.baseURLString
+        resetEventHistory()
+        askImageCache = [:]
+        resetConnectionScopedUIState()
+        next.setMaxRetainedEvents(UInt32(min(self.maxRetainedEvents, Int(UInt32.max))))
+        applyBoardState(next.currentState())
+    }
+
+    private func resetConnectionScopedUIState() {
+        selectedRepo = nil
+        selectedEventKind = nil
+        searchText = ""
+        selectedQueueItem = nil
+        selectedLane = nil
+        selectedEvent = nil
+        selectedJob = nil
+        selectedAskImage = nil
+        showBacklog = false
+        showNewIssue = false
+        showLimits = false
+        showSetup = false
+    }
+
+    // MARK: - Board Mutations (Thin Delegates to Rust FFI)
+
+    public func answerAsk(_ ask: FfiAskRecord, choice: String) async {
+        let trimmed = choice.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let captured = service, !trimmed.isEmpty else { return }
+        let gen = generation
+        await performBusy("ask:\(ask.id)", generation: gen) {
+            _ = try await captured.answerAsk(id: ask.id, choice: trimmed, actor: self.actorName)
+            guard self.isCurrentConnection(captured, generation: gen) else { return }
+            self.applyBoardState(captured.currentState())
+            self.showToast("Answered: \(trimmed)", tone: .good)
+            await self.refresh()
+        }
+    }
+
+    public func loadAskImage(askID: String, name: String) async -> Data? {
+        let key = "\(askID)/\(name)"
+        if let cached = askImageCache[key] { return cached }
+        guard let captured = service else { return nil }
+        let gen = generation
+        guard let data = try? await captured.askImage(id: askID, name: name) else { return nil }
+        guard isCurrentConnection(captured, generation: gen) else { return nil }
+        askImageCache[key] = data
+        return data
+    }
+
+    public func moveToTop(_ entry: FfiQueueEntry) async {
+        guard let captured = service else { return }
+        let gen = generation
+        await performBusy("queue:\(entry.id)", generation: gen) {
+            let order = captured.moveToTopOrder(repo: entry.repo, issue: entry.issue)
+            let ok = try await captured.queueReorder(repo: entry.repo, order: order, actor: self.actorName)
+            guard self.isCurrentConnection(captured, generation: gen) else { return }
+            self.applyBoardState(captured.currentState())
+            if ok {
+                self.showToast("Moved \(entry.repo)#\(entry.issue) to top", tone: .good)
+            } else {
+                self.showToast("Could not move \(entry.repo)#\(entry.issue) to top", tone: .bad)
+            }
+            await self.refresh()
+        }
+    }
+
+    public func togglePark(_ entry: FfiQueueEntry) async {
+        guard let captured = service else { return }
+        let gen = generation
+        let shouldPark = entry.stage != .parked
+        await performBusy("park:\(entry.id)", generation: gen) {
+            let result = try await captured.queueSetParked(
+                repo: entry.repo, issue: entry.issue, parked: shouldPark, actor: self.actorName
+            )
+            guard self.isCurrentConnection(captured, generation: gen) else { return }
+            self.applyBoardState(captured.currentState())
+            if result.ok && result.parked == shouldPark {
+                if result.changed {
+                    self.showToast(
+                        shouldPark ? "Parked \(entry.repo)#\(entry.issue)" : "Unparked \(entry.repo)#\(entry.issue)",
+                        tone: .good
+                    )
+                } else {
+                    self.showToast(
+                        shouldPark
+                            ? "\(entry.repo)#\(entry.issue) already parked"
+                            : "\(entry.repo)#\(entry.issue) already unparked",
+                        tone: .neutral
+                    )
+                }
+            } else {
+                self.showToast(
+                    shouldPark
+                        ? "Could not park \(entry.repo)#\(entry.issue)"
+                        : "Could not unpark \(entry.repo)#\(entry.issue)",
+                    tone: .bad
+                )
+            }
+            await self.refresh()
+        }
+    }
+
+    public func removeFromQueue(_ entry: FfiQueueEntry) async {
+        guard let captured = service else { return }
+        let gen = generation
+        await performBusy("rm:\(entry.id)", generation: gen) {
+            let removed = try await captured.queueRemove(repo: entry.repo, issue: entry.issue)
+            guard self.isCurrentConnection(captured, generation: gen) else { return }
+            self.applyBoardState(captured.currentState())
+            if removed {
+                if self.selectedQueueItem?.id == entry.id { self.selectedQueueItem = nil }
+                self.showToast("Removed \(entry.repo)#\(entry.issue)", tone: .good)
+            } else {
+                self.showToast("Could not remove \(entry.repo)#\(entry.issue)", tone: .bad)
+            }
+            await self.refresh()
+        }
+    }
+
+    public func setBlockers(_ entry: FfiQueueEntry, blockers: [UInt64]) async {
+        guard let captured = service else { return }
+        let gen = generation
+        await performBusy("blk:\(entry.id)", generation: gen) {
+            let ok = try await captured.queueSetBlockers(
+                repo: entry.repo, issue: entry.issue, blockers: blockers, actor: self.actorName
+            )
+            guard self.isCurrentConnection(captured, generation: gen) else { return }
+            if ok {
+                self.showToast("Updated blockers for #\(entry.issue)", tone: .good)
+            } else {
+                self.showToast("Could not update blockers for #\(entry.issue)", tone: .bad)
+            }
+            await self.refresh()
+        }
+    }
+
+    public func enqueueIssue(repo: String, issue: UInt64, spike: Bool = false, timeboxSecs: UInt64? = nil) async {
+        guard let captured = service else { return }
+        let gen = generation
+        await performBusy("enq:\(repo)#\(issue)", generation: gen) {
+            _ = try await captured.queueAdd(
+                repo: repo, issue: issue, spike: spike, spikeTimeboxSecs: timeboxSecs, actor: self.actorName
+            )
+            guard self.isCurrentConnection(captured, generation: gen) else { return }
+            self.showToast("Queued \(repo)#\(issue)", tone: .good)
+            await self.refresh()
+        }
+    }
+
+    public func createIssue(repo: String, title: String, body: String, labels: [String], enqueue: Bool) async -> Bool {
+        guard let captured = service else { return false }
+        let trimmedRepo = repo.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedRepo.isEmpty, !trimmedTitle.isEmpty else { return false }
+        let gen = generation
+        var createdOK = false
+        await performBusy("create:\(trimmedRepo)", generation: gen) {
+            let created = try await captured.createIssue(
+                repo: trimmedRepo, title: trimmedTitle, body: body, labels: labels, enqueue: enqueue, actor: self.actorName
+            )
+            guard self.isCurrentConnection(captured, generation: gen) else { return }
+            createdOK = true
+            self.showToast("Created \(trimmedRepo)#\(created.number)", tone: .good)
+            await self.refresh()
+        }
+        return createdOK
+    }
+
+    public func toggleRepoPause(_ repo: FfiRepoStatus) async {
+        guard let captured = service else { return }
+        let gen = generation
+        let nextPaused = !repo.paused
+        await performBusy("repo:\(repo.name)", generation: gen) {
+            let updated = try await captured.setRepoPaused(repo: repo.name, paused: nextPaused, actor: self.actorName)
+            guard self.isCurrentConnection(captured, generation: gen) else { return }
+            self.applyBoardState(captured.currentState())
+            if updated.paused == nextPaused {
+                self.showToast(nextPaused ? "Paused \(repo.name)" : "Resumed \(repo.name)", tone: .good)
+            } else {
+                self.showToast(
+                    nextPaused ? "Could not pause \(repo.name)" : "Could not resume \(repo.name)",
+                    tone: .bad
+                )
+            }
+            await self.refresh()
+        }
+    }
+
+    public func drive(repo: String? = nil) async {
+        guard let captured = service else { return }
+        let gen = generation
+        await performBusy("drive:\(repo ?? "all")", generation: gen) {
+            let reports = try await captured.drive(repo: repo)
+            guard self.isCurrentConnection(captured, generation: gen) else { return }
+            let actions = reports.reduce(0) { $0 + $1.actions.count }
+            let target = repo ?? "fleet"
+            self.showToast("Drive \(target): \(actions) action(s)", tone: .good)
+            await self.refresh()
+        }
+    }
+
+    public func stopLane(_ lane: FfiLaneInfo) async {
+        guard let captured = service else { return }
+        let gen = generation
+        await performBusy("lane-stop:\(lane.name)", generation: gen) {
+            let result = try await captured.laneStop(name: lane.name, actor: self.actorName)
+            guard self.isCurrentConnection(captured, generation: gen) else { return }
+            if result.ok {
+                self.showToast("Stop sent to \(lane.name)", tone: .warn)
+            } else {
+                self.showToast("Could not stop \(lane.name)", tone: .bad)
+            }
+            await self.refresh()
+        }
+    }
+
+    public func killLane(_ lane: FfiLaneInfo) async {
+        guard let captured = service else { return }
+        let gen = generation
+        await performBusy("lane-kill:\(lane.name)", generation: gen) {
+            let result = try await captured.laneKill(name: lane.name, actor: self.actorName)
+            guard self.isCurrentConnection(captured, generation: gen) else { return }
+            if result.ok {
+                self.showToast("Killed \(lane.name)", tone: .warn)
+            } else {
+                self.showToast("Could not kill \(lane.name)", tone: .bad)
+            }
+            await self.refresh()
+        }
+    }
+
+    public func fetchLaneTail(name: String, lines: UInt32 = 140) async throws -> FfiLaneTail {
+        guard let captured = service else {
+            throw FfiError.Local(message: "Not connected to a Drover server")
+        }
+        return try await captured.laneTail(name: name, lines: lines)
+    }
+
+    public func fetchPrDiff(repo: String, number: UInt64) async throws -> String {
+        guard let captured = service else {
+            throw FfiError.Local(message: "Not connected to a Drover server")
+        }
+        return try await captured.prDiff(repo: repo, number: number)
+    }
+
+    public func fetchRepoPrs(repo: String, open: Bool = false) async throws -> [FfiHostPr] {
+        guard let captured = service else { return [] }
+        return try await captured.repoPrs(repo: repo, open: open)
+    }
+
+    public func loadOlderEvents() async {
+        guard let captured = service, !isLoadingOlderEvents else { return }
+        let gen = generation
+        let historyEpoch = eventHistoryEpoch
+        olderEventsRequestToken &+= 1
+        let requestToken = olderEventsRequestToken
+        let filter = EventsFilterKey(repo: selectedRepo, kind: selectedEventKind)
+        let cursorCandidates = [
+            liveWindowOldestSeq,
+            eventCursors[filter],
+            unfilteredCoverageOldestSeq,
+        ].compactMap { $0 }
+        let oldest = cursorCandidates.min()
+        let pageLimit = UInt32(min(50, maxPagedEvents))
+        isLoadingOlderEvents = true
+        inFlightOlderEvents = InFlightOlderEventsRequest(
+            token: requestToken,
+            generation: gen,
+            filter: filter
+        )
+        defer {
+            if generation == gen, inFlightOlderEvents?.token == requestToken {
+                inFlightOlderEvents = nil
+                isLoadingOlderEvents = false
+            }
+        }
+        do {
+            let kinds = filter.kind.map { [$0] } ?? []
+            let page = try await captured.events(
+                repo: filter.repo,
+                limit: pageLimit,
+                beforeSeq: oldest,
+                kinds: kinds
+            )
+            guard isCurrentConnection(captured, generation: gen),
+                eventHistoryEpoch == historyEpoch,
+                let inFlight = inFlightOlderEvents,
+                inFlight.token == requestToken
+            else { return }
+            if page.isEmpty {
+                showToast("No older events", tone: .neutral)
+            } else {
+                for ev in page {
+                    pagedEventOrder &+= 1
+                    pagedEvents[ev.seq] = PagedEventEntry(event: ev, order: pagedEventOrder)
+                }
+                if !inFlight.lostCoverage, let minSeq = page.map(\.seq).min() {
+                    eventCursors[filter] = min(eventCursors[filter] ?? minSeq, minSeq)
+                    if filter == EventsFilterKey(repo: nil, kind: nil) {
+                        if let existing = unfilteredCoverageOldestSeq {
+                            unfilteredCoverageOldestSeq = min(existing, minSeq)
+                        } else if oldest == liveWindowOldestSeq {
+                            unfilteredCoverageOldestSeq = minSeq
+                        }
+                    }
+                }
+                trimPagedEventsIfNeeded(activeFilter: filter)
+            }
+        } catch {
+            guard isCurrentConnection(captured, generation: gen),
+                inFlightOlderEvents?.token == requestToken
+            else { return }
+            showToast(error.localizedDescription, tone: .bad)
+        }
+    }
+
+    public func runOp(_ op: FleetOpKind, repo: String? = nil) async {
+        guard let captured = service else { return }
+        let gen = generation
+        await performBusy("op:\(op.rawValue)", generation: gen) {
+            let json = try await captured.runOp(op, repo: repo, force: nil)
+            guard self.isCurrentConnection(captured, generation: gen) else { return }
+            let ok = Formatting.opsResponseSucceeded(json)
+            self.showToast(
+                Formatting.summarizeOpsResponse(label: op.label, json: json),
+                tone: ok ? .good : .bad
+            )
+            await self.refresh()
+        }
+    }
+
+    public func runJob(_ job: FfiJobRecord) async {
+        guard let captured = service else { return }
+        let key = job.id
+        guard !runningJobKeys.contains(key) else { return }
+        let gen = generation
+        runningJobKeys.insert(key)
+        defer {
+            if generation == gen {
+                runningJobKeys.remove(key)
+            }
+        }
+        do {
+            let json = try await captured.runJob(repo: job.repo, job: job.job, force: true)
+            guard isCurrentConnection(captured, generation: gen) else { return }
+            let ok = Formatting.opsResponseSucceeded(json)
+            showToast(
+                ok ? "Started \(job.repo)/\(job.job)" : Formatting.summarizeOpsResponse(label: job.job, json: json),
+                tone: ok ? .good : .bad
+            )
+            await refresh()
+        } catch let err as FfiError {
+            guard generation == gen else { return }
+            if case .Http(let status, _) = err {
+                if status == 409 {
+                    showToast("\(job.repo)/\(job.job) is already running", tone: .warn)
+                    await refresh()
+                    return
+                }
+                if status == 404 || status == 405 || status == 501 {
+                    showToast("Single-job run is not available on this Drover server yet", tone: .warn)
+                    return
+                }
+            }
+            showToast("Run \(job.job) failed: \(err.localizedDescription)", tone: .bad)
+        } catch {
+            guard generation == gen else { return }
+            showToast("Run \(job.job) failed: \(error.localizedDescription)", tone: .bad)
+        }
+    }
+
+    public func openJobIssue(_ issue: FfiJobOpenIssue, repo: String) {
+        if let queued = snapshot.queue.first(where: { $0.repo == repo && $0.issue == issue.number }) {
+            selectedJob = nil
+            selectedTab = .queue
+            selectedQueueItem = queued
+        } else {
+            selectedJob = nil
+            selectedRepo = repo
+            searchText = "#\(issue.number)"
+            selectedTab = .queue
+            showToast("Filtered Queue for \(repo)#\(issue.number)", tone: .neutral)
+        }
+    }
+
+    public func jumpToLane(named name: String) {
+        if let lane = snapshot.lanes.first(where: { $0.name == name }) {
+            selectedEvent = nil
+            selectedQueueItem = nil
+            selectedJob = nil
+            selectedTab = .lanes
+            selectedLane = lane
+        } else {
+            showToast("Lane \(name) is no longer active", tone: .neutral)
+        }
+    }
+
+    public func dismissToast() {
+        toast = nil
+    }
+
+    public func showToast(_ text: String, tone: Tone = .neutral) {
+        toast = ToastNotice(text: text, tone: tone)
+    }
+
+    private func performBusy(_ id: String, generation gen: UInt64, work: () async throws -> Void) async {
+        guard busyIDs.insert(id).inserted else { return }
+        defer { if generation == gen { busyIDs.remove(id) } }
+        do {
+            try await work()
+        } catch {
+            guard generation == gen else { return }
+            showToast(error.localizedDescription, tone: .bad)
+        }
+    }
+
+    private static func flagValue(_ flag: String, in arguments: [String]) -> String? {
+        guard let idx = arguments.firstIndex(of: flag), arguments.indices.contains(idx + 1) else { return nil }
+        let value = arguments[idx + 1]
+        return value.hasPrefix("-") ? nil : value
+    }
+
+    private static func trimmedNonEmpty(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}

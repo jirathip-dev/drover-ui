@@ -1,0 +1,161 @@
+name: testflight
+# #51 / #67: manual workflow_dispatch iOS TestFlight archive/export/upload.
+# Signing runs exclusively from trusted branches (main/staging) inside the protected `testflight`
+# environment, and optional `ref` targets are verified to be ancestors of origin/main or
+# origin/staging in a secretless `resolve` job before any target code is checked out or executed.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Trusted commit sha or ref on main/staging to build (default the dispatched commit)
+        required: false
+        default: ""
+        type: string
+      upload:
+        description: Upload the build to TestFlight
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  resolve:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.verify.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify target commit is trusted
+        id: verify
+        env:
+          INPUT_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          # Snapshot trusted branch SHAs into immutable variables before inspecting user input.
+          git fetch --no-tags origin +refs/heads/main:refs/trusted/main
+          main_sha=$(git rev-parse --verify "refs/trusted/main^{commit}")
+          staging_sha=""
+          if git ls-remote --exit-code --heads origin staging >/dev/null 2>&1; then
+            git fetch --no-tags origin +refs/heads/staging:refs/trusted/staging
+            staging_sha=$(git rev-parse --verify "refs/trusted/staging^{commit}")
+          fi
+
+          input_ref=$(printf '%s' "$INPUT_REF" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          if [ -z "$input_ref" ]; then
+            sha=$(git rev-parse --verify "HEAD^{commit}")
+          else
+            # Reject refspecs (e.g. src:dst), flags, wildcards, traversal, or malformed refs.
+            if [[ ! "$input_ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] \
+              || [[ "$input_ref" == *".."* ]] \
+              || [[ "$input_ref" == *"//"* ]] \
+              || [[ "$input_ref" == *"/."* ]] \
+              || [[ "$input_ref" == */ ]] \
+              || [[ "$input_ref" == *. ]] \
+              || [[ "$input_ref" == *.lock ]] \
+              || ! git check-ref-format --allow-onelevel "$input_ref"; then
+              echo "::error::Invalid ref input: $input_ref" >&2
+              exit 1
+            fi
+
+            sha=""
+            if [[ "$input_ref" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+              sha=$(git rev-parse --verify -q "${input_ref}^{commit}" 2>/dev/null || true)
+            fi
+            if [ -z "$sha" ]; then
+              if [[ "$input_ref" == refs/heads/* ]] || [[ "$input_ref" == refs/tags/* ]]; then
+                git fetch --no-tags origin "+${input_ref}:refs/drover-resolve/target"
+                sha=$(git rev-parse --verify "refs/drover-resolve/target^{commit}")
+              elif [[ "$input_ref" == refs/* ]]; then
+                echo "::error::Unsupported ref namespace: $input_ref (expected commit SHA, branch, or tag)" >&2
+                exit 1
+              elif git fetch --no-tags origin "+refs/heads/${input_ref}:refs/drover-resolve/target" 2>/dev/null; then
+                sha=$(git rev-parse --verify "refs/drover-resolve/target^{commit}")
+              elif git fetch --no-tags origin "+refs/tags/${input_ref}:refs/drover-resolve/target" 2>/dev/null; then
+                sha=$(git rev-parse --verify "refs/drover-resolve/target^{commit}")
+              else
+                echo "::error::Unable to resolve ref input on origin: $input_ref" >&2
+                exit 1
+              fi
+            fi
+          fi
+
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Resolved target is not a valid 40-char commit SHA: $sha" >&2
+            exit 1
+          fi
+
+          trusted="false"
+          if git merge-base --is-ancestor "$sha" "$main_sha"; then
+            trusted="true"
+          elif [ -n "$staging_sha" ] && git merge-base --is-ancestor "$sha" "$staging_sha"; then
+            trusted="true"
+          fi
+          if [ "$trusted" != "true" ]; then
+            echo "::error::Refusing to build/sign untrusted commit $sha: target must be an ancestor of origin/main or origin/staging" >&2
+            exit 1
+          fi
+
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Verified trusted TestFlight target commit: $sha"
+
+  testflight:
+    needs: [resolve]
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging'
+    environment: testflight
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - name: Select Xcode
+        run: |
+          shopt -s nullglob
+          candidates=(/Applications/Xcode_*.app /Applications/Xcode.app)
+          if [ "${#candidates[@]}" -eq 0 ]; then
+            echo "::error::no Xcode installed on ${RUNNER_NAME:-runner}"
+            exit 1
+          fi
+          xcode=$(printf '%s\n' "${candidates[@]}" | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version
+      - name: Setup Rust iOS target
+        run: |
+          rustup target add aarch64-apple-ios
+          rustc --version && cargo --version
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Apple FFI XCFramework
+        run: bash scripts/build-apple-ffi.sh --release --platforms ios
+      - name: Build and export, uploading only when asked
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TESTFLIGHT_UPLOAD: ${{ inputs.upload }}
+          EXPORT_DIR: target/testflight-export
+        run: bash scripts/testflight.sh
+      - name: Upload exported IPA artifact
+        if: ${{ !inputs.upload }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: drover-ios-export
+          path: target/testflight-export
+          if-no-files-found: error
+          retention-days: 7

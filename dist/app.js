@@ -75,6 +75,8 @@ const state = {
   jobsPausedExpanded: localStorage.getItem('drover.jobs-paused-expanded') === '1',
   jobRunning: new Set(),
   opsBusy: new Set(),
+  extPrsExpanded: localStorage.getItem('drover.ext-prs-expanded') !== '0',
+  prActionBusy: new Set(),
 };
 
 function esc(s) {
@@ -1931,6 +1933,126 @@ function laneTelemetry(lane, q = null, nowSec = Math.floor(Date.now() / 1000)) {
   };
 }
 
+const LANE_ROLE_ALIASES = { rev: 'review', arch: 'architect' };
+const KNOWN_LANE_ROLES = new Set(['impl', 'fix', 'review', 'rev', 'design', 'architect', 'arch', 'spike', 'verify', 'check', 'checking', 'gate', 'job']);
+
+/** Normalize a lane role string (`rev` → `review`, `arch` → `architect`); returns '' for empty or generic `'lane'`. */
+function normalizeLaneRole(role) {
+  const r = String(role || '').trim().toLowerCase();
+  if (!r || r === 'lane') return '';
+  return LANE_ROLE_ALIASES[r] || r;
+}
+
+/** Parse a scheduled job lane name (`drv-<repo>-job-<job>`) into `{ repo, job }`, or null. */
+function parseJobLaneName(name, repoHint = '') {
+  const raw = String(name || '').trim();
+  if (!raw) return null;
+  const hint = String(repoHint || '').trim();
+  if (hint) {
+    const prefix = `drv-${hint}-job-`;
+    if (raw.startsWith(prefix) && raw.length > prefix.length) {
+      return { repo: hint, job: raw.slice(prefix.length) };
+    }
+  }
+  const m = /^drv-(.+?)-job-(.+)$/.exec(raw);
+  if (m && m[1] && m[2]) return { repo: m[1], job: m[2] };
+  return null;
+}
+
+/** Parse a drover issue lane name (`drv-<repo>-<issue>-<role>`) into `{ repo, issue, role }`, or null. */
+function parseIssueLaneName(name, repoHint = '', issueHint = 0) {
+  const raw = String(name || '').trim();
+  if (!raw.startsWith('drv-')) return null;
+  const hintRepo = String(repoHint || '').trim();
+  const hintIssue = posInt(issueHint);
+  if (hintRepo && hintIssue > 0) {
+    const prefix = `drv-${hintRepo}-${hintIssue}-`;
+    if (raw.startsWith(prefix) && raw.length > prefix.length) {
+      return { repo: hintRepo, issue: hintIssue, role: normalizeLaneRole(raw.slice(prefix.length)) };
+    }
+  }
+  if (hintIssue > 0) {
+    const m = new RegExp(`^drv-(.+)-${hintIssue}(?:-([A-Za-z][A-Za-z0-9_-]*))?$`).exec(raw);
+    if (m && m[1]) return { repo: m[1], issue: hintIssue, role: normalizeLaneRole(m[2]) };
+  }
+  const m = /^drv-(.+)-(\d+)-([A-Za-z][A-Za-z0-9_-]*)$/.exec(raw);
+  if (m && m[1] && posInt(m[2]) > 0 && KNOWN_LANE_ROLES.has(m[3].toLowerCase())) {
+    return { repo: m[1], issue: posInt(m[2]), role: normalizeLaneRole(m[3]) };
+  }
+  return null;
+}
+
+/** Look up an issue's title from queue entry, prebuilt map, queue list, issues list, or status/recent_done. */
+function lookupLaneIssueTitle(repo, issue, { q = null, queue = [], issues = [], status = null, recentDone = [], titlesByKey = null } = {}) {
+  const r = String(repo || '').trim();
+  const num = posInt(issue);
+  if (!r || !num) return '';
+  const qt = String(q?.title || '').trim();
+  if (qt) return qt;
+  if (titlesByKey && typeof titlesByKey.get === 'function') {
+    const hit = String(titlesByKey.get(queueKey(r, num)) || '').trim();
+    if (hit) return hit;
+  }
+  const picked = pickQueueEntry(queue, r, num);
+  if (picked?.title && String(picked.title).trim()) return String(picked.title).trim();
+  for (const list of [issues, recentDone, status?.recent_done, status?.queue, status?.issues]) {
+    if (!Array.isArray(list)) continue;
+    for (const it of list) {
+      if (it?.repo === r && posInt(it?.issue ?? it?.number) === num) {
+        const t = String(it?.title || '').trim();
+        if (t) return t;
+      }
+    }
+  }
+  return '';
+}
+
+/**
+ * Structured display model for `[lanes]` rows (no redundant `drv-*` prefix or duplicate `repo#issue`):
+ * - Issue lane (`issue > 0`): `{ kind: 'issue', repo, issue, job: '', title, role, rawName }`
+ * - Scheduled job lane (`issue == 0` / `drv-<repo>-job-<job>`): `{ kind: 'job', repo, issue: 0, job, title: '', role: 'job', rawName }`
+ * - Non-drover / fallback lane: `{ kind: 'fallback', repo, issue: 0, job: '', title: '', role, rawName }`
+ */
+function laneDisplay(lane, opts = {}) {
+  const rawName = String(lane?.name || '').trim();
+  const repoField = String(lane?.repo || '').trim();
+  const rawIssue = lane?.issue;
+  const explicitZeroIssue = rawIssue === 0 || rawIssue === '0';
+  const issueNum = posInt(rawIssue);
+  const explicitRole = normalizeLaneRole(lane?.role);
+
+  if (issueNum > 0) {
+    const parsed = parseIssueLaneName(rawName, repoField, issueNum);
+    const repo = repoField || parsed?.repo || '';
+    if (repo) {
+      const title = String(lane?.title || '').trim() || lookupLaneIssueTitle(repo, issueNum, opts);
+      const role = explicitRole || parsed?.role || '';
+      return { kind: 'issue', repo, issue: issueNum, job: '', title, role, rawName };
+    }
+  }
+
+  const jobParsed = parseJobLaneName(rawName, repoField);
+  if (jobParsed) {
+    return { kind: 'job', repo: jobParsed.repo, issue: 0, job: jobParsed.job, title: '', role: 'job', rawName };
+  }
+  const jobField = String(lane?.job || '').trim();
+  if (repoField && jobField) {
+    return { kind: 'job', repo: repoField, issue: 0, job: jobField, title: '', role: 'job', rawName };
+  }
+
+  if (!explicitZeroIssue) {
+    const parsed = parseIssueLaneName(rawName, repoField, 0);
+    if (parsed) {
+      const repo = repoField || parsed.repo;
+      const title = String(lane?.title || '').trim() || lookupLaneIssueTitle(repo, parsed.issue, opts);
+      const role = explicitRole || parsed.role || '';
+      return { kind: 'issue', repo, issue: parsed.issue, job: '', title, role, rawName };
+    }
+  }
+
+  return { kind: 'fallback', repo: repoField, issue: 0, job: '', title: '', role: explicitRole, rawName };
+}
+
 /**
  * Recently merged issues within `hours` (default 24h), newest first. Reads `recentDone` / `status.recent_done`,
  * merged queue entries, and `merged` events (deduped by repo#issue) so it works with both drover#96 and older servers.
@@ -2080,6 +2202,178 @@ function issueVerdicts(q, events = [], repo = q?.repo, issue = q?.issue) {
   }
   list.sort((a, b) => (b.ts || 0) - (a.ts || 0) || (b.seq || 0) - (a.seq || 0));
   return list;
+}
+
+/** Extract any tracked queue items embedded in `/api/v1/status` (top-level or per-repo). */
+function statusQueueItems(status) {
+  if (!status || typeof status !== 'object') return [];
+  const out = [];
+  if (Array.isArray(status.queue_items)) out.push(...status.queue_items);
+  if (Array.isArray(status.queue)) out.push(...status.queue);
+  for (const r of Array.isArray(status.repos) ? status.repos : []) {
+    if (Array.isArray(r?.queue_items)) {
+      for (const it of r.queue_items) out.push(it?.repo ? it : { ...it, repo: r.name });
+    }
+  }
+  return out;
+}
+
+/** Whether a tracked queue/issue item's PR is currently marked draft (checks item + `/api/v1/status` queue_items). */
+function isPrDraft(item, status = null) {
+  if (!item || typeof item !== 'object') return false;
+  if (item.pr_draft === true) return true;
+  const repo = String(item.repo || '').trim();
+  const issue = posInt(item.issue ?? item.number);
+  const prNum = posInt(item.pr_number);
+  if (!repo || (!issue && !prNum)) return false;
+  for (const sq of statusQueueItems(status)) {
+    if (!sq || sq.pr_draft !== true || sq.repo !== repo) continue;
+    if (issue && posInt(sq.issue) === issue) return true;
+    if (prNum && posInt(sq.pr_number) === prNum) return true;
+  }
+  return false;
+}
+
+/** Normalize one `repo.external_prs` entry from `/api/v1/status`. */
+function normalizeExternalPr(raw, repoName = '') {
+  if (!raw || typeof raw !== 'object') return null;
+  const repo = String(raw.repo || repoName || '').trim();
+  const number = posInt(raw.number ?? raw.pr ?? raw.pr_number);
+  if (!repo || !number) return null;
+  return {
+    repo,
+    number,
+    title: String(raw.title || '').trim(),
+    head_branch: String(raw.head_branch ?? raw.branch ?? '').trim(),
+    base_branch: String(raw.base_branch ?? '').trim(),
+    draft: Boolean(raw.draft ?? raw.pr_draft),
+    issue: posInt(raw.issue) || null,
+    author: String(raw.author || '').trim(),
+    url: String(raw.url || raw.pr_url || '').trim(),
+    updated_at: epochSecs(raw.updated_at ?? raw.created_at),
+    external: true,
+    tracked: false,
+  };
+}
+
+/**
+ * Collect outside-agent PRs (`repo.external_prs`) and tracked active draft PRs (`pr_draft: true`),
+ * deduplicated by `repo#pr`, filtered by `repoFilter` / `search`, and sorted with drafts first.
+ */
+function collectExternalAndDraftPrs({ status = null, queue = [], issues = [], repoFilter = '', search = '' } = {}) {
+  const byKey = new Map();
+  const issueByKey = new Map();
+  for (const it of Array.isArray(issues) ? issues : []) {
+    if (it?.repo && posInt(it?.number)) issueByKey.set(queueKey(it.repo, it.number), it);
+  }
+  for (const r of Array.isArray(status?.repos) ? status.repos : []) {
+    for (const raw of Array.isArray(r?.external_prs) ? r.external_prs : []) {
+      const pr = normalizeExternalPr(raw, r.name);
+      if (pr) byKey.set(`${pr.repo}#${pr.number}`, pr);
+    }
+  }
+  const trackedPool = [...activeQueueItems(queue), ...activeQueueItems(statusQueueItems(status))];
+  for (const q of trackedPool) {
+    const repo = String(q?.repo || '').trim();
+    const prNum = posInt(q?.pr_number);
+    if (!repo || !prNum) continue;
+    const key = `${repo}#${prNum}`;
+    const existing = byKey.get(key);
+    const issue = posInt(q?.issue) || null;
+    const iss = issue ? issueByKey.get(queueKey(repo, issue)) : null;
+    const draft = Boolean(q?.pr_draft) || isPrDraft(q, status);
+    if (existing) {
+      existing.tracked = true;
+      if (draft) existing.draft = true;
+      if (!existing.issue && issue) existing.issue = issue;
+      if (!existing.title) existing.title = String(iss?.title || q?.title || '').trim();
+      if (!existing.url && q?.pr_url) existing.url = String(q.pr_url).trim();
+    } else if (draft) {
+      byKey.set(key, {
+        repo,
+        number: prNum,
+        title: String(iss?.title || q?.title || '').trim(),
+        head_branch: String(q?.head_branch || q?.branch || '').trim(),
+        base_branch: String(q?.base_branch || '').trim(),
+        draft: true,
+        issue,
+        author: '',
+        url: String(q?.pr_url || '').trim(),
+        updated_at: epochSecs(q?.updated_at),
+        external: false,
+        tracked: true,
+      });
+    }
+  }
+  const qLower = String(search || '').trim().toLowerCase();
+  return [...byKey.values()]
+    .filter((p) => {
+      if (repoFilter && p.repo !== repoFilter) return false;
+      if (qLower) {
+        const hay = `${p.repo} #${p.number} pr #${p.number} ${p.issue ? `#${p.issue}` : ''} ${p.title} ${p.head_branch} ${p.base_branch} ${p.author} ${p.draft ? 'draft' : ''} ${p.external ? 'outside' : 'tracked'}`.toLowerCase();
+        if (!hay.includes(qLower)) return false;
+      }
+      return true;
+    })
+    .sort((a, b) =>
+      (b.draft ? 1 : 0) - (a.draft ? 1 : 0)
+      || (b.external ? 1 : 0) - (a.external ? 1 : 0)
+      || a.repo.localeCompare(b.repo)
+      || (b.updated_at || 0) - (a.updated_at || 0)
+      || a.number - b.number
+    );
+}
+
+/** Tally `{ draft, outside, total }` counts from a normalized list of external/draft PRs. */
+function tallyExternalPrs(items = []) {
+  let draft = 0;
+  let outside = 0;
+  for (const p of Array.isArray(items) ? items : []) {
+    if (p?.draft) draft++;
+    else if (p?.external) outside++;
+  }
+  return { draft, outside, total: draft + outside };
+}
+
+/** Per-repo `{ draft, outside, total }` counts across all repos in `status` + active `queue`. */
+function repoPrCounts(status = null, queue = []) {
+  const byRepo = new Map();
+  for (const p of collectExternalAndDraftPrs({ status, queue })) {
+    let c = byRepo.get(p.repo);
+    if (!c) {
+      c = { draft: 0, outside: 0, total: 0 };
+      byRepo.set(p.repo, c);
+    }
+    if (p.draft) c.draft++;
+    else if (p.external) c.outside++;
+    c.total = c.draft + c.outside;
+  }
+  return byRepo;
+}
+
+/** Compact non-zero pill parts (`draft N`, `outside M`) from a `{ draft, outside }` count object. */
+function prCountParts(counts) {
+  const parts = [];
+  if (counts?.draft > 0) parts.push({ kind: 'draft', count: counts.draft, text: `draft ${counts.draft}` });
+  if (counts?.outside > 0) parts.push({ kind: 'outside', count: counts.outside, text: `outside ${counts.outside}` });
+  return parts;
+}
+
+/** REST path for marking a draft PR ready for review. */
+function markPrReadyPath(repo, prNum) {
+  return `/api/v1/repos/${encodeURIComponent(String(repo || '').trim())}/pulls/${posInt(prNum)}/ready`;
+}
+
+/** Request payload for adopting an outside PR into Drover's queue via `from_pr`. */
+function adoptPrPayload(pr) {
+  const body = {
+    repo: String(pr?.repo || '').trim(),
+    from_pr: posInt(pr?.number ?? pr?.pr_number),
+    actor: 'ui',
+  };
+  const issue = posInt(pr?.issue);
+  if (issue) body.issue = issue;
+  return body;
 }
 // --- pure:end
 
@@ -2869,6 +3163,7 @@ function prInlineHtml(q, { ci = true } = {}) {
   const pr = href
     ? `<a class="lnk" href="${esc(href)}" target="_blank" rel="noopener" data-pr-link>PR #${n}</a>`
     : `<span class="lbl">PR #${n}</span>`;
+  const draft = isPrDraft(q, state.status) ? '<span class="lbl draft" data-pr-draft>draft</span>' : '';
   const sha = q.head_sha ? `<span class="lbl" data-head-sha title="${esc(q.head_sha)}">@${esc(String(q.head_sha).slice(0, 7))}</span>` : '';
   const ck = latestChecks(state.events || [], q.repo, q.issue ?? q.number);
   const ckSha = String(ck?.data?.head_sha || '');
@@ -2876,7 +3171,7 @@ function prInlineHtml(q, { ci = true } = {}) {
   const checks = chip
     ? `<span class="lbl ${chip.pass ? 'ok' : 'bad'}" data-checks="${chip.pass ? 'pass' : 'fail'}"${chip.title ? ` title="${esc(chip.title)}"` : ''}>${esc(chip.text)}</span>`
     : '';
-  return `${pr} ${sha} ${checks} ${verdictBadge(q.last_verdict)} ${ci ? ciChipHtml(ciStatus(q, state.events || [])) : ''}`.replace(/\s+$/, '');
+  return `${pr}${draft ? ` ${draft}` : ''} ${sha} ${checks} ${verdictBadge(q.last_verdict)} ${ci ? ciChipHtml(ciStatus(q, state.events || [])) : ''}`.replace(/\s+$/, '');
 }
 
 const CI_TONE_CLASS = { pass: 'ok', fail: 'bad', pending: 'paused', neutral: 'skip' };
@@ -3260,19 +3555,63 @@ function laneStateTone(st) {
   return '';
 }
 
+const ROLE_TONES = {
+  impl: 'g',
+  fix: 'a',
+  review: 'l',
+  verify: 'l',
+  design: 'c',
+  architect: 'p',
+  spike: 'p',
+  job: 'c',
+};
+
+/** Structured lane role pill (`impl`, `fix`, `review`, `design`, `architect`, `spike`, `job`, …). */
+function laneRoleBadge(role) {
+  const r = normalizeLaneRole(role);
+  if (!r) return '';
+  const tone = ROLE_TONES[r] || '';
+  return `<span class="lbl role${tone ? ` s-${tone}` : ''}" data-lane-role="${esc(r)}">${esc(r)}</span>`;
+}
+
+/** Stage + role pill(s) for lane metadata rows, deduplicating into a single pill when stage and role match. */
+function laneStageRoleHtml(stage, role) {
+  const s = String(stage || '').trim();
+  const r = normalizeLaneRole(role);
+  if (s && r && s === r) {
+    const tone = ROLE_TONES[r] || STAGE_TONES[s] || 'g';
+    return `<span class="lbl stage role s-${tone}" data-stage="${esc(s)}" data-lane-role="${esc(r)}">${esc(r)}</span>`;
+  }
+  return [stageBadge(s), laneRoleBadge(r)].filter(Boolean).join(' ');
+}
+
+/** Structured primary header for a `[lanes]` row: `repo · #issue` + title, `repo · job`, or fallback `name`. */
+function laneHeadHtml(disp) {
+  const tip = disp.rawName ? ` title="${esc(disp.rawName)}"` : '';
+  if (disp.kind === 'issue') {
+    const titleHtml = disp.title ? `<span class="lane-title" data-lane-title>${esc(disp.title)}</span>` : '';
+    return `<span class="rt lane-head" data-lane-head="issue"${tip}><span class="lane-id"><b>${esc(disp.repo)}</b> <span class="m">·</span> <b>#${esc(disp.issue)}</b></span>${titleHtml}</span>`;
+  }
+  if (disp.kind === 'job') {
+    return `<span class="rt lane-head" data-lane-head="job"${tip}><span class="lane-id"><b>${esc(disp.repo)}</b> <span class="m">·</span> <b>${esc(disp.job)}</b></span></span>`;
+  }
+  return `<span class="rt lane-head" data-lane-head="fallback"${tip}><span class="lane-id"><b>${esc(disp.rawName)}</b></span></span>`;
+}
+
 /** Compact lane telemetry badges for [lanes] rows: stage, role, provider/account, model, effort, tok/s, age, PR # (no raw cwd). */
-function laneMetaHtml(lane, q = null, nowSec = Math.floor(Date.now() / 1000)) {
+function laneMetaHtml(lane, q = null, nowSec = Math.floor(Date.now() / 1000), disp = null) {
   const t = laneTelemetry(lane, q, nowSec);
-  const stage = q?.stage || (['architect', 'design', 'verify'].includes(lane?.role) ? lane.role : '');
-  const prHref = t.prNumber ? anvilLink('pulls', lane?.repo, t.prNumber, t.prUrl) : '';
+  const d = disp || laneDisplay(lane, { q });
+  const stage = d.kind === 'job' ? '' : (q?.stage || (['architect', 'design', 'verify'].includes(d.role) ? d.role : ''));
+  const repo = d.repo || lane?.repo || '';
+  const prHref = t.prNumber ? anvilLink('pulls', repo, t.prNumber, t.prUrl) : '';
   const prHtml = t.prNumber
     ? (prHref
       ? `<a class="lnk" href="${esc(prHref)}" target="_blank" rel="noopener" data-pr-link>PR #${t.prNumber}</a>`
       : `<span class="lbl" data-pr-link>PR #${t.prNumber}</span>`)
     : '';
   const parts = [
-    stageBadge(stage),
-    t.role && t.role !== stage ? `<span class="lbl" data-lane-role>${esc(t.role)}</span>` : '',
+    laneStageRoleHtml(stage, d.role),
     t.providerAccount ? `<span class="lbl" data-lane-acct>${esc(t.providerAccount)}</span>` : '',
     t.model ? `<span class="lbl lane-model" data-lane-model title="${esc(t.model)}">${esc(t.model)}</span>` : '',
     t.effort ? `<span class="lbl" data-lane-effort>${esc(t.effort)}</span>` : '',
@@ -3284,16 +3623,24 @@ function laneMetaHtml(lane, q = null, nowSec = Math.floor(Date.now() / 1000)) {
   return `<span class="rs wrap lane-meta">${parts.join(' ')}</span>`;
 }
 
-/** Lane detail drawer header: telemetry badges, issue/PR links, stop & kill (with confirmation) controls. */
+/** Lane detail drawer header: structured summary, raw Shed session ID, telemetry badges, issue/PR links, stop & kill controls. */
 function laneSheetHeaderHtml(lane, q = null, nowSec = Math.floor(Date.now() / 1000)) {
   const t = laneTelemetry(lane, q, nowSec);
-  const stage = q?.stage || (['architect', 'design', 'verify'].includes(lane?.role) ? lane.role : '');
-  const issueNum = posInt(lane?.issue);
-  const issueHref = lane?.repo && issueNum ? anvilLink('issues', lane.repo, issueNum, q?.issue_url) : '';
-  const prHref = t.prNumber ? anvilLink('pulls', lane?.repo, t.prNumber, t.prUrl) : '';
+  const disp = laneDisplay(lane, {
+    q,
+    queue: state.queue,
+    issues: state.issues,
+    status: state.status,
+    recentDone: state.recentDone,
+  });
+  const stage = disp.kind === 'job' ? '' : (q?.stage || (['architect', 'design', 'verify'].includes(disp.role) ? disp.role : ''));
+  const repo = disp.repo || lane?.repo || '';
+  const issueNum = disp.kind === 'issue' ? disp.issue : posInt(lane?.issue);
+  const issueHref = repo && issueNum ? anvilLink('issues', repo, issueNum, q?.issue_url) : '';
+  const prHref = t.prNumber ? anvilLink('pulls', repo, t.prNumber, t.prUrl) : '';
   const links = [
-    issueHref ? `<a class="lnk" href="${esc(issueHref)}" target="_blank" rel="noopener" data-issue-link>${esc(lane.repo)}#${issueNum}</a>`
-      : (lane?.repo && issueNum ? `<span class="lbl">${esc(lane.repo)}#${issueNum}</span>` : ''),
+    issueHref ? `<a class="lnk" href="${esc(issueHref)}" target="_blank" rel="noopener" data-issue-link>${esc(repo)}#${esc(issueNum)}</a>`
+      : (repo && issueNum ? `<span class="lbl">${esc(repo)}#${esc(issueNum)}</span>` : ''),
     t.prNumber ? (prHref
       ? `<a class="lnk" href="${esc(prHref)}" target="_blank" rel="noopener" data-pr-link>PR #${t.prNumber}</a>`
       : `<span class="lbl" data-pr-link>PR #${t.prNumber}</span>`) : '',
@@ -3301,8 +3648,7 @@ function laneSheetHeaderHtml(lane, q = null, nowSec = Math.floor(Date.now() / 10
   ].filter(Boolean);
   const badges = [
     t.state ? `<span class="tag ${laneStateTone(t.state)}" data-lane-state>${esc(t.state)}</span>` : '',
-    stageBadge(stage),
-    t.role && t.role !== stage ? `<span class="lbl" data-lane-role>${esc(t.role)}</span>` : '',
+    laneStageRoleHtml(stage, disp.role),
     t.providerAccount ? `<span class="lbl" data-lane-acct>${esc(t.providerAccount)}</span>` : '',
     t.model ? `<span class="lbl lane-model" data-lane-model title="${esc(t.model)}">${esc(t.model)}</span>` : '',
     t.effort ? `<span class="lbl" data-lane-effort>${esc(t.effort)}</span>` : '',
@@ -3312,8 +3658,18 @@ function laneSheetHeaderHtml(lane, q = null, nowSec = Math.floor(Date.now() / 10
     t.rss ? `<span class="lbl" data-lane-rss>${esc(t.rss)}</span>` : '',
     t.exit != null && !t.live ? `<span class="lbl ${t.exit === 0 ? 'ok' : 'bad'}" data-lane-exit>exit ${t.exit}</span>` : '',
   ].filter(Boolean);
+  const summaryHtml = disp.kind === 'issue'
+    ? `<p class="lane-sheet-sum" data-lane-sheet-summary><b>${esc(disp.repo)}</b> <span class="m">·</span> <b>#${esc(disp.issue)}</b>${disp.title ? ` <span class="lane-sheet-title">${esc(disp.title)}</span>` : ''}</p>`
+    : disp.kind === 'job'
+      ? `<p class="lane-sheet-sum" data-lane-sheet-summary><b>${esc(disp.repo)}</b> <span class="m">·</span> <b>${esc(disp.job)}</b></p>`
+      : '';
+  const shedHtml = disp.rawName
+    ? `<p class="lane-shed-row m">shed <code data-lane-shed>${esc(disp.rawName)}</code></p>`
+    : '';
   return `
     <div class="lane-hdr" data-lane-hdr="${esc(lane?.name || '')}">
+      ${summaryHtml}
+      ${shedHtml}
       ${badges.length ? `<div class="lane-meta-row" data-lane-meta>${badges.join(' ')}</div>` : ''}
       ${links.length ? `<p class="lnks">${links.join(' ')}</p>` : ''}
       <div class="bar lane-ctl" data-lane-controls>
@@ -3321,7 +3677,7 @@ function laneSheetHeaderHtml(lane, q = null, nowSec = Math.floor(Date.now() / 10
           <button id="lane-stop" type="button" data-lane-act="stop"><span>stop</span></button>
           <button id="lane-kill" type="button" class="bad" data-lane-act="kill"><span>kill</span></button>
         ` : ''}
-        ${lane?.repo && issueNum ? `<button id="lane-issue" type="button"><span>issue #${issueNum}</span></button>` : ''}
+        ${repo && issueNum ? `<button id="lane-issue" type="button"><span>issue #${issueNum}</span></button>` : ''}
         <button id="lane-refresh" type="button"><span>↻ tail</span></button>
       </div>
       ${t.live ? `
@@ -3373,6 +3729,84 @@ function doneSectionHtml(doneItems = [], { hours = 24, expanded = false, nowSec 
   }
   return `<details class="done-sec" data-done-sec${expanded ? ' open' : ''}>` +
     `<summary class="done-sum" data-done-toggle><span class="done-tw">▸</span><span>done · ${esc(label)} (${doneItems.length})</span></summary>` +
+    `${inner}</details>`;
+}
+
+/** Compact inline indicator pills (`draft N`, `outside M`) for a repo filter chip; empty when none. */
+function repoPrChipHintHtml(counts) {
+  const parts = prCountParts(counts);
+  if (!parts.length) return '';
+  return parts
+    .map((p) => `<i class="chip-pr ${p.kind}" data-repo-${p.kind}="${p.count}">${esc(p.text)}</i>`)
+    .join(' ');
+}
+
+/** Compact Queue header pill summarizing outside-agent & draft PRs in the current scope; empty when none. */
+function queuePrHeaderPillHtml(items = []) {
+  const counts = tallyExternalPrs(items);
+  const parts = prCountParts(counts);
+  if (!parts.length) return '';
+  const inner = parts
+    .map((p) => `<i class="chip-pr ${p.kind}" data-hdr-${p.kind}="${p.count}">${esc(p.text)}</i>`)
+    .join(' ');
+  return `<button type="button" class="ext-hdr-pill" data-ext-prs-jump title="outside-agent &amp; draft PRs"><span>${inner}</span></button>`;
+}
+
+/**
+ * Collapsible Queue `outside / draft PRs` strip with PR #, title, branch, `draft` / `outside` tags,
+ * Anvil link, and 1-tap `[mark ready]` + `[adopt]` actions. Gracefully hidden when `items` is empty.
+ */
+function externalPrsSectionHtml(items = [], { expanded = true, busy = null, nowSec = Math.floor(Date.now() / 1000) } = {}) {
+  if (!Array.isArray(items) || !items.length) return '';
+  const busySet = busy instanceof Set ? busy : new Set();
+  const counts = tallyExternalPrs(items);
+  const sumPills = prCountParts(counts)
+    .map((p) => `<span class="lbl ${p.kind}">${esc(p.text)}</span>`)
+    .join(' ');
+  let inner = '';
+  if (expanded) {
+    const rows = items.map((p) => {
+      const prNum = posInt(p.number);
+      const issueNum = posInt(p.issue);
+      const href = anvilLink('pulls', p.repo, prNum, p.url);
+      const prLink = href
+        ? `<a class="lnk" href="${esc(href)}" target="_blank" rel="noopener" data-ext-pr-link>PR #${prNum}</a>`
+        : `<span class="lbl" data-ext-pr-link>PR #${prNum}</span>`;
+      const tagHtml = [
+        p.draft ? '<span class="lbl draft" data-ext-tag="draft">draft</span>' : '',
+        p.external ? '<span class="lbl outside" data-ext-tag="outside">outside</span>' : '<span class="lbl queued" data-ext-tag="tracked">tracked</span>',
+      ].filter(Boolean).join(' ');
+      const brTitle = p.base_branch ? `${p.head_branch} → ${p.base_branch}` : p.head_branch;
+      const branchHtml = p.head_branch
+        ? `<span class="lbl ext-br" data-ext-branch title="${esc(brTitle)}">${esc(p.head_branch)}</span>`
+        : '';
+      const issueHtml = issueNum ? `<span class="lbl" data-ext-issue>#${issueNum}</span>` : '';
+      const authorHtml = p.author ? `<span class="m" data-ext-author>${esc(p.author)}</span>` : '';
+      const age = fmtAge(p.updated_at, nowSec);
+      const ageHtml = age ? `<span class="m" data-ext-age>${esc(age)}</span>` : '';
+      const readyKey = `ready:${p.repo}#${prNum}`;
+      const adoptKey = `adopt:${p.repo}#${prNum}`;
+      const readyBtn = p.draft
+        ? `<button type="button" class="btn-ready" data-pr-ready-repo="${esc(p.repo)}" data-pr-ready-num="${prNum}"${busySet.has(readyKey) ? ' disabled aria-busy="true"' : ''}><span>mark ready</span></button>`
+        : '';
+      const adoptBtn = p.external && !p.tracked && issueNum
+        ? `<button type="button" class="btn-adopt" data-pr-adopt-repo="${esc(p.repo)}" data-pr-adopt-num="${prNum}" data-pr-adopt-issue="${issueNum}"${busySet.has(adoptKey) ? ' disabled aria-busy="true"' : ''}><span>adopt</span></button>`
+        : '';
+      const acts = `${readyBtn}${adoptBtn}`;
+      return `
+        <div class="row ext-row" data-ext-pr-repo="${esc(p.repo)}" data-ext-pr-num="${prNum}">
+          ${spriteIcon(p.draft ? 'needs' : 'rev', p.draft ? '~' : '+')}
+          <div class="rm">
+            <span class="rt"><b>${esc(p.repo)}</b> ${prLink} ${esc(p.title || `(PR #${prNum})`)}</span>
+            <span class="rs wrap">${tagHtml} ${branchHtml} ${issueHtml} ${authorHtml} ${ageHtml}</span>
+          </div>
+          ${acts ? `<span class="row-act">${acts}</span>` : ''}
+        </div>`;
+    }).join('');
+    inner = `<div class="list ext-list" data-ext-prs-list>${rows}</div>`;
+  }
+  return `<details class="ext-sec" data-ext-prs-sec${expanded ? ' open' : ''}>` +
+    `<summary class="ext-sum" data-ext-prs-toggle><span class="ext-tw">▸</span><span>outside / draft PRs (${items.length})</span>${sumPills ? ` ${sumPills}` : ''}</summary>` +
     `${inner}</details>`;
 }
 
@@ -3531,6 +3965,7 @@ function renderQueue() {
         stage: q.stage || 'queued',
         pr_number: q.pr_number,
         pr_url: q.pr_url,
+        pr_draft: isPrDraft(q, state.status),
         head_sha: q.head_sha,
         last_verdict: q.last_verdict,
         round: q.round,
@@ -3540,7 +3975,7 @@ function renderQueue() {
         rank: ranks.get(`${q.repo}#${q.issue}`) || 0,
       };
     })
-    .filter((it) => matchesSearch(it.repo, it.number, it.title, it.labels, `${it.stage} ${it.waiting} ${blockedText(it.blocked)}`));
+    .filter((it) => matchesSearch(it.repo, it.number, it.title, it.labels, `${it.stage} ${it.waiting} ${blockedText(it.blocked)} ${it.pr_draft ? 'draft' : ''}`));
 
   const inProgressItems = enrichedQueue.filter((i) => IN_PROGRESS_STAGES.includes(i.stage));
   const queuedOnlyItems = enrichedQueue
@@ -3610,12 +4045,35 @@ function renderQueue() {
         </span>
       </div>`).join('');
 
+  const prCountsByRepo = repoPrCounts(state.status, state.queue);
+  const scopedExternalPrs = collectExternalAndDraftPrs({
+    status: state.status,
+    queue: state.queue,
+    issues: state.issues,
+    repoFilter: state.repoFilter,
+  });
+  const externalPrs = state.search
+    ? collectExternalAndDraftPrs({
+      status: state.status,
+      queue: state.queue,
+      issues: state.issues,
+      repoFilter: state.repoFilter,
+      search: state.search,
+    })
+    : scopedExternalPrs;
+  const extPrsExpanded = state.extPrsExpanded !== false;
+  const extPrsHtml = externalPrsSectionHtml(externalPrs, {
+    expanded: extPrsExpanded,
+    busy: state.prActionBusy,
+  });
+
   const activeRepos = repos.filter((r) => !r.paused);
   const selectedRepoObj = state.repoFilter ? repoByName.get(state.repoFilter) : null;
   const activeRepoChips = activeRepos.map((r) => {
     const isOn = state.repoFilter === r.name && state.queueFilter !== 'paused';
     const queueN = queueCountByRepo.get(r.name) || 0;
-    return `<button type="button" class="${isOn ? 'on' : ''}" data-active-repo="${esc(r.name)}"><span>● ${esc(r.name)} ${r.in_flight}/${r.configured_cap} · ${queueN}</span></button>`;
+    const prHint = repoPrChipHintHtml(prCountsByRepo.get(r.name));
+    return `<button type="button" class="${isOn ? 'on' : ''}" data-active-repo="${esc(r.name)}"><span>● ${esc(r.name)} ${r.in_flight}/${r.configured_cap} · ${queueN}${prHint ? ` ${prHint}` : ''}</span></button>`;
   }).join('');
 
   const doneHours = normalizeDoneHours(state.doneHours);
@@ -3640,6 +4098,7 @@ function renderQueue() {
       </div>`;
   } else if (state.queueFilter === 'queued') {
     bodySections = `
+      ${extPrsHtml}
       ${inProgressItems.length ? `<p class="sh g">in progress (${inProgressItems.length})</p><div class="list">${rowsHtml(inProgressItems)}</div>` : ''}
       <p class="sh">queued (${queuedOnlyItems.length}${state.repoFilter ? ` in ${esc(state.repoFilter)}` : ''})</p>
       <div class="list">
@@ -3648,6 +4107,7 @@ function renderQueue() {
       ${doneHtml}`;
   } else {
     bodySections = `
+      ${extPrsHtml}
       ${inProgressItems.length ? `<p class="sh g">in progress (${inProgressItems.length})</p><div class="list">${rowsHtml(inProgressItems)}</div>` : ''}
       ${queuedOnlyItems.length ? `<p class="sh">queued (${queuedOnlyItems.length})</p><div class="list">${rowsHtml(queuedOnlyItems)}</div>` : ''}
       ${doneHtml}
@@ -3667,6 +4127,7 @@ function renderQueue() {
   $('#main').innerHTML = `
     <div class="tabh">
       <span class="tw"><b>the paddock</b> <span class="m">· queue</span></span>
+      ${queuePrHeaderPillHtml(scopedExternalPrs)}
       ${setupBadgeHtml(state.setup)}
       <button id="btn-fleets" type="button"><span>fleets…</span></button>
       <button id="btn-drive" type="button"><span>drive now</span></button>
@@ -3720,6 +4181,47 @@ function renderQueue() {
   $('#btn-new-issue').addEventListener('click', openNewIssueSheet);
   $('#btn-clear-repo')?.addEventListener('click', () => { state.repoFilter = ''; state.issueLimit = 80; renderQueue(); });
   $('#btn-more-issues')?.addEventListener('click', () => { state.issueLimit += 100; renderQueue(); });
+
+  const main = $('#main');
+  main.querySelectorAll('[data-ext-prs-jump]').forEach((b) => {
+    b.addEventListener('click', () => {
+      if (state.queueFilter === 'paused') state.queueFilter = 'all';
+      if (state.extPrsExpanded === false) {
+        state.extPrsExpanded = true;
+        localStorage.setItem('drover.ext-prs-expanded', '1');
+        renderQueue();
+      }
+      document.querySelector('#main [data-ext-prs-sec]')?.scrollIntoView?.({ block: 'nearest' });
+    });
+  });
+
+  main.querySelectorAll('[data-ext-prs-sec]').forEach((el) => {
+    el.addEventListener('toggle', () => {
+      const next = Boolean(el.open);
+      if (next === (state.extPrsExpanded !== false)) return;
+      state.extPrsExpanded = next;
+      localStorage.setItem('drover.ext-prs-expanded', next ? '1' : '0');
+      renderQueue();
+    });
+  });
+
+  main.querySelectorAll('[data-pr-ready-repo]').forEach((b) => {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      markPrReady(b.dataset.prReadyRepo, Number(b.dataset.prReadyNum));
+    });
+  });
+
+  main.querySelectorAll('[data-pr-adopt-repo]').forEach((b) => {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      adoptExternalPr(
+        b.dataset.prAdoptRepo,
+        Number(b.dataset.prAdoptNum),
+        b.dataset.prAdoptIssue ? Number(b.dataset.prAdoptIssue) : null,
+      );
+    });
+  });
 
   document.querySelectorAll('[data-qf]').forEach((b) => {
     b.addEventListener('click', () => {
@@ -3965,6 +4467,55 @@ async function queueAction(act, repo, issue, extra = {}) {
   } catch (e) {
     showToast(`${act} failed: ${e.message}`, 'r');
     return false;
+  }
+}
+
+/** Marks a draft PR ready for review via `POST /api/v1/repos/{repo}/pulls/{pr}/ready`. */
+async function markPrReady(repo, prNum) {
+  const num = posInt(prNum);
+  const r = String(repo || '').trim();
+  if (!r || !num) return false;
+  const busy = state.prActionBusy || (state.prActionBusy = new Set());
+  const key = `ready:${r}#${num}`;
+  if (busy.has(key)) return false;
+  busy.add(key);
+  if (state.tab === 'queue') renderQueue();
+  try {
+    await api(markPrReadyPath(r, num), { method: 'POST', body: JSON.stringify({ actor: 'ui' }) });
+    showToast(`marked ${r} PR #${num} ready`, 'g');
+    refresh(true);
+    return true;
+  } catch (e) {
+    showToast(`mark ready failed: ${e.message}`, 'r');
+    return false;
+  } finally {
+    busy.delete(key);
+    if (state.tab === 'queue') renderQueue();
+  }
+}
+
+/** Adopts an outside-agent PR into Drover's queue via `from_pr` (`POST /api/v1/queue`). */
+async function adoptExternalPr(repo, prNum, issueNum = null) {
+  const num = posInt(prNum);
+  const r = String(repo || '').trim();
+  if (!r || !num) return false;
+  const busy = state.prActionBusy || (state.prActionBusy = new Set());
+  const key = `adopt:${r}#${num}`;
+  if (busy.has(key)) return false;
+  busy.add(key);
+  if (state.tab === 'queue') renderQueue();
+  const body = adoptPrPayload({ repo: r, number: num, issue: issueNum });
+  try {
+    await api('/api/v1/queue', { method: 'POST', body: JSON.stringify(body) });
+    showToast(body.issue ? `adopted ${r}#${body.issue} (PR #${num})` : `adopted ${r} PR #${num}`, 'g');
+    refresh(true);
+    return true;
+  } catch (e) {
+    showToast(`adopt failed: ${e.message}`, 'r');
+    return false;
+  } finally {
+    busy.delete(key);
+    if (state.tab === 'queue') renderQueue();
   }
 }
 
@@ -4273,14 +4824,33 @@ function renderLanes() {
   const activeN = groups.needs.length + groups.working.length + groups.gate.length;
 
   const qByKey = queueMapByKey(state.queue);
+  const titlesByKey = new Map();
+  const addTitle = (repo, num, title) => {
+    const r = String(repo || '').trim();
+    const n = posInt(num);
+    const t = String(title || '').trim();
+    if (r && n && t && !titlesByKey.has(queueKey(r, n))) titlesByKey.set(queueKey(r, n), t);
+  };
+  for (const it of state.issues || []) addTitle(it?.repo, it?.number ?? it?.issue, it?.title);
+  for (const it of state.closedIssues || []) addTitle(it?.repo, it?.number ?? it?.issue, it?.title);
+  for (const it of state.recentDone || []) addTitle(it?.repo, it?.issue ?? it?.number, it?.title);
+  for (const it of state.status?.recent_done || []) addTitle(it?.repo, it?.issue ?? it?.number, it?.title);
+  for (const it of state.status?.queue || []) addTitle(it?.repo, it?.issue ?? it?.number, it?.title);
+  for (const it of state.status?.issues || []) addTitle(it?.repo, it?.number ?? it?.issue, it?.title);
+
   const laneRow = (l) => {
-    const q = qByKey.get(queueKey(l.repo, l.issue)) || null;
+    const q = l.repo && posInt(l.issue) > 0 ? (qByKey.get(queueKey(l.repo, l.issue)) || null) : null;
+    const disp = laneDisplay(l, { q, titlesByKey, queue: state.queue });
+    const qEff = q || (disp.kind === 'issue' ? (qByKey.get(queueKey(disp.repo, disp.issue)) || null) : null);
+    const tip = l.name ? ` title="${esc(l.name)}"` : '';
+    const moKey = `${esc(`lane:${l.name}`)}${disp.kind === 'issue' ? ` ${esc(queueKey(disp.repo, disp.issue))}` : ''}`;
+    const spriteRole = ['rev', 'review', 'verify', 'architect', 'design'].includes(disp.role || l.role) ? 'rev' : 'impl';
     return `
-    <div class="row tap" data-lane-name="${esc(l.name)}" data-mo-key="${esc(`lane:${l.name}`)}${l.repo && l.issue ? ` ${esc(queueKey(l.repo, l.issue))}` : ''}">
-      ${spriteIcon(['rev', 'verify', 'architect', 'design'].includes(l.role) ? 'rev' : 'impl', '>')}
+    <div class="row tap" data-lane-name="${esc(l.name)}"${tip} data-mo-key="${moKey}">
+      ${spriteIcon(spriteRole, '>')}
       <div class="rm">
-        <span class="rt"><b>${esc(l.name)}</b> ${l.repo && l.issue ? `${esc(l.repo)}#${esc(l.issue)}` : ''}</span>
-        ${laneMetaHtml(l, q)}
+        ${laneHeadHtml(disp)}
+        ${laneMetaHtml(l, qEff, undefined, disp)}
       </div>
       <span class="tag ${laneStateTone(l.state)}">${esc(l.state)}</span>
     </div>`;
@@ -4782,9 +5352,13 @@ function openIssueSheet(it, focusBlockers = false) {
   const blockedBy = q?.blocked_by || [];
   const labels = (it.labels || []).map((l) => `<span class="lbl">${esc(l)}</span>`).join(' ');
   const waiting = q?.waiting || it.waiting;
-  const pr = q?.pr_number || it.pr_number;
+  const pr = posInt(q?.pr_number) || posInt(it.pr_number);
+  const prDraft = Boolean(pr && (isPrDraft(q, state.status) || isPrDraft(it, state.status)));
   const issueHref = anvilLink('issues', it.repo, it.number, q?.issue_url || it.url);
-  const prLine = prInlineHtml(q || { repo: it.repo, issue: it.number, pr_number: pr, pr_url: it.pr_url }, { ci: false });
+  const prLine = prInlineHtml(
+    q ? { ...q, pr_draft: prDraft } : { repo: it.repo, issue: it.number, pr_number: pr, pr_url: it.pr_url, pr_draft: prDraft },
+    { ci: false },
+  );
   const checks = latestChecks(state.events, it.repo, it.number);
   const verdicts = issueVerdicts(q, state.events || [], it.repo, it.number);
   const repoCfg = (state.status?.repos || []).find((r) => r.name === it.repo);
@@ -4812,6 +5386,7 @@ function openIssueSheet(it, focusBlockers = false) {
     </p>
     ${labels ? `<p>${labels}</p>` : ''}
     <div class="bar">
+      ${prDraft ? `<button id="iss-mark-ready" type="button" class="btn-ready" data-pr-ready-repo="${esc(it.repo)}" data-pr-ready-num="${posInt(pr)}"><span>mark ready</span></button>` : ''}
       ${canQueueAct
         ? `${isFirstInRepo(it.repo, it.number) ? '' : '<button id="iss-top" type="button"><span>move to top</span></button>'}
            <button id="iss-park" type="button"><span>${parked ? 'unpark' : 'park'}</span></button>
@@ -4838,6 +5413,9 @@ function openIssueSheet(it, focusBlockers = false) {
     const act = async (name, extra) => {
       if (await queueAction(name, it.repo, it.number, extra)) closeSheet();
     };
+    root.querySelector('#iss-mark-ready')?.addEventListener('click', async () => {
+      if (await markPrReady(it.repo, pr)) closeSheet();
+    });
     root.querySelector('#iss-enqueue')?.addEventListener('click', async () => {
       try {
         await api('/api/v1/queue', {
@@ -5517,7 +6095,10 @@ async function laneAction(act, name) {
 
 async function openLaneTail(name) {
   const lane = (state.lanes || []).find((l) => l.name === name) || { name };
-  const q = lane.repo && lane.issue ? queueEntry(lane.repo, lane.issue) : null;
+  const disp = laneDisplay(lane);
+  const issueRepo = disp.kind === 'issue' ? disp.repo : lane.repo;
+  const issueNum = disp.kind === 'issue' ? disp.issue : posInt(lane.issue);
+  const q = issueRepo && issueNum ? queueEntry(issueRepo, issueNum) : null;
   const loadTail = async (logHost) => {
     if (!logHost) return;
     logHost.innerHTML = '<p class="m">loading log tail…</p>';
@@ -5559,9 +6140,9 @@ async function openLaneTail(name) {
       else { killYes.disabled = false; killYes.removeAttribute('aria-busy'); }
     });
     root.querySelector('#lane-issue')?.addEventListener('click', () => {
-      if (!lane.repo || !lane.issue) return;
-      const iss = (state.issues || []).find((x) => x.repo === lane.repo && x.number === Number(lane.issue));
-      openIssueSheet(iss || { repo: lane.repo, number: Number(lane.issue), title: q?.title || `(issue #${lane.issue})`, body: '' });
+      if (!issueRepo || !issueNum) return;
+      const iss = (state.issues || []).find((x) => x.repo === issueRepo && x.number === issueNum);
+      openIssueSheet(iss || { repo: issueRepo, number: issueNum, title: q?.title || `(issue #${issueNum})`, body: '' });
     });
     root.querySelector('#lane-refresh')?.addEventListener('click', () => loadTail(logHost));
     loadTail(logHost);

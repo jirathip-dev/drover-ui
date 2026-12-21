@@ -1,3 +1,9 @@
 target/
 apple/DroverFFI/DroverFFIRust.xcframework/
 apple/DroverFFI/Sources/DroverFFI/drover_ffi.swift
+apple/.build/
+apple/DroverFFI/.build/
+apple/.swiftpm/
+apple/DroverFFI/.swiftpm/
+apple/App/Drover.xcodeproj/xcuserdata/
+apple/App/Drover.xcodeproj/project.xcworkspace/xcuserdata/
