@@ -14,6 +14,7 @@ use crate::model::fmt::ops::{SetupFilter, effective_job_status, has_live_job_lan
 use crate::model::fmt::{Tone, now_unix_secs, parse_labels, resolve_ask_text_reply};
 use crate::model::scene::{SceneRepoMode, SceneRepoModePill, ordered_scene_repos, scene_repo_mode_pill};
 use crate::model::theme::Palette;
+use crate::model::updater::UpdateState;
 
 /// Bounded hold window retaining an optimistic job-run lock after `POST /run` succeeds (or 409s)
 /// while waiting for the server to report a live lane or completed run (matches web `JOB_RUN_HOLD_MS`).
@@ -314,6 +315,7 @@ pub(crate) struct UiState {
     pub lightbox: Option<LightboxState>,
     pub lightbox_id: u64,
     pub active_input: Option<InputTarget>,
+    pub update: UpdateState,
 }
 
 /// Payload returned by [`crate::model::backend::DesktopBackend::load_older_events`].
@@ -372,6 +374,7 @@ impl UiState {
             lightbox: None,
             lightbox_id: 0,
             active_input: None,
+            update: UpdateState::Idle,
         }
     }
 

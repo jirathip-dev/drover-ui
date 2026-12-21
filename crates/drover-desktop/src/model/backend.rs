@@ -1,7 +1,7 @@
 //! Async Tokio backend bridging [`drover_client`] HTTP/SSE/cache operations to GPUI views.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -19,6 +19,10 @@ use crate::model::config::normalize_done_hours;
 use crate::model::controller::{JOB_RUN_HOLD_TIMEOUT, OlderEventsResponse};
 use crate::model::fmt::board::is_verdict_event_kind;
 use crate::model::fmt::{Tone, ops_summary};
+use crate::model::updater::{
+    AvailableUpdate, UpdateState, UpdaterConfig, check_for_update, install_and_relaunch_update, map_check_outcome,
+    running_app_bundle_path,
+};
 
 /// Page size used when scanning backwards for an issue's gate and verdict history.
 const ISSUE_EVENTS_PAGE_LIMIT: usize = 500;
@@ -156,6 +160,8 @@ pub(crate) enum BackendEvent {
         tone: Tone,
         close_sheet: Option<u64>,
     },
+    UpdateStateChanged(UpdateState),
+    UpdateReadyToRelaunch,
 }
 
 /// Isolated per-connection state so in-flight tasks from a previous server cannot mutate a reconnected session.
@@ -218,6 +224,7 @@ pub(crate) struct DesktopBackend {
     done_hours: Arc<AtomicU64>,
     next_job_run_id: Arc<AtomicU64>,
     job_run_hold_timeout_ms: Arc<AtomicU64>,
+    update_installing: Arc<AtomicBool>,
     tx: mpsc::UnboundedSender<SessionEvent>,
     rx: Mutex<Option<mpsc::UnboundedReceiver<SessionEvent>>>,
     watch_handle: Mutex<Option<JoinHandle<()>>>,
@@ -266,6 +273,7 @@ impl DesktopBackend {
             done_hours: Arc::new(AtomicU64::new(normalize_done_hours(done_hours))),
             next_job_run_id: Arc::new(AtomicU64::new(0)),
             job_run_hold_timeout_ms: Arc::new(AtomicU64::new(hold_ms)),
+            update_installing: Arc::new(AtomicBool::new(false)),
             tx,
             rx: Mutex::new(Some(rx)),
             watch_handle: Mutex::new(None),
@@ -881,6 +889,37 @@ impl DesktopBackend {
         });
     }
 
+    /// Checks GitHub Releases (`jirathip-dev/drover-ui`) for a newer macOS desktop build.
+    ///
+    /// When `silent` is `true` (startup check), up-to-date and transient network errors stay
+    /// quiet and only an available update is surfaced.
+    pub(crate) fn check_for_updates(&self, silent: bool) {
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            let outcome = check_for_update(&UpdaterConfig::production()).await;
+            if let Some(state) = map_check_outcome(outcome, silent) {
+                send_app_event(&tx, BackendEvent::UpdateStateChanged(state));
+            }
+        });
+    }
+
+    /// Downloads `SHA256SUMS` + `.app.tar.gz`, verifies SHA-256 and signature, atomically swaps
+    /// the enclosing `Drover.app`, and relaunches it.
+    pub(crate) fn install_update(&self, update: AvailableUpdate) {
+        if self.update_installing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let tx = self.tx.clone();
+        let flag = Arc::clone(&self.update_installing);
+        self.runtime.spawn(async move {
+            let res = run_install_and_relaunch(&tx, &update).await;
+            flag.store(false, Ordering::SeqCst);
+            if let Err(err) = res {
+                send_app_event(&tx, BackendEvent::UpdateStateChanged(UpdateState::Error(err)));
+            }
+        });
+    }
+
     fn snapshot_session(&self) -> (Arc<Session>, SessionTx) {
         let session = Arc::clone(&self.session.lock().unwrap_or_else(PoisonError::into_inner));
         let tx = SessionTx {
@@ -928,6 +967,33 @@ impl Drop for DesktopBackend {
             handle.abort();
         }
     }
+}
+
+fn send_app_event(tx: &mpsc::UnboundedSender<SessionEvent>, event: BackendEvent) {
+    tx.send(SessionEvent { session_id: 0, event }).ok();
+}
+
+async fn run_install_and_relaunch(
+    tx: &mpsc::UnboundedSender<SessionEvent>,
+    update: &AvailableUpdate,
+) -> Result<(), String> {
+    let Some(live_app) = running_app_bundle_path() else {
+        return Err("in-app updates require running Drover.app; install via Homebrew or download the DMG".to_owned());
+    };
+    let tag = update.tag.clone();
+    install_and_relaunch_update(update, &live_app, |stage| {
+        send_app_event(
+            tx,
+            BackendEvent::UpdateStateChanged(UpdateState::Installing {
+                tag: tag.clone(),
+                stage,
+            }),
+        );
+    })
+    .await?;
+    send_app_event(tx, BackendEvent::UpdateStateChanged(UpdateState::Restarting { tag }));
+    send_app_event(tx, BackendEvent::UpdateReadyToRelaunch);
+    Ok(())
 }
 
 async fn refresh_session(session: &Session, cache: Option<&SnapshotCache>, done_hours: &AtomicU64, tx: &SessionTx) {

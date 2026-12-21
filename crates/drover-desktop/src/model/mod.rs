@@ -7,6 +7,12 @@ pub(crate) mod fmt;
 pub(crate) mod keys;
 pub(crate) mod scene;
 pub(crate) mod theme;
+pub(crate) mod updater;
+pub(crate) mod updater_swap;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod updater_security_tests;
+#[cfg(test)]
+mod updater_tests;

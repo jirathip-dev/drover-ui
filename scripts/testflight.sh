@@ -66,7 +66,11 @@ if [ -n "${GITHUB_ACTIONS:-}" ]; then
   security default-keychain -d user -s "$kc"
 fi
 
-(umask 077 && printf '%s' "$ASC_KEY_P8" | base64 --decode > "$ASC_KEY_PATH")
+if [[ "$ASC_KEY_P8" == *"-----BEGIN"* ]]; then
+  (umask 077 && printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY_PATH")
+else
+  (umask 077 && printf '%s' "$ASC_KEY_P8" | base64 --decode > "$ASC_KEY_PATH")
+fi
 token=$(swift scripts/asc-token.swift)
 api() {
   curl -gsS --fail-with-body \

@@ -781,6 +781,7 @@ dependencies = [
  "futures-util",
  "gpui",
  "gpui_platform_macos",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",

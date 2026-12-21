@@ -363,7 +363,8 @@ fn render_settings_sheet(
     col = col.child(render_settings_connection(app, st, palette, cx));
     col = col.child(render_settings_quick_links(app, palette, cx));
     col = col.child(render_settings_schemes(app, st.schemes_expanded, palette, cx));
-    col.child(render_settings_packs(app, palette, cx))
+    col = col.child(render_settings_packs(app, palette, cx));
+    col.child(render_settings_updates(&app.ui.update, palette, cx))
 }
 
 fn render_settings_connection(
@@ -593,6 +594,139 @@ fn render_settings_packs(app: &DroverApp, palette: &Palette, cx: &mut Context<Dr
         .gap(px(6.0))
         .child(section_heading("sprite & scene pack", Tone::Purple, palette))
         .child(row)
+}
+
+fn render_settings_updates(
+    state: &crate::model::updater::UpdateState,
+    palette: &Palette,
+    cx: &mut Context<DroverApp>,
+) -> Div {
+    let build = crate::model::updater::BuildInfo::current().display_version();
+    let header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .child(section_heading("app updates", Tone::Accent, palette))
+        .child(pill(format!("v{build}"), hsla(palette.mute)));
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .pt(px(8.0))
+        .border_t_1()
+        .border_color(hsla(palette.line))
+        .child(header)
+        .child(render_updates_body(state, palette, cx))
+}
+
+fn render_updates_body(
+    state: &crate::model::updater::UpdateState,
+    palette: &Palette,
+    cx: &mut Context<DroverApp>,
+) -> Div {
+    use crate::model::updater::UpdateState;
+
+    let check_btn = |id: &'static str, label: &'static str, cx: &mut Context<DroverApp>| {
+        bracket_btn(id, label, palette, false, Some(Tone::Cyan), false)
+            .on_click(cx.listener(|this, _, _, cx| this.check_for_updates(cx)))
+    };
+    match state {
+        UpdateState::Idle => render_update_row(
+            "checks GitHub Releases (jirathip-dev/drover-ui)",
+            hsla(palette.mute),
+            Some(check_btn("upd-check", "check for updates", cx)),
+        ),
+        UpdateState::Checking => render_update_row("checking GitHub Releases…", hsla(palette.mute), None),
+        UpdateState::UpToDate { latest_tag } => {
+            let text = latest_tag
+                .as_deref()
+                .map_or_else(|| "✓ up to date".to_owned(), |t| format!("✓ up to date ({t})"));
+            render_update_row(
+                &text,
+                hsla(palette.ok),
+                Some(check_btn("upd-recheck", "check again", cx)),
+            )
+        }
+        UpdateState::Available(update) => render_available_update_row(update, palette, cx),
+        UpdateState::Installing { tag, stage } => render_update_row(
+            &format!("updating to {tag}: {}", stage.label()),
+            hsla(palette.warn),
+            None,
+        ),
+        UpdateState::Restarting { tag } => {
+            render_update_row(&format!("✓ installed {tag}, relaunching…"), hsla(palette.ok), None)
+        }
+        UpdateState::Error(msg) => div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(hsla(palette.bad))
+                    .child(msg.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .child(check_btn("upd-retry", "retry check", cx)),
+            ),
+    }
+}
+
+fn render_available_update_row(
+    update: &crate::model::updater::AvailableUpdate,
+    palette: &Palette,
+    cx: &mut Context<DroverApp>,
+) -> Div {
+    let upd = update.clone();
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(hsla(palette.accent))
+                .child(format!("update available: {}", update.tag)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(6.0))
+                .child(
+                    bracket_btn(
+                        "upd-install",
+                        "install & relaunch",
+                        palette,
+                        true,
+                        Some(Tone::Ok),
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.install_update(upd.clone(), cx))),
+                )
+                .child(
+                    bracket_btn("upd-recheck-avail", "recheck", palette, false, Some(Tone::Muted), false)
+                        .on_click(cx.listener(|this, _, _, cx| this.check_for_updates(cx))),
+                ),
+        )
+}
+
+fn render_update_row(message: &str, color: gpui::Hsla, action: Option<gpui::Stateful<Div>>) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(div().text_size(px(11.0)).text_color(color).child(message.to_owned()))
+        .when_some(action, ParentElement::child)
 }
 
 /// Renders the Ask mockup image Lightbox overlay when active.

@@ -41,7 +41,7 @@ pub fn run() -> ExitCode {
         prefs_path,
         cache_path,
     ) {
-        Ok(CliOutcome::Help(text)) => {
+        Ok(CliOutcome::Help(text) | CliOutcome::Version(text)) => {
             drop(writeln!(std::io::stdout(), "{text}"));
             ExitCode::SUCCESS
         }

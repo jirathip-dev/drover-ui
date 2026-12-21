@@ -62,6 +62,26 @@ pub(crate) fn render_header(app: &DroverApp, palette: &Palette, cx: &mut Context
         .child(render_header_actions(app, palette, cx))
 }
 
+fn render_header_update_pill(
+    app: &DroverApp,
+    palette: &Palette,
+    cx: &mut Context<DroverApp>,
+) -> Option<gpui::Stateful<Div>> {
+    use crate::model::updater::UpdateState;
+    let (label, tone) = match &app.ui.update {
+        UpdateState::Available(u) => (format!("update {}", u.tag), Tone::Accent),
+        UpdateState::Installing { stage, .. } => (format!("update: {}", stage.label()), Tone::Warn),
+        UpdateState::Restarting { .. } => ("relaunching…".to_owned(), Tone::Ok),
+        _ => return None,
+    };
+    Some(
+        bracket_btn("hdr-update", label, palette, true, Some(tone), false).on_click(cx.listener(|this, _, _, cx| {
+            this.ui.open_settings_sheet();
+            cx.notify();
+        })),
+    )
+}
+
 fn render_header_actions(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let show_light = app.ui.prefs.scene_open && app.ui.prefs.pack.has_outdoor_sky();
     div()
@@ -69,6 +89,7 @@ fn render_header_actions(app: &DroverApp, palette: &Palette, cx: &mut Context<Dr
         .flex_row()
         .items_center()
         .gap(px(6.0))
+        .when_some(render_header_update_pill(app, palette, cx), ParentElement::child)
         .when(show_light, |row| {
             row.child(
                 bracket_btn(

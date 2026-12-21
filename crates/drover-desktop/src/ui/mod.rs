@@ -31,6 +31,10 @@ use crate::model::fmt::{Tone, now_unix_secs, parse_blockers};
 use crate::model::keys::{KeyAction, KeyContext, KeyInput, map_key};
 use crate::model::scene::SceneNavGesture;
 use crate::model::theme::PackId;
+use crate::model::updater::{
+    AvailableUpdate, BuildInfo, NO_UPDATE_CHECK_ENV, acknowledge_startup_if_pending, recover_interrupted_swaps,
+    running_app_bundle_path, should_run_startup_update_check,
+};
 
 use self::input::{InputTarget, apply_paste_text, apply_text_key};
 use self::style::{MONO_FONT, hsla};
@@ -44,6 +48,13 @@ pub(crate) fn launch(config: LaunchConfig) -> Result<(), String> {
     let backend = DesktopBackend::connect(client_cfg, config.cache_path.clone(), config.saved_prefs.done_hours)?;
     let platform = Rc::new(gpui_platform_macos::MacPlatform::new(false));
     Application::with_platform(platform).run(move |cx: &mut App| {
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+
         let bounds = Bounds::centered(None, size(px(1180.0), px(820.0)), cx);
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -64,9 +75,10 @@ pub(crate) fn launch(config: LaunchConfig) -> Result<(), String> {
         }
         let prefs_path = config.prefs_path.clone();
         let prefs_can_persist = config.prefs_can_persist;
-        drop(cx.open_window(opts, move |window, cx| {
+        cx.open_window(opts, move |window, cx| {
             cx.new(|cx| DroverApp::new(ui_state, backend, prefs_path, prefs_can_persist, window, cx))
-        }));
+        })
+        .detach_and_log_err(cx);
         cx.activate(true);
     });
     Ok(())
@@ -123,6 +135,14 @@ impl DroverApp {
             }
         })
         .detach();
+        let app_bundle = running_app_bundle_path();
+        if should_run_startup_update_check(
+            &BuildInfo::current(),
+            app_bundle.as_deref(),
+            std::env::var_os(NO_UPDATE_CHECK_ENV).is_some(),
+        ) {
+            backend.check_for_updates(true);
+        }
         let mut app = Self {
             ui,
             backend,
@@ -136,6 +156,10 @@ impl DroverApp {
             scene_images: HashMap::new(),
         };
         app.sync_scene_animation(cx);
+        if let Some(bundle) = app_bundle.as_deref() {
+            drop(acknowledge_startup_if_pending(bundle));
+            drop(recover_interrupted_swaps(bundle));
+        }
         app
     }
 
@@ -394,29 +418,59 @@ impl DroverApp {
         cx.notify();
     }
 
-    fn on_backend_event(&mut self, msg: SessionEvent, cx: &mut Context<Self>) {
-        if !self.ui.accepts_session(msg.session_id) {
+    pub(crate) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if !self.ui.update.begin_check() {
             return;
         }
+        self.backend.check_for_updates(false);
+        cx.notify();
+    }
+
+    pub(crate) fn install_update(&mut self, update: AvailableUpdate, cx: &mut Context<Self>) {
+        if !self.ui.update.begin_install(&update.tag) {
+            return;
+        }
+        self.backend.install_update(update);
+        cx.notify();
+    }
+
+    fn on_backend_event(&mut self, msg: SessionEvent, cx: &mut Context<Self>) {
         match msg.event {
-            BackendEvent::BoardUpdated(state) => self.ui.apply_board_update(*state),
-            BackendEvent::RefreshDone => self.ui.loading = false,
-            BackendEvent::OlderEventsLoaded(resp) => self.ui.apply_older_events_response(resp),
-            BackendEvent::SetupRefreshed {
-                sheet_id,
-                applied,
-                result,
-            } => {
-                self.ui.finish_setup_refresh(sheet_id, applied, result);
+            BackendEvent::UpdateStateChanged(state) => {
+                if self.ui.update.apply_backend_state(state) {
+                    cx.notify();
+                }
+                return;
             }
-            BackendEvent::MutationFeedback {
-                message,
-                tone,
-                close_sheet,
-            } => {
-                self.ui.apply_mutation_feedback(message, tone, close_sheet);
+            BackendEvent::UpdateReadyToRelaunch => {
+                cx.quit();
+                return;
             }
-            other => self.handle_action_or_sheet_event(other),
+            event => {
+                if !self.ui.accepts_session(msg.session_id) {
+                    return;
+                }
+                match event {
+                    BackendEvent::BoardUpdated(state) => self.ui.apply_board_update(*state),
+                    BackendEvent::RefreshDone => self.ui.loading = false,
+                    BackendEvent::OlderEventsLoaded(resp) => self.ui.apply_older_events_response(resp),
+                    BackendEvent::SetupRefreshed {
+                        sheet_id,
+                        applied,
+                        result,
+                    } => {
+                        self.ui.finish_setup_refresh(sheet_id, applied, result);
+                    }
+                    BackendEvent::MutationFeedback {
+                        message,
+                        tone,
+                        close_sheet,
+                    } => {
+                        self.ui.apply_mutation_feedback(message, tone, close_sheet);
+                    }
+                    other => self.handle_action_or_sheet_event(other),
+                }
+            }
         }
         cx.notify();
     }

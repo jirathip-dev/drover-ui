@@ -7,6 +7,7 @@ pub mod cache;
 pub mod client;
 pub mod error;
 pub mod models;
+pub mod sha256;
 pub mod sse;
 pub mod state;
 pub mod stream;
@@ -25,6 +26,7 @@ pub use models::{
     QueueReorderRequest, QueueResponse, RecentDoneItem, RepoPauseRequest, RepoSetupSnapshot, RepoStatus, SetupGap,
     SetupSnapshot, SpikeDecision, SpikeState, StageVerdict, StatusSnapshot, UpdateConflict, UsageWindow, WorkflowState,
 };
+pub use sha256::{Sha256Hasher, sha256_file, sha256_hex};
 pub use sse::{MAX_FRAME, SseEvent, SseFrame, SseParser};
 pub use state::{
     BoardSnapshot, BoardState, ConnectionState, DEFAULT_MAX_EVENTS, DEFAULT_MAX_PAGINATED_EVENTS,

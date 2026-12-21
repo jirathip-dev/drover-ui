@@ -268,6 +268,7 @@ impl std::fmt::Debug for LaunchConfig {
 pub(crate) enum CliOutcome {
     Run(Box<LaunchConfig>),
     Help(String),
+    Version(String),
 }
 
 /// Result of loading persisted desktop preferences from disk.
@@ -291,7 +292,7 @@ impl Default for PrefsLoad {
 }
 
 /// CLI usage text.
-pub(crate) const CLI_HELP: &str = "Usage: drover-desktop [--url <URL>] [--actor <NAME>]\n\nEnvironment:\n  DROVER_URL           Base URL of the Drover server (default: http://127.0.0.1:7780)\n  DROVER_TOKEN         Optional Bearer token for authenticated proxies (pass via env, not argv)\n  DROVER_TOKEN_ORIGIN  Server origin (scheme://host[:port]) that DROVER_TOKEN is bound to\n  DROVER_ACTOR         Actor name recorded on write mutations (default: desktop)\n";
+pub(crate) const CLI_HELP: &str = "Usage: drover-desktop [--url <URL>] [--actor <NAME>] [-V|--version]\n\nEnvironment:\n  DROVER_URL              Base URL of the Drover server (default: http://127.0.0.1:7780)\n  DROVER_TOKEN            Optional Bearer token for authenticated proxies (pass via env, not argv)\n  DROVER_TOKEN_ORIGIN     Server origin (scheme://host[:port]) that DROVER_TOKEN is bound to\n  DROVER_ACTOR            Actor name recorded on write mutations (default: desktop)\n  DROVER_NO_UPDATE_CHECK  Set to any value to disable the silent startup GitHub Releases check\n";
 
 /// Default path for persisted preferences (`$HOME/.config/drover-desktop/prefs.json`).
 #[must_use]
@@ -497,6 +498,10 @@ pub(crate) fn parse_launch(
     while let Some(arg) = args.get(idx) {
         match arg.as_str() {
             "-h" | "--help" => return Ok(CliOutcome::Help(CLI_HELP.to_owned())),
+            "-V" | "--version" => {
+                let ver = crate::model::updater::BuildInfo::current().display_version();
+                return Ok(CliOutcome::Version(format!("drover-desktop {ver}")));
+            }
             "--url" | "--server" => {
                 idx += 1;
                 cli_url = non_blank(&next_flag_value(args, idx, arg)?);
