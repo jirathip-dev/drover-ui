@@ -284,6 +284,63 @@ mod tests {
         assert_eq!(frames[0].data, "ok");
     }
 
+    #[test]
+    fn handles_chunk_leading_lf_and_contiguous_crlf_frames() {
+        // Chunk starting with `\n` when `after_cr` is false must dispatch the frame, not drop the LF.
+        let mut p1 = SseParser::new("");
+        assert_eq!(p1.feed(b"event: update\ndata: a\n"), vec![]);
+        let frames = p1.feed(b"\n");
+        assert_eq!(
+            frames,
+            vec![SseFrame {
+                id: String::new(),
+                event: "update".into(),
+                data: "a".into(),
+            }]
+        );
+
+        // Multiple CRLF lines in one chunk must skip the LF after each CR without inserting blank lines.
+        let mut p2 = SseParser::new("");
+        let crlf = p2.feed(b"event: update\r\ndata: a\r\ndata: b\r\n\r\n");
+        assert_eq!(
+            crlf,
+            vec![SseFrame {
+                id: String::new(),
+                event: "update".into(),
+                data: "a\nb".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn enforces_exact_frame_limits_and_field_edge_cases() {
+        // Buffered partial line equal to `limit` is allowed.
+        let mut exact_buf = SseParser::with_limit("", 16);
+        assert_eq!(exact_buf.feed(b"data: 0123456789"), vec![]);
+        let frames = exact_buf.feed(b"\n\n");
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].event, "message");
+        assert_eq!(frames[0].data, "0123456789");
+
+        // Multi-line frame whose raw lines fit `limit` and total value size equals `limit` succeeds;
+        // exceeding `limit` by 1 byte drops the frame.
+        let mut exact_size = SseParser::with_limit("", 10);
+        let ok = exact_size.feed(b"data: 1234\ndata: 5678\ndata: 90\n\n");
+        assert_eq!(ok.len(), 1);
+        assert_eq!(ok[0].data, "1234\n5678\n90");
+        assert_eq!(exact_size.feed(b"data: 1234\ndata: 5678\ndata: 901\n\n"), vec![]);
+
+        // Event-only frame dispatches with empty data; empty `id:` preserves prior `last_id`.
+        let mut fields = SseParser::new("");
+        let out = fields.feed(b"id: 42\nevent: ping\n\nid:\nevent: update\ndata: tick\n\n");
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].event, "ping");
+        assert_eq!(out[0].data, "");
+        assert_eq!(out[0].id, "42");
+        assert_eq!(out[1].id, "42");
+        assert_eq!(fields.last_id(), "42");
+    }
+
     type ParserState = (
         Vec<u8>,
         String,

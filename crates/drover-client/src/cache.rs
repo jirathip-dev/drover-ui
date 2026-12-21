@@ -325,4 +325,39 @@ mod tests {
             fs::remove_dir_all(dir).ok();
         }
     }
+
+    #[test]
+    fn load_and_clear_distinguish_not_found_from_other_io_errors() {
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                fs::remove_dir_all(&self.0).ok();
+            }
+        }
+
+        let missing = test_cache_path("missing.json");
+        let missing_cache = SnapshotCache::new(&missing);
+        assert_eq!(missing_cache.path(), missing.as_path());
+        missing_cache
+            .clear()
+            .expect("clearing a nonexistent cache file must succeed");
+
+        // Pointing SnapshotCache at a directory triggers a non-NotFound I/O error on both read and remove_file.
+        let dir = test_cache_path("dir-target");
+        let _guard = TempDirGuard(dir.parent().unwrap().to_path_buf());
+        fs::create_dir_all(&dir).unwrap();
+        let dir_cache = SnapshotCache::new(&dir);
+        let scope = CacheScope::new("http://127.0.0.1:7780", None);
+        assert!(matches!(dir_cache.load(&scope), Err(ClientError::Cache { .. })));
+        assert!(matches!(dir_cache.clear(), Err(ClientError::Cache { .. })));
+
+        // Incompatible schema version is ignored cleanly as None.
+        let bad_ver = dir.join("future.json");
+        fs::write(
+            &bad_ver,
+            br#"{"version":999,"server_url":"http://127.0.0.1:7780","saved_at":0,"snapshot":{}}"#,
+        )
+        .unwrap();
+        assert_eq!(SnapshotCache::new(&bad_ver).load(&scope).unwrap(), None);
+    }
 }

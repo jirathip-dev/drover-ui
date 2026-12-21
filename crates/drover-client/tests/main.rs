@@ -1,6 +1,7 @@
 //! Integration tests for `drover-client` against a local Axum mock Drover server.
 #![allow(clippy::unwrap_used, reason = "integration test helpers fail tests loudly")]
 
+mod bug_classes;
 mod mock;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

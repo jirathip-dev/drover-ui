@@ -11,6 +11,8 @@ pub(crate) mod updater;
 pub(crate) mod updater_swap;
 
 #[cfg(test)]
+mod bug_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod updater_security_tests;

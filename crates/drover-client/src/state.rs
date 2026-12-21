@@ -1171,4 +1171,204 @@ mod tests {
             "overlapping backwards reset must bump events_history_gen to invalidate outstanding pagination"
         );
     }
+
+    #[test]
+    fn snapshot_default_done_hours_and_uncapped_pagination_boundaries() {
+        let decoded: BoardSnapshot = serde_json::from_str("{}").expect("decode empty BoardSnapshot");
+        assert_eq!(decoded.done_hours, DEFAULT_DONE_HOURS);
+
+        // Uncapped BoardState (max_events == 0) must stay uncapped even when max_ceiling > 0.
+        let mut uncapped = BoardState::with_max_events(0);
+        let outcome = uncapped.apply_older_events_page(&[sample_event(3), sample_event(2), sample_event(1)], 2);
+        assert!(outcome.changed && !outcome.exhausted && !outcome.cap_reached);
+        assert_eq!(outcome.retained, 3);
+        assert_eq!(uncapped.max_events, 0);
+
+        // EventsPageLoaded on uncapped state must keep all merged events instead of truncating to 0.
+        let page_change = uncapped.reduce(ReducerAction::EventsPageLoaded(vec![sample_event(4)]));
+        assert!(page_change.changed);
+        assert_eq!(uncapped.snapshot.events.len(), 4);
+
+        // max_ceiling == 0 disables ceiling clamping while expanding max_events.
+        let mut capped = BoardState::with_max_events(2);
+        let expanded = capped.apply_older_events_page(&[sample_event(3), sample_event(2), sample_event(1)], 0);
+        assert!(expanded.changed && !expanded.exhausted && !expanded.cap_reached);
+        assert_eq!(expanded.retained, 3);
+        assert_eq!(capped.max_events, 3);
+    }
+
+    #[test]
+    fn error_state_queries_sse_ids_and_connection_should_refresh() {
+        let mut state = BoardState::default();
+        assert!(state.reduce(ReducerAction::ErrorOccurred("e1".into())).changed);
+        assert!(!state.reduce(ReducerAction::ErrorOccurred("e1".into())).changed);
+        assert!(state.reduce(ReducerAction::ErrorOccurred("e2".into())).changed);
+        assert!(state.reduce(ReducerAction::ErrorCleared).changed);
+        assert!(!state.reduce(ReducerAction::ErrorCleared).changed);
+
+        // Non-Live connection transition must not request refresh even when refresh_needed is already true.
+        assert!(
+            state
+                .reduce(ReducerAction::ConnectionChanged(ConnectionState::Live))
+                .should_refresh
+        );
+        let reconnecting = state.reduce(ReducerAction::ConnectionChanged(ConnectionState::Reconnecting));
+        assert!(reconnecting.connection_changed && !reconnecting.should_refresh);
+
+        // Empty SSE id does not populate last_event_id; repeated non-empty id reports unchanged.
+        let empty_id = state.reduce(ReducerAction::SseEventReceived(SseEvent::Other {
+            event: "ping".into(),
+            data: String::new(),
+            id: String::new(),
+        }));
+        assert!(!empty_id.changed && state.last_event_id.is_none());
+        let first_id = state.reduce(ReducerAction::SseEventReceived(SseEvent::Other {
+            event: "ping".into(),
+            data: String::new(),
+            id: "7".into(),
+        }));
+        assert!(first_id.changed && state.last_event_id.as_deref() == Some("7"));
+        let dup_id = state.reduce(ReducerAction::SseEventReceived(SseEvent::Other {
+            event: "ping".into(),
+            data: String::new(),
+            id: "7".into(),
+        }));
+        assert!(!dup_id.changed);
+
+        state.snapshot.lanes = vec![
+            LaneInfo {
+                name: "live-1".into(),
+                state: "working".into(),
+                ..LaneInfo::default()
+            },
+            LaneInfo {
+                name: "done-1".into(),
+                state: "done".into(),
+                ..LaneInfo::default()
+            },
+        ];
+        let live: Vec<&str> = state.live_lanes().into_iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(live, vec!["live-1"]);
+    }
+
+    fn sample_ask(id: &str, status: &str) -> AskRecord {
+        AskRecord {
+            id: id.into(),
+            repo: "r".into(),
+            issue: Some(1),
+            kind: "owner".into(),
+            question: "Proceed?".into(),
+            options: vec!["Yes".into()],
+            status: status.into(),
+            answer: None,
+            answered_by: None,
+            created_at: 10,
+            answered_at: None,
+            images: Vec::new(),
+        }
+    }
+
+    fn sample_repo(name: &str, paused: bool) -> RepoStatus {
+        RepoStatus {
+            name: name.into(),
+            provider: "anvil".into(),
+            slug: name.into(),
+            integration: "staging".into(),
+            paused,
+            auto_recovery: true,
+            recovery_active: false,
+            in_flight: 0,
+            effective_cap: 2,
+            configured_cap: 2,
+            queued: 0,
+            open_asks: 0,
+            web_url: String::new(),
+            max_rounds: 3,
+            heavy: false,
+            external_prs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn ask_answered_open_asks_and_repo_pause_optimistic_updates() {
+        let mut state = BoardState::default();
+        let a1 = sample_ask("a1", "open");
+        let a2 = sample_ask("a2", "open");
+        let a3 = sample_ask("a3", "answered");
+        state.snapshot.asks = vec![a1.clone(), a2.clone(), a3];
+        state.snapshot.status = Some(StatusSnapshot {
+            open_asks: vec![a1.clone(), a2.clone()],
+            repos: vec![sample_repo("r1", false), sample_repo("r2", false)],
+            ..StatusSnapshot::default()
+        });
+        assert_eq!(
+            state.open_asks().into_iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            vec!["a1", "a2"]
+        );
+
+        // Updating an ask that remains open updates it in place without dropping it or touching a2.
+        let mut still_open = a1.clone();
+        still_open.question = "Updated?".into();
+        assert!(state.reduce(ReducerAction::AskAnswered(still_open)).changed);
+        assert_eq!(state.snapshot.asks.len(), 3);
+        assert_eq!(state.snapshot.asks[0].question, "Updated?");
+        assert_eq!(state.snapshot.asks[1].question, "Proceed?");
+
+        // Answering a1 removes ONLY a1 from snapshot.asks (preserving open a2 and unrelated answered a3) and status.open_asks.
+        let mut answered = a1;
+        answered.status = "answered".into();
+        assert!(state.reduce(ReducerAction::AskAnswered(answered)).changed);
+        assert_eq!(
+            state.snapshot.asks.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            vec!["a2", "a3"]
+        );
+        assert_eq!(
+            state.open_asks().into_iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            vec!["a2"]
+        );
+        assert_eq!(state.snapshot.status.as_ref().unwrap().open_asks.len(), 1);
+        assert_eq!(state.snapshot.status.as_ref().unwrap().open_asks[0].id, "a2");
+
+        // Answering an unknown ask reports unchanged.
+        assert!(
+            !state
+                .reduce(ReducerAction::AskAnswered(sample_ask("a99", "answered")))
+                .changed
+        );
+
+        // Pausing r1 updates ONLY r1; unknown repo reports unchanged.
+        assert!(
+            state
+                .reduce(ReducerAction::RepoPauseUpdated(sample_repo("r1", true)))
+                .changed
+        );
+        let repos = &state.snapshot.status.as_ref().unwrap().repos;
+        assert!(repos[0].paused && !repos[1].paused);
+        assert!(
+            !state
+                .reduce(ReducerAction::RepoPauseUpdated(sample_repo("r99", true)))
+                .changed
+        );
+    }
+
+    #[test]
+    fn fold_live_events_checked_exact_boundaries() {
+        assert_eq!(fold_live_events_checked(&[], &[]), (Vec::new(), false));
+        let (seeded, replaced) = fold_live_events_checked(&[], &[sample_event(1)]);
+        assert!(replaced && seeded.len() == 1);
+
+        // Contiguous non-overlapping live advance (`oldest_fresh == newest_existing + 1`) merges without replacement.
+        let (contiguous, replaced_c) =
+            fold_live_events_checked(&[sample_event(3), sample_event(2)], &[sample_event(5), sample_event(4)]);
+        assert!(!replaced_c);
+        assert_eq!(contiguous.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![5, 4, 3, 2]);
+
+        // Equal newest sequence (`newest_fresh == newest_existing`) preserves older history without replacement.
+        let (same_head, replaced_s) = fold_live_events_checked(
+            &[sample_event(5), sample_event(4), sample_event(3)],
+            &[sample_event(5), sample_event(4)],
+        );
+        assert!(!replaced_s);
+        assert_eq!(same_head.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![5, 4, 3]);
+    }
 }
