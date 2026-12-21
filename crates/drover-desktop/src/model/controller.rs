@@ -217,15 +217,7 @@ impl LightboxState {
 
     /// Moves to the next image, wrapping around.
     pub(crate) fn step(&mut self, delta: isize) {
-        if self.images.is_empty() {
-            return;
-        }
-        let len = self.images.len();
-        self.index = if delta < 0 {
-            if self.index == 0 { len - 1 } else { self.index - 1 }
-        } else {
-            (self.index + 1) % len
-        };
+        self.index = wrap_lightbox_index(self.index, self.images.len(), delta);
     }
 
     /// Applies an async image load result, caching any fetched bytes for this ask and updating
@@ -249,6 +241,41 @@ impl LightboxState {
                     self.error = Some(err);
                 }
             }
+        }
+    }
+}
+
+const fn wrap_lightbox_index(index: usize, len: usize, delta: isize) -> usize {
+    if len == 0 {
+        return index;
+    }
+    if delta < 0 {
+        if index == 0 { len - 1 } else { index - 1 }
+    } else if index + 1 == len {
+        0
+    } else {
+        (index + 1) % len
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn verify_lightbox_step_wraps_safely() {
+        let len: usize = kani::any();
+        let init_idx: usize = kani::any();
+        let delta: isize = kani::any();
+        if len == 0 {
+            kani::assume(init_idx == 0);
+            assert_eq!(wrap_lightbox_index(init_idx, 0, delta), 0);
+        } else {
+            kani::assume(init_idx < len);
+            let next = wrap_lightbox_index(init_idx, len, delta);
+            assert!(next < len);
+            let back = wrap_lightbox_index(next, len, if delta < 0 { 1 } else { -1 });
+            assert_eq!(back, init_idx);
         }
     }
 }

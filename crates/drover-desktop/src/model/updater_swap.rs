@@ -213,16 +213,47 @@ pub(crate) fn next_tx_id() -> String {
     format!("{}-{seq}", std::process::id())
 }
 
+fn is_canonical_decimal_bytes(bytes: &[u8]) -> bool {
+    bytes.first().is_some_and(|&first| bytes.len() == 1 || first != b'0') && bytes.iter().all(u8::is_ascii_digit)
+}
+
 /// Parses a strict `<pid>-<seq>` transaction identifier with canonical decimal digits.
 #[must_use]
 pub(crate) fn parse_tx_id(raw: &str) -> Option<(u32, u64)> {
     let (pid_str, seq_str) = raw.split_once('-')?;
-    if seq_str.contains('-') {
+    if !is_canonical_decimal_bytes(pid_str.as_bytes()) || !is_canonical_decimal_bytes(seq_str.as_bytes()) {
         return None;
     }
     let pid = pid_str.parse::<u32>().ok()?;
     let seq = seq_str.parse::<u64>().ok()?;
-    (format!("{pid}-{seq}") == raw).then_some((pid, seq))
+    Some((pid, seq))
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn verify_parse_tx_id_strict_canonical_format() {
+        let bytes: [u8; 6] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= bytes.len());
+        let slice = &bytes[..len];
+        if is_canonical_decimal_bytes(slice) {
+            assert!(!slice.is_empty());
+            for &b in slice {
+                assert!(b.is_ascii_digit());
+            }
+            if slice.len() > 1 {
+                assert_ne!(slice[0], b'0');
+            }
+        } else {
+            let canonical =
+                !slice.is_empty() && slice.iter().all(u8::is_ascii_digit) && (slice.len() == 1 || slice[0] != b'0');
+            assert!(!canonical);
+        }
+    }
 }
 
 /// Generates a 64-char hex single-use token for startup acknowledgement verification.

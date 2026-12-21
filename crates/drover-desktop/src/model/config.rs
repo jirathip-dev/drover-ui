@@ -86,6 +86,40 @@ pub(crate) const fn normalize_done_hours(hours: u64) -> u64 {
     }
 }
 
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn verify_normalize_done_hours_idempotent_and_closed() {
+        let hours: u64 = kani::any();
+        let norm = normalize_done_hours(hours);
+        assert!(matches!(norm, 24 | 72 | 168));
+        assert_eq!(normalize_done_hours(norm), norm);
+        if matches!(hours, 24 | 72 | 168) {
+            assert_eq!(norm, hours);
+        }
+    }
+
+    #[kani::proof]
+    fn verify_scene_light_exact_three_cycle() {
+        let idx: u8 = kani::any();
+        kani::assume(idx < 3);
+        let start = match idx {
+            0 => SceneLight::Auto,
+            1 => SceneLight::Day,
+            _ => SceneLight::Night,
+        };
+        let step1 = start.next();
+        let step2 = step1.next();
+        let step3 = step2.next();
+        assert_ne!(step1, start);
+        assert_ne!(step2, start);
+        assert_ne!(step1, step2);
+        assert_eq!(step3, start);
+    }
+}
+
 /// Persistent desktop preferences saved to `~/.config/drover-desktop/prefs.json`.
 #[allow(
     clippy::struct_excessive_bools,

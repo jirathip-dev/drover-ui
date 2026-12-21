@@ -609,10 +609,14 @@ pub fn same_server_origin(lhs: &str, rhs: &str) -> bool {
     }
 }
 
+fn is_valid_segment_bytes(bytes: &[u8]) -> bool {
+    let valid_byte = |&b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
+    bytes.first().is_some_and(|&first| first != b'.') && bytes.iter().all(valid_byte)
+}
+
 /// Validates a single URL path segment against traversal or injection.
 pub(crate) fn safe_segment(segment: &str, context: &str) -> Result<String, ClientError> {
-    let valid_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
-    if segment.is_empty() || segment.starts_with('.') || !segment.chars().all(valid_char) {
+    if !is_valid_segment_bytes(segment.as_bytes()) {
         return Err(ClientError::BadUrl {
             url: format!("{context}/{segment}"),
         });
@@ -620,15 +624,28 @@ pub(crate) fn safe_segment(segment: &str, context: &str) -> Result<String, Clien
     Ok(segment.to_owned())
 }
 
+const fn hex_digit(nibble: u8) -> u8 {
+    match nibble {
+        0..=9 => b'0' + nibble,
+        _ => b'A' + (nibble - 10),
+    }
+}
+
+fn percent_encode_byte(byte: u8) -> ([u8; 3], usize) {
+    if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+        ([byte, 0, 0], 1)
+    } else {
+        ([b'%', hex_digit(byte >> 4), hex_digit(byte & 0x0f)], 3)
+    }
+}
+
 /// Percent-encodes a query parameter value (preserving RFC 3986 unreserved bytes).
 fn percent_encode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+    let mut out = String::with_capacity(input.len().saturating_mul(3));
     for byte in input.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            out.push(char::from(byte));
-        } else {
-            use std::fmt::Write as _;
-            write!(out, "%{byte:02X}").ok();
+        let (buf, len) = percent_encode_byte(byte);
+        for &b in buf.iter().take(len) {
+            out.push(char::from(b));
         }
     }
     out
@@ -728,6 +745,79 @@ fn truncate_chars(text: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     text.get(..end).unwrap_or_default().to_owned()
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn verify_safe_segment_blocks_traversal_and_injection() {
+        let bytes: [u8; 6] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= bytes.len());
+        let slice = &bytes[..len];
+
+        if is_valid_segment_bytes(slice) {
+            assert!(!slice.is_empty());
+            assert_ne!(slice[0], b'.');
+            for &b in slice {
+                assert!(b < 128);
+                assert!(b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+                assert!(!matches!(b, b'/' | b'\\' | b'?' | b'#' | b'%' | b' '));
+                assert!(!b.is_ascii_control());
+            }
+        } else {
+            let valid = !slice.is_empty()
+                && slice[0] != b'.'
+                && slice
+                    .iter()
+                    .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+            assert!(!valid);
+        }
+    }
+
+    #[kani::proof]
+    fn verify_percent_encode_rfc3986_safe() {
+        let byte: u8 = kani::any();
+        let (buf, len) = percent_encode_byte(byte);
+        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
+        if unreserved {
+            assert_eq!(len, 1);
+            assert_eq!(buf[0], byte);
+        } else {
+            assert_eq!(len, 3);
+            assert_eq!(buf[0], b'%');
+            assert!(buf[1].is_ascii_hexdigit() && !buf[1].is_ascii_lowercase());
+            assert!(buf[2].is_ascii_hexdigit() && !buf[2].is_ascii_lowercase());
+            let hex_val = |h: u8| if h <= b'9' { h - b'0' } else { h - b'A' + 10 };
+            assert_eq!((hex_val(buf[1]) << 4) | hex_val(buf[2]), byte);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn verify_truncate_chars_utf8_prefix_bound() {
+        let choice: u8 = kani::any();
+        kani::assume(choice < 4);
+        // Covers 1-byte ASCII, 2-byte UTF-8, 3-byte UTF-8, and 4-byte emoji boundaries.
+        let sample = match choice {
+            0 => "abcdef",
+            1 => "a\u{00E9}b\u{00E9}",
+            2 => "\u{2713}ok\u{2713}",
+            _ => "\u{1F680}x\u{1F680}",
+        };
+        let max_bytes: usize = kani::any();
+        kani::assume(max_bytes <= 16);
+
+        let out = truncate_chars(sample, max_bytes);
+        assert!(out.len() <= max_bytes);
+        assert!(sample.starts_with(&out));
+        if sample.len() <= max_bytes {
+            assert_eq!(out, sample);
+        }
+    }
 }
 
 #[cfg(test)]

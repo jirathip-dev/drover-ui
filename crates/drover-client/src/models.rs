@@ -56,6 +56,25 @@ pub enum IssueStage {
 }
 
 impl IssueStage {
+    /// Every [`IssueStage`] variant in canonical pipeline order.
+    pub const ALL: [Self; 15] = [
+        Self::Queued,
+        Self::Spike,
+        Self::Design,
+        Self::Architect,
+        Self::Impl,
+        Self::Checking,
+        Self::Review,
+        Self::Verify,
+        Self::Fix,
+        Self::ReadyToMerge,
+        Self::Merged,
+        Self::WaitingAsk,
+        Self::Parked,
+        Self::Closed,
+        Self::Unknown,
+    ];
+
     /// Canonical kebab-case stage name matching Drover's wire format.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -162,7 +181,7 @@ pub struct WorkflowState {
 }
 
 /// One queued issue returned by `GET /api/v1/queue`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct QueueEntry {
     pub repo: String,
     pub issue: u64,
@@ -720,6 +739,27 @@ pub struct QueueParkResult {
     pub ok: bool,
     pub parked: bool,
     pub changed: bool,
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(2)]
+    fn verify_issue_stage_in_flight_and_terminal_disjoint() {
+        let i: usize = kani::any();
+        let j: usize = kani::any();
+        kani::assume(i < IssueStage::ALL.len() && j < IssueStage::ALL.len());
+
+        let a = IssueStage::ALL[i];
+        let b = IssueStage::ALL[j];
+        assert!(!(a.is_in_flight() && a.is_terminal()));
+        assert!(!a.as_str().is_empty());
+        if i != j {
+            assert_ne!(a.as_str(), b.as_str());
+        }
+    }
 }
 
 #[cfg(test)]

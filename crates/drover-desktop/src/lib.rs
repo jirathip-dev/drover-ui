@@ -6,11 +6,11 @@
 //! `#[cfg(target_os = "macos")]`.
 
 #[cfg_attr(
-    not(target_os = "macos"),
+    not(all(target_os = "macos", feature = "gui")),
     allow(dead_code, reason = "model items are consumed by the macOS GPUI ui module")
 )]
 mod model;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "gui"))]
 mod ui;
 
 use std::io::Write;
@@ -60,7 +60,7 @@ pub fn run() -> ExitCode {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "gui"))]
 fn run_gui(config: crate::model::config::LaunchConfig) -> ExitCode {
     match ui::launch(config) {
         Ok(()) => ExitCode::SUCCESS,
@@ -71,7 +71,7 @@ fn run_gui(config: crate::model::config::LaunchConfig) -> ExitCode {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(all(target_os = "macos", feature = "gui")))]
 fn run_gui(_config: crate::model::config::LaunchConfig) -> ExitCode {
     drop(writeln!(
         std::io::stderr(),

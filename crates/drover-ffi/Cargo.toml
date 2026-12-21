@@ -42,6 +42,7 @@ toml.workspace = true
 # `extern "C"` FFI exports. `tests/lints.rs` enforces parity with root `Cargo.toml`.
 [lints.rust]
 unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [lints.clippy]
 all = { level = "deny", priority = -2 }

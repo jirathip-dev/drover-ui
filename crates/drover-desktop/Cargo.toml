@@ -15,6 +15,11 @@ path = "src/lib.rs"
 name = "drover-desktop"
 path = "src/main.rs"
 
+[features]
+# Native macOS GPUI shell; enabled by default, disabled for headless model verification (e.g. Kani).
+default = ["gui"]
+gui = ["dep:gpui", "dep:gpui_platform_macos"]
+
 [dependencies]
 drover-client.workspace = true
 reqwest.workspace = true
@@ -27,8 +32,8 @@ tokio.workspace = true
 reqwest = { workspace = true, features = ["native-tls"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-gpui.workspace = true
-gpui_platform_macos.workspace = true
+gpui = { workspace = true, optional = true }
+gpui_platform_macos = { workspace = true, optional = true }
 
 [dev-dependencies]
 axum.workspace = true
