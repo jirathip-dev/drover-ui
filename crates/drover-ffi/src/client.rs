@@ -290,6 +290,7 @@ impl DroverFfiClient {
         spike: bool,
         spike_timebox_secs: Option<u64>,
         actor: Option<String>,
+        from_pr: Option<u64>,
     ) -> Result<FfiQueueEntry, FfiError> {
         let req = QueueAddRequest {
             repo,
@@ -297,7 +298,7 @@ impl DroverFfiClient {
             actor,
             spike,
             spike_timebox_secs,
-            from_pr: None,
+            from_pr,
         };
         self.call(move |c| async move { c.queue_add(&req).await }).await
     }

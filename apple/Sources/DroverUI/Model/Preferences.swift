@@ -71,24 +71,19 @@ public struct AlertSettings: Codable, Equatable, Sendable {
 
 /// Non-secret user preferences persisted in `UserDefaults`.
 public struct UserPreferences: Equatable, Sendable {
-    public var mode: LookMode
+    public var followSystem = true
     public var scheme: SchemeID
-    public var pack: PackID
     public var doneWindow: DoneWindow
     public var groupByRepo: Bool
     public var alerts: AlertSettings
 
     public init(
-        mode: LookMode = .modern,
         scheme: SchemeID = .cleanDark,
-        pack: PackID = .farm,
         doneWindow: DoneWindow = .day,
         groupByRepo: Bool = true,
         alerts: AlertSettings = AlertSettings()
     ) {
-        self.mode = mode
         self.scheme = scheme
-        self.pack = pack
         self.doneWindow = doneWindow
         self.groupByRepo = groupByRepo
         self.alerts = alerts
@@ -112,24 +107,23 @@ public final class DefaultsPreferencesStore: PreferencesStore, @unchecked Sendab
     }
 
     public func load() -> UserPreferences {
-        let mode = defaults.string(forKey: prefix + "mode").flatMap(LookMode.init(rawValue:)) ?? .modern
-        let scheme = defaults.string(forKey: prefix + "scheme").flatMap(SchemeID.init(rawValue:)) ?? .cleanDark
-        let pack = defaults.string(forKey: prefix + "pack").flatMap(PackID.init(rawValue:)) ?? .farm
+        let scheme = defaults.string(forKey: prefix + "scheme").map(SchemeID.migrated) ?? .cleanDark
         let rawHours = defaults.object(forKey: prefix + "doneHours") as? Int
         let doneWindow = rawHours.flatMap { DoneWindow(rawValue: UInt64($0)) } ?? .day
         let groupByRepo = defaults.object(forKey: prefix + "groupByRepo") as? Bool ?? true
         let alerts: AlertSettings =
             defaults.data(forKey: prefix + "alerts").flatMap { try? JSONDecoder().decode(AlertSettings.self, from: $0) }
             ?? AlertSettings()
-        return UserPreferences(
-            mode: mode, scheme: scheme, pack: pack, doneWindow: doneWindow, groupByRepo: groupByRepo, alerts: alerts
+        var prefs = UserPreferences(
+            scheme: scheme, doneWindow: doneWindow, groupByRepo: groupByRepo, alerts: alerts
         )
+        prefs.followSystem = defaults.object(forKey: prefix + "systemAppearance") as? Bool ?? (defaults.string(forKey: prefix + "scheme") == nil)
+        return prefs
     }
 
     public func save(_ prefs: UserPreferences) {
-        defaults.set(prefs.mode.rawValue, forKey: prefix + "mode")
+        defaults.set(prefs.followSystem, forKey: prefix + "systemAppearance")
         defaults.set(prefs.scheme.rawValue, forKey: prefix + "scheme")
-        defaults.set(prefs.pack.rawValue, forKey: prefix + "pack")
         defaults.set(Int(prefs.doneWindow.rawValue), forKey: prefix + "doneHours")
         defaults.set(prefs.groupByRepo, forKey: prefix + "groupByRepo")
         if let encoded = try? JSONEncoder().encode(prefs.alerts) {

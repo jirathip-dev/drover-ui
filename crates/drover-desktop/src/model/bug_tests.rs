@@ -163,7 +163,7 @@ fn bug_47_settings_collapsible_schemes_and_limits_entry() {
         "reopening Settings must reset scheme picker collapsed"
     );
 
-    assert!(SchemeId::ALL.len() >= 12);
+    assert_eq!(SchemeId::ALL.len(), 3);
     for scheme in SchemeId::ALL {
         let pal = scheme.palette();
         assert_ne!(pal.bg.packed_rgba(), pal.fg.packed_rgba(), "scheme {}", scheme.id());

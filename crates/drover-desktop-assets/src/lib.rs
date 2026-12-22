@@ -1,7 +1,4 @@
 pub mod keys;
-pub mod localtime;
-pub mod scene_assets;
-pub mod scene_farm;
 pub mod theme;
 
 use serde::{Deserialize, Serialize};
@@ -26,58 +23,6 @@ impl Tab {
             Self::Events => "events",
             Self::Lanes => "lanes",
             Self::Jobs => "jobs",
-        }
-    }
-}
-
-/// Scene sky lighting mode for outdoor scenes (`A`, `day`, `night`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SceneLight {
-    #[default]
-    Auto,
-    Day,
-    Night,
-}
-
-impl SceneLight {
-    /// Cycles `auto -> day -> night -> auto`, matching the Web UI header toggle.
-    #[must_use]
-    pub const fn next(self) -> Self {
-        match self {
-            Self::Auto => Self::Day,
-            Self::Day => Self::Night,
-            Self::Night => Self::Auto,
-        }
-    }
-
-    /// Short header badge label.
-    #[must_use]
-    pub const fn badge(self) -> &'static str {
-        match self {
-            Self::Auto => "A",
-            Self::Day => "day",
-            Self::Night => "night",
-        }
-    }
-}
-
-/// Repo activity level driving scene mood/load badges and wind animation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SceneLoadLevel {
-    Calm,
-    Busy,
-    Held,
-}
-
-impl SceneLoadLevel {
-    /// Short cache key token.
-    #[must_use]
-    pub const fn key(self) -> &'static str {
-        match self {
-            Self::Calm => "calm",
-            Self::Busy => "busy",
-            Self::Held => "held",
         }
     }
 }

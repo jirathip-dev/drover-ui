@@ -6,8 +6,6 @@ use crate::model::fmt::ops::NormalizedSetup;
 use crate::model::fmt::{Tone, account_left_pct, parse_host_health, provider_lead_account, provider_short, quota_tone};
 use crate::model::theme::{Palette, RgbaColor};
 
-pub(crate) const MONO_FONT: &str = "SF Mono";
-
 #[must_use]
 pub(crate) fn hsla(color: RgbaColor) -> Hsla {
     rgba(color.packed_rgba()).into()
@@ -118,7 +116,7 @@ pub(crate) fn bracket_btn(
         .text_color(fg_col)
         .text_size(px(12.0))
         .when(!disabled, Styled::cursor_pointer)
-        .child(format!("[{}]", label.into()))
+        .child(label.into())
 }
 
 #[must_use]

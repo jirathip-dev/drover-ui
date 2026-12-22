@@ -27,6 +27,7 @@ path = "tests/main.rs"
 bindgen = ["uniffi/cli"]
 
 [dependencies]
+serde_json.workspace = true
 drover-client.workspace = true
 tokio.workspace = true
 uniffi.workspace = true
@@ -34,7 +35,6 @@ uniffi.workspace = true
 [dev-dependencies]
 axum.workspace = true
 futures-util.workspace = true
-serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 # Identical to workspace lints except `unsafe_code = "deny"` (not `forbid`) because UniFFI's scaffolding expands

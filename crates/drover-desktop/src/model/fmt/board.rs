@@ -628,32 +628,11 @@ impl EventFilter {
 
 #[must_use]
 pub(crate) fn event_matches_filter(ev: &EventRecord, filter: EventFilter) -> bool {
-    let k = ev.kind.as_str();
-    match filter {
-        EventFilter::All => true,
-        EventFilter::Important => {
-            matches!(
-                k,
-                "merged"
-                    | "ask-opened"
-                    | "ask-answered"
-                    | "checks-fail"
-                    | "review-fail"
-                    | "verify-fail"
-                    | "lane-failed"
-                    | "pr-opened"
-                    | "conflict"
-            ) || k.contains("fail")
-                || k.contains("error")
-        }
-        EventFilter::Asks => k.starts_with("ask"),
-        EventFilter::Merges => k == "merged" || k.starts_with("pr-") || k.contains("merge"),
-        EventFilter::Checks => {
-            k.starts_with("check") || k.starts_with("gate") || k.starts_with("review") || k.starts_with("verify")
-        }
-        EventFilter::Lanes => k.starts_with("lane"),
-        EventFilter::Queue => k.starts_with("queue") || k.starts_with("issue") || k.starts_with("stage"),
-    }
+    drover_client::event_in_group(
+        &ev.kind,
+        ev.data.get("body").and_then(Value::as_str).unwrap_or_default(),
+        filter.label(),
+    )
 }
 
 #[must_use]

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use drover_client::DEFAULT_MAX_PAGINATED_EVENTS;
 use serde::{Deserialize, Serialize};
 
-use crate::model::theme::{PackId, SchemeId};
+use crate::model::theme::SchemeId;
 
 static PREFS_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -15,7 +15,7 @@ pub(crate) const DEFAULT_ACTOR: &str = "desktop";
 
 pub(crate) const DEFAULT_DONE_HOURS: u64 = 24;
 
-pub(crate) use drover_desktop_assets::{SceneLight, Tab};
+pub(crate) use drover_desktop_assets::Tab;
 
 #[must_use]
 pub(crate) const fn normalize_done_hours(hours: u64) -> u64 {
@@ -41,22 +41,42 @@ mod kani_proofs {
         }
     }
 
+    fn pick(choice: u8, fallback: &str) -> String {
+        match choice {
+            0 => String::new(),
+            1 => " ".to_owned(),
+            _ => fallback.to_owned(),
+        }
+    }
+
     #[kani::proof]
-    fn verify_scene_light_exact_three_cycle() {
-        let idx: u8 = kani::any();
-        kani::assume(idx < 3);
-        let start = match idx {
-            0 => SceneLight::Auto,
-            1 => SceneLight::Day,
-            _ => SceneLight::Night,
+    #[kani::unwind(24)]
+    fn verify_prefs_sanitize_restores_defaults_and_is_idempotent() {
+        let url_choice: u8 = kani::any();
+        let actor_choice: u8 = kani::any();
+        let mut prefs = Prefs {
+            server_url: pick(url_choice, "http://h:1"),
+            actor: pick(actor_choice, "me"),
+            done_hours: kani::any(),
+            ..Prefs::default()
         };
-        let step1 = start.next();
-        let step2 = step1.next();
-        let step3 = step2.next();
-        assert_ne!(step1, start);
-        assert_ne!(step2, start);
-        assert_ne!(step1, step2);
-        assert_eq!(step3, start);
+        prefs.sanitize();
+        assert!(!prefs.server_url.trim().is_empty());
+        assert!(!prefs.actor.trim().is_empty());
+        if url_choice < 2 {
+            assert_eq!(prefs.server_url, DEFAULT_SERVER_URL);
+        } else {
+            assert_eq!(prefs.server_url, "http://h:1");
+        }
+        if actor_choice < 2 {
+            assert_eq!(prefs.actor, DEFAULT_ACTOR);
+        } else {
+            assert_eq!(prefs.actor, "me");
+        }
+        assert!(matches!(prefs.done_hours, 24 | 72 | 168));
+        let once = prefs.clone();
+        prefs.sanitize();
+        assert_eq!(prefs, once);
     }
 }
 
@@ -70,10 +90,7 @@ pub(crate) struct Prefs {
     pub server_url: String,
     pub actor: String,
     pub scheme: SchemeId,
-    pub pack: PackId,
     pub tab: Tab,
-    pub scene_open: bool,
-    pub scene_light: SceneLight,
     pub done_hours: u64,
     pub done_expanded: bool,
     pub repos_expanded: bool,
@@ -88,11 +105,8 @@ impl Default for Prefs {
         Self {
             server_url: DEFAULT_SERVER_URL.to_owned(),
             actor: DEFAULT_ACTOR.to_owned(),
-            scheme: SchemeId::CleanDark,
-            pack: PackId::Farm,
+            scheme: SchemeId::System,
             tab: Tab::Queue,
-            scene_open: false,
-            scene_light: SceneLight::Auto,
             done_hours: DEFAULT_DONE_HOURS,
             done_expanded: false,
             repos_expanded: false,
@@ -296,10 +310,7 @@ fn parse_prefs_object(map: &serde_json::Map<String, serde_json::Value>) -> (Pref
     parse_prefs_field(map, "server_url", &mut prefs.server_url, &mut invalid);
     parse_prefs_field(map, "actor", &mut prefs.actor, &mut invalid);
     parse_prefs_field(map, "scheme", &mut prefs.scheme, &mut invalid);
-    parse_prefs_field(map, "pack", &mut prefs.pack, &mut invalid);
     parse_prefs_field(map, "tab", &mut prefs.tab, &mut invalid);
-    parse_prefs_field(map, "scene_open", &mut prefs.scene_open, &mut invalid);
-    parse_prefs_field(map, "scene_light", &mut prefs.scene_light, &mut invalid);
     parse_prefs_field(map, "done_hours", &mut prefs.done_hours, &mut invalid);
     parse_prefs_field(map, "done_expanded", &mut prefs.done_expanded, &mut invalid);
     parse_prefs_field(map, "repos_expanded", &mut prefs.repos_expanded, &mut invalid);
@@ -561,6 +572,32 @@ mod tests {
                 CliOutcome::Version(s) => assert!(s.starts_with("drover-desktop "), "unexpected version: {s}"),
                 other => panic!("expected CliOutcome::Version, got {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn prefs_sanitize_restores_blank_fields_and_is_idempotent() {
+        for (url, actor, hours) in [
+            ("", " ", 0_u64),
+            (" ", "", 72),
+            ("http://h:1", "me", 168),
+            ("http://h:1", "me", 99),
+        ] {
+            let mut prefs = Prefs {
+                server_url: url.to_owned(),
+                actor: actor.to_owned(),
+                done_hours: hours,
+                ..Prefs::default()
+            };
+            prefs.sanitize();
+            let want_url = if url.trim().is_empty() { DEFAULT_SERVER_URL } else { url };
+            let want_actor = if actor.trim().is_empty() { DEFAULT_ACTOR } else { actor };
+            assert_eq!(prefs.server_url, want_url);
+            assert_eq!(prefs.actor, want_actor);
+            assert_eq!(prefs.done_hours, normalize_done_hours(hours));
+            let once = prefs.clone();
+            prefs.sanitize();
+            assert_eq!(prefs, once);
         }
     }
 }

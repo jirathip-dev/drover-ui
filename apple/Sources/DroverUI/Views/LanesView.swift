@@ -25,8 +25,8 @@ internal struct LanesView: View {
                 let lanes = model.filteredLanes
                 if lanes.isEmpty {
                     EmptyStateCard(
-                        icon: look.pack.laneIcon,
-                        title: "All lanes \(look.pack.idleWord)",
+                        icon: "list.bullet",
+                        title: "No live lanes",
                         subtitle: "No active or recent lanes match your filter."
                     )
                     .padding(.horizontal, 16)
@@ -35,7 +35,7 @@ internal struct LanesView: View {
                     let ended = lanes.filter { !$0.isLive }
 
                     if !live.isEmpty {
-                        sectionTitle("\(look.pack.activeWord.uppercased()) (\(live.count))")
+                        sectionTitle("LIVE LANES (\(live.count))")
                         ForEach(live) { lane in
                             LaneRowCard(lane: lane, model: model)
                                 .padding(.horizontal, 16)

@@ -34,3 +34,47 @@ pub use stream::{
     refresh_into_state_with_clocks, refresh_into_state_with_setup_clock, update_state_and_notify, watch_board,
     watch_board_with, watch_board_with_clocks, watch_board_with_generation,
 };
+
+/// Event chips shared by desktop and Apple. A failure also appears in Important.
+#[must_use]
+pub fn event_in_group(kind: &str, body: &str, group: &str) -> bool {
+    let ask = kind.starts_with("ask") || kind == "needs-decision";
+    match group {
+        "all" => true,
+        "important" => {
+            ask || matches!(kind, "merged" | "pr-opened" | "conflict")
+                || kind.contains("fail")
+                || kind.contains("error")
+                || (kind == "verdict" && body.starts_with("FAIL"))
+        }
+        "asks" => ask,
+        "merges" => kind == "merged",
+        "checks" => {
+            kind == "verdict"
+                || ["check", "gate", "review", "verify"]
+                    .iter()
+                    .any(|p| kind.starts_with(p))
+        }
+        "lanes" => kind.contains("lane") || kind.contains("spawn") || kind == "run-done",
+        "queue" => ["issue", "stage", "queue", "pr-"].iter().any(|p| kind.starts_with(p)),
+        _ => kind == group,
+    }
+}
+
+#[cfg(test)]
+mod parity {
+    #[test]
+    fn shared_event_cases() {
+        let cases: Vec<(String, String, Vec<String>)> =
+            serde_json::from_str(include_str!("../../../scripts/event-cases.json")).expect("valid event fixtures");
+        for (kind, body, expected) in cases {
+            for group in ["important", "asks", "merges", "checks", "lanes", "queue"] {
+                assert_eq!(
+                    super::event_in_group(&kind, &body, group),
+                    expected.iter().any(|g| g == group),
+                    "{kind} in {group}"
+                );
+            }
+        }
+    }
+}

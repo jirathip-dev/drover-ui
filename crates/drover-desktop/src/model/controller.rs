@@ -6,11 +6,10 @@ use drover_client::{
     QueueEntry, RecentDoneItem, RepoStatus, SetupSnapshot, merge_events,
 };
 
-use crate::model::config::{LaunchOverrides, OriginToken, Prefs, SceneLight, Tab, normalize_done_hours};
+use crate::model::config::{LaunchOverrides, OriginToken, Prefs, Tab, normalize_done_hours};
 use crate::model::fmt::board::{EventFilter, IssueSheetActions, issue_sheet_actions, pick_queue_entry};
 use crate::model::fmt::ops::{SetupFilter, effective_job_status, has_live_job_lane, saved_job_status};
 use crate::model::fmt::{Tone, now_unix_secs, parse_labels, queue_key, resolve_ask_text_reply};
-use crate::model::scene::{SceneRepoMode, SceneRepoModePill, ordered_scene_repos, scene_repo_mode_pill};
 use crate::model::theme::Palette;
 use crate::model::updater::UpdateState;
 
@@ -259,12 +258,12 @@ pub(crate) struct UiState {
     pub search: String,
     pub issue_limit: usize,
     pub event_filter: EventFilter,
-    pub scene_repo_idx: usize,
-    pub scene_repo_mode: SceneRepoMode,
     pub snoozed_asks: HashMap<String, i64>,
     pub ask_drafts: HashMap<String, String>,
     pub ask_feedback_open: HashSet<String>,
     pub ask_submitting: HashSet<String>,
+    pub dependencies: bool,
+    pub confirm_link: Option<(String, u64, u64)>,
     pub epic_collapsed: HashSet<String>,
     pub job_running: HashSet<String>,
     pub job_run_pending: HashMap<String, PendingJobRun>,
@@ -377,7 +376,7 @@ impl UiState {
             return false;
         }
         match target {
-            InputTarget::Search => self.sheet.is_none() && !self.prefs.scene_open && self.prefs.tab == Tab::Queue,
+            InputTarget::Search => self.sheet.is_none() && self.prefs.tab == Tab::Queue,
             InputTarget::AskReply(ask_id) => {
                 self.sheet.is_none()
                     && self.is_ask_open(ask_id)
@@ -414,41 +413,7 @@ impl UiState {
 
     pub(crate) fn select_tab(&mut self, tab: Tab) {
         self.prefs.tab = tab;
-        self.prefs.scene_open = false;
         self.clear_input();
-    }
-
-    pub(crate) fn toggle_scene(&mut self) {
-        self.prefs.scene_open = !self.prefs.scene_open;
-        self.clear_input();
-    }
-
-    #[must_use]
-    pub(crate) fn ordered_scene_repos(&self) -> Vec<&RepoStatus> {
-        ordered_scene_repos(self.known_repos(), &self.board.open_asks(), self.scene_repo_mode)
-    }
-
-    #[must_use]
-    pub(crate) fn scene_repo_mode_pill(&self) -> Option<SceneRepoModePill> {
-        scene_repo_mode_pill(self.known_repos(), &self.board.open_asks(), self.scene_repo_mode)
-    }
-
-    pub(crate) fn toggle_scene_repo_mode(&mut self) {
-        let cur_name = {
-            let cur = self.ordered_scene_repos();
-            cur.get(self.scene_repo_idx % cur.len().max(1)).map(|r| r.name.clone())
-        };
-        self.scene_repo_mode = self.scene_repo_mode.toggled();
-        let next = self.ordered_scene_repos();
-        self.scene_repo_idx = cur_name
-            .as_deref()
-            .and_then(|name| next.iter().position(|r| r.name == name))
-            .unwrap_or(0);
-    }
-
-    pub(crate) fn step_scene_repo(&mut self, delta: isize) {
-        let count = self.ordered_scene_repos().len();
-        self.scene_repo_idx = step_index(self.scene_repo_idx, count, delta);
     }
 
     pub(crate) fn set_done_hours(&mut self, hours: u64) {
@@ -773,7 +738,6 @@ impl UiState {
             prefs: std::mem::take(&mut self.prefs),
             overrides: std::mem::take(&mut self.overrides),
             credential: self.credential.take(),
-            scene_repo_mode: self.scene_repo_mode,
             job_run_hold_timeout: self.job_run_hold_timeout,
             toast: self.toast.take(),
             sheet_id: self.sheet_id,
@@ -819,6 +783,29 @@ impl UiState {
     #[must_use]
     pub(crate) fn is_issue_action_busy(&self, repo: &str, issue: u64) -> bool {
         self.queue_actions_busy.contains(&queue_key(repo, issue))
+    }
+
+    pub(crate) fn can_link(&self, repo: &str, issue: u64) -> bool {
+        let queued = self.find_queue_entry(repo, issue);
+        let open = self
+            .board
+            .snapshot
+            .issues
+            .iter()
+            .any(|i| i.repo == repo && i.number == issue && i.state == "open");
+        (queued.is_some() || open)
+            && !self.is_issue_enqueuing(repo, issue)
+            && queued.is_none_or(|q| {
+                q.stage == drover_client::IssueStage::Queued
+                    && q.pr_number.is_none()
+                    && q.lane.is_none()
+                    && q.blocked_by.is_empty()
+                    && q.waiting.is_none()
+            })
+    }
+
+    pub(crate) fn begin_link(&mut self, repo: &str, issue: u64) -> bool {
+        self.can_link(repo, issue) && self.enqueuing_issues.insert(queue_key(repo, issue))
     }
 
     pub(crate) fn begin_issue_action(&mut self, repo: &str, issue: u64) -> bool {
@@ -1365,8 +1352,7 @@ impl UiState {
     }
 
     pub(crate) fn needs_periodic_redraw(&mut self, now_sec: i64) -> bool {
-        let snooze_expired = self.prune_expired_snoozes(now_sec);
-        snooze_expired || (self.prefs.scene_open && self.prefs.scene_light == SceneLight::Auto)
+        self.prune_expired_snoozes(now_sec)
     }
 
     fn build_issue_sheet(

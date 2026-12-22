@@ -54,12 +54,11 @@ final class RecordingNotificationDispatcher: NotificationDispatcher, @unchecked 
     }
 }
 
-@Test func allSixteenWebColorSchemesAndFivePacksAreAvailable() {
-    #expect(SchemeID.allCases.count == 16)
-    #expect(PackID.allCases.count == 5)
+@Test func lightAndDarkAppearancesMatchTheirPalettes() {
+    #expect(SchemeID.allCases.count == 2)
     for scheme in SchemeID.allCases {
         #expect(!scheme.label.isEmpty)
-        let look = Look(scheme: scheme, mode: .modern, pack: .farm)
+        let look = Look(scheme: scheme)
         #expect(look.preferredColorScheme == (scheme.palette.dark ? .dark : .light))
     }
 }

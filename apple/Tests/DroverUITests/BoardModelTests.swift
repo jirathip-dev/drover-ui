@@ -82,8 +82,8 @@ private func makeModel(
     )
     #expect(model.isDemoMode)
     #expect(model.selectedTab == .lanes)
-    #expect(model.preferences.mode == .terminal)
-    #expect(model.preferences.scheme == .nord)
+    #expect(!model.preferences.followSystem)
+    #expect(model.preferences.scheme == .cleanDark)
     #expect(model.showLimits)
     #expect(model.snapshot.queue.count == 4)
     #expect(model.allOpenAsksCount == 1)
@@ -514,9 +514,9 @@ final class ControlledBoardService: BoardService, @unchecked Sendable {
         return try await inner.answerAsk(id: id, choice: choice, actor: actor)
     }
     func queueAdd(
-        repo: String, issue: UInt64, spike: Bool, spikeTimeboxSecs: UInt64?, actor: String?
+        repo: String, issue: UInt64, spike: Bool, spikeTimeboxSecs: UInt64?, actor: String?, fromPr: UInt64?
     ) async throws -> FfiQueueEntry {
-        try await inner.queueAdd(repo: repo, issue: issue, spike: spike, spikeTimeboxSecs: spikeTimeboxSecs, actor: actor)
+        try await inner.queueAdd(repo: repo, issue: issue, spike: spike, spikeTimeboxSecs: spikeTimeboxSecs, actor: actor, fromPr: fromPr)
     }
     func queueRemove(repo: String, issue: UInt64) async throws -> Bool {
         await pauseIfHeld()
@@ -1288,7 +1288,7 @@ final class TestReconnectClock: @unchecked Sendable {
     model.showBacklog = true
     model.showNewIssue = true
     #expect(model.filteredQueue.isEmpty)
-    #expect(model.openAsks.isEmpty)
+    #expect(!model.openAsks.isEmpty) // Owner asks remain visible across repository filters.
 
     // Connecting to server B must clear stale filters so server B's queue and asks are visible.
     try await model.connect(url: "https://server-b.example", token: "tok-b")

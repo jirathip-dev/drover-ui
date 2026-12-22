@@ -63,7 +63,7 @@ public protocol BoardService: AnyObject, Sendable {
     func setup(repo: String?) async throws -> FfiSetupSnapshot
     func answerAsk(id: String, choice: String, actor: String?) async throws -> FfiAskRecord
     func queueAdd(
-        repo: String, issue: UInt64, spike: Bool, spikeTimeboxSecs: UInt64?, actor: String?
+        repo: String, issue: UInt64, spike: Bool, spikeTimeboxSecs: UInt64?, actor: String?, fromPr: UInt64?
     ) async throws -> FfiQueueEntry
     func queueRemove(repo: String, issue: UInt64) async throws -> Bool
     func queueReorder(repo: String, order: [UInt64], actor: String?) async throws -> Bool

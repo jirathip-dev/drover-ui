@@ -62,24 +62,8 @@ fn render_header_update_pill(
 }
 
 fn render_header_actions(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let show_light = app.ui.prefs.scene_open && app.ui.prefs.pack.has_outdoor_sky();
     row(6.0)
         .when_some(render_header_update_pill(app, palette, cx), ParentElement::child)
-        .when(show_light, |r| {
-            r.child(
-                btn("hdr-light", app.ui.prefs.scene_light.badge(), palette, None).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.ui.prefs.scene_light = this.ui.prefs.scene_light.next();
-                        this.persist_prefs();
-                        cx.notify();
-                    },
-                )),
-            )
-        })
-        .child(
-            chip("hdr-scene", "scene", palette, app.ui.prefs.scene_open)
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_scene_view(cx))),
-        )
         .child(
             bracket_btn("hdr-refresh", "↻", palette, false, None, app.ui.loading).on_click(cx.listener(
                 |this, _, _, cx| {
@@ -349,7 +333,7 @@ fn render_ask_reply_row(spec: &AskReplySpec<'_>, palette: &Palette, cx: &mut Con
         )
 }
 
-pub(crate) fn render_bottom_nav(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
+pub(crate) fn render_nav(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let bar = row(8.0)
         .w_full()
         .px(px(14.0))
@@ -359,7 +343,7 @@ pub(crate) fn render_bottom_nav(app: &DroverApp, palette: &Palette, cx: &mut Con
         .border_color(hsla(palette.line))
         .justify_around();
     nav_tab_labels(app).into_iter().fold(bar, |b, (tab, label)| {
-        let active = !app.ui.prefs.scene_open && app.ui.prefs.tab == tab;
+        let active = app.ui.prefs.tab == tab;
         b.child(
             chip(format!("nav-{}", tab.label()), label, palette, active)
                 .on_click(cx.listener(move |this, _, _, cx| this.select_tab_view(tab, cx))),

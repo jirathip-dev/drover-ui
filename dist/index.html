@@ -7,9 +7,27 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon-192.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/favicon-light.png">
+<link rel="icon" type="image/png" sizes="16x16" media="(prefers-color-scheme: dark)" href="/favicon-dark.png">
 <link rel="apple-touch-icon" href="/icon-180.png">
 <title>drover</title>
-<style id="sch">:root{color-scheme:dark;--bg:#161616;--card:#1f1f1f;--edge:#3a3a3a;--line:#2a2a2a;--scrim:#00000099;--fg:#ececec;--mute:#a3a3a3;--l:#ececec;--link:#8ab4f8;--g:#769672;--a:#c5a370;--r:#bb776e;--p:#a295bb;--c:#6da1a5;--fk-l:#ececec;--fk-p:#b8abce;--fk-c:#8ab9bc;--fk-g:#9bb996;--fk-a:#d1b184}</style>
+<style id="sch">:root{color-scheme:dark;--bg:#161616;--card:#1f1f1f;--edge:#3a3a3a;--line:#2a2a2a;--scrim:#00000099;--fg:#ececec;--mute:#a3a3a3;--l:#ececec;--link:#8ab4f8;--g:#769672;--a:#c5a370;--r:#bb776e;--p:#a295bb;--c:#6da1a5;--fk-l:#ececec;--fk-p:#b8abce;--fk-c:#8ab9bc;--fk-g:#9bb996;--fk-a:#d1b184}  body,button,select,input,textarea{font-family:system-ui,sans-serif}
+  code,pre,.sha,.mono{font-family:ui-monospace,monospace}
+  #nav a>span::before,#nav a>span::after,button::before,button::after,a.btn::before,a.btn::after{content:""}
+  #nav a>span,button,.st,.row{border-radius:8px}
+  #nav a>span{text-transform:capitalize}
+  #all-repos{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;max-width:12rem}
+  .row .rs.wrap .lbl.paused{white-space:normal;overflow-wrap:anywhere;max-width:100%}
+  .stats.summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .stats.summary .st{min-width:0}
+  @media(min-width:760px){
+    #nav{position:sticky;top:0;bottom:auto;padding:0;justify-content:center;border:0}
+    #nav a{flex:0 1 130px;min-height:40px}
+    header{top:40px}
+    #strip{top:calc(40px + var(--hit) + var(--s1))}
+    .stats.summary{grid-template-columns:repeat(4,minmax(0,1fr))}
+  }
+</style>
 <link rel="stylesheet" href="/board.css">
 <style>
   /* Minor layout helpers layered cleanly on authentic board.css */
@@ -298,15 +316,34 @@
   .ext-row .row-act{flex-wrap:wrap;justify-content:flex-end}
   .ext-br{max-width:26ch;overflow:hidden;text-overflow:ellipsis}
   .btn-ready{color:var(--a)}.btn-adopt{color:var(--g)}
+  body,button,select,input,textarea{font-family:system-ui,sans-serif}
+  code,pre,.sha,.mono{font-family:ui-monospace,monospace}
+  #nav a>span::before,#nav a>span::after,button::before,button::after,a.btn::before,a.btn::after{content:""}
+  #nav a>span,button,.st,.row{border-radius:8px}
+  #nav a>span{text-transform:capitalize}
+  #all-repos{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;max-width:12rem}
+  .row .rs.wrap .lbl.paused{white-space:normal;overflow-wrap:anywhere;max-width:100%}
+  .stats.summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .stats.summary .st{min-width:0}
+  @media(min-width:760px){
+    #nav{position:sticky;top:0;bottom:auto;padding:0;justify-content:center;border:0}
+    #nav a{flex:0 1 130px;min-height:40px}
+    header{top:40px}
+    #strip{top:calc(40px + var(--hit) + var(--s1))}
+    .stats.summary{grid-template-columns:repeat(4,minmax(0,1fr))}
+  }
 </style>
 </head>
 <body>
-<svg id="sprites-host" class="hdefs" aria-hidden="true"></svg>
+<nav id="nav" aria-label="Primary">
+  <a href="#queue" data-tab="queue" class="on"><span id="nav-queue">queue</span></a>
+  <a href="#events" data-tab="events"><span>events</span></a>
+  <a href="#lanes" data-tab="lanes"><span>lanes</span></a>
+  <a href="#jobs" data-tab="jobs"><span id="nav-jobs">jobs</span></a>
+</nav>
 <header>
   <b>drover</b>
   <i id="dot" class="a" title="connecting"></i>
-  <button id="hlt" type="button" hidden aria-label="scene light"><span>A</span></button>
-  <button id="scb" type="button" aria-pressed="false" aria-label="scene mode"><span>scene</span></button>
   <button id="rf" type="button" aria-label="refresh"><span>↻</span></button>
   <button id="sysb" type="button" aria-haspopup="dialog" aria-label="settings"><span>⚙</span></button>
 </header>
@@ -317,18 +354,13 @@
 <p id="toast" hidden></p>
 <div id="cards"></div>
 <main id="main"></main>
-<nav id="nav" aria-label="Primary">
-  <a href="#queue" data-tab="queue" class="on"><span id="nav-queue">queue</span></a>
-  <a href="#events" data-tab="events"><span>events</span></a>
-  <a href="#lanes" data-tab="lanes"><span>lanes</span></a>
-  <a href="#jobs" data-tab="jobs"><span id="nav-jobs">jobs</span></a>
-</nav>
+
 <div id="sheet" hidden>
   <div class="sp">
     <p class="sh"><span id="sheet-title"></span><button id="sheet-close" class="sheet-close" type="button"><span>close</span></button></p>
     <div id="sheet-body" class="sb"></div>
   </div>
 </div>
-<script type="module" src="/app.js?v=29"></script>
+<script type="module" src="/app.js?v=30"></script>
 </body>
 </html>

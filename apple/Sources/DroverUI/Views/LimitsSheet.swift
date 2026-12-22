@@ -25,7 +25,7 @@ internal struct LimitsSheet: View {
                 .padding(16)
             }
             .background(Backdrop())
-            .navigationTitle(look.pack.barnTitle)
+            .navigationTitle("Limits & usage")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif

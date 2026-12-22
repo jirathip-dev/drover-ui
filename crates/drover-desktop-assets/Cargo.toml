@@ -1,6 +1,6 @@
 [package]
 name = "drover-desktop-assets"
-description = "Layer-0 pure-Rust theme packs, SVG scene assets, keymaps, and localtime helpers for drover-desktop."
+description = "Layer-0 pure-Rust colour schemes and keymaps for drover-desktop."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,7 +13,6 @@ doctest = false
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
 
 [lints]
 workspace = true

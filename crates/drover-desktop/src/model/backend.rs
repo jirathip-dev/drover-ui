@@ -422,6 +422,17 @@ impl DesktopBackend {
     }
 
     pub(crate) fn queue_add(&self, repo: String, issue: u64, actor: String, close_sheet_id: Option<u64>) {
+        self.queue_with_pr(repo, issue, actor, close_sheet_id, None);
+    }
+
+    pub(crate) fn queue_with_pr(
+        &self,
+        repo: String,
+        issue: u64,
+        actor: String,
+        close_sheet_id: Option<u64>,
+        from_pr: Option<u64>,
+    ) {
         self.spawn_ctx(move |ctx| async move {
             let req = QueueAddRequest {
                 repo: repo.clone(),
@@ -429,7 +440,7 @@ impl DesktopBackend {
                 actor: Some(actor),
                 spike: false,
                 spike_timebox_secs: None,
-                from_pr: None,
+                from_pr,
             };
             let res = ctx.client().queue_add(&req).await;
             let ok = res.is_ok();

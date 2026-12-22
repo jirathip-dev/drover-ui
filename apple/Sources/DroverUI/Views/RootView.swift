@@ -12,7 +12,11 @@ public struct RootView: View {
         self.model = model
     }
 
-    private var look: Look { model.look }
+    @Environment(\.colorScheme) private var systemScheme
+
+    private var look: Look {
+        model.preferences.followSystem ? Look(scheme: systemScheme == .dark ? .cleanDark : .cleanLight) : model.look
+    }
 
     public var body: some View {
         ZStack(alignment: .top) {
@@ -24,7 +28,7 @@ public struct RootView: View {
                 }
             }
             .environment(\.look, look)
-            .preferredColorScheme(look.preferredColorScheme)
+            .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
             .tint(look.palette.lead)
 
             if let notice = model.toast {
@@ -39,57 +43,57 @@ public struct RootView: View {
         .sheet(item: $model.selectedQueueItem) { item in
             IssueDetailSheet(entry: item, model: model)
                 .environment(\.look, look)
-                .preferredColorScheme(look.preferredColorScheme)
+                .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
         .sheet(item: $model.selectedLane) { lane in
             LaneDetailSheet(lane: lane, model: model)
                 .environment(\.look, look)
-                .preferredColorScheme(look.preferredColorScheme)
+                .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
         .sheet(item: $model.selectedEvent) { event in
             EventDetailSheet(event: event, model: model)
                 .environment(\.look, look)
-                .preferredColorScheme(look.preferredColorScheme)
+                .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
         .sheet(item: $model.selectedJob) { job in
             JobDetailSheet(job: job, model: model)
                 .environment(\.look, look)
-                .preferredColorScheme(look.preferredColorScheme)
+                .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
         .sheet(item: $model.selectedAskImage) { selection in
             AskLightboxSheet(selection: selection, model: model)
                 .environment(\.look, look)
-                .preferredColorScheme(look.preferredColorScheme)
+                .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
         .sheet(isPresented: $model.showBacklog) {
             BacklogSheet(model: model)
                 .environment(\.look, look)
-                .preferredColorScheme(look.preferredColorScheme)
+                .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
         .sheet(isPresented: $model.showNewIssue) {
             NewIssueSheet(model: model)
                 .environment(\.look, look)
-                .preferredColorScheme(look.preferredColorScheme)
+                .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
         .sheet(isPresented: $model.showLimits) {
             LimitsSheet(model: model)
                 .environment(\.look, look)
-                .preferredColorScheme(look.preferredColorScheme)
+                .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
         .sheet(isPresented: $model.showSetup) {
             SetupSheet(model: model)
                 .environment(\.look, look)
-                .preferredColorScheme(look.preferredColorScheme)
+                .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
         .sheet(isPresented: $model.showSettings) {
             SettingsSheet(model: model)
                 .environment(\.look, look)
-                .preferredColorScheme(look.preferredColorScheme)
+                .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
         .sheet(isPresented: $model.showServerSetup) {
             ServerSetupSheet(model: model)
                 .environment(\.look, look)
-                .preferredColorScheme(look.preferredColorScheme)
+                .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
                 .interactiveDismissDisabled(model.service == nil)
         }
         .task { await model.start() }
@@ -202,7 +206,7 @@ public struct RootView: View {
 
                 Section("System") {
                     Button { model.showLimits = true } label: {
-                        Label(look.pack.barnTitle, systemImage: "gauge.with.dots.needle.67percent")
+                        Label("Limits & usage", systemImage: "gauge.with.dots.needle.67percent")
                     }
                     Button { model.showSetup = true } label: {
                         Label("Setup & Gaps", systemImage: "checkmark.shield")
@@ -268,7 +272,7 @@ public struct RootView: View {
             Button { model.showLimits = true } label: {
                 Image(systemName: "gauge.with.dots.needle.67percent")
             }
-            .accessibilityLabel(look.pack.barnTitle)
+            .accessibilityLabel("Limits & usage")
 
             Button { model.showSettings = true } label: {
                 Image(systemName: "gearshape")

@@ -27,7 +27,7 @@ use crate::model::backend::{
     page_honours_before_seq,
 };
 use crate::model::config::{
-    CLI_HELP, CliOutcome, LaunchOverrides, OriginToken, Prefs, SceneLight, Tab, corrupt_backup_path, load_prefs,
+    CLI_HELP, CliOutcome, LaunchOverrides, OriginToken, Prefs, Tab, corrupt_backup_path, load_prefs,
     load_prefs_checked, normalize_done_hours, parse_launch, save_prefs, save_prefs_if_allowed,
 };
 use crate::model::controller::{
@@ -41,7 +41,6 @@ use crate::model::fmt::board::{
     lane_telemetry_tags, parse_lane_transcript, partition_queue_sections, pick_queue_entry, queue_map_by_key,
     queue_ranks, recent_done_items, workflow_steps,
 };
-use crate::model::fmt::localtime::{is_scene_night_at, local_hour_at, parse_posix_tz_offset, tzif_utc_offset_secs};
 use crate::model::fmt::ops::{
     SetupFilter, effective_job_status, group_jobs_by_repo, job_events_for, job_open_issue, job_timing, job_tone_tag,
     metric_trend, normalize_setup,
@@ -53,7 +52,7 @@ use crate::model::fmt::{
     parse_labels, provider_lead_account, quota_tone, window_left_pct,
 };
 use crate::model::keys::{KeyAction, KeyContext, KeyInput, apply_paste_text, map_key};
-use crate::model::theme::{PackId, RgbaColor, SchemeId};
+use crate::model::theme::{RgbaColor, SchemeId};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -91,8 +90,7 @@ fn config_cli_env_and_prefs_roundtrip() {
     let prefs = Prefs {
         server_url: "http://10.0.0.5:7780".to_owned(),
         actor: "alice".to_owned(),
-        scheme: SchemeId::Nord,
-        pack: PackId::Bush,
+        scheme: SchemeId::CleanDark,
         tab: Tab::Jobs,
         done_hours: 72,
         ..Prefs::default()
@@ -143,16 +141,13 @@ fn config_cli_env_and_prefs_roundtrip() {
         )
         .is_err()
     );
-    assert_eq!(SceneLight::Auto.next(), SceneLight::Day);
-    assert_eq!(SceneLight::Day.next(), SceneLight::Night);
-    assert_eq!(SceneLight::Night.next(), SceneLight::Auto);
     assert_eq!(normalize_done_hours(72), 72);
     assert_eq!(normalize_done_hours(168), 168);
     assert_eq!(normalize_done_hours(999), 24);
 }
 
 #[test]
-fn all_sixteen_schemes_and_five_packs_are_valid() {
+fn appearance_choices_are_valid() {
     let mut ids = HashSet::new();
     let mut labels = HashSet::new();
     for s in SchemeId::ALL {
@@ -161,27 +156,11 @@ fn all_sixteen_schemes_and_five_packs_are_valid() {
         let p = s.palette();
         assert_ne!(p.bg.packed_rgba(), p.fg.packed_rgba());
     }
-    assert_eq!(ids.len(), 16);
+    assert_eq!(ids.len(), 3);
 
     let c = RgbaColor::rgba(0x12_34_56, 0x80);
     assert_eq!(c.rgb_channels(), (0x12, 0x34, 0x56));
     assert_eq!(c.packed_rgba(), 0x12_34_56_80);
-
-    let mut pack_ids = HashSet::new();
-    for p in PackId::ALL {
-        assert!(pack_ids.insert(p.id()));
-        assert_ne!(p.queue_title(), "");
-        assert_ne!(p.lanes_title(), "");
-        assert_ne!(p.state_word("working"), "");
-        assert_ne!(p.row_glyph("impl"), "");
-        assert_ne!(p.scene_ascii("impl"), "");
-        let (sky, ground) = p.scene_backdrop(false);
-        assert_ne!(sky.packed_rgba(), ground.packed_rgba());
-    }
-    assert_eq!(pack_ids.len(), 5);
-    assert!(PackId::Farm.has_outdoor_sky());
-    assert!(PackId::Bush.has_outdoor_sky());
-    assert!(!PackId::Terminal.has_scene());
 }
 
 #[test]
@@ -197,16 +176,9 @@ fn keyboard_shortcuts_match_spec() {
     assert_eq!(map_key(plain("2"), board), Some(KeyAction::SwitchTab(Tab::Events)));
     assert_eq!(map_key(plain("3"), board), Some(KeyAction::SwitchTab(Tab::Lanes)));
     assert_eq!(map_key(plain("4"), board), Some(KeyAction::SwitchTab(Tab::Jobs)));
-    assert_eq!(map_key(plain("s"), board), Some(KeyAction::ToggleScene));
+    assert_eq!(map_key(plain("s"), board), None);
     assert_eq!(map_key(plain("/"), board), Some(KeyAction::FocusFilter));
     assert_eq!(map_key(plain("r"), board), Some(KeyAction::Refresh));
-
-    let scene = KeyContext {
-        scene_open: true,
-        ..board
-    };
-    assert_eq!(map_key(plain("left"), scene), Some(KeyAction::ScenePrevRepo));
-    assert_eq!(map_key(plain("right"), scene), Some(KeyAction::SceneNextRepo));
 
     let lb = KeyContext {
         lightbox_open: true,
@@ -515,10 +487,7 @@ fn setup_readiness_normalization_helper() {
 #[test]
 fn controller_state_and_lightbox_navigation() {
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
-    ui.toggle_scene();
-    assert!(ui.prefs.scene_open);
     ui.select_tab(Tab::Events);
-    assert!(!ui.prefs.scene_open);
     assert_eq!(ui.prefs.tab, Tab::Events);
 
     ui.snooze_ask("a1", 1000);
@@ -1238,50 +1207,6 @@ fn pr_diff_classifier_is_hunk_aware_for_plusplus_and_minusminus() {
 }
 
 #[test]
-fn scene_lighting_uses_local_time_and_tzif_posix_parsers() {
-    let noon_utc = 1_781_524_800_i64;
-    assert_eq!(local_hour_at(noon_utc, 0), 12);
-    assert_eq!(local_hour_at(noon_utc, 7 * 3600), 19);
-    assert_eq!(local_hour_at(noon_utc, -5 * 3600), 7);
-    assert_eq!(local_hour_at(noon_utc, -6 * 3600), 6);
-
-    assert!(!is_scene_night_at(SceneLight::Auto, noon_utc, 0));
-    assert!(is_scene_night_at(SceneLight::Auto, noon_utc, 7 * 3600));
-    assert!(!is_scene_night_at(SceneLight::Auto, noon_utc, -5 * 3600));
-    assert!(is_scene_night_at(SceneLight::Auto, noon_utc, -6 * 3600));
-    assert!(!is_scene_night_at(SceneLight::Day, noon_utc, 7 * 3600));
-    assert!(is_scene_night_at(SceneLight::Night, noon_utc, 0));
-
-    assert_eq!(parse_posix_tz_offset("UTC0", noon_utc), Some(0));
-    assert_eq!(parse_posix_tz_offset("<+07>-7", noon_utc), Some(7 * 3600));
-    assert_eq!(parse_posix_tz_offset("EST5", noon_utc), Some(-5 * 3600));
-    assert_eq!(parse_posix_tz_offset("IST-5:30", noon_utc), Some(5 * 3600 + 1800));
-    let jan_utc = 1_768_478_400_i64;
-    assert_eq!(
-        parse_posix_tz_offset("EST5EDT,M3.2.0,M11.1.0", noon_utc),
-        Some(-4 * 3600)
-    );
-    assert_eq!(
-        parse_posix_tz_offset("EST5EDT,M3.2.0,M11.1.0", jan_utc),
-        Some(-5 * 3600)
-    );
-
-    let mut tzif = Vec::new();
-    for _ in 0..2 {
-        tzif.extend_from_slice(b"TZif2");
-        tzif.extend_from_slice(&[0_u8; 15]);
-        for val in [0_u32, 0, 0, 0, 1, 4] {
-            tzif.extend_from_slice(&val.to_be_bytes());
-        }
-        tzif.extend_from_slice(&(7_i32 * 3600).to_be_bytes());
-        tzif.extend_from_slice(&[0_u8, 0]);
-        tzif.extend_from_slice(b"+07\0");
-    }
-    tzif.extend_from_slice(b"\n<+07>-7\n");
-    assert_eq!(tzif_utc_offset_secs(&tzif, noon_utc), Some(7 * 3600));
-}
-
-#[test]
 fn active_input_clears_when_switching_or_closing_sheets_and_tabs() {
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
 
@@ -1325,11 +1250,6 @@ fn active_input_clears_when_switching_or_closing_sheets_and_tabs() {
     assert_eq!(ui.active_input, None);
 
     ui.select_tab(Tab::Queue);
-    ui.active_input = Some(InputTarget::Search);
-    ui.toggle_scene();
-    assert_eq!(ui.active_input, None);
-
-    ui.toggle_scene();
     ui.active_input = Some(InputTarget::Search);
     ui.open_sheet(ActiveSheet::Fleets);
     assert_eq!(ui.active_input, None);
@@ -2099,14 +2019,12 @@ fn backlog_enqueue_failure_rolls_back_row_for_retry_and_run_job_error_includes_r
 }
 
 #[test]
-fn ask_reply_input_remains_valid_in_scene_mode_and_prunes_on_overlay() {
+fn ask_reply_input_remains_valid_and_prunes_on_overlay() {
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
     ui.board.snapshot.asks.push(make_test_ask("ask-42", "open", None));
-    ui.prefs.scene_open = true;
     let ask_target = InputTarget::AskReply("ask-42".to_owned());
 
     assert!(ui.is_input_valid(&ask_target));
-    assert!(!ui.is_input_valid(&InputTarget::Search));
     ui.active_input = Some(ask_target.clone());
     ui.prune_stale_input();
     assert_eq!(ui.active_input, Some(ask_target.clone()));
@@ -2466,15 +2384,9 @@ fn prefs_unknown_field_value_keeps_other_settings_without_corrupt_backup() {
     assert_eq!(loaded.prefs.actor, "alice");
     assert_eq!(loaded.prefs.done_hours, 72);
     assert!(!loaded.prefs.epic_group);
-    assert_eq!(loaded.prefs.scheme, SchemeId::CleanDark);
-    assert_eq!(loaded.prefs.pack, PackId::Farm);
+    assert_eq!(loaded.prefs.scheme, SchemeId::System);
     assert!(loaded.can_persist);
-    assert!(
-        loaded
-            .warning
-            .as_deref()
-            .is_some_and(|w| w.contains("scheme") && w.contains("pack"))
-    );
+    assert!(loaded.warning.as_deref().is_some_and(|w| w.contains("scheme")));
     assert!(
         !corrupt_backup_path(&path).exists(),
         "unknown enum value must not rename prefs.json to .corrupt"
@@ -5002,7 +4914,6 @@ fn reconnect_clears_server_filters_and_selections() {
     ui.queue_filter = QueueFilter::Paused;
     ui.search = "old-search".to_owned();
     ui.event_filter = EventFilter::Merges;
-    ui.scene_repo_idx = 1;
     ui.epic_collapsed.insert("legacy-epic".to_owned());
 
     ui.open_new_issue_sheet();
@@ -5016,7 +4927,6 @@ fn reconnect_clears_server_filters_and_selections() {
     assert_eq!(ui.queue_filter, QueueFilter::All);
     assert_eq!(ui.search, "");
     assert_eq!(ui.event_filter, EventFilter::All);
-    assert_eq!(ui.scene_repo_idx, 0);
     assert!(ui.epic_collapsed.is_empty());
     assert_eq!(ui.default_repo(), None);
 }
@@ -5106,7 +5016,6 @@ fn closed_or_removed_ask_prunes_ask_reply_keyboard_focus() {
 #[test]
 fn snoozed_ask_schedules_expiry_delay_and_triggers_redraw_on_quiet_board() {
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
-    assert!(!ui.prefs.scene_open);
     assert_eq!(ui.next_snooze_expiry_delay(1_000), None);
     assert!(!ui.needs_periodic_redraw(1_000));
 
@@ -5136,9 +5045,6 @@ fn snoozed_ask_schedules_expiry_delay_and_triggers_redraw_on_quiet_board() {
     assert!(ui.next_snooze_expiry_delay(3_000).is_some());
     ui.unsnooze_all();
     assert_eq!(ui.next_snooze_expiry_delay(3_000), None);
-    ui.prefs.scene_open = true;
-    ui.prefs.scene_light = SceneLight::Auto;
-    assert!(ui.needs_periodic_redraw(3_000));
 }
 
 #[test]

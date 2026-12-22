@@ -1,6 +1,6 @@
-about = "syntax, sync, XSS/hygiene lint, scheme/sprite asset integrity, and unit tests for drover-ui"
+about = "syntax, sync, XSS/hygiene lint, cross-client parity and appearance checks, and unit tests for drover-ui"
 fix = "run `node scripts/check-ui.mjs` and fix any reported syntax, asset, hygiene, or unit test failures"
 budget_secs = 60
 setup = ["node"]
-paths = ["dist/**", "web/**", "scripts/**"]
+paths = ["dist/**", "web/**", "scripts/**", "apple/Sources/**", "crates/drover-desktop/src/**", "crates/drover-client/src/**", "crates/drover-ffi/src/**"]
 run = "node scripts/check-ui.mjs && node --test scripts/ui.test.mjs"

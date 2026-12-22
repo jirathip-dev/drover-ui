@@ -10,7 +10,7 @@ use gpui::{Context, Div, Image, ImageFormat, div, img, px};
 use crate::model::controller::{ActiveSheet, LightboxState, SettingsSheetState};
 use crate::model::fmt::ops::{SetupFilter, normalize_setup};
 use crate::model::fmt::{Tone, fmt_age, now_unix_secs};
-use crate::model::theme::{PackId, Palette, SchemeId};
+use crate::model::theme::{Palette, SchemeId};
 
 use super::DroverApp;
 use super::input::{InputTarget, text_field_box};
@@ -81,7 +81,7 @@ fn sheet_title(sheet: &ActiveSheet) -> String {
         ActiveSheet::NewIssue(_) => "new issue".to_owned(),
         ActiveSheet::Backlog(b) => format!("backlog · {}", b.repo),
         ActiveSheet::Fleets => "fleets".to_owned(),
-        ActiveSheet::Limits { .. } => "limits & barn".to_owned(),
+        ActiveSheet::Limits { .. } => "limits & usage".to_owned(),
         ActiveSheet::Setup { .. } => "setup · readiness gaps".to_owned(),
         ActiveSheet::Event(e) => format!("event #{} · {}", e.event.seq, e.event.kind),
         ActiveSheet::LaneTail(l) => format!("lane · {}", l.name),
@@ -115,8 +115,8 @@ fn render_fleets_sheet(app: &DroverApp, palette: &Palette, cx: &mut Context<Drov
     repos.iter().fold(col(8.0), |c, r| {
         let (name, paused) = (r.name.clone(), r.paused);
         let meta = format!(
-            "{} · {} · in-flight {}/{} · queued {}",
-            r.provider, r.integration, r.in_flight, r.effective_cap, r.queued
+            "{} · {} · in flight {} · queued {}",
+            r.provider, r.integration, r.in_flight, r.queued
         );
         let (lbl, tone) = if paused {
             ("resume", Tone::Ok)
@@ -299,7 +299,6 @@ fn render_settings_sheet(
         .child(render_settings_connection(app, st, palette, cx))
         .child(render_settings_quick_links(app, palette, cx))
         .child(render_settings_schemes(app, st.schemes_expanded, palette, cx))
-        .child(render_settings_packs(app, palette, cx))
         .child(render_settings_updates(&app.ui.update, palette, cx))
 }
 
@@ -406,7 +405,7 @@ fn render_settings_quick_links(app: &DroverApp, palette: &Palette, cx: &mut Cont
     let setup = normalize_setup(app.ui.board.snapshot.setup.as_ref(), &app.ui.board.snapshot.issues);
     wrap_row(8.0)
         .child(
-            btn("set-open-limits", "limits & barn →", palette, Some(Tone::Cyan)).on_click(cx.listener(
+            btn("set-open-limits", "limits & usage →", palette, Some(Tone::Cyan)).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.ui.open_sheet(ActiveSheet::Limits {
                         signed_out_expanded: HashSet::new(),
@@ -436,10 +435,7 @@ fn render_settings_schemes(app: &DroverApp, expanded: bool, palette: &Palette, c
     let chevron = if expanded { "▾" } else { "▸" };
     let mut stack = col(6.0).child(
         bold(
-            format!(
-                "{chevron} colour scheme · {} (16 available)",
-                app.ui.prefs.scheme.label()
-            ),
+            format!("{chevron} colour scheme · {}", app.ui.prefs.scheme.label()),
             12.0,
             hsla(palette.accent),
         )
@@ -471,25 +467,6 @@ fn render_settings_schemes(app: &DroverApp, expanded: bool, palette: &Palette, c
         stack = stack.child(grid);
     }
     stack
-}
-
-fn render_settings_packs(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let r = PackId::ALL.into_iter().fold(wrap_row(6.0), |acc, pack| {
-        acc.child(
-            bracket_btn(
-                format!("pack-{}", pack.id()),
-                pack.id(),
-                palette,
-                app.ui.prefs.pack == pack,
-                Some(Tone::Purple),
-                false,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.set_pack(pack, cx))),
-        )
-    });
-    col(6.0)
-        .child(section_heading("sprite & scene pack", Tone::Purple, palette))
-        .child(r)
 }
 
 fn render_settings_updates(

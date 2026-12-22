@@ -18,7 +18,6 @@ use super::style::{
 };
 
 struct LaneCtx<'a> {
-    app: &'a DroverApp,
     q_by_key: HashMap<String, &'a QueueEntry>,
     now: i64,
     palette: &'a Palette,
@@ -28,7 +27,6 @@ pub(crate) fn render_lanes_tab(app: &DroverApp, palette: &Palette, cx: &mut Cont
     let snap = &app.ui.board.snapshot;
     let grouped = group_lanes(&snap.lanes, &snap.queue, &snap.asks);
     let ctx = LaneCtx {
-        app,
         q_by_key: queue_map_by_key(&snap.queue),
         now: now_unix_secs(),
         palette,
@@ -56,28 +54,26 @@ pub(crate) fn render_lanes_tab(app: &DroverApp, palette: &Palette, cx: &mut Cont
 
 fn render_lanes_header(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let busy = app.ui.drive_busy;
-    between(8.0)
-        .child(fg_bold(app.ui.prefs.pack.lanes_title(), 14.0, palette))
-        .child(
-            row(6.0)
-                .when_some(render_setup_badge("l-setup-badge", app, palette, cx), Div::child)
-                .child(
-                    bracket_btn(
-                        "l-drive",
-                        if busy { "driving…" } else { "drive now" },
-                        palette,
-                        false,
-                        Some(Tone::Ok),
-                        busy,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.ui.begin_drive() {
-                            this.backend.drive(None);
-                            cx.notify();
-                        }
-                    })),
-                ),
-        )
+    between(8.0).child(fg_bold("Lanes", 14.0, palette)).child(
+        row(6.0)
+            .when_some(render_setup_badge("l-setup-badge", app, palette, cx), Div::child)
+            .child(
+                bracket_btn(
+                    "l-drive",
+                    if busy { "driving…" } else { "drive now" },
+                    palette,
+                    false,
+                    Some(Tone::Ok),
+                    busy,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.ui.begin_drive() {
+                        this.backend.drive(None);
+                        cx.notify();
+                    }
+                })),
+            ),
+    )
 }
 
 fn append_lane_group(
@@ -115,14 +111,6 @@ fn render_lane_row(
     let palette = ctx.palette;
     let name = lane.name.clone();
     let tone = lane_state_tone(&lane.state);
-    let glyph_kind = if tone == Tone::Warn {
-        "needs"
-    } else if lane.is_live() {
-        "impl"
-    } else {
-        "idle"
-    };
-    let glyph = ctx.app.ui.prefs.pack.row_glyph(glyph_kind);
     let target = match (lane.repo.as_deref(), lane.issue) {
         (Some(r), Some(n)) => format!("{r}#{n}"),
         (Some(r), None) => r.to_owned(),
@@ -142,7 +130,7 @@ fn render_lane_row(
                 .flex_1()
                 .child(
                     row(8.0)
-                        .child(toned(glyph, 11.0, tone, palette))
+                        .child(toned("●", 11.0, tone, palette))
                         .child(fg_bold(lane.name.clone(), 12.0, palette))
                         .when(!target.is_empty(), |r| {
                             r.child(toned(target, 12.0, Tone::Accent, palette))
@@ -159,6 +147,7 @@ fn render_repos_section(app: &DroverApp, palette: &Palette, cx: &mut Context<Dro
         return div();
     }
     let (paused, active): (Vec<&RepoStatus>, Vec<&RepoStatus>) = repos.iter().partition(|r| r.paused);
+    let active: Vec<_> = active.into_iter().filter(|r| super::queue::has_work(app, r)).collect();
     let mut list = col(0.0).child(section_heading(
         format!("active repos ({} of {})", active.len(), repos.len()),
         Tone::Cyan,
@@ -167,6 +156,12 @@ fn render_repos_section(app: &DroverApp, palette: &Palette, cx: &mut Context<Dro
     for repo in active {
         list = list.child(render_repo_row(repo, palette, cx));
     }
+    list = list.child(
+        bracket_btn("all-repos", "All Repos", palette, false, None, false).on_click(cx.listener(|this, _, _, cx| {
+            this.ui.open_sheet(crate::model::controller::ActiveSheet::Fleets);
+            cx.notify();
+        })),
+    );
     if !paused.is_empty() {
         let expanded = app.ui.prefs.repos_expanded;
         let label = format!("paused repos ({} of {})", paused.len(), repos.len());

@@ -10,7 +10,6 @@ pub struct KeyContext {
     pub typing: bool,
     pub lightbox_open: bool,
     pub sheet_open: bool,
-    pub scene_open: bool,
 }
 
 /// Normalized keyboard event input.
@@ -26,7 +25,6 @@ pub struct KeyInput<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyAction {
     SwitchTab(Tab),
-    ToggleScene,
     FocusFilter,
     Refresh,
     BlurInput,
@@ -34,8 +32,6 @@ pub enum KeyAction {
     CloseLightbox,
     LightboxPrev,
     LightboxNext,
-    ScenePrevRepo,
-    SceneNextRepo,
 }
 
 /// Maps one key press to a [`KeyAction`], mirroring `docs/shortcuts.md`.
@@ -70,20 +66,11 @@ pub fn map_key(input: KeyInput<'_>, ctx: KeyContext) -> Option<KeyAction> {
         return None;
     }
 
-    if ctx.scene_open {
-        match input.key {
-            "left" | "ArrowLeft" => return Some(KeyAction::ScenePrevRepo),
-            "right" | "ArrowRight" => return Some(KeyAction::SceneNextRepo),
-            _ => {}
-        }
-    }
-
     match input.key {
         "1" => Some(KeyAction::SwitchTab(Tab::Queue)),
         "2" => Some(KeyAction::SwitchTab(Tab::Events)),
         "3" => Some(KeyAction::SwitchTab(Tab::Lanes)),
         "4" => Some(KeyAction::SwitchTab(Tab::Jobs)),
-        "s" | "S" => Some(KeyAction::ToggleScene),
         "/" => Some(KeyAction::FocusFilter),
         "r" | "R" => Some(KeyAction::Refresh),
         _ => None,
@@ -193,7 +180,6 @@ mod kani_proofs {
             typing: kani::any(),
             lightbox_open: kani::any(),
             sheet_open: kani::any(),
-            scene_open: kani::any(),
         };
 
         let action = map_key(input, ctx);

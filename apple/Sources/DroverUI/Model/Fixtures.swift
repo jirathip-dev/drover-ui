@@ -180,7 +180,7 @@ public final class FixtureBoardService: BoardService, @unchecked Sendable {
     }
 
     public func queueAdd(
-        repo: String, issue: UInt64, spike: Bool, spikeTimeboxSecs: UInt64?, actor: String?
+        repo: String, issue: UInt64, spike: Bool, spikeTimeboxSecs: UInt64?, actor: String?, fromPr: UInt64?
     ) async throws -> FfiQueueEntry {
         mutateAndNotify {
             let entry = FfiQueueEntry(
