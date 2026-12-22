@@ -84,6 +84,7 @@ pub struct DroverClient {
     auth: Arc<Mutex<AuthState>>,
     auth_tx: Arc<watch::Sender<u64>>,
     refresh_seq: Arc<AtomicU64>,
+    committed_refresh: Arc<AtomicU64>,
     retry_delay: Duration,
     timeout: Duration,
     max_body: usize,
@@ -112,6 +113,7 @@ impl DroverClient {
             })),
             auth_tx: Arc::new(auth_tx),
             refresh_seq: Arc::new(AtomicU64::new(0)),
+            committed_refresh: Arc::new(AtomicU64::new(0)),
             retry_delay: Duration::from_millis(config.retry_ms.max(MIN_RETRY_MS)),
             timeout,
             max_body: MAX_BODY,
@@ -167,7 +169,19 @@ impl DroverClient {
 
     /// Invalidates any in-flight board refreshes started before this call.
     pub fn invalidate_refreshes(&self) {
-        self.refresh_seq.fetch_add(1, Ordering::SeqCst);
+        let barrier = self.refresh_seq.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+        self.committed_refresh.fetch_max(barrier, Ordering::SeqCst);
+    }
+
+    /// Records `seq` as the newest refresh whose snapshot reached in-memory state; call under the state mutex right after reducing it.
+    pub fn mark_refresh_committed(&self, seq: u64) {
+        self.committed_refresh.fetch_max(seq, Ordering::SeqCst);
+    }
+
+    /// Returns `true` if `seq` is the newest refresh committed to memory, no invalidation followed it, and the credential/server `scope` is unchanged.
+    #[must_use]
+    pub fn is_latest_committed_refresh(&self, seq: u64, scope: &CacheScope) -> bool {
+        self.committed_refresh.load(Ordering::SeqCst) == seq && self.cache_scope() == *scope
     }
 
     /// Returns `true` if `seq` is still the latest refresh sequence and the credential/server `scope` is unchanged.
@@ -372,6 +386,18 @@ impl DroverClient {
         done_hours: u64,
         events_limit: usize,
     ) -> Result<BoardSnapshot, ClientError> {
+        self.fetch_board_snapshot_reserving_setup(done_hours, events_limit, || ())
+            .await
+            .map(|(snapshot, ())| snapshot)
+    }
+
+    /// Fetches a full [`BoardSnapshot`] like [`Self::fetch_board_snapshot`], calling `reserve_setup` only after the core endpoints succeed and right before `/setup` is issued, and returns its token alongside the snapshot.
+    pub async fn fetch_board_snapshot_reserving_setup<R>(
+        &self,
+        done_hours: u64,
+        events_limit: usize,
+        reserve_setup: impl FnOnce() -> R,
+    ) -> Result<(BoardSnapshot, R), ClientError> {
         let events_query = EventsQuery {
             limit: Some(events_limit),
             ..EventsQuery::default()
@@ -386,6 +412,7 @@ impl DroverClient {
             self.issues(None, true),
         )?;
         let closed_epic_issues = self.closed_epic_issues(&issues, status.now).await;
+        let setup_token = reserve_setup();
         let (setup_res, jobs_res) = tokio::join!(self.setup(None), self.jobs(None));
         let (setup, setup_error) = soft_optional_endpoint(setup_res);
         let (jobs, jobs_error) = soft_optional_endpoint(jobs_res);
@@ -394,7 +421,7 @@ impl DroverClient {
         } else {
             queue_res.recent_done
         };
-        Ok(BoardSnapshot {
+        let snapshot = BoardSnapshot {
             fetched_at: status.now,
             status: Some(status),
             stats: Some(dashboard_stats),
@@ -410,7 +437,8 @@ impl DroverClient {
             setup_error,
             jobs,
             jobs_error,
-        })
+        };
+        Ok((snapshot, setup_token))
     }
 
     async fn closed_epic_issues(&self, open: &[FleetIssue], now: i64) -> Vec<FleetIssue> {

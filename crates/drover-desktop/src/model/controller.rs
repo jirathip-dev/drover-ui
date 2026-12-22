@@ -8,7 +8,9 @@ use drover_client::{
 
 use crate::model::config::{LaunchOverrides, OriginToken, Prefs, Tab, normalize_done_hours};
 use crate::model::fmt::board::{EventFilter, IssueSheetActions, issue_sheet_actions, pick_queue_entry};
-use crate::model::fmt::ops::{SetupFilter, effective_job_status, has_live_job_lane, saved_job_status};
+use crate::model::fmt::ops::{
+    JobTiming, SetupFilter, effective_job_status, has_live_job_lane, job_timing, saved_job_status,
+};
 use crate::model::fmt::{Tone, now_unix_secs, parse_labels, queue_key, resolve_ask_text_reply};
 use crate::model::theme::Palette;
 use crate::model::updater::UpdateState;
@@ -303,6 +305,7 @@ pub(crate) struct UiState {
     pub lightbox_id: u64,
     pub active_input: Option<InputTarget>,
     pub update: UpdateState,
+    job_timing_sig: Option<Vec<JobTiming>>,
 }
 
 #[derive(Debug)]
@@ -501,6 +504,7 @@ impl UiState {
     }
 
     pub(crate) fn apply_board_update(&mut self, next: BoardState) {
+        self.job_timing_sig = None;
         let prev_bounds = event_seq_bounds(&self.board.snapshot.events);
         let next_bounds = event_seq_bounds(&next.snapshot.events);
         let gen_changed = next.events_history_gen != self.board.events_history_gen;
@@ -1417,7 +1421,26 @@ impl UiState {
     }
 
     pub(crate) fn needs_periodic_redraw(&mut self, now_sec: i64) -> bool {
-        self.prune_expired_snoozes(now_sec)
+        let snoozes_expired = self.prune_expired_snoozes(now_sec);
+        let jobs_changed = self.refresh_job_timing_sig(now_sec);
+        snoozes_expired || jobs_changed
+    }
+
+    fn refresh_job_timing_sig(&mut self, now_sec: i64) -> bool {
+        let jobs = self.board.snapshot.jobs.as_deref().unwrap_or_default();
+        let sig: Vec<JobTiming> = jobs
+            .iter()
+            .map(|job| {
+                let eff = effective_job_status(job, &self.board.snapshot.lanes, &self.job_running);
+                job_timing(job, now_sec, eff.is_running)
+            })
+            .collect();
+        let changed = self
+            .job_timing_sig
+            .as_ref()
+            .map_or(!sig.is_empty(), |prev| *prev != sig);
+        self.job_timing_sig = Some(sig);
+        changed
     }
 
     fn build_issue_sheet(

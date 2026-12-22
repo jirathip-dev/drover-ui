@@ -5050,6 +5050,37 @@ fn snoozed_ask_schedules_expiry_delay_and_triggers_redraw_on_quiet_board() {
 }
 
 #[test]
+fn job_countdown_and_due_changes_trigger_periodic_redraw_on_quiet_board() {
+    let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
+    let mut board = BoardState::default();
+    board.snapshot.jobs = Some(vec![JobInfo {
+        repo: "drover-ui".to_owned(),
+        job: "nightly".to_owned(),
+        enabled: true,
+        interval_secs: 3600,
+        last_run_at: Some(9_000),
+        next_run_at: Some(13_600),
+        ..JobInfo::default()
+    }]);
+    ui.apply_board_update(board.clone());
+
+    assert!(ui.needs_periodic_redraw(10_000));
+    assert!(ui.needs_periodic_redraw(10_020));
+    assert!(!ui.needs_periodic_redraw(10_030));
+    assert!(ui.needs_periodic_redraw(10_080));
+    assert!(!ui.needs_periodic_redraw(10_081));
+    assert!(ui.needs_periodic_redraw(13_600));
+    assert!(!ui.needs_periodic_redraw(13_610));
+
+    ui.apply_board_update(board);
+    assert!(ui.needs_periodic_redraw(13_610));
+    assert!(!ui.needs_periodic_redraw(13_615));
+
+    ui.apply_board_update(BoardState::default());
+    assert!(!ui.needs_periodic_redraw(14_000));
+}
+
+#[test]
 fn overlapping_sequence_reset_invalidates_outstanding_pagination_and_drops_obsolete_events() {
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
     let make_board = |start: i64, end: i64, history_gen: u64| -> BoardState {
