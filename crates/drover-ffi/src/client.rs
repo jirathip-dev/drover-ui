@@ -1,5 +1,3 @@
-//! Main `UniFFI` client object exposing `drover-client` reads, writes, cache, and live SSE subscriptions to Swift 6.
-
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use drover_client::{
@@ -27,8 +25,7 @@ pub struct DroverFfiClient {
 
 #[uniffi::export]
 impl DroverFfiClient {
-    /// Creates a client for `config` and hydrates the reduced state from `cache_path` when present and valid
-    /// for the configured server URL and bearer-token identity.
+    /// Creates a client for `config` and hydrates the reduced state from `cache_path` when present and valid for the configured server URL and bearer-token identity.
     #[uniffi::constructor]
     pub fn new(config: FfiServerConfig) -> Result<Arc<Self>, FfiError> {
         let client_cfg = ClientConfig {
@@ -60,15 +57,13 @@ impl DroverFfiClient {
         self.client.base_url().to_owned()
     }
 
-    /// Sets the maximum number of live events retained in the reduced board state (clamped to `>= 1`),
-    /// immediately trimming any older retained events above the cap.
+    /// Sets the maximum number of live events retained in the reduced board state (clamped to `>= 1`), immediately trimming any older retained events above the cap.
     pub fn set_max_retained_events(&self, max_events: u32) {
         let cap = usize::try_from(max_events).unwrap_or(usize::MAX).max(1);
         self.lock_state().set_max_retained_events(cap);
     }
 
-    /// Replaces the bearer token for future HTTP and SSE requests, cancelling active subscriptions and
-    /// invalidating cached and reduced state if changed.
+    /// Replaces the bearer token for future HTTP and SSE requests, cancelling active subscriptions and invalidating cached and reduced state if changed.
     pub fn set_bearer_token(&self, token: Option<String>) {
         let active: Vec<Arc<Subscription>>;
         {
@@ -101,12 +96,12 @@ impl DroverFfiClient {
         FfiBoardState::from(self.lock_state().clone())
     }
 
-    /// Computes a reorder list for `repo` placing `issue` at the top of the queue.
     #[allow(
         clippy::needless_pass_by_value,
         reason = "UniFFI hands exported methods owned strings"
     )]
     #[must_use]
+    /// Computes a reorder list for `repo` placing `issue` at the top of the queue.
     pub fn move_to_top_order(&self, repo: String, issue: u64) -> Vec<u64> {
         self.lock_state().move_to_top_order(&repo, issue)
     }
@@ -122,9 +117,6 @@ impl DroverFfiClient {
     }
 
     /// Fetches a full board snapshot, applies it to the state reducer, updates the offline cache, and returns the state.
-    ///
-    /// Out-of-order responses from older overlapping refreshes (manual or SSE-triggered) do not overwrite newer
-    /// reduced state or cache; sequence checks, state reduction, and cache persistence are serialized under the state mutex.
     pub async fn refresh(&self, done_hours: u64, events_limit: u32) -> Result<FfiBoardState, FfiError> {
         let client = self.client.clone();
         let state = self.state.clone();
@@ -557,7 +549,6 @@ mod tests {
         let (release_tx, release_rx) = mpsc::channel();
         let (newer_done_tx, newer_done_rx) = mpsc::channel();
 
-        // Thread 1 passes seq1 and begins saving `older_snap`, pausing inside the save step.
         let (c1, st1, sc1, ca1) = (client.clone(), state.clone(), scope.clone(), cache.clone());
         let t1 = std::thread::spawn(move || {
             let older = sample_snapshot(100, 48);
@@ -570,7 +561,6 @@ mod tests {
         });
         entered_rx.recv_timeout(Duration::from_secs(15)).unwrap();
 
-        // Thread 2 starts a newer refresh (seq2) while Thread 1 is mid-save.
         let seq2 = client.next_refresh_seq();
         let (c2, st2, sc2, ca2) = (client, state, scope.clone(), cache.clone());
         let (t2_started_tx, t2_started_rx) = mpsc::channel();
@@ -585,10 +575,8 @@ mod tests {
         });
         t2_started_rx.recv_timeout(Duration::from_secs(15)).unwrap();
 
-        // Thread 2 must wait on the mutex while Thread 1's save is still executing.
         assert!(newer_done_rx.recv_timeout(Duration::from_millis(10)).is_err());
 
-        // Release Thread 1 so its older save finishes, then Thread 2 writes the newer snapshot last.
         release_tx.send(()).unwrap();
         let _ = t1.join().unwrap();
         let final_state = t2.join().unwrap();

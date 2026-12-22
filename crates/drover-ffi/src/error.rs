@@ -1,21 +1,13 @@
-//! Typed error enum exported across `UniFFI` to Swift 6.
-
 use drover_client::ClientError;
 
 /// Why a `drover-ffi` call failed.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
 pub enum FfiError {
-    /// Drover returned a non-2xx HTTP status.
     Http { status: u16, message: String },
-    /// Transport failure (timeout, refused, DNS, TLS).
     Network { message: String, offline: bool },
-    /// Response failed JSON decoding or exceeded the body cap.
     Decode { message: String },
-    /// Server URL or interpolated path segment was invalid.
     BadUrl { url: String },
-    /// Local request/runtime failure that will not succeed on retry.
     Local { message: String },
-    /// Offline snapshot cache read/write failure.
     Cache { message: String },
 }
 

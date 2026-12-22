@@ -1,8 +1,3 @@
-//! Pure-Rust Drover HTTP/SSE client, deterministic board state reducer, and atomic offline snapshot cache.
-//!
-//! Consumed directly by Wave 2 (`drover-desktop` GPUI macOS app) and wrapped by `drover-ffi` (`UniFFI 0.33`) for
-//! Wave 3 (`SwiftUI` iOS/iPadOS app).
-
 pub mod cache;
 pub mod client;
 pub mod error;

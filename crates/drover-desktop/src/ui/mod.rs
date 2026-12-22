@@ -1,5 +1,3 @@
-//! macOS GPUI desktop application shell, event bridge, keyboard routing, and root view.
-
 mod events;
 mod input;
 mod jobs;
@@ -42,7 +40,6 @@ use self::style::{MONO_FONT, hsla};
 const SCENE_ANIM_TICK: Duration = Duration::from_millis(125);
 const SCENE_IMAGE_CACHE_MAX: usize = 256;
 
-/// Launches the native macOS GPUI desktop window.
 pub(crate) fn launch(config: LaunchConfig) -> Result<(), String> {
     let client_cfg = config.client_config();
     let backend = DesktopBackend::connect(client_cfg, config.cache_path.clone(), config.saved_prefs.done_hours)?;
@@ -84,7 +81,6 @@ pub(crate) fn launch(config: LaunchConfig) -> Result<(), String> {
     Ok(())
 }
 
-/// Root GPUI view entity for `drover-desktop`.
 pub(crate) struct DroverApp {
     pub(crate) ui: UiState,
     pub(crate) backend: DesktopBackend,

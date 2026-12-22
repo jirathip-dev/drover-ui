@@ -1,11 +1,3 @@
-//! Zed-style pure-Rust in-app updater (zero Sparkle / Objective-C dependencies).
-//!
-//! Checks GitHub Releases (`jirathip-dev/drover-ui`), orders candidates using verified commit
-//! ancestry / semver / build metadata so downgrades are rejected, verifies `SHA256SUMS`,
-//! tar archive paths, and Developer ID code signatures + bundle identifier (failing closed),
-//! swaps `Drover.app` via a recoverable transaction that retains the backup until relaunch
-//! succeeds, and restores on failure.
-
 use std::cmp::Ordering;
 use std::fs;
 use std::io::{self, BufWriter, Write};
@@ -31,22 +23,16 @@ pub(crate) use crate::updater_swap::{
 use crate::updater_swap::{UPDATE_ACK_TOKEN_ENV, UPDATE_TX_ID_ENV};
 pub use crate::updater_swap::{acknowledge_startup_if_pending, recover_interrupted_swaps};
 
-/// Default GitHub REST API base URL.
 pub(crate) const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
 
-/// Default upstream GitHub repository hosting Drover desktop releases.
 pub(crate) const DEFAULT_GITHUB_REPO: &str = "jirathip-dev/drover-ui";
 
-/// Expected macOS `.app` bundle directory name inside the release tarball.
 pub(crate) const APP_BUNDLE_NAME: &str = "Drover.app";
 
-/// Expected executable name inside `Drover.app/Contents/MacOS/`.
 pub(crate) const APP_EXECUTABLE_NAME: &str = "drover-desktop";
 
-/// Expected macOS bundle identifier for signed `Drover.app` releases.
 pub(crate) const EXPECTED_BUNDLE_IDENTIFIER: &str = "com.jirathip.drover.desktop";
 
-/// Release asset holding SHA-256 checksums for all artifacts.
 pub(crate) const SHA256SUMS_ASSET: &str = "SHA256SUMS";
 
 /// Environment variable that disables the silent startup update check.
@@ -108,7 +94,6 @@ impl BuildInfo {
     }
 }
 
-/// Parsed semantic version (`major.minor.patch` with optional pre-release suffix).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SemVer {
     pub major: u64,
@@ -138,7 +123,6 @@ impl PartialOrd for SemVer {
     }
 }
 
-/// Parses a `vX.Y.Z` or `X.Y.Z` tag (optionally with `-prerelease` and `+build` metadata).
 #[must_use]
 pub(crate) fn parse_semver(raw: &str) -> Option<SemVer> {
     let trimmed = raw.trim();
@@ -164,19 +148,16 @@ pub(crate) fn parse_semver(raw: &str) -> Option<SemVer> {
     })
 }
 
-/// Returns `true` if `s` is a valid git hex SHA prefix of at least 7 characters (up to 40).
 #[must_use]
 pub(crate) fn is_hex_sha(s: &str) -> bool {
     (MIN_SHA_PREFIX..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Extracts `<sha>` from a `build-<sha>` release tag (ignoring staging prerelease tags).
 #[must_use]
 pub(crate) fn extract_build_sha(tag: &str) -> Option<&str> {
     tag.strip_prefix("build-").filter(|s| is_hex_sha(s))
 }
 
-/// Returns `true` when two git commit SHAs share the same lowercase prefix (at least 7 hex chars).
 #[must_use]
 pub(crate) fn shas_match(a: &str, b: &str) -> bool {
     let a = a.trim();
@@ -191,20 +172,14 @@ pub(crate) fn shas_match(a: &str, b: &str) -> bool {
     }
 }
 
-/// Git commit ancestry relation from comparing `current` (base) to `candidate` (head).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommitRelation {
-    /// Candidate is strictly ahead of current (`ahead_by > 0`, `behind_by == 0`).
     Ahead,
-    /// Candidate is the exact same commit (`identical`).
     Identical,
-    /// Candidate is strictly behind current (`behind` — would be a downgrade).
     Behind,
-    /// Candidate and current diverged (neither is an ancestor of the other).
     Diverged,
 }
 
-/// Parses GitHub Compare API fields into a verified [`CommitRelation`].
 #[must_use]
 pub(crate) fn parse_commit_relation(status: &str, ahead_by: u64, behind_by: u64) -> Option<CommitRelation> {
     match status {
@@ -216,7 +191,6 @@ pub(crate) fn parse_commit_relation(status: &str, ahead_by: u64, behind_by: u64)
     }
 }
 
-/// Result of comparing the running build against a GitHub Release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UpdateComparison {
     UpToDate,
@@ -278,11 +252,6 @@ const fn decide_release_comparison(
     UpdateComparison::UpToDate
 }
 
-/// Compares the running [`BuildInfo`] against a candidate GitHub Release using verified
-/// commit ancestry, semver ordering, or commit timestamp metadata.
-///
-/// Fails safe to [`UpdateComparison::UpToDate`] whenever strict forward ordering cannot be
-/// proven so older or diverged builds are never offered as downgrades.
 #[must_use]
 pub(crate) fn compare_release(
     current: &BuildInfo,
@@ -312,20 +281,17 @@ pub(crate) fn compare_release(
     )
 }
 
-/// Expected macOS `.app.tar.gz` asset filename for `tag`.
 #[must_use]
 pub(crate) fn macos_app_asset_name(tag: &str) -> String {
     format!("Drover-{tag}-aarch64.app.tar.gz")
 }
 
-/// One asset entry from the GitHub Releases API.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct ReleaseAsset {
     pub name: String,
     pub browser_download_url: String,
 }
 
-/// Minimal GitHub Release payload returned by `/repos/{owner}/{repo}/releases`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct GitHubRelease {
     pub tag_name: String,
@@ -352,8 +318,6 @@ pub struct AvailableUpdate {
     pub html_url: String,
 }
 
-/// Extracts all non-draft, non-prerelease GitHub Releases that include both
-/// `Drover-<tag>-aarch64.app.tar.gz` and `SHA256SUMS`.
 #[must_use]
 pub(crate) fn collect_desktop_releases(releases: &[GitHubRelease]) -> Vec<AvailableUpdate> {
     releases
@@ -376,15 +340,12 @@ pub(crate) fn collect_desktop_releases(releases: &[GitHubRelease]) -> Vec<Availa
         .collect()
 }
 
-/// Selects the first non-draft, non-prerelease GitHub Release that includes both
-/// `Drover-<tag>-aarch64.app.tar.gz` and `SHA256SUMS`.
 #[cfg(test)]
 #[must_use]
 pub(crate) fn select_latest_desktop_release(releases: &[GitHubRelease]) -> Option<AvailableUpdate> {
     collect_desktop_releases(releases).into_iter().next()
 }
 
-/// Parses `SHA256SUMS` lines (`<64-hex>  <name>` or `<64-hex> *<name>`) into `(hex_lower, name)`.
 #[must_use]
 pub(crate) fn parse_sha256sums(text: &str) -> Vec<(String, String)> {
     text.lines()
@@ -406,7 +367,6 @@ fn expected_sha256(sums_text: &str, asset_name: &str) -> Result<String, String> 
         .ok_or_else(|| format!("{SHA256SUMS_ASSET} has no entry for {normalized}"))
 }
 
-/// Verifies in-memory `data` against `asset_name`'s digest in `SHA256SUMS`.
 #[cfg(test)]
 pub(crate) fn verify_sha256sums_bytes(sums_text: &str, asset_name: &str, data: &[u8]) -> Result<(), String> {
     let expected = expected_sha256(sums_text, asset_name)?;
@@ -419,7 +379,6 @@ pub(crate) fn verify_sha256sums_bytes(sums_text: &str, asset_name: &str, data: &
     Ok(())
 }
 
-/// Verifies a downloaded file at `path` against `asset_name`'s digest in `SHA256SUMS`.
 pub(crate) fn verify_sha256sums_file(sums_text: &str, asset_name: &str, path: &Path) -> Result<(), String> {
     let expected = expected_sha256(sums_text, asset_name)?;
     let actual = sha256_file(path)?;
@@ -479,7 +438,6 @@ fn validate_tar_entry_bytes(entry: &[u8]) -> Result<bool, TarEntryRejection> {
     Ok(true)
 }
 
-/// Validates every entry listed by `tar -tzf` to prevent path traversal or stray files outside `Drover.app`.
 pub(crate) fn validate_tar_entries(listing: &str) -> Result<(), String> {
     let mut count = 0usize;
     for raw in listing.lines() {
@@ -504,7 +462,6 @@ pub(crate) fn validate_tar_entries(listing: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Resolves the enclosing `*.app` bundle path when `exe_path` is `.../Drover.app/Contents/MacOS/<bin>`.
 #[must_use]
 pub(crate) fn current_app_bundle_path(exe_path: &Path) -> Option<PathBuf> {
     let macos_dir = exe_path.parent()?;
@@ -529,9 +486,7 @@ pub fn running_app_bundle_path() -> Option<PathBuf> {
         .and_then(|exe| current_app_bundle_path(&exe))
 }
 
-/// Returns `true` when the silent startup update check should run:
-/// not disabled via `DROVER_NO_UPDATE_CHECK`, built with a release commit SHA,
-/// and running from inside a macOS `.app` bundle.
+/// Returns `true` when the silent startup update check should run: not disabled via `DROVER_NO_UPDATE_CHECK`, built with a release commit SHA, and running from inside a macOS `.app` bundle.
 #[must_use]
 pub fn should_run_startup_update_check(current: &BuildInfo, app_bundle: Option<&Path>, disabled_by_env: bool) -> bool {
     !disabled_by_env && current.commit_sha.is_some() && app_bundle.is_some()
@@ -591,8 +546,7 @@ impl UpdateState {
         true
     }
 
-    /// Synchronously enters [`Self::Installing`] to prevent double-click races before
-    /// the background task emits its first progress event.
+    /// Synchronously enters [`Self::Installing`] to prevent double-click races before the background task emits its first progress event.
     pub fn begin_install(&mut self, tag: &str) -> bool {
         if matches!(self, Self::Installing { .. } | Self::Restarting { .. }) {
             return false;
@@ -604,8 +558,7 @@ impl UpdateState {
         true
     }
 
-    /// Applies an async backend state transition without letting an older background check
-    /// clobber an active install, relaunch, or non-idle manual check result.
+    /// Applies an async backend state transition without letting an older background check clobber an active install, relaunch, or non-idle manual check result.
     pub fn apply_backend_state(&mut self, next: Self) -> bool {
         let active_install = matches!(self, Self::Installing { .. } | Self::Restarting { .. });
         let from_check = matches!(
@@ -651,10 +604,6 @@ pub enum CheckOutcome {
 }
 
 /// Maps a completed update check result into a UI state update.
-///
-/// Silent startup checks only emit [`UpdateState::Available`]; up-to-date and network-error
-/// outcomes return `None` so they stay quiet and cannot clobber a concurrent or completed
-/// manual check.
 #[must_use]
 pub fn map_check_outcome(outcome: Result<CheckOutcome, String>, silent: bool) -> Option<UpdateState> {
     match outcome {
@@ -789,8 +738,7 @@ async fn fetch_release_page(
     Ok((releases, has_next))
 }
 
-/// Queries GitHub Releases (paging until a verified newer macOS desktop release is found)
-/// and compares candidates against `cfg.current` using commit ancestry and semver ordering.
+/// Queries GitHub Releases (paging until a verified newer macOS desktop release is found) and compares candidates against `cfg.current` using commit ancestry and semver ordering.
 pub async fn check_for_update(cfg: &UpdaterConfig) -> Result<CheckOutcome, String> {
     let client = build_check_client()?;
     let base = cfg.api_base.trim_end_matches('/');
@@ -870,7 +818,6 @@ async fn download_to_file(client: &reqwest::Client, url: &str, label: &str, dest
     Ok(())
 }
 
-/// Parsed macOS `codesign -dvv` signature metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct CodeSignInfo {
     pub identifier: Option<String>,
@@ -879,7 +826,6 @@ pub(crate) struct CodeSignInfo {
     pub adhoc: bool,
 }
 
-/// Parses `codesign -dvv` stderr output into [`CodeSignInfo`].
 #[must_use]
 pub(crate) fn parse_codesign_info(codesign_output: &str) -> CodeSignInfo {
     let mut info = CodeSignInfo::default();
@@ -909,8 +855,6 @@ pub(crate) fn parse_codesign_info(codesign_output: &str) -> CodeSignInfo {
     info
 }
 
-/// Extracts a non-empty Apple `TeamIdentifier` from `codesign -dvv` output,
-/// returning `None` for unsigned, ad-hoc, or `not set` bundles.
 #[cfg(test)]
 #[must_use]
 pub(crate) fn parse_team_identifier(codesign_output: &str) -> Option<String> {
@@ -921,7 +865,6 @@ fn is_valid_team_id_bytes(bytes: &[u8]) -> bool {
     bytes.len() == TEAM_ID_LEN && bytes.iter().all(u8::is_ascii_alphanumeric)
 }
 
-/// Returns `true` when `team_id` is a valid 10-character Apple Team Identifier.
 #[must_use]
 pub(crate) fn is_valid_team_id(team_id: &str) -> bool {
     is_valid_team_id_bytes(team_id.as_bytes())
@@ -942,8 +885,6 @@ fn is_developer_id_authority(leaf_authority: Option<&str>) -> bool {
     leaf_authority.is_some_and(|leaf| leaf.starts_with("Developer ID Application:"))
 }
 
-/// Builds a macOS `codesign --verify -R` designated requirement validating Apple anchor,
-/// Developer ID Application certificate OIDs, exact bundle identifier, and exact Team ID.
 pub(crate) fn developer_id_requirement(bundle_id: &str, team_id: &str) -> Result<String, String> {
     if !is_valid_bundle_id(bundle_id) {
         return Err(format!("invalid expected bundle identifier: {bundle_id}"));
@@ -1015,8 +956,6 @@ fn validate_developer_id_info(info: &CodeSignInfo, label: &str, expected_bundle_
     })
 }
 
-/// Verifies `live_app` and `staged_app` signatures using injected `codesign` inspection and
-/// verification hooks. Always fails closed on any error or missing Developer ID / bundle ID.
 pub(crate) fn verify_staged_code_signature_with<Inspect, Verify>(
     live_app: &Path,
     staged_app: &Path,
@@ -1085,7 +1024,6 @@ fn inspect_codesign(app_path: &Path) -> Result<CodeSignInfo, String> {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!("codesign -dvv exited with {}: {}", out.status, stderr.trim()));
     }
-    // `codesign -dvv` writes signature metadata to stderr.
     Ok(parse_codesign_info(&String::from_utf8_lossy(&out.stderr)))
 }
 
@@ -1159,8 +1097,6 @@ fn extract_verified_app(archive_path: &Path, stage_dir: &Path) -> Result<PathBuf
     Ok(staged_app)
 }
 
-/// Launches a fresh instance of `live_app` passing the single-use startup acknowledgement
-/// transaction ID and token, and checks the launcher's exit status.
 #[cfg(target_os = "macos")]
 pub(crate) fn relaunch_app_bundle(live_app: &Path, tx_id: &str, ack_token: &str) -> Result<(), String> {
     let out = Command::new("/usr/bin/open")
@@ -1175,13 +1111,11 @@ pub(crate) fn relaunch_app_bundle(live_app: &Path, tx_id: &str, ack_token: &str)
     check_launcher_output(live_app, &out)
 }
 
-/// Non-macOS stub so cross-platform Linux CI compiles cleanly.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn relaunch_app_bundle(_live_app: &Path, _tx_id: &str, _ack_token: &str) -> Result<(), String> {
     Err("relaunching .app bundles is only supported on macOS".to_owned())
 }
 
-/// Validates a launcher [`std::process::Output`], failing on non-zero exit status.
 pub(crate) fn check_launcher_output(live_app: &Path, out: &std::process::Output) -> Result<(), String> {
     if out.status.success() {
         return Ok(());
@@ -1203,9 +1137,7 @@ pub(crate) fn check_launcher_output(live_app: &Path, out: &std::process::Output)
     }
 }
 
-/// Downloads `SHA256SUMS` + `.app.tar.gz`, verifies SHA-256 and Developer ID code signatures,
-/// swaps `live_app` under a cross-process lock, relaunches and waits for replacement startup
-/// acknowledgement before committing, and rolls back on launch or startup failure.
+/// Downloads `SHA256SUMS` + `.app.tar.gz`, verifies SHA-256 and Developer ID code signatures, swaps `live_app` under a cross-process lock, relaunches and waits for replacement startup acknowledgement before committing, and rolls back on launch or startup failure.
 pub async fn install_and_relaunch_update(
     update: &AvailableUpdate,
     live_app: &Path,
@@ -1233,7 +1165,6 @@ pub async fn install_and_relaunch_update(
     .await
 }
 
-/// Injectable variant of [`install_and_relaunch_update`] for thorough unit & integration tests.
 #[allow(
     clippy::too_many_arguments,
     reason = "testable entrypoint with injectable timeout, signature, rename, and relaunch hooks"
@@ -1421,12 +1352,10 @@ mod kani_proofs {
             pre: any_semver_pre(),
         };
 
-        // Reflexivity and antisymmetry.
         assert_eq!(a.cmp(&a), Ordering::Equal);
         assert_eq!(a.cmp(&b), b.cmp(&a).reverse());
         assert_eq!(a.cmp(&b) == Ordering::Equal, a == b);
 
-        // Stable release strictly outranks any prerelease of the same major.minor.patch.
         let stable = SemVer {
             major: a.major,
             minor: a.minor,
@@ -1506,19 +1435,15 @@ mod kani_proofs {
 
         let cmp = decide_release_comparison(relation, semver_cmp, cur_ts, cand_ts);
 
-        // Identical or behind commits must never offer an update.
         if matches!(relation, Some(CommitRelation::Identical | CommitRelation::Behind)) {
             assert_eq!(cmp, UpdateComparison::UpToDate);
         }
-        // Lower semver must never offer an update under any commit relation or timestamp.
         if matches!(semver_cmp, Some(Ordering::Less)) {
             assert_eq!(cmp, UpdateComparison::UpToDate);
         }
-        // Diverged commits only allow strictly higher semver.
         if matches!(relation, Some(CommitRelation::Diverged)) && !matches!(semver_cmp, Some(Ordering::Greater)) {
             assert_eq!(cmp, UpdateComparison::UpToDate);
         }
-        // Without ancestry or semver, timestamp fallback only updates on strictly newer timestamp.
         if relation.is_none() && semver_cmp.is_none() {
             let strictly_newer = matches!((cur_ts, cand_ts), (Some(cur), Some(cand)) if cand > cur);
             assert_eq!(cmp == UpdateComparison::UpdateAvailable, strictly_newer);
@@ -1677,11 +1602,9 @@ mod kani_proofs {
         let res = validate_tar_entry_bytes(slice);
         let cleaned = slice.strip_prefix(b"./").unwrap_or(slice);
 
-        // Leading `/` (directly or after `./`) is always rejected as absolute.
         if cleaned.starts_with(b"/") {
             assert_eq!(res, Err(TarEntryRejection::Absolute));
         }
-        // Any accepted entry starts with `Drover.app` (exact segment) and contains zero `..` segments.
         if res == Ok(true) {
             assert!(cleaned.starts_with(APP_BUNDLE_NAME.as_bytes()));
             let rest = &cleaned[APP_BUNDLE_NAME.len()..];

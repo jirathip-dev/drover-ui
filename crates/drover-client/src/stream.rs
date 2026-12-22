@@ -1,5 +1,3 @@
-//! Reconnecting SSE stream driver for Drover's `/api/v1/stream` endpoint.
-
 use std::collections::{BTreeSet, HashMap};
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,15 +13,11 @@ use crate::models::{DEFAULT_DONE_HOURS, DEFAULT_EVENTS_LIMIT};
 use crate::sse::{SseEvent, SseParser};
 use crate::state::{BoardSnapshot, BoardState, ConnectionState, ReducerAction, StateChange};
 
-/// Maximum bytes read from a refused SSE stream response body (64 KiB).
 const REFUSAL_BODY_CAP: usize = 64 << 10;
 
-/// Maximum time spent reading a refused SSE stream response body (5s).
 const REFUSAL_BODY_BUDGET: Duration = Duration::from_secs(5);
 
-/// Monotonic sequence tracker preventing older `/setup` responses (from either standalone setup
-/// refreshes or full board refreshes) from overwriting fresher setup data without cancelling
-/// concurrent board refreshes.
+/// Monotonic sequence tracker preventing older `/setup` responses (from either standalone setup refreshes or full board refreshes) from overwriting fresher setup data without cancelling concurrent board refreshes.
 #[derive(Debug, Default)]
 pub struct SetupClock {
     issued: AtomicU64,
@@ -36,9 +30,7 @@ impl SetupClock {
         self.issued.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
     }
 
-    /// Commits `seq` and returns `true` iff no newer setup sequence has already been applied.
-    ///
-    /// Call while holding the [`BoardState`] mutex right before updating `snapshot.setup`.
+    /// Commits `seq` and returns `true` iff no newer setup sequence has already been applied.  Call while holding the [`BoardState`] mutex right before updating `snapshot.setup`.
     pub fn try_commit(&self, seq: u64) -> bool {
         let prev = self.applied.fetch_max(seq, Ordering::SeqCst);
         seq > prev
@@ -64,7 +56,6 @@ mod kani_proofs {
         assert!(s1 < s2 && s2 < s3);
         assert!(!clock.is_stale(s1));
 
-        // Commit three arbitrary sequences in any order (including repeats and out-of-order arrivals).
         let a: u64 = kani::any();
         let b: u64 = kani::any();
         let c: u64 = kani::any();
@@ -108,18 +99,10 @@ impl Default for WatchOptions {
 }
 
 /// Sink receiving lifecycle callbacks from [`watch_board`], [`watch_board_with`], or [`refresh_into_state`].
-///
-/// `on_state` and `on_connection` are invoked after releasing the shared [`BoardState`] mutex, serialized
-/// by a per-state reduction sequence so concurrent refreshes and mutations always deliver snapshots in
-/// exact reduction order while callbacks remain free to read [`BoardState`] or hop threads without deadlocking.
 pub trait StreamCallbacks: Send + Sync {
-    /// Called whenever the reduced [`BoardState`] changes.
     fn on_state(&self, state: BoardState);
-    /// Called only when [`ConnectionState`] transitions to a new value.
     fn on_connection(&self, state: ConnectionState);
-    /// Called for every decoded SSE event on `/api/v1/stream`.
     fn on_event(&self, event: SseEvent);
-    /// Called once if the stream terminates permanently (`401`, `403`, `404`, `BadUrl`, `Local`).
     fn on_end(&self, error: Option<ClientError>);
 }
 
@@ -134,11 +117,7 @@ struct StreamContext<'a, F> {
     callbacks: &'a dyn StreamCallbacks,
 }
 
-/// Drives `/api/v1/stream` with reconnects, feeding [`BoardState`], refreshing snapshots on `update` and reconnect,
-/// and updating an optional [`SnapshotCache`].
-///
-/// Stops immediately without emitting further callbacks or mutating state if [`DroverClient::set_bearer_token`]
-/// rotates credentials while the stream is active.
+/// Drives `/api/v1/stream` with reconnects, feeding [`BoardState`], refreshing snapshots on `update` and reconnect, and updating an optional [`SnapshotCache`].
 pub async fn watch_board(
     client: DroverClient,
     state: Arc<Mutex<BoardState>>,
@@ -150,9 +129,6 @@ pub async fn watch_board(
 }
 
 /// Drives `/api/v1/stream` with reconnects using dynamically resolved [`WatchOptions`] on each live refresh.
-///
-/// If `options()` changes (for example `done_hours` or `events_limit`) while a snapshot HTTP request is in flight,
-/// the stale snapshot is discarded so older options cannot overwrite a newer user selection.
 pub async fn watch_board_with<F>(
     client: DroverClient,
     state: Arc<Mutex<BoardState>>,
@@ -165,8 +141,7 @@ pub async fn watch_board_with<F>(
     watch_board_with_generation(client, state, cache, options, Arc::new(AtomicU64::new(0)), callbacks).await;
 }
 
-/// Drives `/api/v1/stream` with reconnects using dynamically resolved [`WatchOptions`] and a shared monotonic
-/// `refresh_gen` counter so an older in-flight live refresh cannot overwrite a newer refresh or optimistic write.
+/// Drives `/api/v1/stream` with reconnects using dynamically resolved [`WatchOptions`] and a shared monotonic `refresh_gen` counter so an older in-flight live refresh cannot overwrite a newer refresh or optimistic write.
 pub async fn watch_board_with_generation<F>(
     client: DroverClient,
     state: Arc<Mutex<BoardState>>,
@@ -189,8 +164,7 @@ pub async fn watch_board_with_generation<F>(
     .await;
 }
 
-/// Drives `/api/v1/stream` with reconnects using shared `refresh_gen` and [`SetupClock`] trackers so standalone
-/// `/setup` refreshes and full board refreshes never clobber fresher data from one another.
+/// Drives `/api/v1/stream` with reconnects using shared `refresh_gen` and [`SetupClock`] trackers so standalone `/setup` refreshes and full board refreshes never clobber fresher data from one another.
 pub async fn watch_board_with_clocks<F>(
     client: DroverClient,
     state: Arc<Mutex<BoardState>>,
@@ -333,10 +307,7 @@ where
     Ok(())
 }
 
-/// Checks refresh sequence and credential scope, reduces `snapshot`, and runs `save_cache` under the same state
-/// mutex so an older refresh (whether manual or SSE-triggered) can never overwrite newer reduced state or cache.
-///
-/// Returns `(applied, next_state)` where `applied` is `true` only when `snapshot` was committed and changed state.
+/// Checks refresh sequence and credential scope, reduces `snapshot`, and runs `save_cache` under the same state mutex so an older refresh (whether manual or SSE-triggered) can never overwrite newer reduced state or cache.  Returns `(applied, next_state)` where `applied` is `true` only when `snapshot` was committed and changed state.
 pub fn commit_refresh_with(
     client: &DroverClient,
     state: &Mutex<BoardState>,
@@ -518,12 +489,11 @@ where
     .await
 }
 
-/// Refreshes the full board snapshot from HTTP, reserving `refresh_gen` and `client.next_refresh_seq()`
-/// before sampling `options()` so an intervening lookback/option change cannot invalidate both concurrent refreshes.
 #[allow(
     clippy::too_many_arguments,
     reason = "public API forwarding shared client, state, cache, options, generation guards, predicate, and callbacks"
 )]
+/// Refreshes the full board snapshot from HTTP, reserving `refresh_gen` and `client.next_refresh_seq()` before sampling `options()` so an intervening lookback/option change cannot invalidate both concurrent refreshes.
 pub async fn refresh_into_state_with_clocks<F, P>(
     client: &DroverClient,
     state: &Arc<Mutex<BoardState>>,
@@ -548,8 +518,6 @@ pub async fn refresh_into_state_with_clocks<F, P>(
 }
 
 /// Refreshes the full board snapshot from HTTP, reduces it into `state`, persists to `cache`, and notifies listeners.
-///
-/// Shares [`DroverClient::next_refresh_seq`] with manual refreshes so delayed responses never overwrite newer data.
 pub async fn refresh_into_state(
     client: &DroverClient,
     state: &Arc<Mutex<BoardState>>,
@@ -574,8 +542,7 @@ pub async fn refresh_into_state_if<P>(
     refresh_into_state_with_setup_clock(client, state, cache, options, None, should_apply, callbacks).await;
 }
 
-/// Refreshes the full board snapshot from HTTP, coordinating `/setup` freshness through an optional [`SetupClock`]
-/// so a concurrent standalone `/setup` refresh neither cancels the board refresh nor gets overwritten by stale gaps.
+/// Refreshes the full board snapshot from HTTP, coordinating `/setup` freshness through an optional [`SetupClock`] so a concurrent standalone `/setup` refresh neither cancels the board refresh nor gets overwritten by stale gaps.
 pub async fn refresh_into_state_with_setup_clock<P>(
     client: &DroverClient,
     state: &Arc<Mutex<BoardState>>,
@@ -593,8 +560,7 @@ pub async fn refresh_into_state_with_setup_clock<P>(
         .ok();
 }
 
-/// Mutates `state` under its lock and delivers the resulting snapshot via `callbacks.on_state`
-/// after releasing the lock, preserving strict reduction order against concurrent refreshes.
+/// Mutates `state` under its lock and delivers the resulting snapshot via `callbacks.on_state` after releasing the lock, preserving strict reduction order against concurrent refreshes.
 pub async fn update_state_and_notify<F, R>(
     state: &Arc<Mutex<BoardState>>,
     callbacks: &dyn StreamCallbacks,

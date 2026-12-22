@@ -1,5 +1,3 @@
-//! Lanes tab view: host/limits strip, 4 lane groups (`needs`, `working`, `gate`, `recent`), rich telemetry, and active/paused repos.
-
 use std::collections::HashMap;
 
 use drover_client::{LaneInfo, QueueEntry, RepoStatus};
@@ -26,7 +24,6 @@ struct LaneCtx<'a> {
     palette: &'a Palette,
 }
 
-/// Renders the Lanes tab body.
 pub(crate) fn render_lanes_tab(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let snap = &app.ui.board.snapshot;
     let grouped = group_lanes(&snap.lanes, &snap.queue, &snap.asks);

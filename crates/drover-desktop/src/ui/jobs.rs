@@ -1,5 +1,3 @@
-//! Jobs tab view (`#58`): 4 fleet ops buttons, repo chips, active & paused repo job groups, timing, ratchet trends, `[run]`, and Job Detail trigger.
-
 use drover_client::JobInfo;
 use gpui::prelude::*;
 use gpui::{Context, Div};
@@ -18,7 +16,6 @@ use super::style::{
     tone_hsla, toned, wrap_row,
 };
 
-/// Renders the Jobs tab body (`#58`).
 pub(crate) fn render_jobs_tab(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let now = now_unix_secs();
     let mut body = col(8.0)

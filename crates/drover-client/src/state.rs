@@ -1,5 +1,3 @@
-//! Deterministic board state reducer shared across desktop (GPUI) and mobile (`SwiftUI` via `UniFFI`).
-
 use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
@@ -39,13 +37,11 @@ pub struct BoardSnapshot {
     pub events: Vec<EventRecord>,
     pub issues: Vec<FleetIssue>,
     pub setup: Option<SetupSnapshot>,
-    /// Transient fetch error from `GET /api/v1/setup` (`None` on success or `404`/`405`/`501` unsupported).
-    /// When `Some`, [`BoardState::reduce`] preserves any previously loaded `setup` instead of clearing it.
+    /// Transient fetch error from `GET /api/v1/setup` (`None` on success or `404`/`405`/`501` unsupported). When `Some`, [`BoardState::reduce`] preserves any previously loaded `setup` instead of clearing it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup_error: Option<String>,
     pub jobs: Option<Vec<JobInfo>>,
-    /// Transient fetch error from `GET /api/v1/jobs` (`None` on success or `404`/`405`/`501` unsupported).
-    /// When `Some`, [`BoardState::reduce`] preserves any previously loaded `jobs` instead of clearing it.
+    /// Transient fetch error from `GET /api/v1/jobs` (`None` on success or `404`/`405`/`501` unsupported). When `Some`, [`BoardState::reduce`] preserves any previously loaded `jobs` instead of clearing it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jobs_error: Option<String>,
 }
@@ -106,8 +102,7 @@ pub struct BoardState {
     /// Maximum number of merged events retained in [`BoardSnapshot::events`] (`0` disables trimming).
     #[serde(default = "default_max_events")]
     pub max_events: usize,
-    /// Monotonic generation bumped whenever [`BoardSnapshot::events`] history is replaced
-    /// (cache load, sequence gap, backwards reset, or empty/non-empty reset).
+    /// Monotonic generation bumped whenever [`BoardSnapshot::events`] history is replaced (cache load, sequence gap, backwards reset, or empty/non-empty reset).
     #[serde(default)]
     pub events_history_gen: u64,
 }
@@ -132,29 +127,17 @@ impl Default for BoardState {
 /// Inputs fed into [`BoardState::reduce`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReducerAction {
-    /// Hydrates initial state from the offline snapshot cache; marks [`BoardState::stale`] true.
     CacheLoaded(BoardSnapshot),
-    /// Applies a freshly fetched server snapshot; clears `stale`, `refresh_needed`, and `last_error`.
     SnapshotReceived(BoardSnapshot),
-    /// Appends an older page of events (e.g. `before_seq` pagination) merged and deduplicated by `seq` desc.
     EventsPageLoaded(Vec<EventRecord>),
-    /// Updates the SSE connection state.
     ConnectionChanged(ConnectionState),
-    /// Processes an incoming SSE event from `/api/v1/stream`.
     SseEventReceived(SseEvent),
-    /// Optimistically reflects an answered ask before the next snapshot lands.
     AskAnswered(AskRecord),
-    /// Optimistically reflects a repo pause/resume mutation.
     RepoPauseUpdated(RepoStatus),
-    /// Optimistically removes a deleted queue item.
     QueueItemRemoved { repo: String, issue: u64 },
-    /// Optimistically updates a queue item's parked state.
     QueueItemParked { repo: String, issue: u64, parked: bool },
-    /// Optimistically reorders a repo's queue entries.
     QueueReordered { repo: String, order: Vec<u64> },
-    /// Records the most recent client error without dropping the cached snapshot.
     ErrorOccurred(String),
-    /// Clears any recorded [`BoardState::last_error`].
     ErrorCleared,
 }
 
@@ -220,18 +203,12 @@ impl BoardState {
         self
     }
 
-    /// Sets the maximum number of live events retained in [`Self::snapshot`] (clamped to `>= 1`),
-    /// trimming any excess older events immediately.
+    /// Sets the maximum number of live events retained in [`Self::snapshot`] (clamped to `>= 1`), trimming any excess older events immediately.
     pub fn set_max_retained_events(&mut self, max_events: usize) {
         self.set_max_events(max_events.max(1));
     }
 
-    /// Merges an explicitly paginated older events page, expanding [`Self::max_events`] up to `max_ceiling` when
-    /// needed so `[load older]` still works once the live cap (`2_000`) is full.
-    ///
-    /// Live-only sessions keep [`Self::max_events`] unchanged; subsequent [`ReducerAction::SnapshotReceived`] calls
-    /// retain the expanded cap so the user's loaded history is not immediately truncated away.
-    /// Passing `max_ceiling == 0` disables ceiling clamping during pagination.
+    /// Merges an explicitly paginated older events page, expanding [`Self::max_events`] up to `max_ceiling` when needed so `[load older]` still works once the live cap (`2_000`) is full.
     pub fn apply_older_events_page(&mut self, page: &[EventRecord], max_ceiling: usize) -> EventsPageOutcome {
         if page.is_empty() {
             return EventsPageOutcome {
@@ -344,8 +321,7 @@ impl BoardState {
         order
     }
 
-    /// Computes a new active queue order for `repo` with `issue` moved to the front.
-    /// Returns an empty `Vec` if `issue` is not actively queued in `repo` (for example merged or closed).
+    /// Computes a new active queue order for `repo` with `issue` moved to the front. Returns an empty `Vec` if `issue` is not actively queued in `repo` (for example merged or closed).
     #[must_use]
     pub fn move_to_top_order(&self, repo: &str, issue: u64) -> Vec<u64> {
         let current = self.repo_queue_order(repo);
@@ -622,8 +598,7 @@ fn fold_live_events_checked(existing: &[EventRecord], fresh: &[EventRecord]) -> 
     fold_live_events_checked_bounded(existing, fresh, usize::MAX)
 }
 
-/// Folds a fresh live window into an existing logbook, discarding stale history if a sequence gap, rewind
-/// (including overlapping rewinds), or empty reset occurred, and retaining at most `max_events` newest events.
+/// Folds a fresh live window into an existing logbook, discarding stale history if a sequence gap, rewind (including overlapping rewinds), or empty reset occurred, and retaining at most `max_events` newest events.
 #[must_use]
 pub fn fold_live_events_bounded(
     existing: &[EventRecord],
@@ -633,8 +608,7 @@ pub fn fold_live_events_bounded(
     fold_live_events_checked_bounded(existing, fresh, max_events).0
 }
 
-/// Folds a fresh live window into an existing logbook, discarding stale history if a sequence gap, rewind,
-/// or empty reset occurred, capped at [`DEFAULT_MAX_RETAINED_EVENTS`].
+/// Folds a fresh live window into an existing logbook, discarding stale history if a sequence gap, rewind, or empty reset occurred, capped at [`DEFAULT_MAX_RETAINED_EVENTS`].
 #[must_use]
 pub fn fold_live_events(existing: &[EventRecord], fresh: &[EventRecord]) -> Vec<EventRecord> {
     fold_live_events_bounded(existing, fresh, DEFAULT_MAX_RETAINED_EVENTS)
@@ -823,7 +797,6 @@ mod kani_proofs {
         let is_gap = oldest_fresh > newest_existing.saturating_add(1);
         assert_eq!(replace, is_rewind || is_gap);
 
-        // Contiguous overlap or exact next-sequence continuation never discards history.
         if !is_rewind && !is_gap {
             assert!(!replace);
             assert!(newest_fresh >= newest_existing);

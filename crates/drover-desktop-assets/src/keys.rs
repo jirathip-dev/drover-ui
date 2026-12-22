@@ -1,13 +1,11 @@
-//! Keyboard shortcut state machine matching `docs/shortcuts.md` and `web/src/app.js` `keyAction`.
-
 use crate::Tab;
 
-/// Context passed into [`map_key`] describing the active modal/input state.
 #[allow(
     clippy::struct_excessive_bools,
     reason = "four orthogonal UI focus predicates match the Web keyAction context"
 )]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Context passed into [`map_key`] describing the active modal/input state.
 pub struct KeyContext {
     pub typing: bool,
     pub lightbox_open: bool,
@@ -127,8 +125,7 @@ pub fn apply_text_key(
     false
 }
 
-/// Appends clipboard text into an active text field, normalizing line endings for multiline fields
-/// and stripping outer newlines / control characters for single-line fields (such as bearer tokens).
+/// Appends clipboard text into an active text field, normalizing line endings for multiline fields and stripping outer newlines / control characters for single-line fields (such as bearer tokens).
 pub fn apply_paste_text(buf: &mut String, text: &str, multiline: bool) -> bool {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let cleaned: String = if multiline {
@@ -259,7 +256,6 @@ mod kani_proofs {
                 }
             }
             2 => {
-                // Control character must never be inserted regardless of modifiers.
                 let changed = apply_text_key(&mut buf, "x", Some("\u{0007}"), meta, ctrl, multiline);
                 assert!(!changed);
             }

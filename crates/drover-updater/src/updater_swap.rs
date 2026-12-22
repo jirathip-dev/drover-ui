@@ -1,9 +1,3 @@
-//! Locked, path-verified, startup-acknowledged app-bundle swap transactions and recovery.
-//!
-//! Coordinates concurrent updater/startup processes through an OS advisory file lock, enforces
-//! strict path, symlink, and ownership checks so recovery can never delete unrelated directories,
-//! and retains the backup bundle until the replacement process explicitly acknowledges startup.
-
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
@@ -14,16 +8,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use drover_sha256::sha256_hex;
 use serde::{Deserialize, Serialize};
 
-/// Environment variable passing the active update transaction ID to the relaunched app.
 pub(crate) const UPDATE_TX_ID_ENV: &str = "DROVER_UPDATE_TX_ID";
 
-/// Environment variable passing the single-use startup acknowledgement token to the relaunched app.
 pub(crate) const UPDATE_ACK_TOKEN_ENV: &str = "DROVER_UPDATE_ACK_TOKEN";
 
-/// Default maximum time to wait for a newly launched replacement bundle to acknowledge startup.
 pub(crate) const DEFAULT_STARTUP_ACK_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Default polling interval while waiting for replacement startup acknowledgement.
 pub(crate) const DEFAULT_STARTUP_ACK_POLL: Duration = Duration::from_millis(100);
 
 const TX_FILE_PREFIX: &str = ".drover-update-tx-";
@@ -37,21 +27,15 @@ const SHA256_HEX_LEN: usize = 64;
 
 static SWAP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Explicit durable lifecycle state of an app-bundle swap transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SwapState {
-    /// Moving `live_app -> backup_app` and `staged_app -> live_app`.
     Swapping,
-    /// Replacement bundle is in place; waiting for the relaunched process to acknowledge startup.
     AwaitingStartupAck,
-    /// Replacement process confirmed startup; backup and journal may be deleted.
     Committed,
-    /// Swap or replacement startup failed; restoring `backup_app -> live_app`.
     RollingBack,
 }
 
-/// Durable journal written alongside `Drover.app` to coordinate recovery and startup handoff.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SwapTransactionRecord {
     pub tx_id: String,
@@ -64,7 +48,6 @@ pub(crate) struct SwapTransactionRecord {
     pub ack_token_sha256: String,
 }
 
-/// Startup acknowledgement written by the relaunched replacement bundle after initialization.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct SwapAckRecord {
     tx_id: String,
@@ -72,7 +55,6 @@ struct SwapAckRecord {
     ack_pid: u32,
 }
 
-/// Verified canonical paths anchored to a single `.app` installation directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InstallPaths {
     pub canonical_parent: PathBuf,
@@ -82,7 +64,6 @@ pub(crate) struct InstallPaths {
 }
 
 impl InstallPaths {
-    /// Validates `live_app` and resolves its canonical parent directory and installation paths.
     pub(crate) fn from_live_app(live_app: &Path) -> Result<Self, String> {
         let live_name = extract_app_bundle_name(live_app)?;
         let parent = live_app
@@ -149,16 +130,12 @@ impl InstallPaths {
     }
 }
 
-/// Exclusive cross-process OS advisory lock protecting one `.app` installation's swap state.
 pub(crate) struct UpdateLock {
     file: File,
     uid: u32,
 }
 
 impl UpdateLock {
-    /// Non-blockingly acquires the per-installation update lock.
-    ///
-    /// Returns `Ok(None)` when another process currently holds the lock.
     pub(crate) fn try_acquire(paths: &InstallPaths) -> Result<Option<Self>, String> {
         let expected_uid = current_effective_uid(&paths.canonical_parent)?;
         if let Ok(meta) = fs::symlink_metadata(&paths.lock_file) {
@@ -206,7 +183,6 @@ impl Drop for UpdateLock {
     }
 }
 
-/// Allocates a fresh `<pid>-<seq>` transaction identifier for this process.
 #[must_use]
 pub(crate) fn next_tx_id() -> String {
     let seq = SWAP_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
@@ -217,7 +193,6 @@ fn is_canonical_decimal_bytes(bytes: &[u8]) -> bool {
     bytes.first().is_some_and(|&first| bytes.len() == 1 || first != b'0') && bytes.iter().all(u8::is_ascii_digit)
 }
 
-/// Parses a strict `<pid>-<seq>` transaction identifier with canonical decimal digits.
 #[must_use]
 pub(crate) fn parse_tx_id(raw: &str) -> Option<(u32, u64)> {
     let (pid_str, seq_str) = raw.split_once('-')?;
@@ -256,7 +231,6 @@ mod kani_proofs {
     }
 }
 
-/// Generates a 64-char hex single-use token for startup acknowledgement verification.
 #[must_use]
 pub(crate) fn generate_ack_token(tx_id: &str) -> String {
     let mut seed = Vec::with_capacity(64);
@@ -273,10 +247,6 @@ pub(crate) fn generate_ack_token(tx_id: &str) -> String {
     sha256_hex(&seed)
 }
 
-/// Active recoverable app-bundle swap transaction.
-///
-/// Retains `backup_app` and the durable journal until the replacement process acknowledges
-/// startup and [`Self::commit`] is called.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PendingAppSwap {
     paths: InstallPaths,
@@ -287,8 +257,6 @@ pub(crate) struct PendingAppSwap {
 }
 
 impl PendingAppSwap {
-    /// Moves `live_app` to `backup_app`, installs `staged_app` at `live_app`, and records
-    /// [`SwapState::AwaitingStartupAck`] so rollback protection remains active until startup ack.
     #[allow(
         clippy::too_many_arguments,
         reason = "internal transaction constructor with injectable rename hook"
@@ -370,7 +338,6 @@ impl PendingAppSwap {
         })
     }
 
-    /// Waits for the newly launched replacement process to write a verified startup ack file.
     pub(crate) async fn wait_for_startup_ack(&self, timeout: Duration, poll_interval: Duration) -> Result<(), String> {
         let deadline = tokio::time::Instant::now() + timeout;
         let step = poll_interval.max(Duration::from_millis(1));
@@ -395,8 +362,6 @@ impl PendingAppSwap {
         }
     }
 
-    /// Rolls back a swapped bundle by marking [`SwapState::RollingBack`], moving the broken
-    /// bundle aside, and restoring `backup_app -> live_app`. Never discards restoration errors.
     #[must_use]
     pub(crate) fn rollback_with<F>(&self, cause: &str, rename_fn: F) -> String
     where
@@ -453,8 +418,6 @@ impl PendingAppSwap {
         }
     }
 
-    /// Transitions the transaction to [`SwapState::Committed`] and removes verified backup,
-    /// acknowledgement, and journal files.
     pub(crate) fn commit(&self) {
         let tx_file = self.paths.expected_tx_file(&self.record.tx_id);
         let ack_file = self.paths.expected_ack_file(&self.record.tx_id);
@@ -475,8 +438,7 @@ impl PendingAppSwap {
     }
 }
 
-/// Checks environment variables set by `open -n --env` and writes the verified startup
-/// acknowledgement file for `live_app` when launched as a pending update replacement.
+/// Checks environment variables set by `open -n --env` and writes the verified startup acknowledgement file for `live_app` when launched as a pending update replacement.
 pub fn acknowledge_startup_if_pending(live_app: &Path) -> Result<bool, String> {
     let Ok(tx_id) = std::env::var(UPDATE_TX_ID_ENV) else {
         return Ok(false);
@@ -492,8 +454,6 @@ pub fn acknowledge_startup_if_pending(live_app: &Path) -> Result<bool, String> {
     acknowledge_pending_update(live_app, tx_id, ack_token)
 }
 
-/// Validates a pending [`SwapState::AwaitingStartupAck`] transaction belonging to `live_app`
-/// and writes the single-use startup acknowledgement file so the installer may commit.
 pub(crate) fn acknowledge_pending_update(live_app: &Path, tx_id: &str, ack_token: &str) -> Result<bool, String> {
     if parse_tx_id(tx_id).is_none() || ack_token.trim().is_empty() {
         return Ok(false);
@@ -531,11 +491,7 @@ pub(crate) fn acknowledge_pending_update(live_app: &Path, tx_id: &str, ack_token
     Ok(true)
 }
 
-/// Acquires the per-installation cross-process lock and recovers any abandoned swap transactions
-/// belonging strictly to `live_app`.
-///
-/// If another process currently holds the update lock, returns `Ok(0)` immediately without
-/// modifying any active installation's backup or transaction state.
+/// Acquires the per-installation cross-process lock and recovers any abandoned swap transactions belonging strictly to `live_app`.
 pub fn recover_interrupted_swaps(live_app: &Path) -> Result<usize, String> {
     let paths = InstallPaths::from_live_app(live_app)?;
     let Some(lock) = UpdateLock::try_acquire(&paths)? else {
@@ -544,7 +500,6 @@ pub fn recover_interrupted_swaps(live_app: &Path) -> Result<usize, String> {
     recover_interrupted_swaps_locked(&paths, lock.uid())
 }
 
-/// Recovers abandoned swap transactions for `paths` while the caller holds [`UpdateLock`].
 pub(crate) fn recover_interrupted_swaps_locked(paths: &InstallPaths, expected_uid: u32) -> Result<usize, String> {
     let entries = fs::read_dir(&paths.canonical_parent)
         .map_err(|e| format!("scanning {}: {e}", paths.canonical_parent.display()))?;
@@ -978,7 +933,6 @@ fn verify_same_file_identity(_path: &Path, _opened: &Metadata, _on_disk: &Metada
     Ok(())
 }
 
-/// Test-only helper exposing ownership probe for crafting verified recovery fixtures.
 #[cfg(test)]
 pub(crate) fn probe_effective_uid(dir: &Path) -> Result<u32, String> {
     current_effective_uid(dir)

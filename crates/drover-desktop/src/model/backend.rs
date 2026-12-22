@@ -1,5 +1,3 @@
-//! Async Tokio backend bridging [`drover_client`] HTTP/SSE/cache operations to GPUI views.
-
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -24,26 +22,21 @@ use crate::model::updater::{
     running_app_bundle_path,
 };
 
-/// Page size used when scanning backwards for an issue's gate and verdict history.
 const ISSUE_EVENTS_PAGE_LIMIT: usize = 500;
 
-/// Maximum backward pages scanned per issue detail open (`10 * 500 = 5,000` repo events).
 const ISSUE_EVENTS_MAX_PAGES: usize = 10;
 
-/// Maximum `limit` used when falling back to wider newest-first fetches on servers that ignore `before_seq`.
 pub(crate) const FALLBACK_EVENTS_LIMIT_MAX: usize = 500;
 
 const BEFORE_SEQ_UNKNOWN: u8 = 0;
 const BEFORE_SEQ_SUPPORTED: u8 = 1;
 const BEFORE_SEQ_UNSUPPORTED: u8 = 2;
 
-/// Returns `true` when every event in `page` has `seq < before_seq` (matching web `pageHonours`).
 #[must_use]
 pub(crate) fn page_honours_before_seq(page: &[EventRecord], before_seq: i64) -> bool {
     page.iter().all(|ev| ev.seq < before_seq)
 }
 
-/// Computes the next widened `limit` for older servers that ignore `before_seq`, capped at [`FALLBACK_EVENTS_LIMIT_MAX`].
 #[must_use]
 pub(crate) fn next_fallback_events_limit(current_limit: usize) -> usize {
     current_limit
@@ -52,17 +45,12 @@ pub(crate) fn next_fallback_events_limit(current_limit: usize) -> usize {
         .min(FALLBACK_EVENTS_LIMIT_MAX)
 }
 
-/// Session-tagged event delivered from background Tokio tasks into the GPUI view event loop.
-///
-/// Tagging every queued message with its originating `session_id` allows the UI receiver to drop
-/// events that were already buffered in the channel (or sent mid-race) before `reconnect()` switched servers.
 #[derive(Debug)]
 pub(crate) struct SessionEvent {
     pub session_id: u64,
     pub event: BackendEvent,
 }
 
-/// Events pushed from background Tokio tasks into the GPUI view event loop.
 #[derive(Debug)]
 pub(crate) enum BackendEvent {
     BoardUpdated(Box<BoardState>),
@@ -164,7 +152,6 @@ pub(crate) enum BackendEvent {
     UpdateReadyToRelaunch,
 }
 
-/// Isolated per-connection state so in-flight tasks from a previous server cannot mutate a reconnected session.
 struct Session {
     id: u64,
     client: DroverClient,
@@ -174,7 +161,6 @@ struct Session {
     before_seq_support: Arc<AtomicU8>,
 }
 
-/// Session-scoped event sender that drops messages from superseded server connections.
 #[derive(Clone)]
 struct SessionTx {
     tx: mpsc::UnboundedSender<SessionEvent>,
@@ -299,7 +285,6 @@ fn build_session(id: u64, client: DroverClient, cache: Option<&SnapshotCache>) -
     (session, hydrated)
 }
 
-/// Manages the shared Tokio runtime, active [`Session`], cache, and SSE watcher.
 pub(crate) struct DesktopBackend {
     runtime: Runtime,
     session: Mutex<Arc<Session>>,
@@ -315,7 +300,6 @@ pub(crate) struct DesktopBackend {
 }
 
 impl DesktopBackend {
-    /// Connects to a Drover server, hydrates any cached offline snapshot, and starts live SSE sync.
     pub(crate) fn connect(config: ClientConfig, cache_path: Option<PathBuf>, done_hours: u64) -> Result<Self, String> {
         let client = DroverClient::new(config).map_err(|e| e.to_string())?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -352,25 +336,20 @@ impl DesktopBackend {
         Ok(backend)
     }
 
-    /// Current active server session ID (monotonically incremented by [`Self::reconnect`]).
     #[must_use]
     pub(crate) fn session_id(&self) -> u64 {
         self.active_session.load(Ordering::SeqCst)
     }
 
-    /// Takes the one-shot event receiver for GPUI's `cx.spawn` loop or tests.
     pub(crate) fn take_event_receiver(&self) -> Option<mpsc::UnboundedReceiver<SessionEvent>> {
         lock_unpoisoned(&self.rx).take()
     }
 
-    /// Updates `done_hours` and triggers a snapshot refresh.
     pub(crate) fn set_done_hours(&self, hours: u64) {
         self.done_hours.store(normalize_done_hours(hours), Ordering::SeqCst);
         self.refresh();
     }
 
-    /// Switches to a new server URL / token with an isolated [`BoardState`], restarts SSE streaming, and refreshes.
-    /// Returns the new monotonic `session_id` so the UI immediately ignores buffered events from previous servers.
     pub(crate) fn reconnect(&self, config: ClientConfig) -> Result<u64, String> {
         let next_client = DroverClient::new(config).map_err(|e| e.to_string())?;
         let next_id = self.active_session.fetch_add(1, Ordering::SeqCst) + 1;
@@ -387,7 +366,6 @@ impl DesktopBackend {
         Ok(next_id)
     }
 
-    /// Triggers an immediate HTTP board snapshot refresh.
     pub(crate) fn refresh(&self) {
         self.spawn_ctx(|ctx| async move {
             ctx.refresh().await;
@@ -395,9 +373,6 @@ impl DesktopBackend {
         });
     }
 
-    /// Loads an older page of events before `before_seq` up to the configured `max_paginated_events` ceiling
-    /// (`0` disables ceiling clamping), validating `history_gen` before merging so delayed pages from a replaced
-    /// history cannot resurrect discarded events.
     pub(crate) fn load_older_events(
         &self,
         repo: Option<String>,
@@ -430,7 +405,6 @@ impl DesktopBackend {
         });
     }
 
-    /// Answers an open owner ask and refreshes the board.
     pub(crate) fn answer_ask(&self, ask_id: String, choice: String, actor: String) {
         self.spawn_ctx(move |ctx| async move {
             match ctx.client().answer_ask(&ask_id, &choice, Some(&actor)).await {
@@ -447,7 +421,6 @@ impl DesktopBackend {
         });
     }
 
-    /// Enqueues an issue into Drover's queue.
     pub(crate) fn queue_add(&self, repo: String, issue: u64, actor: String, close_sheet_id: Option<u64>) {
         self.spawn_ctx(move |ctx| async move {
             let req = QueueAddRequest {
@@ -475,7 +448,6 @@ impl DesktopBackend {
         });
     }
 
-    /// Moves an actively queued issue to the top of its repo queue (excluding terminal entries).
     pub(crate) fn queue_move_top(&self, repo: String, issue: u64, actor: String, close_sheet_id: Option<u64>) {
         let ctx = self.session_ctx();
         let order = lock_unpoisoned(&ctx.session.state).move_to_top_order(&repo, issue);
@@ -503,7 +475,6 @@ impl DesktopBackend {
         );
     }
 
-    /// Parks or unparks a queued issue.
     pub(crate) fn queue_set_parked(
         &self,
         repo: String,
@@ -527,7 +498,6 @@ impl DesktopBackend {
         });
     }
 
-    /// Updates the blocker list for a queued issue.
     pub(crate) fn queue_set_blockers(
         &self,
         repo: String,
@@ -552,7 +522,6 @@ impl DesktopBackend {
         );
     }
 
-    /// Removes an issue from the queue.
     pub(crate) fn queue_remove(&self, repo: String, issue: u64, close_sheet_id: Option<u64>) {
         let ctx = self.session_ctx();
         self.spawn_issue_action(
@@ -574,7 +543,6 @@ impl DesktopBackend {
         );
     }
 
-    /// Pauses or resumes a managed repository.
     pub(crate) fn set_repo_paused(&self, repo: String, paused: bool, actor: String) {
         self.spawn_ctx(move |ctx| async move {
             match ctx.client().set_repo_paused(&repo, paused, Some(&actor)).await {
@@ -597,7 +565,6 @@ impl DesktopBackend {
         });
     }
 
-    /// Triggers `POST /api/v1/drive` for one repo or the whole fleet.
     pub(crate) fn drive(&self, repo: Option<String>) {
         self.spawn_ctx(move |ctx| async move {
             match ctx.client().drive(repo.as_deref()).await {
@@ -617,7 +584,6 @@ impl DesktopBackend {
         });
     }
 
-    /// Creates a new issue in `repo` (optionally enqueuing it immediately).
     pub(crate) fn create_issue(&self, repo: String, req: IssueCreateRequest, close_sheet_id: Option<u64>) {
         self.spawn_ctx(move |ctx| async move {
             let res = ctx.client().create_issue(&repo, &req).await;
@@ -635,7 +601,6 @@ impl DesktopBackend {
         });
     }
 
-    /// Fetches live log tail for a lane (`GET /api/v1/lanes/{name}/tail?lines=140`).
     pub(crate) fn load_lane_tail(&self, sheet_id: u64, name: String) {
         self.spawn_ctx(move |ctx| async move {
             let result = ctx
@@ -648,7 +613,6 @@ impl DesktopBackend {
         });
     }
 
-    /// Stops or kills an active lane (`POST /api/v1/lanes/{name}/{stop,kill}`).
     pub(crate) fn lane_control(&self, name: String, kill: bool, actor: String, close_sheet_id: Option<u64>) {
         self.spawn_ctx(move |ctx| async move {
             let res = if kill {
@@ -677,7 +641,6 @@ impl DesktopBackend {
         });
     }
 
-    /// Loads open backlog issues for one repo (`GET /api/v1/repos/{repo}/issues`).
     pub(crate) fn load_backlog(&self, sheet_id: u64, repo: String) {
         self.spawn_ctx(move |ctx| async move {
             let result = ctx.client().repo_issues(&repo).await.map_err(|e| e.to_string());
@@ -685,7 +648,6 @@ impl DesktopBackend {
         });
     }
 
-    /// Loads PR metadata for the Events drawer (`GET /api/v1/repos/{repo}/prs?open=false`).
     pub(crate) fn load_event_pr(&self, sheet_id: u64, seq: i64, repo: String, pr_number: u64) {
         self.spawn_ctx(move |ctx| async move {
             let result = ctx
@@ -698,7 +660,6 @@ impl DesktopBackend {
         });
     }
 
-    /// Loads unified PR diff for the Events drawer (`GET /api/v1/repos/{repo}/prs/{number}/diff`).
     pub(crate) fn load_event_diff(&self, sheet_id: u64, seq: i64, repo: String, pr_number: u64) {
         self.spawn_ctx(move |ctx| async move {
             let result = ctx
@@ -711,7 +672,6 @@ impl DesktopBackend {
         });
     }
 
-    /// Loads repo-scoped check/gate/verdict events to enrich Issue Detail history.
     pub(crate) fn load_issue_events(&self, sheet_id: u64, repo: String, issue: u64) {
         self.spawn_ctx(move |ctx| async move {
             let (events, error) = fetch_issue_events(
@@ -733,7 +693,6 @@ impl DesktopBackend {
         });
     }
 
-    /// Fetches an Ask attachment image (`GET /api/v1/asks/{id}/images/{name}`).
     pub(crate) fn load_ask_image(&self, lightbox_id: u64, ask_id: String, image_name: String) {
         self.spawn_ctx(move |ctx| async move {
             let result = ctx
@@ -750,9 +709,6 @@ impl DesktopBackend {
         });
     }
 
-    /// Refreshes Setup / Gaps readiness snapshot (`GET /api/v1/setup`), coordinating freshness through
-    /// `setup_clock` so neither a concurrent board refresh is discarded nor stale setup data overwrites
-    /// a newer board or setup refresh.
     pub(crate) fn refresh_setup(&self, sheet_id: Option<u64>) {
         self.spawn_ctx(move |ctx| async move {
             let setup_seq = ctx.session.setup_clock.begin();
@@ -793,7 +749,6 @@ impl DesktopBackend {
         });
     }
 
-    /// Runs one fleet op (`housekeep`, `mirror`, `watch`, `run-due`).
     pub(crate) fn run_fleet_op(&self, op_id: String, label: String) {
         self.spawn_ctx(move |ctx| async move {
             let res = match op_id.as_str() {
@@ -828,7 +783,6 @@ impl DesktopBackend {
         });
     }
 
-    /// Triggers an immediate single-job run (`POST /api/v1/jobs/{repo}/{job}/run`).
     pub(crate) fn run_job(&self, repo: String, job: String) {
         let next_job_run_id = Arc::clone(&self.next_job_run_id);
         let hold_timeout = Duration::from_millis(self.job_run_hold_timeout_ms.load(Ordering::SeqCst));
@@ -868,7 +822,6 @@ impl DesktopBackend {
         });
     }
 
-    /// Checks GitHub Releases (`jirathip-dev/drover-ui`) for a newer macOS desktop build.
     pub(crate) fn check_for_updates(&self, silent: bool) {
         let tx = self.tx.clone();
         self.runtime.spawn(async move {
@@ -879,8 +832,6 @@ impl DesktopBackend {
         });
     }
 
-    /// Downloads `SHA256SUMS` + `.app.tar.gz`, verifies SHA-256 and signature, atomically swaps
-    /// the enclosing `Drover.app`, and relaunches it.
     pub(crate) fn install_update(&self, update: AvailableUpdate) {
         if self.update_installing.swap(true, Ordering::SeqCst) {
             return;
@@ -1083,7 +1034,6 @@ async fn probe_before_seq_page(
             next_fallback_limit: None,
         }));
     }
-    // Older server ignored `before_seq` (returned events with seq >= before_seq).
     session
         .before_seq_support
         .store(BEFORE_SEQ_UNSUPPORTED, Ordering::SeqCst);

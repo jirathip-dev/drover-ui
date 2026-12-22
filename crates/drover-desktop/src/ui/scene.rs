@@ -1,7 +1,3 @@
-//! Scene mode view (`s`, `←`/`→`, horizontal swipe, sideways trackpad scroll,
-//! day/night/auto lighting, animated procedural/SVG pack backdrops, animated pack sprites,
-//! and queued rail).
-
 use std::sync::Arc;
 
 use drover_client::{LaneInfo, QueueEntry, RepoStatus};
@@ -45,7 +41,6 @@ struct SceneHeaderMeta<'a> {
     active_idx: usize,
 }
 
-/// Renders the full-screen Scene view when `prefs.scene_open` is active.
 pub(crate) fn render_scene_view(app: &mut DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let pack = app.ui.prefs.pack;
     if !pack.has_scene() {
@@ -141,7 +136,6 @@ fn on_scene_scroll(app: &mut DroverApp, ev: &ScrollEvent, _window: &mut gpui::Wi
         return;
     }
     let delta = ev.delta.pixel_delta(px(20.0));
-    // Negate macOS `scrollingDeltaX` so swiping two fingers left reveals the next repo on the right.
     let dx = -f32::from(delta.x);
     let dy = -f32::from(delta.y);
     let now_ms = app.scene_elapsed_ms();

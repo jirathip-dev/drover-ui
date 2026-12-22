@@ -1,6 +1,3 @@
-//! Scene mode view model: animated theme-pack backdrops and sprites, repo ordering,
-//! day/night & load states, walking/gait motion, and trackpad/swipe gesture navigation.
-
 use drover_desktop_assets::scene_assets as assets;
 use drover_desktop_assets::scene_farm as farm;
 
@@ -16,25 +13,20 @@ use self::assets::{
 };
 pub(crate) use self::farm::FARM_WIND_FRAMES;
 
-/// Number of quantized horse gait frames for Farm sprites.
 pub(crate) const FARM_GAIT_FRAMES: usize = 6;
 
 const SCROLL_BURST_TIMEOUT_MS: u128 = 300;
 const SWIPE_CLICK_SUPPRESS_MS: u128 = 400;
 const NAV_THRESHOLD_PX: f32 = 40.0;
 
-/// Scene repo paging filter matching `drover.scene-repos` in `dist/scene.js`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum SceneRepoMode {
-    /// Page only active repos (unpaused, lanes in flight, or open asks), falling back to all if none.
     #[default]
     Active,
-    /// Page every configured repo.
     All,
 }
 
 impl SceneRepoMode {
-    /// Toggles between [`Self::Active`] and [`Self::All`].
     #[must_use]
     pub(crate) const fn toggled(self) -> Self {
         match self {
@@ -44,7 +36,6 @@ impl SceneRepoMode {
     }
 }
 
-/// Scene chrome repo-mode toggle pill (`[active N]` / `[all M]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SceneRepoModePill {
     pub(crate) mode: SceneRepoMode,
@@ -52,22 +43,17 @@ pub(crate) struct SceneRepoModePill {
     pub(crate) next: &'static str,
 }
 
-/// Deterministic string hash matching `hashStr` in `dist/scene.js`.
 #[must_use]
 pub(crate) fn hash_str(s: &str) -> u32 {
     s.chars()
         .fold(7_u32, |h, c| h.wrapping_mul(31).wrapping_add(u32::from(c)))
 }
 
-/// Returns `true` when `repo` counts as active in Scene mode (unpaused, in flight, or has an open ask).
 #[must_use]
 pub(crate) fn is_active_scene_repo(repo: &RepoStatus, asks: &[&AskRecord]) -> bool {
     !repo.paused || repo.in_flight > 0 || asks.iter().any(|a| a.repo == repo.name)
 }
 
-/// Orders Scene repos identically to `orderedRepos` in `dist/scene.js`:
-/// active filter (falling back to all when none active), then unpaused first,
-/// most `in_flight`, most `queued`, then ascending name.
 #[must_use]
 pub(crate) fn ordered_scene_repos<'a>(
     repos: &'a [RepoStatus],
@@ -90,7 +76,6 @@ pub(crate) fn ordered_scene_repos<'a>(
     pick
 }
 
-/// Computes the `[active N]` / `[all M]` pill, or `None` when all or zero repos are active.
 #[must_use]
 pub(crate) fn scene_repo_mode_pill(
     repos: &[RepoStatus],
@@ -116,7 +101,6 @@ pub(crate) fn scene_repo_mode_pill(
     })
 }
 
-/// Computes the repo's visual [`SceneLoadLevel`] matching `dist/scene.js`.
 #[must_use]
 pub(crate) const fn scene_load_level(repo_asks_count: usize, repo_lanes_count: usize) -> SceneLoadLevel {
     if repo_asks_count > 0 {
@@ -128,13 +112,11 @@ pub(crate) const fn scene_load_level(repo_asks_count: usize, repo_lanes_count: u
     }
 }
 
-/// Returns `true` for lane states actively walking/working in Scene mode.
 #[must_use]
 pub(crate) fn is_working_lane_state(state: &str) -> bool {
     matches!(state, "starting" | "running" | "working")
 }
 
-/// Returns `true` for lane states displayed in the Scene stage.
 #[must_use]
 pub(crate) fn is_scene_stage_lane(state: &str) -> bool {
     matches!(
@@ -143,7 +125,6 @@ pub(crate) fn is_scene_stage_lane(state: &str) -> bool {
     )
 }
 
-/// Maps a [`LaneInfo`] to its theme-pack action key (`impl`, `fix`, `rev`, `update`, `blocked`, `done`, `idle`).
 #[must_use]
 pub(crate) fn lane_action_key(lane: &LaneInfo, has_ask: bool) -> &'static str {
     if has_ask || matches!(lane.state.as_str(), "blocked" | "waiting-approval" | "rate-limited") {
@@ -163,7 +144,6 @@ pub(crate) fn lane_action_key(lane: &LaneInfo, has_ask: bool) -> &'static str {
     }
 }
 
-/// Returns a pack-localized word from `theme.json`, falling back to `default`.
 #[must_use]
 pub(crate) fn pack_word(pack: PackId, key: &str, default: &'static str) -> &'static str {
     pack_assets(pack)
@@ -171,7 +151,6 @@ pub(crate) fn pack_word(pack: PackId, key: &str, default: &'static str) -> &'sta
         .map_or(default, String::as_str)
 }
 
-/// Computes the hex accent `--fk` color for a repository using the active [`Palette`].
 #[must_use]
 pub(crate) fn repo_fk_hex(repo_name: &str, palette: &Palette) -> String {
     let tones: [RgbaColor; 5] = [palette.ok, palette.cyan, palette.purple, palette.warn, palette.accent];
@@ -181,20 +160,17 @@ pub(crate) fn repo_fk_hex(repo_name: &str, palette: &Palette) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-/// Alternates between `false` (`kf1`) and `true` (`kf2`) every 600ms (matching 1.2s pack keyframe animations).
 #[must_use]
 pub(crate) fn pack_keyframe_second(elapsed_ms: u128) -> bool {
     ((elapsed_ms / 600) % 2) == 1
 }
 
-/// Quantized Farm wind animation frame (`0..FARM_WIND_FRAMES`) over a `5.2s` wind period.
 #[must_use]
 pub(crate) fn farm_wind_frame(elapsed_ms: u128) -> usize {
     let step = (elapsed_ms / 433) % u128::try_from(FARM_WIND_FRAMES).unwrap_or(12);
     usize::try_from(step).unwrap_or(0)
 }
 
-/// Quantized horse leg gait frame (`0..FARM_GAIT_FRAMES`) for a working Farm lane sprite.
 #[must_use]
 pub(crate) fn farm_gait_frame(elapsed_ms: u128, lane_idx: usize, working: bool) -> usize {
     if !working {
@@ -205,7 +181,6 @@ pub(crate) fn farm_gait_frame(elapsed_ms: u128, lane_idx: usize, working: bool) 
     usize::try_from(step).unwrap_or(0)
 }
 
-/// Computes the horse leg rotation amplitude (`degrees`) for a quantized gait frame.
 #[must_use]
 pub(crate) fn farm_gait_degrees(gait_frame: usize, working: bool) -> f64 {
     if !working {
@@ -217,8 +192,6 @@ pub(crate) fn farm_gait_degrees(gait_frame: usize, working: bool) -> f64 {
     phase.sin() * 16.0
 }
 
-/// Computes smooth walking horizontal/vertical bob offset (`(dx_px, dy_px)`) for working sprites,
-/// matching `dist/scene.js` (`sin(t*0.5 + i*2.1)*10`, `-|sin(t*pi/0.4 + i*1.3)|*1.5`).
 #[must_use]
 pub(crate) fn sprite_walk_offset(elapsed_ms: u128, lane_idx: usize, working: bool) -> (f32, f32) {
     if !working {
@@ -240,14 +213,11 @@ fn f64_to_f32_clamped(v: f64) -> f32 {
     } else if scaled >= f64::from(i16::MAX) {
         i16::MAX
     } else {
-        // Exact integer in i16 range formatted without `as` casts.
         format!("{scaled:.0}").parse::<i16>().unwrap_or(0)
     };
     f32::from(tenths) / 10.0
 }
 
-/// Renders the themed environment SVG backdrop for `pack` (procedural code for `farm`,
-/// pack `scene.svg` with animated/load/day-night layers for `bush`/`garden`/`kitchen`).
 #[must_use]
 pub(crate) fn render_backdrop_svg(
     pack: PackId,
@@ -277,7 +247,6 @@ pub(crate) fn render_backdrop_svg(
     Some(materialize_backdrop_svg(raw_svg, paused, &ctx))
 }
 
-/// Parameters for materializing an animated pack sprite SVG.
 pub(crate) struct LaneSpriteSpec<'a> {
     pub(crate) pack: PackId,
     pub(crate) action_key: &'a str,
@@ -289,7 +258,6 @@ pub(crate) struct LaneSpriteSpec<'a> {
     pub(crate) working: bool,
 }
 
-/// Renders an animated pack sprite SVG for a lane (`width=132, height=100`).
 #[must_use]
 pub(crate) fn render_lane_sprite_svg(spec: &LaneSpriteSpec<'_>) -> Option<String> {
     let assets = pack_assets(spec.pack)?;
@@ -315,7 +283,6 @@ pub(crate) fn render_lane_sprite_svg(spec: &LaneSpriteSpec<'_>) -> Option<String
     Some(materialize_sprite_svg(fragment, 132, 100, &ctx))
 }
 
-/// Renders a pack sprite SVG for an idle/empty stage card.
 #[must_use]
 pub(crate) fn render_idle_sprite_svg(
     pack: PackId,
@@ -336,7 +303,6 @@ pub(crate) fn render_idle_sprite_svg(
     })
 }
 
-/// Renders a queued-rail sprite SVG for a [`QueueEntry`] (choosing `rail.needs` when blocked).
 #[must_use]
 pub(crate) fn render_rail_sprite_svg(
     pack: PackId,
@@ -366,9 +332,6 @@ pub(crate) fn render_rail_sprite_svg(
     Some(materialize_sprite_svg(fragment, 132, 100, &ctx))
 }
 
-/// Stateful gesture recognizer for sideways trackpad scroll and horizontal pointer swipe in Scene mode,
-/// matching `dist/scene.js` (`wheel` 40px threshold / 300ms burst reset, `pointerdown`/`pointerup` 40px
-/// swipe + 400ms trailing-click suppression).
 #[derive(Debug, Default)]
 pub(crate) struct SceneNavGesture {
     wheel_at_ms: Option<u128>,
@@ -379,13 +342,6 @@ pub(crate) struct SceneNavGesture {
 }
 
 impl SceneNavGesture {
-    /// Processes a scroll event delta in logical pixels (`dx`, `dy`, `shift_held`) at monotonic
-    /// timestamp `now_ms`.
-    ///
-    /// Expects `dx` in web-scroll sign convention (`dx > 0` advances to the next repo `+1`,
-    /// `dx < 0` moves to the previous repo `-1`). On macOS GPUI where `scrollingDeltaX < 0`
-    /// means swiping content left to reveal the next repo on the right, pass `-pixel_delta.x`.
-    /// Returns `Some(-1)` or `Some(1)` when the sideways burst crosses the navigation threshold.
     pub(crate) fn on_scroll(&mut self, dx: f32, dy: f32, shift_held: bool, now_ms: u128) -> Option<isize> {
         let (x, y) = if dx.abs() > f32::EPSILON {
             (dx, dy)
@@ -413,21 +369,16 @@ impl SceneNavGesture {
         None
     }
 
-    /// Resets the current trackpad scroll burst (e.g. on `TouchPhase::Ended` / `Cancelled`).
     pub(crate) fn end_scroll_gesture(&mut self) {
         self.wheel_x = 0.0;
         self.wheel_done = false;
     }
 
-    /// Records the start of a horizontal pointer drag gesture.
     pub(crate) fn on_pointer_down(&mut self, x: f32) {
         self.pointer_down_x = Some(x);
         self.swiped_at_ms = None;
     }
 
-    /// Completes a pointer drag gesture at monotonic timestamp `now_ms`; returns `Some(-1)`
-    /// (drag right -> prev repo) or `Some(1)` (drag left -> next repo) if horizontal displacement
-    /// exceeds `40px`.
     pub(crate) fn on_pointer_up(&mut self, x: f32, now_ms: u128) -> Option<isize> {
         let start_x = self.pointer_down_x.take()?;
         let dx = x - start_x;
@@ -438,8 +389,6 @@ impl SceneNavGesture {
         None
     }
 
-    /// Returns `true` if a trailing click shortly after a swipe should be swallowed (matching
-    /// `SWIPE_CLICK_MS = 400` in `dist/scene.js`).
     pub(crate) fn should_swallow_click(&mut self, now_ms: u128) -> bool {
         if let Some(at) = self.swiped_at_ms {
             self.swiped_at_ms = None;

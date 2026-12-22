@@ -1,5 +1,3 @@
-//! Request bodies and query filters for Drover's `/api/v1/*` endpoints.
-
 use serde::{Deserialize, Serialize};
 
 /// Body for `POST /api/v1/queue`.

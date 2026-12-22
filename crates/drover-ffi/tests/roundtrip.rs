@@ -1,4 +1,3 @@
-//! End-to-end FFI bridge tests covering cache hydration, async reads/writes, SSE callbacks, and `SseDecoder`.
 #![allow(clippy::unwrap_used, reason = "integration test helpers fail tests loudly")]
 
 use std::convert::Infallible;
@@ -24,9 +23,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
 
-/// Mock-server tests holding sockets at once. Each holds up to ~30 file descriptors (its runtime, a listener, SSE and
-/// pooled HTTP connections counted on both ends), so 4 stays far below launchd's default 256 soft `RLIMIT_NOFILE`,
-/// which `drover serve`'s ratchet measure of `cargo test --workspace` inherits.
 static MOCK_SERVER_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 async fn mock_server_slot() -> tokio::sync::SemaphorePermit<'static> {
@@ -357,7 +353,6 @@ async fn ffi_client_scopes_cache_by_credentials_and_clears_on_token_change() {
     assert_eq!(refreshed.snapshot.fetched_at, 500);
     assert_eq!(refreshed.snapshot.asks.len(), 1);
 
-    // Same URL with a different bearer token must NOT hydrate Account A's cached board.
     let account_b = DroverFfiClient::new(FfiServerConfig {
         base_url: url.clone(),
         bearer_token: Some("account-b-secret".into()),
@@ -369,7 +364,6 @@ async fn ffi_client_scopes_cache_by_credentials_and_clears_on_token_change() {
     assert_eq!(account_b.state().snapshot.fetched_at, 0);
     assert_eq!(account_b.state().snapshot.asks, Vec::new());
 
-    // Same URL with no bearer token must NOT hydrate Account A's cached board.
     let unauthenticated = DroverFfiClient::new(FfiServerConfig {
         base_url: url.clone(),
         bearer_token: None,
@@ -381,7 +375,6 @@ async fn ffi_client_scopes_cache_by_credentials_and_clears_on_token_change() {
     assert_eq!(unauthenticated.state().snapshot.fetched_at, 0);
     assert_eq!(unauthenticated.state().snapshot.asks, Vec::new());
 
-    // Same URL with Account A's matching token DOES hydrate cleanly.
     let account_a_relaunch = DroverFfiClient::new(FfiServerConfig {
         base_url: url.clone(),
         bearer_token: Some("account-a-secret".into()),
@@ -394,7 +387,6 @@ async fn ffi_client_scopes_cache_by_credentials_and_clears_on_token_change() {
     assert_eq!(account_a_relaunch.state().snapshot.fetched_at, 500);
     assert_eq!(account_a_relaunch.state().snapshot.asks.len(), 1);
 
-    // Changing the bearer token on an existing client resets in-memory state and clears the cache file.
     account_a_relaunch.set_bearer_token(Some("account-b-secret".into()));
     assert_eq!(account_a_relaunch.state().snapshot.fetched_at, 0);
     assert_eq!(account_a_relaunch.state().snapshot.asks, Vec::new());
@@ -534,7 +526,6 @@ async fn ffi_client_overlapping_refreshes_and_clear_cache_never_persist_stale_sn
     let (dir, cache_path, client) = temp_cached_client(&gated.url, "drover-ffi-overlap");
     let cache_file = dir.join("cache.json");
 
-    // 1. Start slow 48h refresh first, then run fast 168h refresh second; releasing 48h last must NOT overwrite cache.
     let slow_client = client.clone();
     let slow_task = tokio::spawn(async move { slow_client.refresh(48, 50).await.unwrap() });
     tokio::time::timeout(Duration::from_secs(15), gated.entered.notified())
@@ -547,7 +538,6 @@ async fn ffi_client_overlapping_refreshes_and_clear_cache_never_persist_stale_sn
     gated.release.notify_one();
     let _ = slow_task.await.unwrap();
 
-    // Relaunching a new client from the same cache file must hydrate the newer 168h snapshot, never stale 48h.
     let relaunched = cached_client(&gated.url, &cache_path);
     assert_eq!(
         (
@@ -557,7 +547,6 @@ async fn ffi_client_overlapping_refreshes_and_clear_cache_never_persist_stale_sn
         (900, 168)
     );
 
-    // 2. Clearing the cache while a refresh is in flight must prevent that refresh from repopulating the cache file.
     let inflight_client = client.clone();
     let inflight_task = tokio::spawn(async move { inflight_client.refresh(48, 50).await.unwrap() });
     tokio::time::timeout(Duration::from_secs(15), gated.entered.notified())
@@ -621,7 +610,6 @@ async fn ffi_client_stale_sse_refresh_never_overwrites_newer_manual_refresh_or_c
     let (dir, cache_path, client) = temp_cached_client(&gated.url, "drover-ffi-sse-race");
     let _ = client.refresh(48, 50).await.unwrap();
 
-    // Slow SSE refresh (48h) starts first; newer manual refresh (168h) finishes before it.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let sub = client.subscribe(48, 50, Arc::new(TestListener(tx))).unwrap();
     wait_live_and_synced(&mut rx).await;
@@ -637,8 +625,6 @@ async fn ffi_client_stale_sse_refresh_never_overwrites_newer_manual_refresh_or_c
     let newer = client.refresh(168, 50).await.unwrap();
     assert_eq!((newer.snapshot.fetched_at, newer.snapshot.done_hours), (900, 168));
 
-    // Drain callbacks emitted before `newer` committed (e.g., the `u1` StreamEvent state from the
-    // primed 48h snapshot) so we specifically assert the released stale SSE refresh emits nothing.
     while rx.try_recv().is_ok() {}
     gated.release.notify_one();
     gated.sse_senders.lock().await[0]
@@ -861,13 +847,11 @@ async fn ffi_client_set_bearer_token_before_subscribe_allows_future_streams() {
     })
     .unwrap();
 
-    // Rotate credentials before the first subscription (no watch receivers yet).
     client.set_bearer_token(Some("account-b".into()));
     let session_b = connect_auth_stream_and_verify_event(&client, &slots, "Bearer account-b", "b1", "from-b").await;
     session_b.sub.cancel();
     wait_subscription_finished(&session_b.sub).await;
 
-    // Rotate again while no subscription is active; the subsequent subscription must also connect.
     client.set_bearer_token(Some("account-c".into()));
     let session_c = connect_auth_stream_and_verify_event(&client, &slots, "Bearer account-c", "c1", "from-c").await;
     session_c.sub.cancel();
@@ -1127,7 +1111,6 @@ async fn ffi_client_stale_mutations_never_overwrite_state_after_token_rotation()
     })
     .unwrap();
 
-    // Launch all five optimistic mutations under account-a and pause them mid-flight on the server.
     let stale_tasks = spawn_all_optimistic_mutations(&client, "a");
     tokio::time::timeout(Duration::from_secs(15), async {
         for _ in 0..5 {
@@ -1137,12 +1120,10 @@ async fn ffi_client_stale_mutations_never_overwrite_state_after_token_rotation()
     .await
     .expect("all five mutations must reach the server before rotation");
 
-    // Rotate credentials and hydrate the new session's state.
     client.set_bearer_token(Some("account-b".into()));
     let refreshed = client.refresh(24, 50).await.unwrap();
     assert!(!refreshed.snapshot.status.as_ref().unwrap().repos[0].paused);
 
-    // Release delayed responses from account-a; none may overwrite account-b's state.
     release_tx.send(true).unwrap();
     for task in stale_tasks {
         task.await.unwrap();
@@ -1160,7 +1141,6 @@ async fn ffi_client_stale_mutations_never_overwrite_state_after_token_rotation()
     assert_eq!(queue_issues, vec![10, 20], "stale remove/reorder must not alter queue");
     assert_eq!(after.snapshot.queue[1].stage, FfiIssueStage::Queued);
 
-    // Same-epoch mutations under account-b must still apply optimistically.
     client
         .set_repo_paused("drover-ui".into(), true, Some("b".into()))
         .await
@@ -1315,11 +1295,9 @@ async fn ffi_client_failed_initial_refresh_recovers_on_silent_keepalive_sse() {
     let server = spawn_controllable_drover(777, 1).await;
     let client = plain_ffi_client(server.url);
 
-    // Simulate failed startup refresh (503).
     assert!(client.refresh(24, 50).await.is_err());
     assert!(client.state().last_error.is_some());
 
-    // Subsequent silent keepalive-only SSE connection must still refresh and populate the board.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let sub = client.subscribe(24, 50, Arc::new(TestListener(tx))).unwrap();
     let update_events = wait_ffi_live_fetched_at(&mut rx, 777).await;
@@ -1336,15 +1314,12 @@ async fn ffi_client_warm_startup_refreshes_missed_changes_on_silent_keepalive_ss
     let server = spawn_controllable_drover(700, 0).await;
     let client = plain_ffi_client(server.url);
 
-    // 1. Successful initial HTTP refresh leaves board warm and non-stale.
     let initial = client.refresh(24, 50).await.unwrap();
     assert_eq!(initial.snapshot.fetched_at, 700);
     assert!(!initial.stale && initial.last_error.is_none());
 
-    // 2. Server mutates before SSE connects; SSE then sends only keepalives.
     server.now_ts.store(850, Ordering::SeqCst);
 
-    // 3. Subscribing must still refresh after connecting so the 700 -> 850 change is not lost.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let sub = client.subscribe(24, 50, Arc::new(TestListener(tx))).unwrap();
     let update_events = wait_ffi_live_fetched_at(&mut rx, 850).await;
@@ -1459,9 +1434,7 @@ struct ReenteringListener {
 
 impl BoardListener for ReenteringListener {
     fn on_state(&self, state: FfiBoardState) {
-        // Direct re-entrant read on the callback thread.
         let direct = self.client.state();
-        // Synchronous cross-thread read simulating a Swift main-thread hop from inside on_state.
         let client_ref = Arc::clone(&self.client);
         let hopped = std::thread::spawn(move || client_ref.state()).join().unwrap();
         assert_eq!(direct.snapshot.fetched_at, hopped.snapshot.fetched_at);

@@ -1,4 +1,3 @@
-//! Minimal Axum mock Drover server for `drover-client` integration tests.
 #![allow(clippy::unwrap_used, reason = "integration test mock server fails tests loudly")]
 
 use std::convert::Infallible;

@@ -1,5 +1,3 @@
-//! Window chrome: header bar, stale/toast strips, Needs-You Ask cards banner, and 4-tab bottom navigation.
-
 use drover_client::{AskRecord, ConnectionState};
 use gpui::prelude::*;
 use gpui::{Context, Div, div, px};
@@ -18,7 +16,6 @@ use super::style::{
     between, bracket_btn, btn, card, chip, col, fg, fg_bold, hsla, muted, pill, row, tone_hsla, toned, wrap_row,
 };
 
-/// Renders the persistent top header bar (`drover`, live status dot, light toggle, `[scene]`, `[↻]`, `[⚙]`).
 pub(crate) fn render_header(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let (dot_tone, conn_label) = match app.ui.board.connection {
         ConnectionState::Live => (Tone::Ok, "live"),
@@ -102,7 +99,6 @@ fn render_header_actions(app: &DroverApp, palette: &Palette, cx: &mut Context<Dr
         )
 }
 
-/// Renders the stale/error status strip and optional ephemeral toast banner.
 pub(crate) fn render_banners(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let mut stack = col(0.0);
     if app.ui.loading || app.ui.board.stale || app.ui.board.last_error.is_some() {
@@ -143,7 +139,6 @@ pub(crate) fn render_banners(app: &DroverApp, palette: &Palette, cx: &mut Contex
     stack
 }
 
-/// Renders the Needs-You Ask cards banner inside the scrolling board area when open asks exist.
 pub(crate) fn render_asks_banner(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Option<Div> {
     let now = now_unix_secs();
     let open = app.ui.board.open_asks();
@@ -354,7 +349,6 @@ fn render_ask_reply_row(spec: &AskReplySpec<'_>, palette: &Palette, cx: &mut Con
         )
 }
 
-/// Renders the persistent 4-tab bottom navigation (`[queue]`, `[events]`, `[lanes]`, `[jobs]`).
 pub(crate) fn render_bottom_nav(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let bar = row(8.0)
         .w_full()

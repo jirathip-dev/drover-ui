@@ -1,9 +1,3 @@
-//! Layer-0 pure-Rust desktop assets: colour schemes, theme-pack SVGs, keyboard mapping,
-//! and local timezone / day-night helpers.
-//!
-//! Zero dependency on `drover-client`, `reqwest`, `tokio`, or `gpui` so Cargo compiles this
-//! crate concurrently with `drover-client` and `drover-updater`.
-
 pub mod keys;
 pub mod localtime;
 pub mod scene_assets;

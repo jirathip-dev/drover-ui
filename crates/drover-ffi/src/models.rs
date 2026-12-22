@@ -1,5 +1,3 @@
-//! `UniFFI` 0.33 record and enum types exported to Swift 6.
-
 use drover_client::models::{
     AccountInfo, AccountSummary, AskRecord, DashboardStats, DriveReport, EventRecord, ExternalPrInfo, FleetIssue,
     HealthResponse, HeavyHolder, HeavySlots, HostIssue, HostPr, IssueStage, JobMetric, JobOpenIssue, JobRecord,
@@ -118,12 +116,10 @@ impl From<SseEvent> for FfiStreamEvent {
 }
 
 ffi_unit_enum! {
-    /// Live SSE connection state.
     FfiConnectionState from ConnectionState { Disconnected, Connecting, Live, Reconnecting, Offline }
 }
 
 ffi_unit_enum! {
-    /// Lifecycle stage of a queued Drover issue.
     FfiIssueStage from IssueStage {
         Queued, Spike, Design, Architect, Impl, Checking, Review, Verify, Fix,
         ReadyToMerge, Merged, WaitingAsk, Parked, Closed, Unknown,
@@ -131,12 +127,10 @@ ffi_unit_enum! {
 }
 
 ffi_record! {
-    /// Response from `GET /api/v1/health`.
     FfiHealth from HealthResponse { ok: bool, version: String, sha: String }
 }
 
 ffi_record! {
-    /// One queued issue returned by `GET /api/v1/queue`.
     FfiQueueEntry from |v: QueueEntry| {
         repo: String, issue: u64, position: i64, stage: FfiIssueStage => into, round: u32,
         blocked_by: Vec<u64>, lane: Option<String>, pr_number: Option<u64>, pr_url: Option<String>,
@@ -148,7 +142,6 @@ ffi_record! {
 }
 
 ffi_record! {
-    /// One recently merged issue (within `done_hours`).
     FfiRecentDone from RecentDoneItem {
         repo: String, issue: u64, title: Option<String>, pr_number: Option<u64>,
         merge_sha: Option<String>, merged_at: i64,
@@ -156,14 +149,12 @@ ffi_record! {
 }
 
 ffi_record! {
-    /// Normalized response for `GET /api/v1/queue`.
     FfiQueueResponse from QueueResponse {
         items: Vec<FfiQueueEntry> => vec, recent_done: Vec<FfiRecentDone> => vec, done_hours: Option<u64>,
     }
 }
 
 ffi_record! {
-    /// One agent lane with live telemetry.
     FfiLaneInfo from |v: LaneInfo| pre { let is_live = v.is_live(); } {
         name: String, repo: Option<String>, issue: Option<u64>, role: Option<String>,
         state: String, cwd: String, exit: Option<i32>, acp: Option<String>,
@@ -174,17 +165,14 @@ ffi_record! {
 }
 
 ffi_record! {
-    /// Log tail returned by `GET /api/v1/lanes/{name}/tail`.
     FfiLaneTail from LaneTail { name: String, tail: String }
 }
 
 ffi_record! {
-    /// Result of `POST /api/v1/lanes/{name}/{stop,kill}`.
     FfiLaneActionResult from LaneActionResult { ok: bool, name: String, action: String }
 }
 
 ffi_record! {
-    /// One owner ask card.
     FfiAskRecord from AskRecord {
         id: String, repo: String, issue: Option<u64>, kind: String, question: String,
         options: Vec<String>, status: String, answer: Option<String>, answered_by: Option<String>,
@@ -193,7 +181,6 @@ ffi_record! {
 }
 
 ffi_record! {
-    /// One logbook event (`data_json` preserves the structured JSON payload).
     FfiEventRecord from |v: EventRecord| pre { let data_json = v.data_json(); } {
         seq: i64, ts: i64, repo: String, issue: Option<u64>, kind: String, actor: String,
         data_json: String = data_json,
@@ -201,22 +188,18 @@ ffi_record! {
 }
 
 ffi_record! {
-    /// One lane holding a heavy build slot.
     FfiHeavyHolder from HeavyHolder { repo: String, issue: Option<u64>, lane: String, role: String }
 }
 
 ffi_record! {
-    /// Fleet-wide heavy build slot usage.
     FfiHeavySlots from HeavySlots { active: u64 => u64, max: u64 => u64, holders: Vec<FfiHeavyHolder> => vec }
 }
 
 ffi_record! {
-    /// One Shed quota window (`5h`, `7d`, `30d`, `quota`).
     FfiUsageWindow from UsageWindow { label: String, used_pct: u32, resets_at: Option<u64> }
 }
 
 ffi_record! {
-    /// One Shed account and its quota snapshot.
     FfiAccountInfo from AccountInfo {
         name: String, state: String, limited_until: Option<u64>, max_used_pct: Option<u32>,
         left_pct: Option<u32>, windows: Vec<FfiUsageWindow> => vec, ending: bool, runs: u32,
@@ -224,7 +207,6 @@ ffi_record! {
 }
 
 ffi_record! {
-    /// Provider-grouped Shed account rotation and headroom.
     FfiAccountSummary from AccountSummary {
         provider: String, active: Option<String>, rotation: Vec<String>,
         accounts: Vec<FfiAccountInfo> => vec,
@@ -232,7 +214,6 @@ ffi_record! {
 }
 
 ffi_record! {
-    /// Open pull request on the forge not currently tracked in Drover's queue.
     FfiExternalPrInfo from ExternalPrInfo {
         number: u64, title: String, head_branch: String, base_branch: String, draft: bool,
         issue: Option<u64>, author: Option<String>, url: String, updated_at: Option<i64>,
@@ -240,7 +221,6 @@ ffi_record! {
 }
 
 ffi_record! {
-    /// Status summary for one managed repo.
     #[allow(
         clippy::struct_excessive_bools,
         reason = "mirrors Drover's flat RepoStatus REST JSON contract for Swift"
@@ -256,7 +236,6 @@ ffi_record! {
 }
 
 ffi_record! {
-    /// Snapshot returned by `GET /api/v1/status`.
     FfiStatusSnapshot from StatusSnapshot {
         now: i64, heavy: FfiHeavySlots => into, heavy_in_flight: u64 => u64, heavy_cap: u64 => u64,
         repos: Vec<FfiRepoStatus> => vec, active_lanes: Vec<FfiLaneInfo> => vec,
@@ -267,7 +246,6 @@ ffi_record! {
 
 ffi_record! {
     @float
-    /// Dashboard counters returned by `GET /api/v1/stats`.
     FfiDashboardStats from DashboardStats {
         merged_7d: u64 => u64, merged_daily: Vec<u64> => vec_u64, done_today: u64 => u64,
         busy: u64 => u64, approval: u64 => u64, owner: u64 => u64, rate_limited: u64 => u64,
@@ -277,7 +255,6 @@ ffi_record! {
 }
 
 ffi_record! {
-    /// Cross-repo issue returned by `GET /api/v1/issues`.
     FfiFleetIssue from FleetIssue {
         repo: String, paused: bool, number: u64, title: String, body: String, state: String,
         labels: Vec<String>, url: String, queued: bool, stage: Option<FfiIssueStage> => opt,
@@ -288,7 +265,6 @@ ffi_record! {
 }
 
 ffi_record! {
-    /// Issue created via `POST /api/v1/repos/{repo}/issues`.
     FfiHostIssue from HostIssue {
         number: u64, title: String, body: String, state: String,
         labels: Vec<String>, url: String, created_at: i64,
@@ -296,7 +272,6 @@ ffi_record! {
 }
 
 ffi_record! {
-    /// Pull request returned by `GET /api/v1/repos/{repo}/prs`.
     FfiHostPr from HostPr {
         number: u64, issue: Option<u64>, title: String, body: String, state: String,
         head_branch: String, head_sha: String, base_branch: String, mergeable: bool,
@@ -305,26 +280,22 @@ ffi_record! {
 }
 
 ffi_record! {
-    /// One setup readiness gap.
     FfiSetupGap from SetupGap {
         id: String, gap: String, fix: String, scope: String, required: bool, feature: String,
     }
 }
 
 ffi_record! {
-    /// Setup readiness snapshot for one repo.
     FfiRepoSetup from RepoSetupSnapshot {
         repo: String, scanned_at: Option<i64>, gaps: Vec<FfiSetupGap> => vec,
     }
 }
 
 ffi_record! {
-    /// Fleet-wide setup readiness snapshot.
     FfiSetupSnapshot from SetupSnapshot { repos: Vec<FfiRepoSetup> => vec }
 }
 
 ffi_record! {
-    /// Result of one repo tick from `POST /api/v1/drive`.
     FfiDriveReport from DriveReport {
         repo: String, actions: Vec<String>, recovery_active: bool,
         effective_cap: u64 => u64, in_flight: u64 => u64,
@@ -332,13 +303,11 @@ ffi_record! {
 }
 
 ffi_record! {
-    /// Result of `POST /api/v1/queue/{repo}/{issue}/park`.
     FfiQueueParkResult from QueueParkResult { ok: bool, parked: bool, changed: bool }
 }
 
 ffi_record! {
     @float
-    /// One ratchet metric reported on a scheduled job.
     FfiJobMetric from |v: JobMetric| pre {
         let value = v.value_f64().unwrap_or(0.0);
         let prev_value = v.prev_value_f64();
@@ -350,13 +319,11 @@ ffi_record! {
 }
 
 ffi_record! {
-    /// Open issue associated with a scheduled or ratchet job.
     FfiJobOpenIssue from JobOpenIssue { number: u64, title: String, url: String }
 }
 
 ffi_record! {
     @float
-    /// One scheduled or ratchet job returned by `GET /api/v1/jobs`.
     #[allow(
         clippy::struct_excessive_bools,
         reason = "UniFFI record mirrors Drover /api/v1/jobs boolean fields"
@@ -376,7 +343,6 @@ ffi_record! {
 
 ffi_record! {
     @float
-    /// Complete board snapshot held inside [`FfiBoardState`].
     FfiBoardSnapshot from BoardSnapshot {
         fetched_at: i64, status: Option<FfiStatusSnapshot> => opt, stats: Option<FfiDashboardStats> => opt,
         queue: Vec<FfiQueueEntry> => vec, recent_done: Vec<FfiRecentDone> => vec, done_hours: u64,
@@ -388,7 +354,6 @@ ffi_record! {
 
 ffi_record! {
     @float
-    /// Complete reduced board state pushed to Swift `@Observable` stores.
     FfiBoardState from BoardState {
         revision: u64, connection: FfiConnectionState => into, snapshot: FfiBoardSnapshot => into,
         stale: bool, refresh_needed: bool, last_error: Option<String>, sse_reconnects: u64,

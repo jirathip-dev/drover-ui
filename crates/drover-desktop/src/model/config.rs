@@ -1,5 +1,3 @@
-//! CLI arguments, environment overrides, and persisted desktop preferences (`~/.config/drover-desktop/prefs.json`).
-
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,18 +9,14 @@ use crate::model::theme::{PackId, SchemeId};
 
 static PREFS_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Default local Drover server URL matching `drover serve --bind 127.0.0.1:7780`.
 pub(crate) const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:7780";
 
-/// Default actor identifier recorded on write operations.
 pub(crate) const DEFAULT_ACTOR: &str = "desktop";
 
-/// Default lookback window in hours for the Queue `done` section (`24h`, `72h`, `168h`).
 pub(crate) const DEFAULT_DONE_HOURS: u64 = 24;
 
 pub(crate) use drover_desktop_assets::{SceneLight, Tab};
 
-/// Normalizes a `done` lookback window to one of the supported values (`24`, `72`, `168`).
 #[must_use]
 pub(crate) const fn normalize_done_hours(hours: u64) -> u64 {
     match hours {
@@ -66,7 +60,6 @@ mod kani_proofs {
     }
 }
 
-/// Persistent desktop preferences saved to `~/.config/drover-desktop/prefs.json`.
 #[allow(
     clippy::struct_excessive_bools,
     reason = "persisted UI disclosure toggles mirror Web localStorage keys"
@@ -111,7 +104,6 @@ impl Default for Prefs {
 }
 
 impl Prefs {
-    /// Normalizes blank or out-of-range fields back to safe defaults.
     pub(crate) fn sanitize(&mut self) {
         if self.server_url.trim().is_empty() {
             DEFAULT_SERVER_URL.clone_into(&mut self.server_url);
@@ -123,14 +115,12 @@ impl Prefs {
     }
 }
 
-/// Session-only CLI/environment overrides kept separate from persisted [`Prefs`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct LaunchOverrides {
     pub server_url: Option<String>,
     pub actor: Option<String>,
 }
 
-/// Bearer token explicitly bound to one canonical server origin (`scheme://host[:port]`).
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct OriginToken {
     pub origin: String,
@@ -138,7 +128,6 @@ pub(crate) struct OriginToken {
 }
 
 impl OriginToken {
-    /// Binds `token` to the canonical origin of `url`, returning `None` if `token` is blank or `url` is invalid.
     #[must_use]
     pub(crate) fn bind(url: &str, token: impl Into<String>) -> Option<Self> {
         let raw = token.into();
@@ -153,7 +142,6 @@ impl OriginToken {
         })
     }
 
-    /// Returns the bearer token only if `url` resolves to the exact bound origin.
     #[must_use]
     pub(crate) fn for_url(&self, url: &str) -> Option<&str> {
         (drover_client::server_origin(url).as_deref() == Some(self.origin.as_str())).then_some(self.token.as_str())
@@ -169,7 +157,6 @@ impl std::fmt::Debug for OriginToken {
     }
 }
 
-/// Resolved launch configuration combining CLI flags, environment variables, and saved prefs.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct LaunchConfig {
     pub saved_prefs: Prefs,
@@ -184,7 +171,6 @@ pub(crate) struct LaunchConfig {
 }
 
 impl LaunchConfig {
-    /// Effective server URL for this session.
     #[must_use]
     pub(crate) fn effective_server_url(&self) -> &str {
         self.overrides
@@ -193,14 +179,12 @@ impl LaunchConfig {
             .unwrap_or(&self.saved_prefs.server_url)
     }
 
-    /// Returns the bearer token only if its bound origin matches [`Self::effective_server_url`].
     #[must_use]
     pub(crate) fn token_for_effective_url(&self) -> Option<&str> {
         let url = self.effective_server_url();
         self.credential.as_ref().and_then(|cred| cred.for_url(url))
     }
 
-    /// Builds a [`drover_client::ClientConfig`] attaching the bearer token only when its origin matches.
     #[must_use]
     pub(crate) fn client_config(&self) -> drover_client::ClientConfig {
         let url = self.effective_server_url();
@@ -209,7 +193,6 @@ impl LaunchConfig {
         cfg
     }
 
-    /// Combines any prefs and credential startup warnings into one display message.
     #[must_use]
     pub(crate) fn startup_warning(&self) -> Option<String> {
         match (&self.prefs_warning, &self.token_warning) {
@@ -220,7 +203,6 @@ impl LaunchConfig {
         }
     }
 
-    /// Effective actor name for this session (used in tests).
     #[cfg(test)]
     #[must_use]
     pub(crate) fn effective_actor(&self) -> &str {
@@ -243,7 +225,6 @@ impl std::fmt::Debug for LaunchConfig {
     }
 }
 
-/// Result of parsing CLI arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CliOutcome {
     Run(Box<LaunchConfig>),
@@ -251,13 +232,11 @@ pub(crate) enum CliOutcome {
     Version(String),
 }
 
-/// Result of loading persisted desktop preferences from disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PrefsLoad {
     pub prefs: Prefs,
     pub warning: Option<String>,
-    /// `false` when an existing prefs file could not be read or backed up before reset,
-    /// pausing automatic saves so the original file is not overwritten with defaults.
+    /// `false` when an existing prefs file could not be read or backed up before reset, pausing automatic saves so the original file is not overwritten with defaults.
     pub can_persist: bool,
 }
 
@@ -271,16 +250,13 @@ impl Default for PrefsLoad {
     }
 }
 
-/// CLI usage text.
 pub(crate) const CLI_HELP: &str = "Usage: drover-desktop [--url <URL>] [--actor <NAME>] [-V|--version]\n\nEnvironment:\n  DROVER_URL              Base URL of the Drover server (default: http://127.0.0.1:7780)\n  DROVER_TOKEN            Optional Bearer token for authenticated proxies (pass via env, not argv)\n  DROVER_TOKEN_ORIGIN     Server origin (scheme://host[:port]) that DROVER_TOKEN is bound to\n  DROVER_ACTOR            Actor name recorded on write mutations (default: desktop)\n  DROVER_NO_UPDATE_CHECK  Set to any value to disable the silent startup GitHub Releases check\n";
 
-/// Default path for persisted preferences (`$HOME/.config/drover-desktop/prefs.json`).
 #[must_use]
 pub(crate) fn default_prefs_path() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("prefs.json"))
 }
 
-/// Default path for offline board snapshot cache (`$HOME/.config/drover-desktop/snapshot.json`).
 #[must_use]
 pub(crate) fn default_cache_path() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("snapshot.json"))
@@ -294,7 +270,6 @@ fn config_dir() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".config").join("drover-desktop"))
 }
 
-/// Sibling backup path used when `path` contains damaged JSON.
 #[must_use]
 pub(crate) fn corrupt_backup_path(path: &Path) -> PathBuf {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("prefs.json");
@@ -345,12 +320,6 @@ fn parse_prefs_object(map: &serde_json::Map<String, serde_json::Value>) -> (Pref
     (prefs, invalid)
 }
 
-/// Loads preferences from `path` resiliently:
-/// - Unknown or mismatched individual field values fall back to per-field defaults without
-///   resetting valid fields or renaming the file to `.corrupt`.
-/// - Damaged (non-JSON or non-object) files are backed up to `.corrupt` before falling back;
-///   if reading or backing up fails, `can_persist` is set to `false` so subsequent saves do not
-///   silently overwrite the existing file with defaults.
 #[must_use]
 pub(crate) fn load_prefs_checked(path: &Path) -> PrefsLoad {
     let bytes = match std::fs::read(path) {
@@ -400,14 +369,12 @@ pub(crate) fn load_prefs_checked(path: &Path) -> PrefsLoad {
     }
 }
 
-/// Loads preferences from `path`, falling back to defaults if missing or malformed.
 #[cfg(test)]
 #[must_use]
 pub(crate) fn load_prefs(path: &Path) -> Prefs {
     load_prefs_checked(path).prefs
 }
 
-/// Atomically persists preferences to `path` via a sibling temp file + rename, creating parent directories when needed.
 pub(crate) fn save_prefs(path: &Path, prefs: &Prefs) -> Result<(), String> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
@@ -430,8 +397,6 @@ pub(crate) fn save_prefs(path: &Path, prefs: &Prefs) -> Result<(), String> {
     })
 }
 
-/// Persists `prefs` to `path` only when `can_persist` is `true`, preventing automatic saves from
-/// overwriting an existing file that failed to load or back up at startup.
 pub(crate) fn save_prefs_if_allowed(path: &Path, prefs: &Prefs, can_persist: bool) -> Result<bool, String> {
     if !can_persist {
         return Ok(false);
@@ -446,15 +411,6 @@ fn prefs_temp_sibling(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.{pid}.{seq}.tmp"))
 }
 
-/// Parses CLI flags and environment overrides on top of `saved` without mutating `saved`.
-///
-/// `DROVER_TOKEN` is bound to an explicit origin and never silently attached to a saved `prefs.json`
-/// server URL across restarts:
-/// - If `DROVER_TOKEN_ORIGIN` is set, the token is accepted only when the effective server URL has that origin.
-/// - Otherwise if `DROVER_URL` is set, the token is bound to `DROVER_URL`'s origin (a different `--url` drops it).
-/// - Otherwise if `--url`/`--server` is passed, the token is bound to that explicit CLI URL's origin.
-/// - Otherwise (no URL override and no `DROVER_TOKEN_ORIGIN`), `DROVER_TOKEN` is ignored with a warning so changing
-///   the saved server URL in Settings and restarting cannot forward the token to the new server.
 #[allow(
     clippy::too_many_arguments,
     reason = "explicit CLI, environment, and prefs inputs keep launch resolution pure and testable"

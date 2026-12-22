@@ -1,0 +1,283 @@
+# Public API contracts
+
+## Server identity and listeners
+
+- Scope an offline snapshot to the normalized server URL and credential
+  identity. Switching either must keep the previous server's data out of
+  the new session. Persist only the digest used for matching.
+- Require a matching origin before using a token supplied through the
+  environment. A saved server preference can outlive the process that
+  supplied the token.
+- Use the server's offered answer choices when interpreting a board action.
+  Keep the displayed order when sending a one-based choice.
+- Closing a Swift listener must return without waiting on an active callback.
+  The callback can be waiting for the same thread that cancelled it.
+
+## [`crates/drover-client/src/cache.rs`](../crates/drover-client/src/cache.rs)
+
+**`CacheScope`**
+
+Identity scope for offline snapshots: normalized server URL plus a non-reversible credential digest.
+
+The plaintext bearer token is never retained here or written to disk. Changing either the server URL
+or the bearer token (including authenticated <-> unauthenticated transitions) produces a distinct scope.
+
+## [`crates/drover-client/src/client.rs`](../crates/drover-client/src/client.rs)
+
+**`set_bearer_token`**
+
+Replaces the bearer token used on subsequent HTTP and SSE requests.
+
+When the token changes, invalidates in-flight board refreshes and notifies active `crate::watch_board`
+streams so connections authenticated under the previous token stop immediately.
+
+**`fetch_board_snapshot`**
+
+Fetches a full `BoardSnapshot` concurrently across Drover's core read endpoints.
+
+Matches the Web UI's `refresh()` behavior: `/setup` and `/jobs` never fail the rest of the board
+refresh. `404`/`405`/`501` degrades softly to `None` with no error, while transient failures
+(`5xx`, timeout, network) record `setup_error`/`jobs_error` so `crate::BoardState::reduce`
+preserves any previously loaded `setup`/`jobs` while still updating status, queue, lanes, asks,
+and events.
+
+## [`crates/drover-client/src/error.rs`](../crates/drover-client/src/error.rs)
+
+- `ClientError::Http` — The Drover server answered with a non-2xx HTTP status.
+
+- `ClientError::Http::status` — HTTP status code (e.g. `400`, `404`, `502`).
+
+- `ClientError::Http::message` — Server-supplied error message, if any.
+
+- `ClientError::Network` — The request failed at the transport layer (DNS, refused, timeout, TLS).
+
+- `ClientError::Network::message` — Human-readable transport error description.
+
+- `ClientError::Network::offline` — `true` when the OS reported no local network connectivity.
+
+- `ClientError::Decode` — A `2xx` response body failed JSON decoding or exceeded the safety cap.
+
+- `ClientError::Decode::message` — Decode failure description.
+
+- `ClientError::BadUrl` — The configured server URL or an interpolated path segment was invalid.
+
+- `ClientError::BadUrl::url` — The rejected URL or path.
+
+- `ClientError::Local` — The request could not be built locally (e.g. invalid header value).
+
+- `ClientError::Local::message` — Local failure description.
+
+- `ClientError::Cache` — Reading, writing, or parsing the offline snapshot cache failed.
+
+- `ClientError::Cache::message` — Cache failure description.
+
+## [`crates/drover-client/src/models.rs`](../crates/drover-client/src/models.rs)
+
+- `IssueStage::Unknown` — Forward-compatible fallback for stages introduced by newer Drover servers.
+
+## [`crates/drover-client/src/sse.rs`](../crates/drover-client/src/sse.rs)
+
+- `SseEvent::Update` — Drover's standard `event: update` notification (`data: init` or `data: tick`).
+
+- `SseEvent::Update::reason` — Frame payload (`"init"`, `"tick"`, or custom update reason).
+
+- `SseEvent::Update::id` — Optional `id:` carried by the stream.
+
+- `SseEvent::Other` — Any other named event emitted by current or future Drover builds.
+
+- `SseEvent::Other::event` — Event name (defaults to `"message"` per SSE spec).
+
+- `SseEvent::Other::data` — Joined `data:` lines.
+
+- `SseEvent::Other::id` — Optional `id:` carried by the stream.
+
+## [`crates/drover-client/src/state.rs`](../crates/drover-client/src/state.rs)
+
+- `ReducerAction::CacheLoaded` — Hydrates initial state from the offline snapshot cache. Marks `BoardState::stale` true.
+
+- `ReducerAction::SnapshotReceived` — Applies a freshly fetched server snapshot. Clears `stale`, `refresh_needed`, and `last_error`.
+
+- `ReducerAction::EventsPageLoaded` — Appends an older page of events (e.g. `before_seq` pagination) merged and deduplicated by `seq` desc.
+
+- `ReducerAction::ConnectionChanged` — Updates the SSE connection state.
+
+- `ReducerAction::SseEventReceived` — Processes an incoming SSE event from `/api/v1/stream`.
+
+- `ReducerAction::AskAnswered` — Optimistically reflects an answered ask before the next snapshot lands.
+
+- `ReducerAction::RepoPauseUpdated` — Optimistically reflects a repo pause/resume mutation.
+
+- `ReducerAction::QueueItemRemoved` — Optimistically removes a deleted queue item.
+
+- `ReducerAction::QueueItemParked` — Optimistically updates a queue item's parked state.
+
+- `ReducerAction::QueueReordered` — Optimistically reorders a repo's queue entries.
+
+- `ReducerAction::ErrorOccurred` — Records the most recent client error without dropping the cached snapshot.
+
+- `ReducerAction::ErrorCleared` — Clears any recorded `BoardState::last_error`.
+
+**`apply_older_events_page`**
+
+Merges an explicitly paginated older events page, expanding `Self::max_events` up to `max_ceiling` when
+needed so `[load older]` still works once the live cap (`2_000`) is full.
+
+Live-only sessions keep `Self::max_events` unchanged. Subsequent `ReducerAction::SnapshotReceived` calls
+retain the expanded cap so the user's loaded history is not immediately truncated away.
+Passing `max_ceiling == 0` disables ceiling clamping during pagination.
+
+## [`crates/drover-client/src/stream.rs`](../crates/drover-client/src/stream.rs)
+
+**`StreamCallbacks`**
+
+Sink receiving lifecycle callbacks from `watch_board`, `watch_board_with`, or `refresh_into_state`.
+
+`on_state` and `on_connection` are invoked after releasing the shared `BoardState` mutex, serialized
+by a per-state reduction sequence so concurrent refreshes and mutations always deliver snapshots in
+exact reduction order while callbacks remain free to read `BoardState` or hop threads without deadlocking.
+
+- `StreamCallbacks::on_state` — Called whenever the reduced `BoardState` changes.
+
+- `StreamCallbacks::on_connection` — Called only when `ConnectionState` transitions to a new value.
+
+- `StreamCallbacks::on_event` — Called for every decoded SSE event on `/api/v1/stream`.
+
+- `StreamCallbacks::on_end` — Called once if the stream terminates permanently (`401`, `403`, `404`, `BadUrl`, `Local`).
+
+**`watch_board`**
+
+Drives `/api/v1/stream` with reconnects, feeding `BoardState`, refreshing snapshots on `update` and reconnect,
+and updating an optional `SnapshotCache`.
+
+Stops immediately without emitting further callbacks or mutating state if `DroverClient::set_bearer_token`
+rotates credentials while the stream is active.
+
+**`watch_board_with`**
+
+Drives `/api/v1/stream` with reconnects using dynamically resolved `WatchOptions` on each live refresh.
+
+If `options()` changes (for example `done_hours` or `events_limit`) while a snapshot HTTP request is in flight,
+the stale snapshot is discarded so older options cannot overwrite a newer user selection.
+
+**`refresh_into_state`**
+
+Refreshes the full board snapshot from HTTP, reduces it into `state`, persists to `cache`, and notifies listeners.
+
+Shares `DroverClient::next_refresh_seq` with manual refreshes so delayed responses never overwrite newer data.
+
+## [`crates/drover-ffi/src/client.rs`](../crates/drover-ffi/src/client.rs)
+
+**`refresh`**
+
+Fetches a full board snapshot, applies it to the state reducer, updates the offline cache, and returns the state.
+
+Out-of-order responses from older overlapping refreshes (manual or SSE-triggered) do not overwrite newer
+reduced state or cache. Sequence checks, state reduction, and cache persistence are serialized under the state mutex.
+
+## [`crates/drover-ffi/src/error.rs`](../crates/drover-ffi/src/error.rs)
+
+- `FfiError::Http` — Drover returned a non-2xx HTTP status.
+
+- `FfiError::Network` — Transport failure (timeout, refused, DNS, TLS).
+
+- `FfiError::Decode` — Response failed JSON decoding or exceeded the body cap.
+
+- `FfiError::BadUrl` — Server URL or interpolated path segment was invalid.
+
+- `FfiError::Local` — Local request/runtime failure that will not succeed on retry.
+
+- `FfiError::Cache` — Offline snapshot cache read/write failure.
+
+## [`crates/drover-ffi/src/models.rs`](../crates/drover-ffi/src/models.rs)
+
+- `FfiConnectionState` — Live SSE connection state.
+
+- `FfiIssueStage` — Lifecycle stage of a queued Drover issue.
+
+- `FfiHealth` — Response from `GET /api/v1/health`.
+
+- `FfiQueueEntry` — One queued issue returned by `GET /api/v1/queue`.
+
+- `FfiRecentDone` — One recently merged issue (within `done_hours`).
+
+- `FfiQueueResponse` — Normalized response for `GET /api/v1/queue`.
+
+- `FfiLaneInfo` — One agent lane with live telemetry.
+
+- `FfiLaneTail` — Log tail returned by `GET /api/v1/lanes/{name}/tail`.
+
+- `FfiLaneActionResult` — Result of `POST /api/v1/lanes/{name}/{stop,kill}`.
+
+- `FfiAskRecord` — One owner ask card.
+
+- `FfiEventRecord` — One logbook event (`data_json` preserves the structured JSON payload).
+
+- `FfiHeavyHolder` — One lane holding a heavy build slot.
+
+- `FfiHeavySlots` — Fleet-wide heavy build slot usage.
+
+- `FfiUsageWindow` — One Shed quota window (`5h`, `7d`, `30d`, `quota`).
+
+- `FfiAccountInfo` — One Shed account and its quota snapshot.
+
+- `FfiAccountSummary` — Provider-grouped Shed account rotation and headroom.
+
+- `FfiExternalPrInfo` — Open pull request on the forge not currently tracked in Drover's queue.
+
+- `FfiStatusSnapshot` — Snapshot returned by `GET /api/v1/status`.
+
+- `FfiDashboardStats` — Dashboard counters returned by `GET /api/v1/stats`.
+
+- `FfiFleetIssue` — Cross-repo issue returned by `GET /api/v1/issues`.
+
+- `FfiHostIssue` — Issue created via `POST /api/v1/repos/{repo}/issues`.
+
+- `FfiHostPr` — Pull request returned by `GET /api/v1/repos/{repo}/prs`.
+
+- `FfiSetupGap` — One setup readiness gap.
+
+- `FfiRepoSetup` — Setup readiness snapshot for one repo.
+
+- `FfiSetupSnapshot` — Fleet-wide setup readiness snapshot.
+
+- `FfiDriveReport` — Result of one repo tick from `POST /api/v1/drive`.
+
+- `FfiQueueParkResult` — Result of `POST /api/v1/queue/{repo}/{issue}/park`.
+
+- `FfiJobMetric` — One ratchet metric reported on a scheduled job.
+
+- `FfiJobOpenIssue` — Open issue associated with a scheduled or ratchet job.
+
+- `FfiBoardSnapshot` — Complete board snapshot held inside `FfiBoardState`.
+
+- `FfiBoardState` — Complete reduced board state pushed to Swift `@Observable` stores.
+
+## [`crates/drover-ffi/src/stream.rs`](../crates/drover-ffi/src/stream.rs)
+
+- `BoardListener::on_state` — Emitted whenever the reduced board state updates (snapshot fetched, SSE tick, optimistic write, or error).
+
+- `BoardListener::on_connection` — Emitted only when the SSE connection state transitions.
+
+- `BoardListener::on_event` — Emitted for every decoded SSE frame on `/api/v1/stream`.
+
+- `BoardListener::on_end` — Emitted once if the stream terminates permanently (`401`, `403`, `404`, `BadUrl`, `Local`, or panic).
+
+## [`crates/drover-updater/src/updater.rs`](../crates/drover-updater/src/updater.rs)
+
+**`map_check_outcome`**
+
+Maps a completed update check result into a UI state update.
+
+Silent startup checks only emit `UpdateState::Available`. Up-to-date and network-error
+outcomes return `None` so they stay quiet and cannot clobber a concurrent or completed
+manual check.
+
+## [`crates/drover-updater/src/updater_swap.rs`](../crates/drover-updater/src/updater_swap.rs)
+
+**`recover_interrupted_swaps`**
+
+Acquires the per-installation cross-process lock and recovers any abandoned swap transactions
+belonging strictly to `live_app`.
+
+If another process currently holds the update lock, returns `Ok(0)` immediately without
+modifying any active installation's backup or transaction state.

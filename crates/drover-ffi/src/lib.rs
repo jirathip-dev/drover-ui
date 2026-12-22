@@ -1,6 +1,3 @@
-//! Thin `UniFFI 0.33` bridge over [`drover_client`] exposing typed Drover state, write actions, offline cache,
-//! and reconnecting SSE callbacks to Swift 6.
-
 uniffi::setup_scaffolding!();
 
 pub mod client;

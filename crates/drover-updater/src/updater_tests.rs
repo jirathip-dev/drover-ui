@@ -1,6 +1,3 @@
-//! Unit and mock-server integration tests for the pure-Rust in-app updater, SHA-256 hasher,
-//! release checksum merge script, and documented web checksum verification.
-
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -429,7 +426,6 @@ fn recoverable_swap_reports_rollback_failures_and_recovers_interrupted_journal()
     assert!(!backup.exists());
     assert!(!tx.exists());
 
-    // When both swap and rollback fail, report restoration failure and preserve backup + journal.
     write_fake_app(&staged, "new-v2");
     let err2 = PendingAppSwap::begin_with(&paths, tx_id, 2, &token, uid, &failed, "v0.2.0", |from, to| {
         if from == staged {
@@ -997,10 +993,8 @@ async fn install_restores_previous_app_when_replacement_crashes_before_startup_a
             let flag = Arc::clone(&flag_cb);
             let tx_id = tx_id.to_owned();
             async move {
-                // Wrong ack token must be rejected, and a crashing replacement never acks.
                 assert!(!acknowledge_pending_update(&live, &tx_id, "wrong-token").expect("wrong token"));
                 flag.store(has_backup_bundle(&apps), Ordering::SeqCst);
-                // Simulate `open -n` exiting 0 while the replacement crashes during init.
                 Ok(())
             }
         },
@@ -1074,8 +1068,6 @@ async fn install_commits_and_cleans_backup_after_replacement_acknowledges_startu
             let tx_id = tx_id.to_owned();
             let ack_token = ack_token.to_owned();
             async move {
-                // Concurrent startup recovery from the newly launched process must NOT delete
-                // the active installation's backup while the installer still holds the lock.
                 assert_eq!(recover_interrupted_swaps(&live).expect("locked recovery skips"), 0);
                 flag.store(has_backup_bundle(&apps), Ordering::SeqCst);
                 assert!(

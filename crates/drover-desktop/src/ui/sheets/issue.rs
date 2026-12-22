@@ -1,5 +1,3 @@
-//! Issue Detail sheet, New Issue modal form, and Backlog drawer.
-
 use drover_client::QueueEntry;
 use gpui::prelude::*;
 use gpui::{Context, Div, div, px};
@@ -17,7 +15,6 @@ use super::super::style::{
     section_heading, tone_hsla, toned, wrap_row,
 };
 
-/// Renders the Issue Detail sheet (queue item, open issue, or recently merged item).
 pub(crate) fn render_issue_sheet(
     app: &DroverApp,
     sheet: &IssueSheetState,
@@ -429,7 +426,6 @@ fn render_issue_verdicts_section(
     )
 }
 
-/// Renders the New Issue modal form sheet.
 pub(crate) fn render_new_issue_sheet(
     app: &DroverApp,
     form: &NewIssueState,
@@ -560,7 +556,6 @@ fn render_new_issue_fields(
         ))
 }
 
-/// Submits the active New Issue sheet form.
 pub(crate) fn submit_new_issue(app: &mut DroverApp, cx: &mut Context<DroverApp>) {
     let Some((repo, req, sheet_id)) = app.ui.begin_new_issue_submit() else {
         cx.notify();
@@ -570,7 +565,6 @@ pub(crate) fn submit_new_issue(app: &mut DroverApp, cx: &mut Context<DroverApp>)
     cx.notify();
 }
 
-/// Renders the Backlog drawer sheet (`GET /api/v1/repos/{repo}/issues`).
 pub(crate) fn render_backlog_sheet(
     app: &DroverApp,
     state: &BacklogSheetState,

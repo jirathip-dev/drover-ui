@@ -1,7 +1,3 @@
-//! Procedural Farm Ranch SVG environment ported from `dist/scene.js`
-//! (sky, drifting clouds, night Milky Way/stars/moon, noise hills, barn,
-//! wind-swaying tree canopies, paddock fence, swaying grass tufts, storm rain & fog).
-
 use std::f64::consts::TAU;
 use std::fmt::Write as _;
 
@@ -228,7 +224,6 @@ fn write_night_sky(out: &mut String, t: f64, storm: bool) {
             .unwrap_or(());
         }
     }
-    // Crescent moon
     out.push_str(r##"<circle cx="640" cy="134" r="14" fill="#d3dfeb" opacity="0.88"/>"##);
     out.push_str(r##"<circle cx="635" cy="130" r="13" fill="#18223b"/>"##);
     out.push_str("</g>");
@@ -307,7 +302,6 @@ fn write_meadow_and_barn(out: &mut String, pal: &FarmPalette) {
         )
         .unwrap_or(());
     }
-    // Center barn silhouette
     write!(
         out,
         concat!(

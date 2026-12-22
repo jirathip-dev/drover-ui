@@ -1,5 +1,3 @@
-//! Unit and mock-server integration tests for `drover-desktop`'s pure-Rust model and async backend.
-
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::path::PathBuf;
@@ -596,13 +594,8 @@ fn mock_ops_routes() -> Router {
         .route("/api/v1/drive", post(|| async { axum::Json(json!([{"repo": "drover-ui", "actions": ["spawn"]}])) }))
 }
 
-/// Mock-server tests holding sockets and runtimes at once. Each holds about 20 file descriptors (two tokio runtimes at
-/// 3 each, a listener, SSE and pooled HTTP connections counted on both ends), so 4 stays far below launchd's default
-/// 256 soft `RLIMIT_NOFILE`, which `drover serve`'s ratchet measure of `cargo test --workspace` inherits.
 static MOCK_SERVER_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
-/// A test's tokio runtime holding a [`MOCK_SERVER_SLOTS`] permit. Fields drop in order, so the runtime and the servers
-/// it runs close before the permit frees; the test's backends, declared after it, close before both.
 struct TestRuntime {
     rt: tokio::runtime::Runtime,
     _slot: tokio::sync::SemaphorePermit<'static>,
@@ -616,7 +609,6 @@ impl std::ops::Deref for TestRuntime {
     }
 }
 
-/// Waits for a slot on a driverless runtime (no file descriptors), then builds the test's runtime.
 fn test_rt() -> TestRuntime {
     let waiter = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -720,7 +712,6 @@ fn events_exhausted_clears_on_repo_filter_change_and_reconnect() {
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
     ui.set_repo_filter("quiet-repo");
     assert!(ui.begin_load_older_events(100));
-    // Mismatched before_seq is ignored and does not clear loading or mark exhausted.
     ui.handle_older_events_loaded(Some("quiet-repo"), 50, true, false, Ok(Vec::new()));
     assert!(!ui.events_exhausted);
     assert!(ui.is_loading_older_events());
@@ -729,11 +720,9 @@ fn events_exhausted_clears_on_repo_filter_change_and_reconnect() {
     assert!(ui.events_exhausted);
     assert!(!ui.is_loading_older_events());
 
-    // Clearing the filter re-enables loading older events.
     ui.clear_repo_filter();
     assert!(!ui.events_exhausted);
 
-    // Switching to another repo also resets exhaustion and ignores stale responses from the prior repo.
     ui.set_repo_filter("repo-a");
     assert!(ui.begin_load_older_events(80));
     ui.handle_older_events_loaded(Some("repo-a"), 80, true, false, Ok(Vec::new()));
@@ -746,7 +735,6 @@ fn events_exhausted_clears_on_repo_filter_change_and_reconnect() {
     assert!(!ui.events_exhausted);
     assert!(ui.is_loading_older_events());
 
-    // Reconnecting to another server clears exhaustion too.
     ui.handle_older_events_loaded(Some("repo-b"), 60, true, false, Ok(Vec::new()));
     assert!(ui.events_exhausted);
     ui.on_reconnect(2);
@@ -824,23 +812,19 @@ fn lightbox_ignores_stale_image_error_and_spinner_clear_for_non_current_image() 
     lb.error = None;
     assert_eq!(lb.current_image(), Some("two.png"));
 
-    // Late failure for one.png must not show an error on two.png or stop two.png's spinner.
     lb.on_image_loaded("a1", "one.png", Err("404".to_owned()));
     assert!(lb.loading);
     assert!(lb.error.is_none());
 
-    // Late success for one.png caches bytes without stopping two.png's spinner.
     lb.on_image_loaded("a1", "one.png", Ok(vec![1, 2, 3]));
     assert_eq!(lb.loaded.get("one.png").map(Vec::as_slice), Some([1, 2, 3].as_slice()));
     assert!(lb.loading);
     assert!(lb.error.is_none());
 
-    // Current image error updates error and stops spinner.
     lb.on_image_loaded("a1", "two.png", Err("500".to_owned()));
     assert!(!lb.loading);
     assert_eq!(lb.error.as_deref(), Some("500"));
 
-    // Current image success caches bytes and clears error.
     lb.loading = true;
     lb.on_image_loaded("a1", "two.png", Ok(vec![4, 5, 6]));
     assert!(!lb.loading);
@@ -1149,13 +1133,11 @@ fn disabled_job_run_refuses_live_lane_and_duplicate_optimistic_run() {
         ..LaneInfo::default()
     }];
 
-    // Live lane running with empty optimistic job_running set must still refuse starting another run.
     assert!(ui.job_running.is_empty());
     assert!(ui.is_job_running("drover-ui", "perf"));
     assert!(!ui.begin_job_run("drover-ui", "perf"));
     assert!(ui.job_running.is_empty());
 
-    // Once the live lane exits, starting a run succeeds once and refuses duplicates until cleared.
     ui.board.snapshot.lanes[0].exit = Some(0);
     assert!(!ui.is_job_running("drover-ui", "perf"));
     assert!(ui.begin_job_run("drover-ui", "perf"));
@@ -1257,7 +1239,6 @@ fn pr_diff_classifier_is_hunk_aware_for_plusplus_and_minusminus() {
 
 #[test]
 fn scene_lighting_uses_local_time_and_tzif_posix_parsers() {
-    // 2026-06-15 12:00:00 UTC -> UTC 12:00 (day), UTC+7 19:00 (night), UTC-5 07:00 (day), UTC-6 06:00 (night).
     let noon_utc = 1_781_524_800_i64;
     assert_eq!(local_hour_at(noon_utc, 0), 12);
     assert_eq!(local_hour_at(noon_utc, 7 * 3600), 19);
@@ -1271,13 +1252,11 @@ fn scene_lighting_uses_local_time_and_tzif_posix_parsers() {
     assert!(!is_scene_night_at(SceneLight::Day, noon_utc, 7 * 3600));
     assert!(is_scene_night_at(SceneLight::Night, noon_utc, 0));
 
-    // POSIX TZ parsing (inverted sign convention: <+07>-7 => +25200s, EST5 => -18000s, IST-5:30 => +19800s).
     assert_eq!(parse_posix_tz_offset("UTC0", noon_utc), Some(0));
     assert_eq!(parse_posix_tz_offset("<+07>-7", noon_utc), Some(7 * 3600));
     assert_eq!(parse_posix_tz_offset("EST5", noon_utc), Some(-5 * 3600));
     assert_eq!(parse_posix_tz_offset("IST-5:30", noon_utc), Some(5 * 3600 + 1800));
-    // US Eastern DST rule: June is EDT (-4h), January is EST (-5h).
-    let jan_utc = 1_768_478_400_i64; // 2026-01-15 12:00:00 UTC
+    let jan_utc = 1_768_478_400_i64;
     assert_eq!(
         parse_posix_tz_offset("EST5EDT,M3.2.0,M11.1.0", noon_utc),
         Some(-4 * 3600)
@@ -1287,16 +1266,13 @@ fn scene_lighting_uses_local_time_and_tzif_posix_parsers() {
         Some(-5 * 3600)
     );
 
-    // Minimal valid RFC 8536 TZif v2 file with 0 transitions and `<+07>-7` footer.
     let mut tzif = Vec::new();
     for _ in 0..2 {
         tzif.extend_from_slice(b"TZif2");
         tzif.extend_from_slice(&[0_u8; 15]);
-        // isutcnt=0, isstdcnt=0, leapcnt=0, timecnt=0, typecnt=1, charcnt=4
         for val in [0_u32, 0, 0, 0, 1, 4] {
             tzif.extend_from_slice(&val.to_be_bytes());
         }
-        // ttinfo[0]: utoff=+25200, dst=0, desig=0
         tzif.extend_from_slice(&(7_i32 * 3600).to_be_bytes());
         tzif.extend_from_slice(&[0_u8, 0]);
         tzif.extend_from_slice(b"+07\0");
@@ -1309,14 +1285,12 @@ fn scene_lighting_uses_local_time_and_tzif_posix_parsers() {
 fn active_input_clears_when_switching_or_closing_sheets_and_tabs() {
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
 
-    // 1. IssueBlockers cleared when closing sheet (e.g. [filter repo]).
     ui.open_issue_sheet_for("drover-ui", 50);
     ui.active_input = Some(InputTarget::IssueBlockers);
     ui.set_repo_filter("drover-ui");
     ui.close_sheet();
     assert_eq!(ui.active_input, None);
 
-    // 2. SettingsUrl cleared when clicking Settings quick links (Limits / Setup).
     ui.open_settings_sheet();
     ui.active_input = Some(InputTarget::SettingsUrl);
     ui.open_sheet(ActiveSheet::Limits {
@@ -1332,7 +1306,6 @@ fn active_input_clears_when_switching_or_closing_sheets_and_tabs() {
     });
     assert_eq!(ui.active_input, None);
 
-    // 3. BacklogSearch cleared when opening a backlog row's issue sheet.
     ui.open_sheet(ActiveSheet::Backlog(BacklogSheetState {
         repo: "drover-ui".to_owned(),
         search: "perf".to_owned(),
@@ -1346,7 +1319,6 @@ fn active_input_clears_when_switching_or_closing_sheets_and_tabs() {
     ui.open_host_issue_sheet("drover-ui", &sample_host_issue(51, "Perf"));
     assert_eq!(ui.active_input, None);
 
-    // 4. Queue Search cleared when switching tabs, toggling scene, or opening another sheet.
     ui.close_sheet();
     ui.active_input = Some(InputTarget::Search);
     ui.select_tab(Tab::Events);
@@ -1362,7 +1334,6 @@ fn active_input_clears_when_switching_or_closing_sheets_and_tabs() {
     ui.open_sheet(ActiveSheet::Fleets);
     assert_eq!(ui.active_input, None);
 
-    // 5. prune_stale_input clears focus if blockers_open flips false or lightbox opens.
     ui.open_issue_sheet_for("drover-ui", 50);
     if let Some(ActiveSheet::Issue(s)) = &mut ui.sheet {
         s.blockers_open = false;
@@ -1603,7 +1574,6 @@ async fn assert_parked_until_reconnecting_and_refresh(
     backend: &DesktopBackend,
     post_park_now: i64,
 ) {
-    // Wait until the SSE attempt closes after discarding the stale live refresh (emits Reconnecting).
     tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             if let BackendEvent::BoardUpdated(st) = msg.event {
@@ -1808,7 +1778,6 @@ fn events_exhausted_clears_when_snapshot_replaces_history_after_gap() {
     ui.handle_older_events_loaded(None, 1, true, false, Ok(Vec::new()));
     assert!(ui.events_exhausted);
 
-    // Overlapping live update keeps the same oldest seq (1), so exhaustion stays set.
     let overlapping: Vec<EventRecord> = (18..=22).rev().map(|s| make_event(s, "r")).collect();
     let _ = board.reduce(ReducerAction::SnapshotReceived(BoardSnapshot {
         events: overlapping,
@@ -1818,10 +1787,8 @@ fn events_exhausted_clears_when_snapshot_replaces_history_after_gap() {
     assert!(ui.events_exhausted);
     assert_eq!(ui.oldest_events_seq(), Some(1));
 
-    // Seed stale repo_older_events to verify a gapped history replacement clears it too.
     ui.repo_older_events.push(make_event(1, "r"));
 
-    // Sequence-gapped snapshot replaces history with [200..=151]; exhaustion must reset so [load older] works again.
     let gapped: Vec<EventRecord> = (151..=200).rev().map(|s| make_event(s, "r")).collect();
     let _ = board.reduce(ReducerAction::SnapshotReceived(BoardSnapshot {
         events: gapped,
@@ -1906,7 +1873,6 @@ fn repo_filtered_load_older_does_not_leave_holes_in_all_repos_logbook() {
         .await;
         ui.apply_board_update(initial);
 
-        // Filter to repo-a and load older events; shared all-repos snapshot must stay untouched.
         ui.set_repo_filter("repo-a");
         let cursor = ui.oldest_events_seq().expect("cursor");
         assert_eq!(cursor, 97);
@@ -1925,7 +1891,6 @@ fn repo_filtered_load_older_does_not_leave_holes_in_all_repos_logbook() {
         let shared_seqs: Vec<i64> = ui.board.snapshot.events.iter().map(|e| e.seq).collect();
         assert_eq!(shared_seqs, vec![100, 99, 98, 97]);
 
-        // Clear repo filter: cursor returns to 97 and all-repos [load older] fetches repo-b events 95 & 93 too.
         ui.clear_repo_filter();
         assert_eq!(ui.oldest_events_seq(), Some(97));
         assert!(ui.begin_load_older_events(97));
@@ -1964,7 +1929,6 @@ fn effective_job_status_uses_finished_lane_exit_code_and_custom_kind_tag() {
     };
     let running_set = HashSet::new();
 
-    // Finished lane with exit 0 renders ok/green instead of error/red.
     let ok_named = effective_job_status(&base_job, &[lane_with("exited", Some(0))], &running_set);
     assert_eq!(
         (ok_named.status, ok_named.tone, ok_named.is_running),
@@ -1979,7 +1943,6 @@ fn effective_job_status_uses_finished_lane_exit_code_and_custom_kind_tag() {
         ("ok", Tone::Ok, false)
     );
 
-    // Non-zero exit, failed state (even with exit 0), or dead lane without exit code render error/red.
     let bad_exit = effective_job_status(&base_job, &[lane_with("exited", Some(1))], &running_set);
     assert_eq!((bad_exit.status, bad_exit.tone), ("error", Tone::Bad));
     let failed_state = effective_job_status(&base_job, &[lane_with("failed", Some(0))], &running_set);
@@ -1987,7 +1950,6 @@ fn effective_job_status_uses_finished_lane_exit_code_and_custom_kind_tag() {
     let no_exit = effective_job_status(&base_job, &[lane_with("stopped", None)], &running_set);
     assert_eq!((no_exit.status, no_exit.tone), ("error", Tone::Bad));
 
-    // Missing lane for saved "running" renders error/red; live lane renders running/ok; idle falls back.
     let missing_lane = effective_job_status(&base_job, &[], &running_set);
     assert_eq!((missing_lane.status, missing_lane.tone), ("error", Tone::Bad));
     let live_lane = effective_job_status(&base_job, &[lane_with("running", None)], &running_set);
@@ -2001,7 +1963,6 @@ fn effective_job_status_uses_finished_lane_exit_code_and_custom_kind_tag() {
     let dormant = effective_job_status(&saved_ok, &[lane_with("idle", None)], &running_set);
     assert_eq!((dormant.status, dormant.tone), ("ok", Tone::Ok));
 
-    // Custom job kinds get a muted tag; agent/scheduled/empty remain untagged.
     assert_eq!(job_tone_tag(&base_job), Some(("backup".to_owned(), Tone::Muted)));
     for (kind, want) in [
         ("ratchet", Some(("ratchet".to_owned(), Tone::Purple))),
@@ -2144,21 +2105,18 @@ fn ask_reply_input_remains_valid_in_scene_mode_and_prunes_on_overlay() {
     ui.prefs.scene_open = true;
     let ask_target = InputTarget::AskReply("ask-42".to_owned());
 
-    // Asks banner stays visible in Scene mode, so AskReply must stay valid while Search is rejected.
     assert!(ui.is_input_valid(&ask_target));
     assert!(!ui.is_input_valid(&InputTarget::Search));
     ui.active_input = Some(ask_target.clone());
     ui.prune_stale_input();
     assert_eq!(ui.active_input, Some(ask_target.clone()));
 
-    // Opening a modal sheet invalidates and prunes AskReply focus.
     ui.open_issue_sheet_for("drover-ui", 50);
     assert!(!ui.is_input_valid(&ask_target));
     ui.active_input = Some(ask_target.clone());
     ui.prune_stale_input();
     assert_eq!(ui.active_input, None);
 
-    // Closing the sheet restores validity; opening the lightbox invalidates it again.
     ui.close_sheet();
     assert!(ui.is_input_valid(&ask_target));
     ui.active_input = Some(ask_target.clone());
@@ -2192,7 +2150,6 @@ fn rolling_2000_event_window_preserves_older_events_and_inflight_pagination() {
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
     let make_window = |start: i64, end: i64| -> BoardState {
         let mut board = BoardState::default();
-        // Newest-first, matching reducer order.
         board.snapshot.events = (start..=end)
             .rev()
             .map(|seq| make_seq_event(seq, if seq % 2 == 1 { "drover-ui" } else { "other" }))
@@ -2200,16 +2157,13 @@ fn rolling_2000_event_window_preserves_older_events_and_inflight_pagination() {
         board
     };
 
-    // Populate full 2,000-event cap [101..=2100] and filter to "drover-ui".
     ui.apply_board_update(make_window(101, 2100));
     ui.set_repo_filter("drover-ui");
     assert_eq!(ui.oldest_events_seq(), Some(101));
 
-    // Begin loading an older page before seq 101.
     assert!(ui.begin_load_older_events(101));
     assert!(ui.is_loading_older_events());
 
-    // Live event 2101 arrives and trims seq 101 (belongs to "drover-ui") -> window [102..=2101].
     ui.apply_board_update(make_window(102, 2101));
     assert_eq!(
         ui.events_loading_before,
@@ -2221,7 +2175,6 @@ fn rolling_2000_event_window_preserves_older_events_and_inflight_pagination() {
         "trimmed event for active repo filter must roll into repo_older_events to avoid gaps"
     );
 
-    // Returning older page [97, 99] must be accepted and merged with rolled seq 101.
     ui.handle_older_events_loaded(
         Some("drover-ui"),
         101,
@@ -2233,14 +2186,11 @@ fn rolling_2000_event_window_preserves_older_events_and_inflight_pagination() {
     let older_seqs: Vec<i64> = ui.repo_older_events.iter().map(|ev| ev.seq).collect();
     assert_eq!(older_seqs, vec![101, 99, 97]);
 
-    // Subsequent live events 2102 (trims "other" seq 102) and 2103 (trims "drover-ui" seq 103)
-    // must preserve repo_older_events and append only matching trimmed repo events.
     ui.apply_board_update(make_window(103, 2102));
     ui.apply_board_update(make_window(104, 2103));
     let older_seqs_after: Vec<i64> = ui.repo_older_events.iter().map(|ev| ev.seq).collect();
     assert_eq!(older_seqs_after, vec![103, 101, 99, 97]);
 
-    // A real history replacement (disjoint sequence range) must reset pagination state.
     ui.events_exhausted = true;
     ui.events_loading_before = Some(97);
     ui.apply_board_update(make_window(5000, 5050));
@@ -2260,16 +2210,13 @@ fn issue_enqueue_dedups_in_flight_clicks_and_resets_on_finish_or_reconnect() {
         "duplicate enqueue click while in flight must be rejected"
     );
 
-    // Failed enqueue releases the guard so the user can retry.
     assert!(!ui.finish_queue_add("drover-ui", 42, None, Err("conflict".to_owned())));
     assert!(!ui.is_issue_enqueuing("drover-ui", 42));
     assert!(ui.begin_issue_enqueue("drover-ui", 42));
 
-    // Reconnect also clears stale in-flight enqueue guards.
     ui.on_reconnect(2);
     assert!(!ui.is_issue_enqueuing("drover-ui", 42));
 
-    // Already-queued non-terminal issues cannot be enqueued again.
     ui.board.snapshot.queue.push(sample_queue_entry(100));
     assert!(!ui.begin_issue_enqueue("drover-ui", 50));
 }
@@ -2357,7 +2304,6 @@ fn issue_events_load_failure_sets_sheet_error_and_clears_on_success() {
         sheet.extra_events_error
     );
 
-    // Subsequent successful load clears the error and populates extra_events.
     ui.handle_issue_events_loaded(sheet_id, "drover-ui", 50, vec![make_seq_event(7, "drover-ui")], None);
     let Some(ActiveSheet::Issue(sheet)) = &ui.sheet else {
         panic!("expected Issue sheet");
@@ -2375,7 +2321,6 @@ fn repo_filtered_last_page_merges_events_before_marking_exhausted() {
     ui.set_repo_filter("repo-a");
 
     assert!(ui.begin_load_older_events(99));
-    // Server returns the final matching page with `exhausted: true` — its matching rows must be kept, not dropped.
     ui.handle_older_events_loaded(
         Some("repo-a"),
         99,
@@ -2396,7 +2341,6 @@ fn repo_filtered_last_page_merges_events_before_marking_exhausted() {
 
 #[test]
 fn older_events_limit_is_configurable_and_distinguishes_cap_from_exhaustion() {
-    // Repo-filtered pagination respects configurable `prefs.max_paginated_events` and reports cap reached.
     let prefs = Prefs {
         max_paginated_events: 3,
         ..Prefs::default()
@@ -2411,7 +2355,6 @@ fn older_events_limit_is_configurable_and_distinguishes_cap_from_exhaustion() {
     assert!(ui.events_cap_reached);
     assert_eq!(ui.load_older_label(), "event limit reached (3)");
 
-    // Unfiltered BoardState::apply_older_events_page distinguishes cap_reached vs unlimited (0).
     let mut capped = BoardState::with_max_events(2_000);
     capped.snapshot.events = (101..=2_100).rev().map(|s| make_seq_event(s, "r")).collect();
     let older_ten: Vec<EventRecord> = (91..=100).rev().map(|s| make_seq_event(s, "r")).collect();
@@ -2454,7 +2397,6 @@ fn settings_reconnect_with_blank_actor_preserves_cli_env_actor_override() {
     let mut ui = UiState::new(prefs, overrides, None);
     assert_eq!(ui.effective_actor(), "env-actor");
 
-    // Leaving Actor blank on Settings save must keep the --actor / DROVER_ACTOR override intact.
     ui.apply_settings_reconnect("http://new-host:7780".to_owned(), String::new(), None, 2);
     assert_eq!(ui.effective_server_url(), "http://new-host:7780");
     assert_eq!(ui.overrides.server_url, None);
@@ -2462,7 +2404,6 @@ fn settings_reconnect_with_blank_actor_preserves_cli_env_actor_override() {
     assert_eq!(ui.effective_actor(), "env-actor");
     assert_eq!(ui.prefs.actor, "saved-user");
 
-    // Supplying an explicit actor replaces both prefs.actor and the CLI/env override.
     ui.apply_settings_reconnect("http://new-host:7780".to_owned(), "explicit-actor".to_owned(), None, 3);
     assert_eq!(ui.overrides.actor, None);
     assert_eq!(ui.effective_actor(), "explicit-actor");
@@ -2547,7 +2488,6 @@ fn prefs_read_or_backup_failure_pauses_autosave_to_avoid_overwriting() {
     let dir = unique_temp_path("prefs-no-clobber");
     std::fs::create_dir_all(&dir).expect("create dir");
 
-    // Case 1: unreadable prefs path (directory at path -> read fails with non-NotFound).
     let dir_as_prefs = dir.join("unreadable-prefs");
     std::fs::create_dir_all(&dir_as_prefs).expect("create dir at prefs path");
     let unreadable = load_prefs_checked(&dir_as_prefs);
@@ -2555,7 +2495,6 @@ fn prefs_read_or_backup_failure_pauses_autosave_to_avoid_overwriting() {
     assert!(unreadable.warning.is_some());
     assert!(!save_prefs_if_allowed(&dir_as_prefs, &Prefs::default(), unreadable.can_persist).expect("skip save"));
 
-    // Case 2: damaged JSON where .corrupt backup destination is blocked by a directory.
     let path = dir.join("prefs.json");
     let original = "{damaged json";
     std::fs::write(&path, original).expect("write damaged prefs");
@@ -2592,7 +2531,6 @@ fn queue_and_lane_mutations_guard_against_double_clicks_and_release_on_finish() 
     assert!(!ui.is_lane_action_busy("drv-ui-50"));
     assert!(ui.begin_lane_action("drv-ui-50"));
 
-    // Reconnect clears both in-flight sets.
     ui.on_reconnect(2);
     assert!(!ui.is_issue_action_busy("drover-ui", 50));
     assert!(!ui.is_lane_action_busy("drv-ui-50"));
@@ -2765,7 +2703,6 @@ fn refresh_setup_preserves_in_flight_board_refresh_while_keeping_fresh_gaps() {
         ui.apply_board_update(initial);
         assert_eq!(ui.board.snapshot.queue.len(), 0);
 
-        // Trigger a board refresh that observes a new queue entry (#42) and old-gap, then stall on /jobs.
         queue_moved.store(true, Ordering::SeqCst);
         backend.refresh();
         tokio::time::timeout(Duration::from_secs(15), stale_jobs_entered.notified())
@@ -2775,7 +2712,6 @@ fn refresh_setup_preserves_in_flight_board_refresh_while_keeping_fresh_gaps() {
             .await
             .expect("stale refresh fetched old-gap");
 
-        // While the board refresh is in flight, refresh Setup and apply fresh-gap.
         setup_fresh.store(true, Ordering::SeqCst);
         backend.refresh_setup(None);
         assert!(wait_for_setup_refreshed(&mut rx, &mut ui).await);
@@ -2785,7 +2721,6 @@ fn refresh_setup_preserves_in_flight_board_refresh_while_keeping_fresh_gaps() {
             Some("setup gaps refreshed")
         );
 
-        // Release the in-flight board refresh: its queue update (#42) MUST land while setup keeps fresh-gap.
         release_stale_jobs.notify_one();
         assert_no_old_gap_until_refresh_done(&mut rx, &mut ui).await;
         assert_eq!(first_setup_gap_id(&ui.board), Some("fresh-gap"));
@@ -2850,13 +2785,11 @@ fn slow_refresh_setup_cannot_overwrite_newer_board_refresh_setup() {
         });
         ui.toast = None;
 
-        // Start a slow standalone refresh_setup that will eventually return stale-setup-gap.
         backend.refresh_setup(Some(sheet_id));
         tokio::time::timeout(Duration::from_secs(15), slow_entered.notified())
             .await
             .expect("slow setup entered");
 
-        // A later board refresh runs and finishes first with newer-board-gap.
         backend.refresh();
         let newer = wait_for_session_board(
             &mut rx,
@@ -2868,8 +2801,6 @@ fn slow_refresh_setup_cannot_overwrite_newer_board_refresh_setup() {
         ui.apply_board_update(newer);
         assert_eq!(first_setup_gap_id(&ui.board), Some("newer-board-gap"));
 
-        // Release the slow refresh_setup: it must NOT overwrite newer-board-gap or show "setup gaps refreshed",
-        // while still clearing the Setup sheet's busy flag.
         release_slow.notify_one();
         assert!(
             !wait_for_setup_refreshed(&mut rx, &mut ui).await,
@@ -3127,7 +3058,6 @@ fn unfiltered_event_limit_reached_persists_across_live_trims_while_at_ceiling() 
     );
     ui.apply_board_update(board.clone());
 
-    // Paginate older events until the retention ceiling is reached.
     let older_page: Vec<EventRecord> = (91..=100).rev().map(|s| make_seq_event(s, "r")).collect();
     let outcome = board.apply_older_events_page(&older_page, ceiling);
     assert_eq!(outcome.retained, ceiling);
@@ -3141,8 +3071,6 @@ fn unfiltered_event_limit_reached_persists_across_live_trims_while_at_ceiling() 
     assert_eq!(ui.load_older_label(), "event limit reached (2005)");
     assert!(!ui.begin_load_older_events(96));
 
-    // Subsequent live events trim the oldest event on every tick while retained events remain at 2,005.
-    // The limit-reached state must NOT undo itself on live trims.
     for live_seq in 2_101..=2_103 {
         let live_snap = BoardSnapshot {
             events: vec![make_seq_event(live_seq, "r")],
@@ -3159,8 +3087,6 @@ fn unfiltered_event_limit_reached_persists_across_live_trims_while_at_ceiling() 
         assert!(!ui.begin_load_older_events(board.snapshot.events.last().expect("oldest").seq));
     }
 
-    // By contrast, when below the pagination ceiling (live cap 2,000 < pagination cap 10,000),
-    // reaching end-of-history and then trimming an oldest event on a live update MUST re-enable [load older].
     let mut below_cap_board = BoardState::with_max_events(2_000);
     below_cap_board.snapshot.events = (1..=2_000).rev().map(|s| make_seq_event(s, "r")).collect();
     let mut ui_below = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
@@ -3337,11 +3263,9 @@ fn job_run_keeps_running_lock_until_post_run_board_refresh_lands() {
             .await
             .expect("post-run refresh entered /lanes");
 
-        // Before the board refresh lands, [run] MUST remain locked so a second click cannot 409.
         assert!(ui.is_job_running("drover-ui", "perf"));
         assert!(!ui.begin_job_run("drover-ui", "perf"));
 
-        // Release the post-run refresh: BoardUpdated brings in the live job lane, handing off the optimistic lock.
         release_lanes.notify_one();
         let live_board = wait_for_session_board(
             &mut rx,
@@ -3354,7 +3278,6 @@ fn job_run_keeps_running_lock_until_post_run_board_refresh_lands() {
         assert!(ui.job_running.is_empty());
         assert!(ui.is_job_running("drover-ui", "perf"));
 
-        // On non-409 error, JobRunFinished clears the optimistic lock immediately so the user can retry.
         run_started.store(false, Ordering::SeqCst);
         fail_run.store(true, Ordering::SeqCst);
         let mut idle_board = ui.board.clone();
@@ -3443,7 +3366,6 @@ fn job_run_retains_lock_across_unchanged_refresh_until_lane_or_completion() {
     rt.block_on(async {
         wait_for_initial_jobs_board(&mut rx, &mut ui).await;
 
-        // 1. Accepted POST /run with unchanged post-run refresh must retain the lock (no duplicate forced run).
         assert!(ui.begin_job_run("drover-ui", "perf"));
         backend.run_job("drover-ui".to_owned(), "perf".to_owned());
         let (tone, keep_running, _) = wait_for_job_run_finished(&mut rx, &mut ui).await;
@@ -3452,7 +3374,6 @@ fn job_run_retains_lock_across_unchanged_refresh_until_lane_or_completion() {
         assert!(ui.is_job_running("drover-ui", "perf"));
         assert!(!ui.begin_job_run("drover-ui", "perf"));
 
-        // Non-terminal "running" status without a live lane still retains the lock.
         {
             let mut g = srv.lock().unwrap();
             g.job_status = "running".to_owned();
@@ -3462,7 +3383,6 @@ fn job_run_retains_lock_across_unchanged_refresh_until_lane_or_completion() {
         wait_for_next_board_update(&mut rx, &mut ui, "non-terminal running refresh").await;
         assert!(ui.is_job_running("drover-ui", "perf"));
 
-        // 2. Live lane appears: optimistic lock hands off cleanly while live lane keeps job running.
         srv.lock().unwrap().report_live_lane = true;
         backend.refresh();
         let live = wait_for_session_board(&mut rx, &ui, |st| !st.snapshot.lanes.is_empty(), "live lane").await;
@@ -3470,7 +3390,6 @@ fn job_run_retains_lock_across_unchanged_refresh_until_lane_or_completion() {
         assert!(ui.job_running.is_empty());
         assert!(ui.is_job_running("drover-ui", "perf"));
 
-        // 3. Fast completion observed (newer last_run_at + terminal status) releases lock cleanly.
         {
             let mut g = srv.lock().unwrap();
             g.report_live_lane = false;
@@ -3501,10 +3420,6 @@ fn job_run_409_conflict_retains_lock_until_hold_timeout_expires() {
     }));
     let base_url = rt.block_on(start_delayed_job_run_server(Arc::clone(&srv)));
     let (backend, mut rx, mut ui) = connect_test_backend(&base_url);
-    // Keep `ui.job_run_hold_timeout` far above the 20ms backend timer so a delayed post-409
-    // `BoardUpdated` cannot race with and expire the hold before `JobRunHoldExpired` arrives even
-    // under heavy host load (`job_run_hold_expiry_ignores_stale_hold_ids_and_respects_deadline`
-    // tests the UI deadline directly).
     ui.job_run_hold_timeout = Duration::from_secs(60);
     backend.set_job_run_hold_timeout(Duration::from_millis(20));
 
@@ -3558,11 +3473,9 @@ fn job_run_hold_expiry_ignores_stale_hold_ids_and_respects_deadline() {
     ui.finish_job_run("drover-ui", "perf", "started", Tone::Ok, true, Some(7));
     assert!(ui.is_job_running("drover-ui", "perf"));
 
-    // Stale hold_id from an earlier run cannot release the active lock.
     assert!(!ui.expire_job_run_hold("drover-ui", "perf", 6));
     assert!(ui.is_job_running("drover-ui", "perf"));
 
-    // Before the hold deadline, reconcile keeps the lock; once expired, reconcile clears it.
     assert_eq!(ui.job_run_hold_timeout, JOB_RUN_HOLD_TIMEOUT);
     let deadline = ui
         .job_run_hold_expires_at("drover-ui", "perf")
@@ -3575,7 +3488,6 @@ fn job_run_hold_expiry_ignores_stale_hold_ids_and_respects_deadline() {
     assert!(ui.reconcile_job_running_at(after_deadline));
     assert!(!ui.is_job_running("drover-ui", "perf"));
 
-    // Starting a new in-flight run is also immune to stale hold expiry events.
     assert!(ui.begin_job_run("drover-ui", "perf"));
     assert!(!ui.expire_job_run_hold("drover-ui", "perf", 7));
     assert!(ui.is_job_running("drover-ui", "perf"));
@@ -3663,7 +3575,6 @@ fn drive_guard_blocks_repeat_clicks_until_drive_finished_or_reconnect() {
     let base_url = rt.block_on(serve_router(app));
     let (backend, mut rx, mut ui) = connect_test_backend(&base_url);
 
-    // Double-click guard allows only the first trigger while drive is in flight.
     assert!(!ui.drive_busy);
     assert!(ui.begin_drive());
     assert!(ui.drive_busy);
@@ -3706,7 +3617,6 @@ fn settings_submission_isolates_bearer_token_across_server_origins() {
         OriginToken::bind("https://server-a.example", "secret-a"),
     );
 
-    // Opening Settings must never prefill the existing bearer token secret into the input buffer.
     ui.open_settings_sheet();
     let Some(ActiveSheet::Settings(st)) = &ui.sheet else {
         panic!("expected Settings sheet");
@@ -3715,7 +3625,6 @@ fn settings_submission_isolates_bearer_token_across_server_origins() {
     assert!(st.token.is_empty(), "settings token input must not be prefilled");
     assert!(!st.clear_token);
 
-    // Same origin (including trailing slash, host casing, and default port) keeps existing token.
     let sub_same = ui.prepare_settings_submission().expect("submission");
     assert_eq!(sub_same.bearer_token(), Some("secret-a"));
 
@@ -3725,21 +3634,18 @@ fn settings_submission_isolates_bearer_token_across_server_origins() {
     let sub_canon = ui.prepare_settings_submission().expect("submission");
     assert_eq!(sub_canon.bearer_token(), Some("secret-a"));
 
-    // Explicit clear on the same origin drops the existing token.
     if let Some(ActiveSheet::Settings(st)) = &mut ui.sheet {
         st.clear_token = true;
     }
     let sub_cleared = ui.prepare_settings_submission().expect("submission");
     assert_eq!(sub_cleared.bearer_token(), None);
 
-    // Typing a replacement token overrides clear_token.
     if let Some(ActiveSheet::Settings(st)) = &mut ui.sheet {
         st.token = "secret-a2".to_owned();
     }
     let sub_replaced = ui.prepare_settings_submission().expect("submission");
     assert_eq!(sub_replaced.bearer_token(), Some("secret-a2"));
 
-    // Changing host, port, or scheme with blank token must never forward the previous server's token.
     for other_url in [
         "https://server-b.example",
         "https://server-a.example:8443",
@@ -3757,7 +3663,6 @@ fn settings_submission_isolates_bearer_token_across_server_origins() {
         );
     }
 
-    // Explicitly entering a token when changing origin uses the explicitly entered token.
     ui.open_settings_sheet();
     if let Some(ActiveSheet::Settings(st)) = &mut ui.sheet {
         st.url = "https://server-b.example".to_owned();
@@ -3867,7 +3772,6 @@ fn settings_reconnect_does_not_forward_bearer_token_to_different_origin_server()
                 .any(|h| h.as_deref() == Some("Bearer tok-server-a"))
         );
 
-        // Switching to server B without entering a token must never forward server A's bearer token.
         assert_eq!(
             apply_settings_reconnect_via_backend(&backend, &mut ui, &url_b, ""),
             None
@@ -3881,7 +3785,6 @@ fn settings_reconnect_does_not_forward_bearer_token_to_different_origin_server()
             "server B must never receive server A's bearer token: {b_headers:?}"
         );
 
-        // Explicitly entering a token for server B sends only that new token.
         seen_b.lock().expect("lock").clear();
         assert_eq!(
             apply_settings_reconnect_via_backend(&backend, &mut ui, &url_b, "tok-server-b").as_deref(),
@@ -3949,7 +3852,6 @@ fn launch_credential_binding_prevents_cross_origin_env_token_leak() {
         ..Prefs::default()
     };
 
-    // Unbound DROVER_TOKEN without DROVER_URL, --url, or DROVER_TOKEN_ORIGIN is ignored.
     let unbound = run_launch(&[], None, Some("secret-a"), None, saved_b.clone());
     assert_eq!(unbound.token_for_effective_url(), None);
     assert_eq!(unbound.client_config().bearer_token, None);
@@ -3960,7 +3862,6 @@ fn launch_credential_binding_prevents_cross_origin_env_token_leak() {
             .is_some_and(|w| w.contains("DROVER_TOKEN_ORIGIN"))
     );
 
-    // DROVER_TOKEN bound via DROVER_TOKEN_ORIGIN applies only to matching origin (with canonical port/case).
     let saved_a = Prefs {
         server_url: "https://SERVER-A.EXAMPLE:443/".to_owned(),
         ..Prefs::default()
@@ -3971,7 +3872,6 @@ fn launch_credential_binding_prevents_cross_origin_env_token_leak() {
     let dbg = format!("{:?}", matched.credential);
     assert!(!dbg.contains("secret-a"), "OriginToken Debug must redact secret: {dbg}");
 
-    // Same DROVER_TOKEN_ORIGIN against a different saved server URL drops the token with a warning.
     let mismatched = run_launch(&[], None, Some("secret-a"), Some("https://server-a.example"), saved_b);
     assert_eq!(mismatched.token_for_effective_url(), None);
     assert_eq!(mismatched.client_config().bearer_token, None);
@@ -3982,7 +3882,6 @@ fn launch_credential_binding_prevents_cross_origin_env_token_leak() {
             .is_some_and(|w| w.contains("does not match"))
     );
 
-    // DROVER_URL + DROVER_TOKEN binds to DROVER_URL, so overriding --url to another origin drops it.
     let cli_other = vec!["--url".to_owned(), "https://server-b.example".to_owned()];
     let cli_override = run_launch(
         &cli_other,
@@ -4041,7 +3940,6 @@ fn settings_server_switch_and_restart_never_sends_env_token_to_new_server() {
     let url_b = rt.block_on(serve_router(auth_capturing_board_routes(Arc::clone(&seen_b), "repo-b")));
     let prefs_path = unique_temp_path("restart-prefs.json");
 
-    // Launch 1: saved prefs point at Server A, env provides DROVER_TOKEN bound to Server A's origin.
     save_prefs(
         &prefs_path,
         &Prefs {
@@ -4068,7 +3966,6 @@ fn settings_server_switch_and_restart_never_sends_env_token_to_new_server() {
                 .any(|h| h.as_deref() == Some("Bearer tok-server-a"))
         );
 
-        // User switches to Server B via Settings (token cleared) and persists prefs.json.
         assert_eq!(
             apply_settings_reconnect_via_backend(&backend, &mut ui, &url_b, ""),
             None
@@ -4078,7 +3975,6 @@ fn settings_server_switch_and_restart_never_sends_env_token_to_new_server() {
     });
     drop(backend);
 
-    // Launch 2a (same DROVER_TOKEN_ORIGIN=url_a) & Launch 2b (bare DROVER_TOKEN) must both omit auth for Server B.
     assert_restart_drops_token_for_server_b(&rt, &prefs_path, &url_b, Some(&url_a), &seen_b, "restart bound");
     assert_restart_drops_token_for_server_b(&rt, &prefs_path, &url_b, None, &seen_b, "restart unbound");
     drop(std::fs::remove_file(&prefs_path));
@@ -4103,7 +3999,6 @@ fn approval_ask_preserves_options_and_matches_web_approval_choice_contract() {
     );
     assert_eq!(approval_extra_options(&standard), Vec::new());
 
-    // Fallback when server omits options, plus non-approval 1-based picks.
     assert_eq!(
         approval_choice(&[], ApprovalVerb::Approve, "").as_deref(),
         Some("Approve and continue")
@@ -4135,7 +4030,6 @@ fn approval_ask_preserves_options_and_matches_web_approval_choice_contract() {
 
 #[test]
 fn approval_ask_custom_ordering_and_extra_options_keep_original_indices() {
-    // Custom ordering + extra options + duplicate verb variant are all preserved with original 1-based indices.
     let custom = vec![
         "Park for later".to_owned(),
         "Revise copy".to_owned(),
@@ -4379,7 +4273,6 @@ fn summarize_segments<'a>(segments: &'a [QueueSegment<'a>]) -> Vec<SegmentSummar
 
 #[test]
 fn queue_grouping_preserves_first_occurrence_priority_and_ranks() {
-    // Interleaved ungrouped issues and out-of-alphabetical epics (zebra before alpha), plus an in-progress row and terminal row.
     let mut queue = vec![
         make_queue_entry("r", 9, 0, IssueStage::Impl, "Currently running"),
         make_queue_entry("r", 10, 1, IssueStage::Queued, "Top priority solo"),
@@ -4410,7 +4303,6 @@ fn queue_grouping_preserves_first_occurrence_priority_and_ranks() {
     assert_eq!(active.len(), 1);
     assert_eq!((active[0].entry.issue, active[0].rank), (9, None));
 
-    // Grouped segments must follow first-occurrence priority order (zebra before alpha, ungrouped inline).
     let segments = group_queue_segments(&queued, &labels_by_key, true);
     assert_eq!(
         summarize_segments(&segments),
@@ -4422,7 +4314,6 @@ fn queue_grouping_preserves_first_occurrence_priority_and_ranks() {
         ]
     );
 
-    // Disabling epic grouping leaves all items flat in rank order.
     let flat = group_queue_segments(&queued, &labels_by_key, false);
     assert_eq!(
         summarize_segments(&flat),
@@ -4436,7 +4327,6 @@ fn queue_grouping_preserves_first_occurrence_priority_and_ranks() {
         ]
     );
 
-    // Search filtering preserves original waiting ranks; repo filtering scopes ranks 1..=n per repo.
     let (_, filtered) = partition_queue_sections(&queue, &labels_by_key, "", "alpha");
     assert_eq!(
         filtered.iter().map(|i| (i.entry.issue, i.rank)).collect::<Vec<_>>(),
@@ -4491,7 +4381,6 @@ fn issue_sheet_actions_match_web_48_eligibility_and_entry_precedence() {
     assert_eq!(issue_sheet_actions(None, "open", Some(IssueStage::Merged)), none);
     assert_eq!(issue_sheet_actions(None, "closed", None), none);
 
-    // Active entry wins over a stale terminal entry regardless of slice order.
     let mut stale_merged = make_queue_entry("r", 50, 0, IssueStage::Merged, "Old merged");
     stale_merged.updated_at = 200;
     let mut active_requeued = make_queue_entry("r", 50, 1, IssueStage::Impl, "Requeued");
@@ -4537,7 +4426,6 @@ fn terminal_queue_entries_block_enqueue_and_prune_blockers_focus() {
     ];
     assert!(!ui.begin_issue_enqueue("r", 11));
 
-    // Merged item with historical blockers must not open blockers editor or accept blockers input.
     ui.open_issue_sheet_for("r", 11);
     let Some(ActiveSheet::Issue(sheet)) = &ui.sheet else {
         panic!("expected issue sheet");
@@ -4545,7 +4433,6 @@ fn terminal_queue_entries_block_enqueue_and_prune_blockers_focus() {
     assert!(!sheet.blockers_open);
     assert!(!ui.is_input_valid(&InputTarget::IssueBlockers));
 
-    // RecentDoneItem absent from queue still sets stage = Merged and blocks enqueue.
     ui.open_done_issue_sheet(&RecentDoneItem {
         repo: "r".to_owned(),
         issue: 77,
@@ -4560,7 +4447,6 @@ fn terminal_queue_entries_block_enqueue_and_prune_blockers_focus() {
     assert_eq!(done_sheet.stage, Some(IssueStage::Merged));
     assert!(!ui.issue_sheet_actions(done_sheet).can_enqueue);
 
-    // Active issue merging while blockers input is focused prunes the input focus.
     ui.open_issue_sheet_for("r", 10);
     if let Some(ActiveSheet::Issue(s)) = &mut ui.sheet {
         s.blockers_open = true;
@@ -4698,7 +4584,6 @@ fn queue_move_top_excludes_terminal_entries_and_rejects_non_active_targets() {
         .await;
         ui.apply_board_update(initial);
 
-        // Moving active #30 to top must omit merged #10 and closed #11 from the reorder payload.
         assert!(ui.begin_issue_action("r", 30));
         backend.queue_move_top("r".to_owned(), 30, "desktop".to_owned(), None);
         assert_eq!(
@@ -4707,7 +4592,6 @@ fn queue_move_top_excludes_terminal_entries_and_rejects_non_active_targets() {
         );
         assert_eq!(*reorders.lock().unwrap(), vec![vec![30, 20]]);
 
-        // Moving merged #10 or closed #11 must not hit the server and must release busy state.
         for terminal_issue in [10_u64, 11] {
             assert!(ui.begin_issue_action("r", terminal_issue));
             backend.queue_move_top("r".to_owned(), terminal_issue, "desktop".to_owned(), None);
@@ -4808,7 +4692,6 @@ fn stale_older_events_page_is_dropped_after_sequence_gap_refresh() {
         let gen_before_gap = ui.board.events_history_gen;
         assert_eq!(gen_before_gap, 1);
 
-        // Start an older-events fetch at generation 1 and pause it on the server.
         assert!(ui.begin_load_older_events(96));
         backend.load_older_events(
             None,
@@ -4821,7 +4704,6 @@ fn stale_older_events_page_is_dropped_after_sequence_gap_refresh() {
             .await
             .expect("older page entered server");
 
-        // Trigger a live refresh with a sequence gap [500..=496] while the older page is in flight.
         gapped.store(true, Ordering::SeqCst);
         backend.refresh();
         let after_gap = wait_for_session_board(
@@ -4835,13 +4717,11 @@ fn stale_older_events_page_is_dropped_after_sequence_gap_refresh() {
         assert_eq!(ui.board.events_history_gen, gen_before_gap + 1);
         assert!(!ui.is_loading_older_events());
 
-        // Release the delayed pre-gap pagination response [95..=91]; backend must drop it.
         release_page.notify_one();
         wait_for_stale_older_events(&mut rx, &mut ui, 496, gen_before_gap).await;
         let seqs_after_stale: Vec<i64> = ui.board.snapshot.events.iter().map(|e| e.seq).collect();
         assert_eq!(seqs_after_stale, vec![500, 499, 498, 497, 496]);
 
-        // Subsequent pagination in the new generation fetches [495..=491] continuously.
         assert!(ui.begin_load_older_events(496));
         backend.load_older_events(
             None,
@@ -4872,7 +4752,6 @@ async fn start_older_server_ignoring_before_seq(total_events: i64) -> (String, R
                 let before_seq = params.get("before_seq").and_then(|s| s.parse::<i64>().ok());
                 log.lock().unwrap().push((repo.clone(), limit, before_seq));
 
-                // Older Drover server ignores `before_seq` and returns newest `limit.min(500)`.
                 let take = limit.unwrap_or(150).min(500);
                 let rows: Vec<_> = (1..=total_events)
                     .rev()
@@ -4930,7 +4809,6 @@ fn load_older_events_falls_back_when_older_server_ignores_before_seq() {
     rt.block_on(async {
         assert_eq!(ui.oldest_events_seq(), Some(251));
 
-        // Click 1: probes before_seq=251, detects server ignored it, falls back to limit=300.
         assert!(ui.begin_load_older_events(251));
         backend.load_older_events(
             None,
@@ -4950,7 +4828,6 @@ fn load_older_events_falls_back_when_older_server_ignores_before_seq() {
         );
         seen_queries.lock().unwrap().clear();
 
-        // Click 2: remembers before_seq is unsupported, queries limit=450 directly, loads all 400.
         assert!(ui.begin_load_older_events(101));
         backend.load_older_events(
             None,
@@ -4977,7 +4854,6 @@ fn repo_filtered_load_older_events_falls_back_on_older_server_and_caps_at_500() 
         ui.set_repo_filter("repo-a");
         assert_eq!(ui.events_for_active_repo().len(), 75);
 
-        // Click 1 (repo-a): probes before_seq, detects older server, falls back to limit=300.
         let cursor = ui.oldest_events_seq().expect("cursor");
         assert!(ui.begin_load_older_events(cursor));
         backend.load_older_events(
@@ -4992,7 +4868,6 @@ fn repo_filtered_load_older_events_falls_back_on_older_server_and_caps_at_500() 
         assert!(!ui.events_exhausted);
         assert_eq!(ui.events_fallback_limit, 300);
 
-        // Click 2 -> limit=450, Click 3 -> limit=500 (hits FALLBACK_EVENTS_LIMIT_MAX and exhausts).
         for (expected_len, expected_exhausted) in [(450, false), (500, true)] {
             let next_cursor = ui.oldest_events_seq().expect("cursor");
             assert!(ui.begin_load_older_events(next_cursor));
@@ -5030,7 +4905,6 @@ fn older_server_fallback_pagination_survives_repo_filter_round_trip() {
     let (backend, mut rx, mut ui, seen_queries) = setup_older_server_ignoring_before_seq(&rt, 400);
 
     rt.block_on(async {
-        // Click 1 (all-repos): widens to limit=300 (seqs 101..=400).
         assert!(ui.begin_load_older_events(251));
         backend.load_older_events(
             None,
@@ -5044,7 +4918,6 @@ fn older_server_fallback_pagination_survives_repo_filter_round_trip() {
         assert_eq!(ui.events_fallback_limit, 300);
         assert!(!ui.events_exhausted);
 
-        // Switch to repo-a and switch back to all-repos: all-repos fallback limit must stay 300.
         ui.set_repo_filter("repo-a");
         assert_eq!(ui.events_fallback_limit, 0);
         ui.clear_repo_filter();
@@ -5052,7 +4925,6 @@ fn older_server_fallback_pagination_survives_repo_filter_round_trip() {
         assert_eq!(ui.effective_events_fallback_limit(), 300);
         seen_queries.lock().unwrap().clear();
 
-        // Click 2 (all-repos): must widen to limit=450 and load all 400 events (seqs 1..=400).
         assert!(ui.begin_load_older_events(101));
         backend.load_older_events(
             None,
@@ -5067,13 +4939,11 @@ fn older_server_fallback_pagination_survives_repo_filter_round_trip() {
         assert!(ui.events_exhausted);
         assert_eq!(*seen_queries.lock().unwrap(), vec![(None, Some(450), None)]);
 
-        // Switching to repo-a when 200 repo-a events are already retained must floor fallback limit at 200.
         ui.set_repo_filter("repo-a");
         assert_eq!(ui.events_for_active_repo().len(), 200);
         assert_eq!(ui.events_fallback_limit, 200);
         assert_eq!(ui.effective_events_fallback_limit(), 200);
 
-        // Reconnect clears both active and all-repos fallback limits.
         ui.on_reconnect(ui.session_id + 1);
         assert_eq!(ui.events_fallback_limit, 0);
         ui.clear_repo_filter();
@@ -5135,14 +5005,12 @@ fn reconnect_clears_server_filters_and_selections() {
     ui.scene_repo_idx = 1;
     ui.epic_collapsed.insert("legacy-epic".to_owned());
 
-    // On Server A, New Issue defaults to the active repo filter when configured on Server A.
     ui.open_new_issue_sheet();
     let form = new_issue_form_mut(&mut ui);
     assert_eq!(form.repo, "alpha");
     form.title = "Server A issue".to_owned();
     assert!(ui.can_submit_new_issue(new_issue_form(&ui)));
 
-    // Switching servers must clear server-specific filters and selections.
     ui.apply_settings_reconnect("http://127.0.0.1:7781".to_owned(), String::new(), None, 2);
     assert_eq!(ui.repo_filter, "");
     assert_eq!(ui.queue_filter, QueueFilter::All);
@@ -5160,7 +5028,6 @@ fn new_issue_validates_repo_across_reconnect() {
     ui.set_repo_filter("alpha");
     ui.apply_settings_reconnect("http://127.0.0.1:7781".to_owned(), String::new(), None, 2);
 
-    // Opening New Issue before Server B status loads must not default to Server A's repo or a hardcoded fallback.
     ui.open_new_issue_sheet();
     {
         let form = new_issue_form_mut(&mut ui);
@@ -5171,23 +5038,19 @@ fn new_issue_validates_repo_across_reconnect() {
     assert!(ui.begin_new_issue_submit().is_none());
     assert_eq!(ui.toast.as_ref().map(|t| t.tone), Some(Tone::Warn));
 
-    // When Server B status arrives with repo "beta", the empty New Issue form selects "beta".
     ui.apply_board_update(board_with_repos(&["beta"]));
     assert_eq!(new_issue_form(&ui).repo, "beta");
     assert!(ui.can_submit_new_issue(new_issue_form(&ui)));
 
-    // Manually setting a repo absent from Server B must fail validation before submission.
     new_issue_form_mut(&mut ui).repo = "alpha".to_owned();
     assert!(!ui.can_submit_new_issue(new_issue_form(&ui)));
     ui.toast = None;
     assert!(ui.begin_new_issue_submit().is_none());
     assert_eq!(ui.toast.as_ref().map(|t| t.tone), Some(Tone::Warn));
 
-    // Even if repo_filter points to a repo absent from Server B, default_repo falls back to Server B's first repo.
     ui.set_repo_filter("alpha");
     assert_eq!(ui.default_repo().as_deref(), Some("beta"));
 
-    // Selecting a repo present on Server B allows submission.
     {
         let form = new_issue_form_mut(&mut ui);
         assert!(!form.submitting);
@@ -5214,7 +5077,6 @@ fn closed_or_removed_ask_prunes_ask_reply_keyboard_focus() {
     assert!(!ui.is_input_valid(&InputTarget::AskReply("ask-unknown".to_owned())));
     ui.active_input = Some(ask1_target.clone());
 
-    // Closing an unrelated ask preserves focus on the still-open ask-1.
     let mut unrelated_closed = BoardState::default();
     unrelated_closed.snapshot.asks = vec![
         make_test_ask("ask-1", "open", None),
@@ -5223,14 +5085,12 @@ fn closed_or_removed_ask_prunes_ask_reply_keyboard_focus() {
     ui.apply_board_update(unrelated_closed);
     assert_eq!(ui.active_input, Some(ask1_target.clone()));
 
-    // Another client answering ask-1 must invalidate and prune keyboard focus immediately.
     let mut ask1_answered = BoardState::default();
     ask1_answered.snapshot.asks = vec![make_test_ask("ask-1", "answered", Some(201))];
     ui.apply_board_update(ask1_answered);
     assert!(!ui.is_input_valid(&ask1_target));
     assert_eq!(ui.active_input, None);
 
-    // Removing an open ask from the snapshot also prunes keyboard focus.
     let mut ask3_open = BoardState::default();
     ask3_open.snapshot.asks = vec![make_test_ask("ask-3", "open", None)];
     ui.apply_board_update(ask3_open);
@@ -5250,7 +5110,6 @@ fn snoozed_ask_schedules_expiry_delay_and_triggers_redraw_on_quiet_board() {
     assert_eq!(ui.next_snooze_expiry_delay(1_000), None);
     assert!(!ui.needs_periodic_redraw(1_000));
 
-    // Snooze two asks at staggered times (15 minutes each).
     ui.snooze_ask("ask-a", 1_000);
     ui.snooze_ask("ask-b", 1_200);
     assert_eq!(
@@ -5262,20 +5121,17 @@ fn snoozed_ask_schedules_expiry_delay_and_triggers_redraw_on_quiet_board() {
     assert!(!ui.needs_periodic_redraw(1_899));
     assert_eq!(ui.next_snooze_expiry_delay(1_899), Some(Duration::from_secs(1)));
 
-    // At ask-a's 15-minute expiry, a quiet non-Scene board must trigger a redraw and advance to ask-b.
     assert!(ui.needs_periodic_redraw(1_900));
     assert!(!ui.is_ask_snoozed("ask-a", 1_900));
     assert!(ui.is_ask_snoozed("ask-b", 1_900));
     assert_eq!(ui.next_snooze_expiry_delay(1_900), Some(Duration::from_secs(200)));
     assert!(!ui.needs_periodic_redraw(1_900));
 
-    // At ask-b's expiry, redraw triggers once and clears all snooze timers.
     assert!(ui.needs_periodic_redraw(2_100));
     assert!(!ui.is_ask_snoozed("ask-b", 2_100));
     assert_eq!(ui.next_snooze_expiry_delay(2_100), None);
     assert!(!ui.needs_periodic_redraw(2_100));
 
-    // Unsnoozing cancels scheduled expiry; Scene auto-light still requests periodic redraws.
     ui.snooze_ask("ask-c", 3_000);
     assert!(ui.next_snooze_expiry_delay(3_000).is_some());
     ui.unsnooze_all();
@@ -5300,14 +5156,12 @@ fn overlapping_sequence_reset_invalidates_outstanding_pagination_and_drops_obsol
         board
     };
 
-    // Cached history 1..=100, filtered to repo, with older page and in-flight pagination before seq 1.
     ui.apply_board_update(make_board(1, 100, 0));
     ui.set_repo_filter("drover-ui");
     ui.repo_older_events.push(make_seq_event(0, "drover-ui"));
     assert!(ui.begin_load_older_events(1));
     assert_eq!(ui.events_loading_before, Some(1));
 
-    // Overlapping backwards reset to 1..=10 with bumped history_gen must drop obsolete pagination.
     ui.apply_board_update(make_board(1, 10, 1));
     assert_eq!(ui.events_loading_before, None);
     assert_eq!(ui.repo_older_events, Vec::new());
@@ -5315,7 +5169,6 @@ fn overlapping_sequence_reset_invalidates_outstanding_pagination_and_drops_obsol
     let seqs: Vec<i64> = ui.board.snapshot.events.iter().map(|ev| ev.seq).collect();
     assert_eq!(seqs, (1..=10).rev().collect::<Vec<_>>());
 
-    // A stale response from the old history_gen=0 must be ignored.
     ui.apply_older_events_response(crate::model::controller::OlderEventsResponse {
         repo: Some("drover-ui".to_owned()),
         before_seq: 1,
@@ -5328,7 +5181,6 @@ fn overlapping_sequence_reset_invalidates_outstanding_pagination_and_drops_obsol
     });
     assert_eq!(ui.repo_older_events, Vec::new());
 
-    // Defense in depth: even if history_gen stayed equal, a backwards max_seq drop (10 -> 4) resets pagination.
     assert!(ui.begin_load_older_events(1));
     ui.repo_older_events.push(make_seq_event(0, "drover-ui"));
     ui.apply_board_update(make_board(1, 4, 1));
@@ -5349,7 +5201,6 @@ fn new_issue_and_inflight_forms_disable_editing_and_focus_while_submitting() {
     board.snapshot.asks = vec![make_test_ask("ask-1", "open", None)];
     ui.apply_board_update(board);
 
-    // Open New Issue sheet, fill fields, focus title.
     ui.open_new_issue_sheet();
     if let Some(ActiveSheet::NewIssue(form)) = &mut ui.sheet {
         form.title = "Trackpad scene navigation".to_owned();
@@ -5359,7 +5210,6 @@ fn new_issue_and_inflight_forms_disable_editing_and_focus_while_submitting() {
     assert!(ui.focus_input(InputTarget::NewIssueTitle));
     assert_eq!(ui.active_input, Some(InputTarget::NewIssueTitle));
 
-    // Submitting clears focus and prevents re-focusing any New Issue field.
     let (_repo, _req, sheet_id) = ui.begin_new_issue_submit().expect("valid submission");
     assert_eq!(ui.active_input, None);
     assert!(!ui.focus_input(InputTarget::NewIssueTitle));
@@ -5370,13 +5220,11 @@ fn new_issue_and_inflight_forms_disable_editing_and_focus_while_submitting() {
     assert!(!ui.is_input_valid(&InputTarget::NewIssueBody));
     assert_eq!(ui.active_input, None);
 
-    // On error, submitting clears and editing is re-enabled with the draft preserved.
     ui.finish_new_issue_submit(Some(sheet_id), Err("500 error".to_owned()));
     assert!(ui.focus_input(InputTarget::NewIssueTitle));
     assert!(ui.focus_input(InputTarget::NewIssueLabels));
     assert!(ui.focus_input(InputTarget::NewIssueBody));
 
-    // Ask reply focus is also cleared and blocked while its submission is in flight.
     ui.close_sheet();
     let ask_target = InputTarget::AskReply("ask-1".to_owned());
     assert!(ui.focus_input(ask_target.clone()));

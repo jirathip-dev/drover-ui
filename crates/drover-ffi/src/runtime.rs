@@ -1,5 +1,3 @@
-//! Shared Tokio runtime powering async `UniFFI` calls and background SSE subscriptions.
-
 use std::future::Future;
 use std::sync::OnceLock;
 
@@ -26,7 +24,6 @@ fn runtime() -> Result<&'static Runtime, FfiError> {
         })
 }
 
-/// Spawns `work` onto the bridge runtime.
 pub(crate) fn spawn<F>(work: F) -> Result<JoinHandle<F::Output>, FfiError>
 where
     F: Future + Send + 'static,
@@ -43,7 +40,6 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// Runs `work` on the bridge runtime and awaits it from Swift's executor; dropping the future aborts `work`.
 pub(crate) async fn run<T, F>(work: F) -> Result<T, FfiError>
 where
     F: Future<Output = Result<T, FfiError>> + Send + 'static,
@@ -56,7 +52,6 @@ where
     })?
 }
 
-/// Executes a potentially blocking foreign listener callback without stalling the two Tokio worker threads.
 pub(crate) fn blocking<R>(f: impl FnOnce() -> R) -> R {
     if tokio::runtime::Handle::try_current().is_ok() {
         tokio::task::block_in_place(f)

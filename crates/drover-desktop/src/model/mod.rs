@@ -1,5 +1,3 @@
-//! Cross-platform view models, config, theme packs, formatters, keyboard shortcuts, and backend.
-
 pub(crate) mod backend;
 pub(crate) mod config;
 pub(crate) mod controller;

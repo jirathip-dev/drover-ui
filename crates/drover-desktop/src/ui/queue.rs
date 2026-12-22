@@ -1,5 +1,3 @@
-//! Queue tab view: host/limits strip, filters, 12-tile stats, search/backlog/new-issue, epics, `done 24h`/`72h`/`7d`, open & paused lists.
-
 use std::collections::{HashMap, HashSet};
 
 use drover_client::{FleetIssue, QueueEntry, RecentDoneItem, RepoStatus};
@@ -21,7 +19,6 @@ use super::style::{
     muted, pill, row, section_heading, setup_badge_spec, spark_bars, tone_hsla, toned, wrap_row,
 };
 
-/// Renders the Queue tab body.
 pub(crate) fn render_queue_tab(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let now = now_unix_secs();
     let status = app.ui.board.snapshot.status.as_ref();
@@ -44,7 +41,6 @@ pub(crate) fn render_queue_tab(app: &DroverApp, palette: &Palette, cx: &mut Cont
     body
 }
 
-/// Shared clickable Setup / Gaps header badge button.
 pub(crate) fn render_setup_badge(
     id: &'static str,
     app: &DroverApp,
@@ -97,7 +93,6 @@ fn render_queue_header(app: &DroverApp, palette: &Palette, cx: &mut Context<Drov
         )
 }
 
-/// Shared clickable Host / Heavy-Slot / Provider-Quota strip opening the Limits & Barn sheet.
 pub(crate) fn render_host_strip(
     status: Option<&drover_client::StatusSnapshot>,
     id: &'static str,

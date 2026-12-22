@@ -1,6 +1,3 @@
-//! Security, trust-boundary, concurrency, and release-workflow regression tests
-//! covering PR #86 round 2 findings (#1-#6).
-
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -112,7 +109,7 @@ fn extract_yaml_run_block(yaml: &str, step_name: &str) -> String {
     let run_idx = rest.find("run: |").expect("run: | block");
     let after_run = &rest[run_idx + "run: |".len()..];
     let mut lines = after_run.lines();
-    let _ = lines.next(); // consume remainder of `run: |` line
+    let _ = lines.next();
 
     let mut script_lines = Vec::new();
     let mut base_indent: Option<usize> = None;
@@ -131,8 +128,6 @@ fn extract_yaml_run_block(yaml: &str, step_name: &str) -> String {
     script_lines.join("\n")
 }
 
-// ---- Finding #3: Recovery path, symlink, and ownership isolation ----
-
 fn write_tx_record(paths: &InstallPaths, tx_id: &str, record: &SwapTransactionRecord) {
     fs::write(paths.expected_tx_file(tx_id), serde_json::to_vec(record).expect("json")).expect("write tx record");
 }
@@ -149,7 +144,6 @@ fn recovery_refuses_external_and_foreign_tx_paths() {
     let paths = InstallPaths::from_live_app(&live).expect("install paths");
     let token_hash = sha256_hex(b"tok");
 
-    // 1. Malicious tx JSON pointing backup_app at an unrelated external directory.
     write_tx_record(
         &paths,
         "9001-0",
@@ -165,7 +159,6 @@ fn recovery_refuses_external_and_foreign_tx_paths() {
         },
     );
 
-    // 2. Foreign installation tx JSON targeting Other.app.
     let other_app = paths.canonical_parent.join("Other.app");
     let other_backup = paths.canonical_parent.join(".Other.app.backup-9002-0");
     write_fake_bundle(&other_app, "other-live");
@@ -203,7 +196,6 @@ fn recovery_refuses_symlinks_and_non_bundle_backups() {
     let paths = InstallPaths::from_live_app(&live).expect("install paths");
     let token_hash = sha256_hex(b"tok");
 
-    // 1. Symlink backup directory pointing at victim directory.
     let symlink_backup = paths.expected_backup_path("9003-0");
     symlink(&victim, &symlink_backup).expect("symlink backup");
     let symlink_tx = SwapTransactionRecord {
@@ -218,12 +210,10 @@ fn recovery_refuses_symlinks_and_non_bundle_backups() {
     };
     write_tx_record(&paths, "9003-0", &symlink_tx);
 
-    // 2. Symlink transaction JSON file.
     let real_tx_outside = dir.join("outside.json");
     fs::write(&real_tx_outside, serde_json::to_vec(&symlink_tx).expect("json")).expect("outside");
     symlink(&real_tx_outside, paths.expected_tx_file("9004-0")).expect("symlink tx");
 
-    // 3. Non-bundle directory placed at expected backup path (missing Contents/Info.plist).
     let non_bundle_backup = paths.expected_backup_path("9005-0");
     fs::create_dir_all(&non_bundle_backup).expect("non-bundle dir");
     fs::write(non_bundle_backup.join("notes.txt"), "not-an-app").expect("non-bundle file");
@@ -255,8 +245,6 @@ fn recovery_refuses_symlinks_and_non_bundle_backups() {
     drop(fs::remove_dir_all(&dir));
 }
 
-// ---- Finding #5: Cross-process lock & explicit transaction states ----
-
 #[test]
 fn recovery_skips_while_locked_and_rolls_back_unacked_crash() {
     let dir = fresh_sec_dir("lock-unacked");
@@ -286,12 +274,10 @@ fn recovery_skips_while_locked_and_rolls_back_unacked_crash() {
     })
     .expect("begin swap");
 
-    // While lock is held by installer, recovery from newly launched process must do nothing.
     assert_eq!(recover_interrupted_swaps(&live).expect("locked recovery"), 0);
     assert!(backup.is_dir(), "active backup must remain intact while locked");
     assert!(tx_file.is_file(), "active tx must remain intact while locked");
 
-    // Simulate installer crashing before ack: releasing lock leaves AwaitingStartupAck with no ack.
     drop(lock);
     assert_eq!(recover_interrupted_swaps(&live).expect("unacked crash rolls back"), 1);
     assert!(
@@ -339,8 +325,6 @@ fn recovery_commits_and_cleans_backup_when_ack_exists_after_crash() {
     assert!(!tx_file.exists(), "tx cleaned after verified startup ack");
     drop(fs::remove_dir_all(&dir));
 }
-
-// ---- Finding #1: TestFlight and release.yml refspec bypass prevention ----
 
 struct SharedOriginTemplate {
     work: PathBuf,
@@ -556,8 +540,6 @@ fn release_workflow_isolates_unsigned_builds_and_serializes_homebrew_tap() {
     assert!(tap_section.contains("group: homebrew-tap-drover"));
     assert!(tap_section.contains("cancel-in-progress: false"));
 }
-
-// ---- Finding #6: Homebrew Cask forward ordering & push retry ----
 
 fn run_cask_bump(tap_url: &str, source_repo: &Path, tag: &str, sha: &str, dmg_sha: &str) -> std::process::Output {
     let script = repo_root().join("scripts/bump-homebrew-cask.sh");

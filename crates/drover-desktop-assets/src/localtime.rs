@@ -1,12 +1,9 @@
-//! Zero-dependency safe-Rust local timezone offset lookup (RFC 8536 `TZif` + POSIX `TZ`) for scene lighting.
-
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::SceneLight;
 
-/// How long cached local timezone data (`TZ` / `/etc/localtime`) stays fresh before re-checking disk.
 const TZ_CACHE_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone)]
@@ -25,10 +22,7 @@ struct CachedTzEntry {
 
 static TZ_CACHE: LazyLock<Mutex<Option<CachedTzEntry>>> = LazyLock::new(|| Mutex::new(None));
 
-/// Returns whether the Scene view should render night lighting at `unix_secs` for `utc_offset_secs`.
-///
-/// Matches Web UI `nightNow()` (`web/src/scene.js`): daylight is `07:00..19:00` local time,
-/// night is `< 7 || >= 19`.
+/// Returns whether the Scene view should render night lighting at `unix_secs` for `utc_offset_secs`.  Matches Web UI `nightNow()` (`web/src/scene.js`): daylight is `07:00..19:00` local time, night is `< 7 || >= 19`.
 #[must_use]
 pub fn is_scene_night_at(light: SceneLight, unix_secs: i64, utc_offset_secs: i32) -> bool {
     match light {
@@ -58,11 +52,6 @@ pub fn local_hour_at(unix_secs: i64, utc_offset_secs: i32) -> u32 {
     u32::try_from(secs_in_day / 3600).unwrap_or(12)
 }
 
-/// Resolves the system's local UTC offset in seconds (positive east of UTC, negative west) at `unix_secs`.
-///
-/// Honors the `TZ` environment variable (zoneinfo path, IANA zone name, or POSIX `TZ` string) and
-/// falls back to `/etc/localtime`, caching loaded timezone bytes for 60 seconds so renders avoid
-/// repeated filesystem reads. Returns `0` (UTC) if neither can be read.
 #[must_use]
 fn local_utc_offset_secs(unix_secs: i64) -> i32 {
     let tz_env = std::env::var("TZ")
@@ -245,8 +234,7 @@ fn extract_tzif_footer(bytes: &[u8], footer_offset: usize) -> Option<&str> {
     (!line.is_empty()).then_some(line)
 }
 
-/// Parses a POSIX `TZ` string (e.g. `UTC0`, `<+07>-7`, `EST5`, `IST-5:30`, `EST5EDT,M3.2.0,M11.1.0`)
-/// and returns the UTC offset in seconds (positive east of UTC) at `unix_secs`.
+/// Parses a POSIX `TZ` string (e.g. `UTC0`, `<+07>-7`, `EST5`, `IST-5:30`, `EST5EDT,M3.2.0,M11.1.0`) and returns the UTC offset in seconds (positive east of UTC) at `unix_secs`.
 #[must_use]
 pub fn parse_posix_tz_offset(tz: &str, unix_secs: i64) -> Option<i32> {
     let (_, rest) = parse_tz_name(tz.trim())?;
@@ -364,7 +352,6 @@ fn parse_m_rule_utc(rule: &str, year: i64, active_utc_offset: i32) -> Option<i64
 fn nth_weekday_of_month(year: i64, month: u32, week: u32, target_wday: u32) -> Option<u32> {
     let dim = days_in_month(year, month);
     let first_days = days_from_civil(year, month, 1);
-    // 1970-01-01 was Thursday (4, where Sunday = 0).
     let first_wday = u32::try_from((first_days + 4).rem_euclid(7)).ok()?;
     let delta = (target_wday + 7 - first_wday) % 7;
     let mut day = 1 + delta + (week - 1) * 7;
@@ -392,7 +379,6 @@ const fn days_in_month(year: i64, month: u32) -> u32 {
     }
 }
 
-/// Howard Hinnant's civil-to-days algorithm (days since 1970-01-01).
 fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = if y >= 0 { y } else { y - 399 } / 400;

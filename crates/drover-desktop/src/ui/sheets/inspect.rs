@@ -1,5 +1,3 @@
-//! Inspection sheets: Limits & Barn (`#45`/`#64`), Structured Event Drawer (`#56`), Lane Tail (`#48`), and Job Detail (`#58`).
-
 use std::collections::HashSet;
 
 use drover_client::{AccountInfo, AccountSummary, UsageWindow};
@@ -24,7 +22,6 @@ use super::super::style::{
     section_heading, tone_hsla, toned, txt, wrap_row,
 };
 
-/// Renders the Limits & Barn sheet (`#45`/`#64`): 5h + 7d quota bars, pace markers, reset timers, signed-out disclosure, heavy slots, host/backup health.
 pub(crate) fn render_limits_sheet(
     app: &DroverApp,
     signed_out_expanded: &HashSet<String>,
@@ -196,7 +193,6 @@ fn render_host_health_card(hh: &crate::model::fmt::HostHealth, now: i64, palette
         .fold(box_div, |b, (k, v)| b.child(muted(format!("{k}: {v}"), 11.0, palette)))
 }
 
-/// Renders the Structured Event Drawer (`#56`: metadata, copy SHA, jump-to-lane, inline PR summary, collapsible syntax-colored diff, collapsed raw JSON).
 pub(crate) fn render_event_sheet(state: &EventSheetState, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let ev = &state.event;
     let now = now_unix_secs();
@@ -404,7 +400,6 @@ fn render_event_raw_json(state: &EventSheetState, palette: &Palette, cx: &mut Co
         })
 }
 
-/// Renders the Lane Detail & Live Log Tail sheet (`#48`: telemetry, `[view issue]`, `[refresh]`, `[stop]`, 2-step `[kill]`, structured transcript).
 pub(crate) fn render_lane_tail_sheet(
     app: &DroverApp,
     state: &LaneTailState,
@@ -555,7 +550,6 @@ fn render_lane_transcript_card(state: &LaneTailState, palette: &Palette) -> Div 
         )
 }
 
-/// Renders the Job Detail sheet (`#58`: status, timing, active lane jump, ratchet metrics table, recent `job-<name>` events, `[run now]`).
 pub(crate) fn render_job_detail_sheet(
     app: &DroverApp,
     repo: &str,

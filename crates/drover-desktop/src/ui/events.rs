@@ -1,5 +1,3 @@
-//! Events tab view: 7 filter chips, repo filter chip, day-bucketed feed, click-to-open Structured Drawer, and `[load older]`.
-
 use drover_client::EventRecord;
 use gpui::prelude::*;
 use gpui::{Context, Div, div, px};
@@ -14,7 +12,6 @@ use super::style::{
     wrap_row,
 };
 
-/// Renders the Events tab body.
 pub(crate) fn render_events_tab(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let now = now_unix_secs();
     col(8.0)

@@ -1,5 +1,3 @@
-//! Modal sheet dispatcher, Fleets, Setup / Gaps (`#53`), Settings (`#47`), and Ask mockup Lightbox overlay.
-
 pub(crate) mod inspect;
 pub(crate) mod issue;
 
@@ -33,7 +31,6 @@ fn scrim_overlay(palette: &Palette) -> Div {
         .p(px(24.0))
 }
 
-/// Renders the active modal sheet over a translucent backdrop scrim, if any.
 pub(crate) fn render_active_sheet(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Option<Div> {
     let sheet = app.ui.sheet.as_ref()?;
     let title = sheet_title(sheet);
@@ -589,7 +586,6 @@ fn render_available_update_row(
         )
 }
 
-/// Renders the Ask mockup image Lightbox overlay when active.
 pub(crate) fn render_lightbox(lb: &LightboxState, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let name = lb.current_image().unwrap_or("image");
     let count_lbl = format!("{} ({}/{})", name, lb.index + 1, lb.images.len().max(1));

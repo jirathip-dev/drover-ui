@@ -42,7 +42,6 @@ fn saves_loads_scopes_by_server_and_credentials_and_clears() {
     };
     cache.save(&scope_a, &snap).unwrap();
 
-    // Plaintext bearer token must never be written to the offline cache file.
     let raw = fs::read_to_string(&path).unwrap();
     assert!(!raw.contains("secret-token-a"));
 
@@ -122,7 +121,6 @@ fn load_and_clear_distinguish_not_found_from_other_io_errors() {
         .clear()
         .expect("clearing a nonexistent cache file must succeed");
 
-    // Pointing SnapshotCache at a directory triggers a non-NotFound I/O error on both read and remove_file.
     let dir = test_cache_path("dir-target");
     let _guard = TempDirGuard(dir.parent().unwrap().to_path_buf());
     fs::create_dir_all(&dir).unwrap();
@@ -131,11 +129,10 @@ fn load_and_clear_distinguish_not_found_from_other_io_errors() {
     assert!(matches!(dir_cache.load(&scope), Err(ClientError::Cache { .. })));
     assert!(matches!(dir_cache.clear(), Err(ClientError::Cache { .. })));
 
-    // Incompatible schema version is ignored cleanly as None.
     let bad_ver = dir.join("future.json");
     fs::write(
         &bad_ver,
-        br#"{"version":999,"server_url":"http://127.0.0.1:7780","saved_at":0,"snapshot":{}}"#,
+        r#"{"version":999,"server_url":"http://127.0.0.1:7780","saved_at":0,"snapshot":{}}"#,
     )
     .unwrap();
     assert_eq!(SnapshotCache::new(&bad_ver).load(&scope).unwrap(), None);

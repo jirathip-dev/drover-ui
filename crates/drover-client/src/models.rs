@@ -1,5 +1,3 @@
-//! Typed wire models for Drover's `/api/v1/*` JSON REST API.
-
 mod jobs;
 mod requests;
 
@@ -21,8 +19,6 @@ pub const DEFAULT_DONE_HOURS: u64 = 24;
 /// Default page size for `GET /api/v1/events`.
 pub const DEFAULT_EVENTS_LIMIT: usize = 150;
 
-/// Defines a wire struct whose fields receive `#[serde(default)]` unless marked `@req`,
-/// preserving declaration order for JSON serialization and `Debug` output.
 macro_rules! wire_struct {
     (@emit $(#[$meta:meta])* pub struct $name:ident [ $($acc:tt)* ]) => {
         $(#[$meta])*
@@ -58,7 +54,6 @@ pub enum IssueStage {
     WaitingAsk,
     Parked,
     Closed,
-    /// Forward-compatible fallback for stages introduced by newer Drover servers.
     #[serde(other)]
     Unknown,
 }
@@ -222,7 +217,6 @@ pub struct QueueResponse {
     pub done_hours: Option<u64>,
 }
 
-/// Wire helper supporting both bare array and object responses from `/api/v1/queue`.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum QueueWire {

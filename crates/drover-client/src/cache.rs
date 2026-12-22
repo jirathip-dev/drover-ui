@@ -1,5 +1,3 @@
-//! Atomic versioned JSON offline snapshot cache for [`BoardSnapshot`].
-
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -11,15 +9,11 @@ use serde::{Deserialize, Serialize};
 use crate::error::ClientError;
 use crate::state::BoardSnapshot;
 
-/// On-disk schema version; incompatible older/newer files (including v1 unscoped caches) are ignored cleanly on load.
 const CACHE_VERSION: u32 = 2;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Identity scope for offline snapshots: normalized server URL plus a non-reversible credential digest.
-///
-/// The plaintext bearer token is never retained here or written to disk; changing either the server URL
-/// or the bearer token (including authenticated <-> unauthenticated transitions) produces a distinct scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheScope {
     server_url: String,
@@ -112,8 +106,7 @@ impl SnapshotCache {
         self.save_if_current(expected_generation, scope, snapshot, || true)
     }
 
-    /// Saves `snapshot` under the cache's write lock only if [`Self::clear`] has not advanced the generation
-    /// past `expected_generation` and `is_current()` still returns `true`.
+    /// Saves `snapshot` under the cache's write lock only if [`Self::clear`] has not advanced the generation past `expected_generation` and `is_current()` still returns `true`.
     pub fn save_if_current(
         &self,
         expected_generation: u64,

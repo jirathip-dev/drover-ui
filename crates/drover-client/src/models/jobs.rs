@@ -1,5 +1,3 @@
-//! Typed wire models for Drover's scheduled/ratchet jobs (`GET /api/v1/jobs`).
-
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -47,12 +45,12 @@ pub struct JobOpenIssue {
     pub url: String,
 }
 
-/// One scheduled or ratchet job returned by `GET /api/v1/jobs`.
 #[allow(
     clippy::struct_excessive_bools,
     reason = "mirrors Drover's flat JobInfo REST JSON contract"
 )]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// One scheduled or ratchet job returned by `GET /api/v1/jobs`.
 pub struct JobInfo {
     pub repo: String,
     pub job: String,
@@ -128,10 +126,6 @@ impl JobInfo {
     }
 }
 
-/// Wire helper supporting both bare array and `{ jobs: [...] }` responses from `/api/v1/jobs`.
-///
-/// Intentionally omits `#[serde(default)]` on `Wrapped.jobs` so malformed JSON objects (e.g. `{}` or
-/// proxy error payloads) fail deserialization instead of silently wiping loaded jobs.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum JobsWire {

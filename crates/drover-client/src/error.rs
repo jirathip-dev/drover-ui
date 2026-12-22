@@ -1,44 +1,14 @@
-//! Typed errors returned by [`crate::DroverClient`], [`crate::SnapshotCache`], and SSE streams.
-
 use std::fmt;
 
 /// Why a Drover client operation failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientError {
-    /// The Drover server answered with a non-2xx HTTP status.
-    Http {
-        /// HTTP status code (e.g. `400`, `404`, `502`).
-        status: u16,
-        /// Server-supplied error message, if any.
-        message: String,
-    },
-    /// The request failed at the transport layer (DNS, refused, timeout, TLS).
-    Network {
-        /// Human-readable transport error description.
-        message: String,
-        /// `true` when the OS reported no local network connectivity.
-        offline: bool,
-    },
-    /// A `2xx` response body failed JSON decoding or exceeded the safety cap.
-    Decode {
-        /// Decode failure description.
-        message: String,
-    },
-    /// The configured server URL or an interpolated path segment was invalid.
-    BadUrl {
-        /// The rejected URL or path.
-        url: String,
-    },
-    /// The request could not be built locally (e.g. invalid header value).
-    Local {
-        /// Local failure description.
-        message: String,
-    },
-    /// Reading, writing, or parsing the offline snapshot cache failed.
-    Cache {
-        /// Cache failure description.
-        message: String,
-    },
+    Http { status: u16, message: String },
+    Network { message: String, offline: bool },
+    Decode { message: String },
+    BadUrl { url: String },
+    Local { message: String },
+    Cache { message: String },
 }
 
 impl fmt::Display for ClientError {
@@ -101,7 +71,6 @@ impl From<serde_json::Error> for ClientError {
     }
 }
 
-/// Inspects the error chain for `NetworkUnreachable` or `NetworkDown`.
 fn is_offline_error(err: &(dyn std::error::Error + 'static)) -> bool {
     let mut current = Some(err);
     while let Some(source) = current {

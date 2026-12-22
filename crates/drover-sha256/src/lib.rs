@@ -1,5 +1,3 @@
-//! Pure-Rust FIPS 180-4 SHA-256 hasher (zero external dependencies, `#![forbid(unsafe_code)]`).
-
 use std::io::Read;
 use std::path::Path;
 

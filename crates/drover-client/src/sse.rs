@@ -1,9 +1,3 @@
-//! Bounded Server-Sent Events (SSE) line parser for Drover's `/api/v1/stream`.
-//!
-//! Follows the WHATWG SSE framing spec: supports `\n`, `\r\n`, and bare `\r` line endings (including `\r\n` split
-//! across chunk boundaries), ignores `: comment` keepalives, preserves the last non-empty `id:`, and bounds line and
-//! frame memory to [`MAX_FRAME`] so a misbehaving peer cannot grow the buffer without limit.
-
 /// Maximum buffered line or frame payload size (4 MiB).
 pub const MAX_FRAME: usize = 4 << 20;
 
@@ -18,22 +12,8 @@ pub struct SseFrame {
 /// Typed event decoded from a Drover `/api/v1/stream` [`SseFrame`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SseEvent {
-    /// Drover's standard `event: update` notification (`data: init` or `data: tick`).
-    Update {
-        /// Frame payload (`"init"`, `"tick"`, or custom update reason).
-        reason: String,
-        /// Optional `id:` carried by the stream.
-        id: String,
-    },
-    /// Any other named event emitted by current or future Drover builds.
-    Other {
-        /// Event name (defaults to `"message"` per SSE spec).
-        event: String,
-        /// Joined `data:` lines.
-        data: String,
-        /// Optional `id:` carried by the stream.
-        id: String,
-    },
+    Update { reason: String, id: String },
+    Other { event: String, data: String, id: String },
 }
 
 impl SseFrame {
@@ -55,16 +35,11 @@ impl SseFrame {
     }
 }
 
-/// Accumulation state for the current line before its line ending arrives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LineState {
-    /// At byte 0 of a new line (no bytes seen since the previous line ending).
     Start,
-    /// Inside a `: comment` line — discard bytes until line ending without poisoning the frame.
     Comment,
-    /// Accumulating a non-comment field line into `buffer` (`1 <= buffer.len() <= limit`).
     Field,
-    /// Discarding an overlong or already-broken non-comment line until its line ending.
     Overlong,
 }
 
@@ -119,7 +94,6 @@ impl SseParser {
         frames
     }
 
-    /// Feeds one byte `chunk`, appending every complete [`SseFrame`] produced into `frames`.
     pub(crate) fn feed_into(&mut self, chunk: &[u8], frames: &mut Vec<SseFrame>) {
         let mut rest = chunk;
         while !rest.is_empty() {

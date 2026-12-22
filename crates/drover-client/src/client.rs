@@ -1,5 +1,3 @@
-//! Typed async HTTP client for Drover's `/api/v1/*` REST API.
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -20,7 +18,6 @@ use crate::models::{
 };
 use crate::state::BoardSnapshot;
 
-/// API path prefix served by `drover serve`.
 const API_PREFIX: &str = "/api/v1";
 
 /// Default request and idle-read timeout (60s; Drover's SSE keep-alive ticks every 15s).
@@ -32,10 +29,8 @@ pub const DEFAULT_RETRY_MS: u64 = 2_000;
 /// Minimum delay between SSE reconnect attempts so `retry_ms = 0` cannot spin-loop.
 pub const MIN_RETRY_MS: u64 = 100;
 
-/// Maximum plain HTTP response body size (8 MiB, accommodating large PR diffs and event pages).
 const MAX_BODY: usize = 8 << 20;
 
-/// Maximum error message bytes kept from a non-2xx refusal body.
 const MAX_ERROR_TEXT: usize = 512;
 
 /// Configuration for [`DroverClient`].
@@ -135,9 +130,6 @@ impl DroverClient {
     }
 
     /// Replaces the bearer token used on subsequent HTTP and SSE requests.
-    ///
-    /// When the token changes, invalidates in-flight board refreshes and notifies active [`crate::watch_board`]
-    /// streams so connections authenticated under the previous token stop immediately.
     pub fn set_bearer_token(&self, token: Option<String>) {
         let mut auth = self.auth.lock().unwrap_or_else(PoisonError::into_inner);
         if auth.token == token {
@@ -149,7 +141,6 @@ impl DroverClient {
         self.auth_tx.send_replace(auth.epoch);
     }
 
-    /// Subscribes to credential-epoch updates emitted when [`Self::set_bearer_token`] changes the token.
     pub(crate) fn subscribe_auth_epoch(&self) -> watch::Receiver<u64> {
         self.auth_tx.subscribe()
     }
@@ -185,7 +176,6 @@ impl DroverClient {
         self
     }
 
-    /// Builds an authenticated request for `path` under `/api/v1`.
     pub(crate) fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         let mut req = self
             .http
@@ -334,12 +324,6 @@ impl DroverClient {
     }
 
     /// Fetches a full [`BoardSnapshot`] concurrently across Drover's core read endpoints.
-    ///
-    /// Matches the Web UI's `refresh()` behavior: `/setup` and `/jobs` never fail the rest of the board
-    /// refresh. `404`/`405`/`501` degrades softly to `None` with no error, while transient failures
-    /// (`5xx`, timeout, network) record `setup_error`/`jobs_error` so [`crate::BoardState::reduce`]
-    /// preserves any previously loaded `setup`/`jobs` while still updating status, queue, lanes, asks,
-    /// and events.
     pub async fn fetch_board_snapshot(
         &self,
         done_hours: u64,
@@ -621,7 +605,6 @@ fn parse_base_url(raw: &str) -> Result<reqwest::Url, ClientError> {
     Ok(parsed)
 }
 
-/// Validates and normalizes a Drover server base URL.
 pub(crate) fn validate_base_url(raw: &str) -> Result<String, ClientError> {
     parse_base_url(raw)?;
     Ok(raw.trim_end_matches('/').to_owned())
@@ -634,8 +617,7 @@ pub fn server_origin(raw: &str) -> Option<String> {
     origin.is_tuple().then(|| origin.ascii_serialization())
 }
 
-/// Returns `true` when both URLs are valid Drover server URLs sharing the exact same origin
-/// (scheme, normalized host, and effective port).
+/// Returns `true` when both URLs are valid Drover server URLs sharing the exact same origin (scheme, normalized host, and effective port).
 #[must_use]
 pub fn same_server_origin(lhs: &str, rhs: &str) -> bool {
     matches!((server_origin(lhs), server_origin(rhs)), (Some(a), Some(b)) if a == b)
@@ -646,7 +628,6 @@ fn is_valid_segment_bytes(bytes: &[u8]) -> bool {
     bytes.first().is_some_and(|&first| first != b'.') && bytes.iter().all(valid_byte)
 }
 
-/// Validates a single URL path segment against traversal or injection.
 pub(crate) fn safe_segment(segment: &str, context: &str) -> Result<String, ClientError> {
     if !is_valid_segment_bytes(segment.as_bytes()) {
         return Err(ClientError::BadUrl {
@@ -656,7 +637,6 @@ pub(crate) fn safe_segment(segment: &str, context: &str) -> Result<String, Clien
     Ok(segment.to_owned())
 }
 
-/// Reads an HTTP response body up to `max_body` bytes and maps non-2xx statuses to [`ClientError::Http`].
 async fn read_checked_body(mut resp: reqwest::Response, max_body: usize) -> Result<Vec<u8>, ClientError> {
     let status = resp.status().as_u16();
     let is_ok = (200..300).contains(&status);
@@ -693,7 +673,6 @@ async fn read_checked_body(mut resp: reqwest::Response, max_body: usize) -> Resu
     Ok(body)
 }
 
-/// Extracts a concise error message from Drover's JSON `{"error": "..."}` or plain-text refusal body.
 pub(crate) fn extract_error_message(body: &[u8]) -> String {
     if let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(body) {
         for key in ["error", "message"] {
@@ -791,7 +770,6 @@ mod kani_proofs {
     fn verify_truncate_chars_utf8_prefix_bound() {
         let choice: u8 = kani::any();
         kani::assume(choice < 4);
-        // Covers 1-byte ASCII, 2-byte UTF-8, 3-byte UTF-8, and 4-byte emoji boundaries.
         let sample = match choice {
             0 => "abcdef",
             1 => "a\u{00E9}b\u{00E9}",

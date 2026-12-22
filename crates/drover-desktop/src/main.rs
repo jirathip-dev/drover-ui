@@ -1,10 +1,3 @@
-//! Native macOS GPUI desktop client for Drover consuming [`drover_client`] directly.
-//!
-//! Pure-Rust view models, state controller, formatters, theme packs, colour schemes, keyboard
-//! shortcuts, and async HTTP/SSE backend live in `model` and compile/test cross-platform
-//! (including headless Linux CI). The native GPUI Metal/AppKit views live in `ui` under
-//! `#[cfg(target_os = "macos")]`.
-
 #[cfg_attr(
     not(all(target_os = "macos", feature = "gui")),
     allow(dead_code, reason = "model items are consumed by the macOS GPUI ui module")
@@ -18,7 +11,6 @@ use std::process::ExitCode;
 
 use crate::model::config::{CliOutcome, default_cache_path, default_prefs_path, load_prefs_checked, parse_launch};
 
-/// Binary entrypoint for the native macOS GPUI Drover desktop app.
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let prefs_path = default_prefs_path();

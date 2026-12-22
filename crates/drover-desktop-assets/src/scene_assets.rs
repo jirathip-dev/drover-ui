@@ -1,11 +1,3 @@
-//! Embedded theme-pack assets (`dist/packs/{farm,bush,garden,kitchen}`) and SVG materializer.
-//!
-//! Resolves pack `theme.json` metadata, extracts sprite `<g id="...">` fragments from
-//! `sprites.svg`, applies keyframe/load/day-night visibility toggles, farm leg gait
-//! transforms, CSS custom properties (`var(--name,fallback)`), and `color-mix(in srgb, ...)`
-//! so `resvg` (via GPUI's `Image::from_bytes(ImageFormat::Svg, ...)`) renders full-color
-//! animated sprites and themed environments with zero external asset loading at runtime.
-
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::OnceLock;
@@ -33,7 +25,6 @@ const KITCHEN_SCENE_SVG: &str = include_str!("../../../dist/packs/kitchen/scene.
 
 const COAT_KEYS: [&str; 4] = ["--c", "--d", "--m", "--b"];
 
-/// Default horse coat variables matching `dist/scene.js` (`lookStyle` fallback) plus ranch coats.
 const FARM_COATS: [[&str; 4]; 6] = [
     ["#c89a56", "#a37a3c", "#e8dcc0", "#efe7dc"],
     ["#8f5934", "#6d4123", "#2d231c", "#e8dec8"],
@@ -218,7 +209,6 @@ fn is_open_g(tag: &str) -> bool {
     tag.starts_with("<g ") || tag.starts_with("<g>")
 }
 
-/// Extracts every top-level `<g id="...">...</g>` fragment from a pack's `sprites.svg`.
 fn index_sprites(svg: &str) -> HashMap<String, SpriteFragment> {
     let mut out = HashMap::new();
     let mut pos = 0;

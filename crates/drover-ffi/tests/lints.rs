@@ -1,4 +1,3 @@
-//! Ensures `crates/drover-ffi/Cargo.toml` lints match `[workspace.lints]` except `unsafe_code = "deny"`.
 #![allow(clippy::unwrap_used, reason = "test helpers fail loudly on invalid manifests")]
 
 use std::collections::BTreeMap;

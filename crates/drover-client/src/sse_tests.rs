@@ -45,7 +45,6 @@ fn drops_overlong_lines_without_unbounded_growth() {
 
 #[test]
 fn handles_chunk_leading_lf_and_contiguous_crlf_frames() {
-    // Chunk starting with `\n` when `after_cr` is false must dispatch the frame, not drop the LF.
     let mut p1 = SseParser::new("");
     assert_eq!(p1.feed(b"event: update\ndata: a\n"), vec![]);
     let frames = p1.feed(b"\n");
@@ -58,7 +57,6 @@ fn handles_chunk_leading_lf_and_contiguous_crlf_frames() {
         }]
     );
 
-    // Multiple CRLF lines in one chunk must skip the LF after each CR without inserting blank lines.
     let mut p2 = SseParser::new("");
     let crlf = p2.feed(b"event: update\r\ndata: a\r\ndata: b\r\n\r\n");
     assert_eq!(
@@ -73,7 +71,6 @@ fn handles_chunk_leading_lf_and_contiguous_crlf_frames() {
 
 #[test]
 fn enforces_exact_frame_limits_and_field_edge_cases() {
-    // Buffered partial line equal to `limit` is allowed.
     let mut exact_buf = SseParser::with_limit("", 16);
     assert_eq!(exact_buf.feed(b"data: 0123456789"), vec![]);
     let frames = exact_buf.feed(b"\n\n");
@@ -81,15 +78,12 @@ fn enforces_exact_frame_limits_and_field_edge_cases() {
     assert_eq!(frames[0].event, "message");
     assert_eq!(frames[0].data, "0123456789");
 
-    // Multi-line frame whose raw lines fit `limit` and total value size equals `limit` succeeds;
-    // exceeding `limit` by 1 byte drops the frame.
     let mut exact_size = SseParser::with_limit("", 10);
     let ok = exact_size.feed(b"data: 1234\ndata: 5678\ndata: 90\n\n");
     assert_eq!(ok.len(), 1);
     assert_eq!(ok[0].data, "1234\n5678\n90");
     assert_eq!(exact_size.feed(b"data: 1234\ndata: 5678\ndata: 901\n\n"), vec![]);
 
-    // Event-only frame dispatches with empty data; empty `id:` preserves prior `last_id`.
     let mut fields = SseParser::new("");
     let out = fields.feed(b"id: 42\nevent: ping\n\nid:\nevent: update\ndata: tick\n\n");
     assert_eq!(out.len(), 2);
@@ -200,7 +194,6 @@ fn assert_partition_invariance_with_limit(payload: &[u8], limit: usize) {
     let mut parser = SseParser::with_limit("seed", limit);
     let mut frames = Vec::with_capacity(expected.len());
 
-    // Single-byte chunks with empty chunks before and after every byte (including between \r and \n).
     assert_empty_feed_is_noop(&mut parser);
     for byte in payload {
         parser.feed_into(std::slice::from_ref(byte), &mut frames);
@@ -212,7 +205,6 @@ fn assert_partition_invariance_with_limit(payload: &[u8], limit: usize) {
     assert_eq!(parser.last_id(), single.last_id());
     assert_eq!(parser, single);
 
-    // Every 2-way split with an empty chunk at the boundary.
     for split_at in 0..=payload.len() {
         let Some((left, right)) = payload.split_at_checked(split_at) else {
             continue;
@@ -255,8 +247,6 @@ fn bug_83_sse_empty_chunk_preserves_split_crlf() {
     actual.extend(split.feed(b"\ndata: b\r\n\r\n"));
     assert_eq!(actual, expected);
 
-    // Also preserve state when skipping an overlong line ending in split CRLF.
-    // Limit 13 drops the 16-byte `data: 0123456789` line while allowing `event: update` (13 bytes) to recover.
     let mut limited = SseParser::with_limit("", 13);
     assert_eq!(limited.feed(b"data: 0123456789"), vec![]);
     assert_eq!(limited.line_state, LineState::Overlong);
@@ -289,7 +279,6 @@ struct CommentCase<'a> {
 
 #[test]
 fn bug_87_overlong_comment_never_drops_following_frame() {
-    // Exact minimal failing input from issue #87.
     let payload = b": 123456789\ndata: ok\n\n";
     let expected_frame = vec![SseFrame {
         id: String::new(),
@@ -306,7 +295,6 @@ fn bug_87_overlong_comment_never_drops_following_frame() {
     actual.extend(split.feed(right));
     assert_eq!(actual, expected_frame);
 
-    // Overlong keepalive comments before, between, and inside frames with LF, CRLF, and bare CR endings.
     let comment_cases = [
         CommentCase {
             payload: b": 123456789\ndata: ok\n\n",
@@ -358,7 +346,6 @@ fn bug_87_overlong_comment_never_drops_following_frame() {
 
 #[test]
 fn bug_87_overlong_field_lines_are_chunk_split_invariant() {
-    // Case 2 from issue #87: raw length 12 > limit 8, even though value length 6 <= limit 8.
     let payload = b"data: 123456\n\n";
     let mut whole = SseParser::with_limit("", 8);
     assert_eq!(whole.feed(payload), vec![]);
@@ -370,7 +357,6 @@ fn bug_87_overlong_field_lines_are_chunk_split_invariant() {
     assert_eq!(actual, vec![]);
     assert_partition_invariance_with_limit(payload, 8);
 
-    // Overlong field line drops only its broken frame; subsequent valid frame still emits.
     let recovery = b"data: 123456\n\ndata: ok\n\n";
     let mut parser = SseParser::with_limit("", 8);
     assert_eq!(
@@ -383,7 +369,6 @@ fn bug_87_overlong_field_lines_are_chunk_split_invariant() {
     );
     assert_partition_invariance_with_limit(recovery, 8);
 
-    // Overlong field line followed by `id:` in the same broken frame must keep `last_id()` identical across splits.
     let broken_with_id = b"data: 1234567890\nid: 99\n\ndata: ok\n\n";
     let mut p = SseParser::with_limit("prev", 8);
     let frames = p.feed(broken_with_id);
@@ -398,7 +383,6 @@ fn bug_87_overlong_field_lines_are_chunk_split_invariant() {
     assert_eq!(p.last_id(), "prev");
     assert_partition_invariance_with_limit(broken_with_id, 8);
 
-    // Cumulative frame payload overflow followed by `id:` in the same broken frame.
     let cumulative_overflow = b"data: 1234\ndata: 5678\ndata: 901\nid: 99\n\ndata: ok\n\n";
     assert_partition_invariance_with_limit(cumulative_overflow, 10);
 }
@@ -408,11 +392,8 @@ fn generate_sse_stream(seed: &mut u64) -> Vec<u8> {
     let mut out = Vec::new();
     for _ in 0..line_count {
         match next_u8(seed) % 9 {
-            0 => {
-                // Blank line (frame boundary).
-            }
+            0 => {}
             1 | 2 => {
-                // Comment of short or overlong length.
                 out.push(b':');
                 let len = usize::from(next_u8(seed) % 24);
                 for _ in 0..len {
@@ -445,15 +426,12 @@ fn generate_sse_stream(seed: &mut u64) -> Vec<u8> {
                 }
             }
             6 => {
-                // Unknown field or colonless field.
                 out.extend_from_slice(b"retry: 1234567890");
             }
             7 => {
-                // Non-UTF-8 bytes in a field line.
                 out.extend_from_slice(b"data: \x80\xff\xE2\x9C\x93");
             }
             _ => {
-                // Comment containing colons and arbitrary non-CRLF bytes.
                 out.extend_from_slice(b":keepalive:\xff:long-comment-payload");
             }
         }

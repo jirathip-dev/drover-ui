@@ -1,9 +1,3 @@
-//! Non-blocking cancellation gate wrapping a foreign Swift [`super::BoardListener`].
-//!
-//! Closing never waits on an in-flight callback so a Swift listener hopping synchronously to the cancelling thread
-//! cannot deadlock. Every callback runs inside [`crate::runtime::blocking`] so slow listeners never starve the Tokio
-//! runtime workers.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 

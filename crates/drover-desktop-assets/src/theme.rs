@@ -1,4 +1,3 @@
-//! All 16 Web UI colour schemes (`dist/schemes/*.json`) and 5 theme packs (`farm`, `bush`, `garden`, `kitchen`, `terminal`).
 #![allow(
     clippy::unreadable_literal,
     reason = "6-digit RGB hex literals mirror CSS palette definitions in dist/schemes/*.json"
@@ -141,7 +140,6 @@ macro_rules! define_schemes {
     };
 }
 
-// Colors order: [bg, card, edge, line, fg, mute, accent, link, ok, warn, bad, purple, cyan]
 define_schemes! {
     #[default]
     CleanDark => ("clean-dark", "Clean dark (default)", true, [0x161616, 0x1f1f1f, 0x3a3a3a, 0x2a2a2a, 0xececec, 0xa3a3a3, 0xececec, 0x8ab4f8, 0x769672, 0xc5a370, 0xbb776e, 0xa295bb, 0x6da1a5], (0x000000, 0x99)),
@@ -178,11 +176,8 @@ struct PackMeta {
     id: &'static str,
     queue_title: &'static str,
     lanes_title: &'static str,
-    /// `[working, idle, needs, done]`
     states: [&'static str; 4],
-    /// `[impl, rev, needs, idle, other]`
     glyphs: [&'static str; 5],
-    /// `[(day_sky, day_ground), (night_sky, night_ground)]`
     backdrops: [(u32, u32); 2],
 }
 

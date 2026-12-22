@@ -1,5 +1,3 @@
-//! Pure-Rust GitHub Releases in-app updater and recoverable macOS app bundle swapper for Drover desktop.
-
 mod updater;
 mod updater_swap;
 
