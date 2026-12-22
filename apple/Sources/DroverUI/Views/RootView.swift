@@ -216,7 +216,7 @@ public struct RootView: View {
                     }
                 }
             }
-            .navigationTitle("drover")
+            .navigationTitle("Fleet")
         } detail: {
             NavigationStack {
                 activeTabContent

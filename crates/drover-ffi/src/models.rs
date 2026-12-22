@@ -23,6 +23,28 @@ macro_rules! ffi_unit_enum {
     };
 }
 
+ffi_unit_enum! { FfiTone from drover_client::presentation::Tone { Ok, Warn, Bad, Accent, Purple, Cyan, Muted } }
+ffi_unit_enum! { FfiWorkflowStateKind from drover_client::presentation::board::StepState { Done,Active,Fail,Todo } }
+ffi_unit_enum! { FfiIcon from drover_client::icons::Icon { Pull,
+Branch,
+Queue,
+Events,
+Lanes,
+Ops,
+Alert,
+Check,
+Claude,
+Codex,
+Gemini,
+Provider,
+Refresh,
+Setup,
+Settings,
+Copy,
+Graph,
+Repo,
+Search, } }
+
 macro_rules! ffi_field {
     ($v:ident, $f:ident,) => {
         $v.$f
@@ -343,12 +365,13 @@ ffi_record! {
 
 ffi_record! {
     @float
-    FfiBoardSnapshot from BoardSnapshot {
+    FfiBoardSnapshot from |v: BoardSnapshot| pre { let presentation = Some(crate::presentation::FfiPresentation::from(&v)); } {
         fetched_at: i64, status: Option<FfiStatusSnapshot> => opt, stats: Option<FfiDashboardStats> => opt,
         queue: Vec<FfiQueueEntry> => vec, recent_done: Vec<FfiRecentDone> => vec, done_hours: u64,
         lanes: Vec<FfiLaneInfo> => vec, asks: Vec<FfiAskRecord> => vec, events: Vec<FfiEventRecord> => vec,
         issues: Vec<FfiFleetIssue> => vec, setup: Option<FfiSetupSnapshot> => opt,
         jobs: Option<Vec<FfiJobRecord>> => opt_vec,
+        #[uniffi(default = None)] presentation: Option<crate::presentation::FfiPresentation> = presentation,
     }
 }
 

@@ -13,10 +13,14 @@ internal struct IssueDetailSheet: View {
     @State private var prLoading = false
     @State private var prError: String?
     @State private var showDiff = false
+    @State private var removing = false
+    @State private var edited = false
+    @State private var original: [UInt64]
 
     internal init(entry: FfiQueueEntry, model: BoardModel) {
         self.entry = entry
         self.model = model
+        _original = State(initialValue: entry.blockedBy)
         _blockersText = State(initialValue: entry.blockedBy.map { "#\($0)" }.joined(separator: ", "))
     }
 
@@ -30,8 +34,18 @@ internal struct IssueDetailSheet: View {
                 VStack(alignment: .leading, spacing: 16) {
                     headerCard
                     workflowBar
-                    actionsCard
-                    blockersCard
+                    if let context = issue?.body, !context.isEmpty {
+                        DisclosureGroup("Context") { ActivityText(blocks: activityBlocks(raw: context, lane: false, diff: false)) }
+                    }
+                    if active {
+                        Divider()
+                        actionsCard
+                        if issue?.state != "closed" {
+                            blockersCard
+                        }
+                    } else {
+                        Text("This item is no longer in the queue.").font(.footnote)
+                    }
                     if let prNumber = liveEntry.prNumber {
                         prDiffCard(prNumber: prNumber)
                     }
@@ -43,6 +57,15 @@ internal struct IssueDetailSheet: View {
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif
+            .confirmationDialog("Remove \(entry.id) from the queue?", isPresented: $removing, titleVisibility: .visible) {
+                Button("Remove from queue", role: .destructive) {
+                    if active { Task { await model.removeFromQueue(liveEntry) } }
+                }
+            }
+            .onChange(of: liveEntry.blockedBy) {
+                if !edited { loadBlockers() }
+            }
+            .onChange(of: liveEntry.prNumber) { prDiffText = nil; showDiff = false; prError = nil }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
@@ -51,110 +74,83 @@ internal struct IssueDetailSheet: View {
         }
     }
 
-    private var headerCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                TagBadge(text: liveEntry.stage.label, tone: liveEntry.stage.tone, filled: true)
-                if liveEntry.isSpike { TagBadge(text: "spike", tone: .purple) }
-                if liveEntry.round > 0 {
-                    let cap = model.maxRounds(for: liveEntry.repo)
-                    TagBadge(text: cap > 0 ? "round \(liveEntry.round)/\(cap)" : "round \(liveEntry.round)", tone: .neutral)
-                }
-                Spacer()
-                Text("pos #\(liveEntry.position + 1)")
-                    .mono(11)
-                    .foregroundStyle(look.palette.mute)
-            }
-
-            if let title = liveEntry.title, !title.isEmpty {
-                Text(title)
-                    .ui(17, .semibold, look)
-                    .foregroundStyle(look.palette.foreground)
-            }
-
-            if let verdict = liveEntry.lastVerdict, !verdict.isEmpty {
-                HStack(spacing: 6) {
-                    Text("Last verdict:")
-                        .mono(11)
-                        .foregroundStyle(look.palette.mute)
-                    TagBadge(text: verdict, tone: Formatting.verdictTone(verdict))
-                }
-            }
-
-            if let waiting = liveEntry.waiting, !waiting.isEmpty {
-                Text("Waiting: \(waiting)")
-                    .mono(12)
-                    .foregroundStyle(look.palette.amber)
-            }
-
-            HStack(spacing: 12) {
-                if let sha = liveEntry.headSha, !sha.isEmpty {
-                    Button {
-                        Clipboard.copy(sha)
-                        model.showToast("Copied SHA \(Formatting.shortSha(sha))", tone: .good)
-                    } label: {
-                        Label(Formatting.shortSha(sha), systemImage: "doc.on.doc")
-                            .mono(11, .semibold)
-                            .foregroundStyle(look.palette.mute)
-                    }
-                    .buttonStyle(.plain)
-                }
-                if let urlStr = liveEntry.issueUrl, let url = URL(string: urlStr) {
-                    Link(destination: url) {
-                        Label("Issue", systemImage: "arrow.up.right.square")
-                            .mono(11, .semibold)
-                            .foregroundStyle(look.palette.link)
-                    }
-                }
-                if let urlStr = liveEntry.prUrl, let url = URL(string: urlStr) {
-                    Link(destination: url) {
-                        Label("PR #\(liveEntry.prNumber ?? 0)", systemImage: "arrow.up.right.square")
-                            .mono(11, .semibold)
-                            .foregroundStyle(look.palette.link)
-                    }
-                }
-            }
-        }
-        .padding(14)
-        .panelCard(look, radius: 14)
+    private var issue: FfiFleetIssue? {
+        model.snapshot.issues.first { $0.repo == entry.repo && $0.number == entry.issue }
+    }
+    private var active: Bool {
+        model.snapshot.queue.contains { $0.id == entry.id && $0.stage != .closed && $0.stage != .merged }
     }
 
-    private var workflowBar: some View {
-        let steps = WorkflowStepper.steps(for: liveEntry)
-        return VStack(alignment: .leading, spacing: 8) {
-            Text("WORKFLOW")
-                .mono(11, .bold)
-                .foregroundStyle(look.palette.mute)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(Array(steps.enumerated()), id: \.element.id) { idx, step in
-                        if idx > 0 {
-                            Text("→")
-                                .mono(11)
-                                .foregroundStyle(look.palette.mute)
-                        }
-                        let tone: Tone = switch step.state {
-                        case .done: .good
-                        case .active: .warn
-                        case .failed: .bad
-                        case .todo: .neutral
-                        }
-                        TagBadge(text: step.label, tone: tone, filled: step.state == .active)
-                    }
+    private func loadBlockers() {
+        original = liveEntry.blockedBy
+        blockersText = original.map { "#\($0)" }.joined(separator: ", ")
+        edited = false
+    }
+
+    private var headerCard: some View {
+        let info = model.presentation(for: liveEntry)
+        let tint = info?.tone.color(look.palette) ?? liveEntry.stage.tone.color(in: look.palette)
+        return VStack(alignment: .leading, spacing: Metrics.inline) {
+            RowTitle(title: liveEntry.title ?? issue?.title ?? entry.id,
+                     state: liveEntry.prDraft ? "Draft" : liveEntry.stage.label, tone: tint, expanded: true)
+            FieldLine {
+                if liveEntry.isSpike { Text("Spike").foregroundStyle(look.palette.purple) }
+                if liveEntry.round > 0 {
+                    let cap = model.maxRounds(for: liveEntry.repo)
+                    Text(cap > 0 ? "Round \(liveEntry.round)/\(cap)" : "Round \(liveEntry.round)")
+                }
+                if let verdict = liveEntry.lastVerdict, !verdict.isEmpty {
+                    Text(verdict).foregroundStyle(Formatting.verdictTone(verdict).color(in: look.palette))
+                }
+                if let head = liveEntry.headSha { Text(Formatting.shortSha(head)).font(.system(.caption, design: .monospaced)) }
+                if let url = model.forgeLink(.issue, repo: liveEntry.repo, number: liveEntry.issue, url: liveEntry.issueUrl) {
+                    Link(destination: url) { Label("Issue #\(liveEntry.issue)", systemImage: "circle.dotted") }.foregroundStyle(look.palette.link)
+                }
+                if let number = liveEntry.prNumber,
+                   let url = model.forgeLink(.pull, repo: liveEntry.repo, number: number, url: liveEntry.prUrl) {
+                    Link(destination: url) { Label("PR #\(number)", systemImage: FfiIcon.pull.symbol) }.foregroundStyle(look.palette.link)
+                }
+            }.foregroundStyle(look.palette.mute).font(.footnote)
+            QueueReasons(model: model, entry: liveEntry, details: true)
+            if !liveEntry.failedHeads.isEmpty {
+                DisclosureGroup("Failed revisions · \(liveEntry.failedHeads.count)") {
+                    ForEach(liveEntry.failedHeads, id: \.self) { Text($0).font(.system(.caption, design: .monospaced)) }
                 }
             }
         }
-        .padding(14)
-        .panelCard(look, radius: 14)
+    }
+
+    @ViewBuilder private var workflowBar: some View {
+        if let ui = model.presentation(for: liveEntry) {
+            FieldLine {
+                ForEach(ui.steps, id: \.label) { step in
+                    let color: Color = switch step.state {
+                    case .done: look.palette.green
+                    case .active: look.palette.link
+                    case .fail: look.palette.red
+                    case .todo: look.palette.mute
+                    }
+                    HStack(spacing: 3) {
+                        if step.state == .done { Image(systemName: "checkmark") }
+                        if step.state == .fail { Image(systemName: "xmark") }
+                        if step.state == .active {
+                            WorkSignal(model: model, moving: ui.checksRunning)
+                        }
+                        Text(step.label)
+                    }.foregroundStyle(color)
+                }
+            }.font(.footnote).accessibilityLabel("Workflow")
+        }
     }
 
     private var actionsCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("ACTIONS")
-                .mono(11, .bold)
+            Text("Actions")
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(look.palette.mute)
 
-            HStack(spacing: 8) {
+            if issue?.state != "closed" {
+                HStack(spacing: 8) {
                 actionButton("Move to Top", icon: "arrow.up.to.line", tone: .accent) {
                     Task { await model.moveToTop(liveEntry) }
                 }
@@ -164,6 +160,7 @@ internal struct IssueDetailSheet: View {
                     tone: .warn
                 ) {
                     Task { await model.togglePark(liveEntry) }
+                }
                 }
             }
 
@@ -175,49 +172,54 @@ internal struct IssueDetailSheet: View {
                     }
                 }
                 actionButton("Remove", icon: "trash", tone: .bad) {
-                    Task {
-                        await model.removeFromQueue(liveEntry)
-                        dismiss()
-                    }
+                    removing = true
                 }
             }
         }
-        .padding(14)
-        .panelCard(look, radius: 14)
+
     }
 
     private func actionButton(_ title: String, icon: String, tone: Tone, action: @escaping () -> Void) -> some View {
         let color = tone.color(in: look.palette)
-        let shape = RoundedRectangle(cornerRadius: look.radius(10))
+
         return Button(action: action) {
             Label(title, systemImage: icon)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(color)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
-                .background(color.opacity(0.12), in: shape)
-                .overlay(shape.strokeBorder(color.opacity(0.45), lineWidth: 1))
+
+
         }
         .buttonStyle(.plain)
     }
 
     private var blockersCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("BLOCKERS")
-                .mono(11, .bold)
+            Text("Prerequisites")
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(look.palette.mute)
+            if edited && original != liveEntry.blockedBy {
+                Button("Prerequisites changed. Load latest") { loadBlockers() }.foregroundStyle(look.palette.amber)
+            }
             HStack(spacing: 8) {
                 TextField("e.g. #49, #50 (empty to clear)", text: $blockersText)
                     .textFieldStyle(.plain)
                     .mono(13)
+                    .onChange(of: blockersText) { edited = blockersText != original.map { "#\($0)" }.joined(separator: ", ") }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .background(look.palette.background, in: RoundedRectangle(cornerRadius: look.radius(8)))
                     .overlay(RoundedRectangle(cornerRadius: look.radius(8)).strokeBorder(look.palette.edge, lineWidth: 1))
                 Button("Save") {
                     let parsed = Formatting.parseBlockers(blockersText, excluding: liveEntry.issue)
-                    Task { await model.setBlockers(liveEntry, blockers: parsed) }
+                    guard active && original == liveEntry.blockedBy else { return }
+                    Task {
+                        await model.setBlockers(liveEntry, blockers: parsed)
+                        if liveEntry.blockedBy == parsed { loadBlockers() }
+                    }
                 }
+                .disabled(original != liveEntry.blockedBy || !edited)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(look.palette.background)
                 .padding(.horizontal, 14)
@@ -226,15 +228,14 @@ internal struct IssueDetailSheet: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(14)
-        .panelCard(look, radius: 14)
+
     }
 
     private func prDiffCard(prNumber: UInt64) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("PULL REQUEST #\(prNumber)")
-                    .mono(11, .bold)
+                Text("Pull request #\(prNumber)")
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(look.palette.mute)
                 Spacer()
                 Button(showDiff ? "Hide Diff" : "Load Diff") {
@@ -261,8 +262,7 @@ internal struct IssueDetailSheet: View {
                 }
             }
         }
-        .padding(14)
-        .panelCard(look, radius: 14)
+
     }
 
     private func loadDiff(prNumber: UInt64) {
@@ -271,7 +271,8 @@ internal struct IssueDetailSheet: View {
         Task {
             defer { prLoading = false }
             do {
-                prDiffText = try await model.fetchPrDiff(repo: liveEntry.repo, number: prNumber)
+                let diff = try await model.fetchPrDiff(repo: liveEntry.repo, number: prNumber)
+                if liveEntry.prNumber == prNumber { prDiffText = diff }
             } catch {
                 prError = error.localizedDescription
             }

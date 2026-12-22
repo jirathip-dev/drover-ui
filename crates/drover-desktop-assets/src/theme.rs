@@ -1,6 +1,6 @@
 #![allow(
     clippy::unreadable_literal,
-    reason = "6-digit RGB hex literals mirror CSS palette definitions in dist/schemes/*.json"
+    reason = "6-digit RGB hex literals mirror CSS palette definitions in design/ui.json"
 )]
 
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,7 @@ impl RgbaColor {
     }
 }
 
-/// Complete colour palette matching the CSS custom properties in `dist/schemes/*.json`.
+/// Complete colour palette matching the CSS custom properties in `design/ui.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
     pub dark: bool,
@@ -120,36 +120,36 @@ impl SchemeId {
 }
 const PAL_CLEAN_DARK: Palette = Palette {
     dark: true,
-    bg: RgbaColor::rgb(0x161616),
-    card: RgbaColor::rgb(0x1f1f1f),
-    edge: RgbaColor::rgb(0x3a3a3a),
-    line: RgbaColor::rgb(0x2a2a2a),
+    bg: RgbaColor::rgb(0x191b1e),
+    card: RgbaColor::rgb(0x22262b),
+    edge: RgbaColor::rgb(0x474d55),
+    line: RgbaColor::rgb(0x363a40),
     scrim: RgbaColor::rgba(0x000000, 0x99),
-    fg: RgbaColor::rgb(0xececec),
-    mute: RgbaColor::rgb(0xa3a3a3),
-    accent: RgbaColor::rgb(0xececec),
-    link: RgbaColor::rgb(0x8ab4f8),
-    ok: RgbaColor::rgb(0x769672),
-    warn: RgbaColor::rgb(0xc5a370),
-    bad: RgbaColor::rgb(0xbb776e),
-    purple: RgbaColor::rgb(0xa295bb),
-    cyan: RgbaColor::rgb(0x6da1a5),
+    fg: RgbaColor::rgb(0xf1f2f3),
+    mute: RgbaColor::rgb(0xa6afb8),
+    accent: RgbaColor::rgb(0xf1f2f3),
+    link: RgbaColor::rgb(0x8bbcff),
+    ok: RgbaColor::rgb(0x86d0a2),
+    warn: RgbaColor::rgb(0xebbd7d),
+    bad: RgbaColor::rgb(0xfb998e),
+    purple: RgbaColor::rgb(0xbbaafa),
+    cyan: RgbaColor::rgb(0x76c6c8),
 };
 
 const PAL_CLEAN_LIGHT: Palette = Palette {
     dark: false,
-    bg: RgbaColor::rgb(0xfafafa),
-    card: RgbaColor::rgb(0xf2f2f2),
-    edge: RgbaColor::rgb(0xd1d1d1),
-    line: RgbaColor::rgb(0xe4e4e4),
+    bg: RgbaColor::rgb(0xfdfdfe),
+    card: RgbaColor::rgb(0xf2f4f7),
+    edge: RgbaColor::rgb(0xcad3dd),
+    line: RgbaColor::rgb(0xdce2e7),
     scrim: RgbaColor::rgba(0x000000, 0x4d),
-    fg: RgbaColor::rgb(0x1c1c1c),
-    mute: RgbaColor::rgb(0x5e5e5e),
-    accent: RgbaColor::rgb(0x1c1c1c),
-    link: RgbaColor::rgb(0x1d4ed8),
-    ok: RgbaColor::rgb(0x547850),
-    warn: RgbaColor::rgb(0x927236),
-    bad: RgbaColor::rgb(0xa75953),
-    purple: RgbaColor::rgb(0x74678e),
-    cyan: RgbaColor::rgb(0x3c797d),
+    fg: RgbaColor::rgb(0x1c222b),
+    mute: RgbaColor::rgb(0x55616d),
+    accent: RgbaColor::rgb(0x1c222b),
+    link: RgbaColor::rgb(0x205db1),
+    ok: RgbaColor::rgb(0x186a41),
+    warn: RgbaColor::rgb(0x8c5209),
+    bad: RgbaColor::rgb(0xb4352f),
+    purple: RgbaColor::rgb(0x694bae),
+    cyan: RgbaColor::rgb(0x00696d),
 };

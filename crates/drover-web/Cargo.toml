@@ -1,0 +1,49 @@
+[package]
+name = "drover-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+drover-client = { path = "../drover-client" }
+js-sys = { workspace = true }
+leptos = { workspace = true }
+serde_json.workspace = true
+wasm-bindgen-futures.workspace = true
+wasm-bindgen = { workspace = true }
+web-sys = { workspace = true, features = [
+    "CssStyleDeclaration",
+    "Document",
+    "DomTokenList",
+    "Element",
+    "Event",
+    "EventTarget",
+    "History",
+    "HtmlElement",
+    "HtmlInputElement",
+    "HtmlSelectElement",
+    "HtmlTextAreaElement",
+    "KeyboardEvent",
+    "Location",
+    "MediaQueryList",
+    "MouseEvent",
+    "Node",
+    "NodeList",
+    "ScrollBehavior",
+    "ScrollIntoViewOptions",
+    "ScrollLogicalPosition",
+    "Storage",
+    "SubmitEvent",
+    "VisibilityState",
+    "Window", "Clipboard", "Navigator", "Notification", "NotificationPermission",
+    "PushSubscriptionJson", "PushManager", "PushSubscription", "PushSubscriptionOptionsInit", "ServiceWorkerContainer",
+    "ServiceWorkerRegistration", "Url", "UrlSearchParams", "HtmlDialogElement", "HtmlDetailsElement",
+    "ScrollToOptions", "Performance", "FocusEvent", "HtmlFormElement", "FormData",
+] }
+
+[lints]
+workspace = true

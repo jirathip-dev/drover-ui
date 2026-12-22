@@ -16,31 +16,33 @@ channel: `staging`, `main` and the release tags are pushed there, and its Action
 ./.gatekeeper/run check
 ```
 
-It runs every CI gate through the pinned [gatekeeper](https://github.com/jirathip-dev/gatekeeper), which fetches
-itself and its tools: its core pack and drover-ui's own gate in `.gatekeeper/gates/ui-checks.toml`. That gate is
-also two plain Node commands (Node 22):
+Gatekeeper runs the shared gates and `.gatekeeper/gates/ui-checks.toml`. For web work, install the
+Rust WebAssembly target, matching wasm-bindgen CLI and Binaryen. Keep the generated bundle in the PR.
 
 ```sh
-node scripts/check-ui.mjs          # syntax, dist/ = web/src/, XSS and hygiene lint, schemes and sprite packs
-node --test scripts/ui.test.mjs    # unit tests
+rustup target add wasm32-unknown-unknown
+cargo install --locked wasm-bindgen-cli@0.2.130
+node scripts/design.mjs --write
+scripts/build-web.sh
+node scripts/check-ui.mjs
+node --test scripts/ui.test.mjs
+cargo nextest run --workspace
 ```
 
-`./.gatekeeper/run list` lists the gates; `./.gatekeeper/run check --gate <name>` runs one.
+Use Node 22 or newer. For interaction and screenshot checks see [Client parity](docs/parity.md).
 
 ## Rules of the code
 
-- No build step: `dist/` is what ships. Edit a module in `web/src/` and copy it to `dist/` (or the other way); the
-  two copies of `app.js`, `scene.js`, `build.js` and `push.js` must stay byte-identical.
-- Escape every API string rendered into HTML with `esc(...)`. No `eval`, `new Function` or inline `on*=` attributes.
-- Every colour scheme in `dist/schemes/` and sprite pack in `dist/packs/` must validate.
-- No server-driven UI layer, no `/desk` and no threads tab: the board stays a plain terminal board.
-- No new runtime dependencies.
+- Keep the client in `crates/drover-client` and browser views in `crates/drover-web`. Generate the bindings.
+- Render server data as text nodes. Avoid evaluation, HTML injection and inline script handlers.
+- Change palette, spacing and motion values in `design/ui.json` and verify the platform outputs.
+- Keep the companion dashboard separate. Keep appearance choices to System, Light and Dark.
 
 ## Pull requests
 
 - Only when invited (see above). Open the PR against `staging`, and say what changed, how it was tested and what
   was not verified.
-- New behaviour comes with a test in `scripts/ui.test.mjs` that fails without it.
+- Give new behaviour a failing regression case in the shared Rust suite or the affected renderer.
 - Placeholders only in docs, tests and fixtures (`example.com`, `host-a`, `/home/user`): no personal names,
   hostnames or secrets.
 - Note user-visible changes under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md).

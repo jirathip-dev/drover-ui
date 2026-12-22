@@ -1,0 +1,56 @@
+{
+  "format": 1,
+  "space": {
+    "inline": 8,
+    "row": 12,
+    "sheet": 16
+  },
+  "activity": {
+    "bars": 3,
+    "cycleMs": 900,
+    "staleSeconds": 45
+  },
+  "light": {
+    "background": "fdfdfe",
+    "surface": "f2f4f7",
+    "edge": "cad3dd",
+    "line": "dce2e7",
+    "text": "1c222b",
+    "muted": "55616d",
+    "reference": "205db1",
+    "success": "186a41",
+    "warning": "8c5209",
+    "error": "b4352f",
+    "role": "694bae",
+    "model": "00696d",
+    "code": "f2f4f7"
+  },
+  "dark": {
+    "background": "191b1e",
+    "surface": "22262b",
+    "edge": "474d55",
+    "line": "363a40",
+    "text": "f1f2f3",
+    "muted": "a6afb8",
+    "reference": "8bbcff",
+    "success": "86d0a2",
+    "warning": "ebbd7d",
+    "error": "fb998e",
+    "role": "bbaafa",
+    "model": "76c6c8",
+    "code": "111316"
+  },
+  "syntax": {
+    "keyword": "role",
+    "type": "model",
+    "number": "warning",
+    "string": "success",
+    "comment": "muted",
+    "macro": "reference",
+    "add": "success",
+    "del": "error",
+    "patch": "reference",
+    "error": "error",
+    "success": "success"
+  }
+}

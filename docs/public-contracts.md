@@ -75,6 +75,30 @@ and events.
 
 - `IssueStage::Unknown` — Forward-compatible fallback for stages introduced by newer Drover servers.
 
+## [`crates/drover-client/src/presentation.rs`](../crates/drover-client/src/presentation.rs)
+
+**`approval_choice`**
+
+`Approve` and `Park` send the 1-based index of the first server option matching the verb, otherwise the
+fallback label (`Approve and continue`, `Park issue`). `Revise` returns `None` for blank feedback, otherwise
+`{matched option or label}: {trimmed feedback}`.
+
+**`resolve_ask_text_reply`**
+
+Approval asks need non-empty revision feedback and format it through `approval_choice`. Other asks send
+the trimmed reply, or nothing when it is blank.
+
+## [`crates/drover-client/src/presentation/fleet.rs`](../crates/drover-client/src/presentation/fleet.rs)
+
+**`Dependencies`**
+
+The wire `blocked_by` is dependency history. Only active prerequisites or ones the scheduler names are
+blockers. Absence from the active queue alone does not prove a merge.
+
+**`Edge`**
+
+Edges are scoped by repository: the same issue number in two repos never shares a node.
+
 ## [`crates/drover-client/src/sse.rs`](../crates/drover-client/src/sse.rs)
 
 - `SseEvent::Update` — Drover's standard `event: update` notification (`data: init` or `data: tick`).

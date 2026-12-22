@@ -27,16 +27,15 @@ drover serve --ui-dir ~/.local/share/drover-ui/dist
 
 ## Updating and auto-reload
 
-Unpack a newer release over the same `dist/`; drover serves the new files at once. Every open board reloads itself
-(`dist/build.js`) when it sees a newer build through any of:
+Replace the contents of `dist/` as a unit. The board detects a change to any of three independent values.
 
-- an `x-build` header on `/api/v1/*` responses, when drover sends one;
-- a `ui_build` field in `/api/v1/status`, when drover sends one;
-- a fingerprint of the served UI files, probed every `drover.uiProbeSecs` seconds (default 300; `0` turns it off;
-  set it in `localStorage`).
+- The server's optional `x-build` header on a successful snapshot request.
+- The optional `ui_build` string in `/api/v1/status`.
+- The bundle fingerprint in `dist/build-id.txt`, checked every 300 seconds by default. Set
+  `drover.uiProbeSecs` to 0 in local storage to turn off this file probe.
 
-A reload waits while you are typing, and happens at most three times per build in one session, so a server that
-never settles cannot loop the page.
+A clean board can reload automatically up to three times per build per session. If a draft, focused field,
+open dialog or pending write makes reloading unsafe, finish the work and choose **Update available**.
 
 ## macOS Desktop (`Drover.app` + Homebrew Cask)
 

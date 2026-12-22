@@ -47,8 +47,8 @@ internal struct LimitsSheet: View {
         let tone: Tone = heavy.max > 0 && heavy.active >= heavy.max ? .warn : .good
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("HEAVY BUILD SLOTS")
-                    .mono(11, .bold)
+                Text("Heavy build slots")
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(look.palette.mute)
                 Spacer()
                 Text("\(heavy.active) / \(heavy.max)")
@@ -172,7 +172,7 @@ internal struct AccountQuotaRow: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
                             Text(window.label)
-                                .mono(11, .bold)
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(look.palette.foreground)
                                 .frame(minWidth: 28, alignment: .leading)
                             if let countdown = Formatting.resetCountdown(resetsAt: window.resetsAt, now: nowSecs) {

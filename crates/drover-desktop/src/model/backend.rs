@@ -55,6 +55,11 @@ pub(crate) struct SessionEvent {
 pub(crate) enum BackendEvent {
     BoardUpdated(Box<BoardState>),
     RefreshDone,
+    ReadyFinished {
+        repo: String,
+        number: u64,
+        result: Result<(), String>,
+    },
     OlderEventsLoaded(OlderEventsResponse),
     LaneTailLoaded {
         sheet_id: u64,
@@ -70,6 +75,11 @@ pub(crate) enum BackendEvent {
         sheet_id: u64,
         seq: i64,
         result: Result<Option<HostPr>, String>,
+    },
+    IssueDiffLoaded {
+        sheet_id: u64,
+        number: u64,
+        result: Result<String, String>,
     },
     EventDiffLoaded {
         sheet_id: u64,
@@ -422,26 +432,27 @@ impl DesktopBackend {
     }
 
     pub(crate) fn queue_add(&self, repo: String, issue: u64, actor: String, close_sheet_id: Option<u64>) {
-        self.queue_with_pr(repo, issue, actor, close_sheet_id, None);
+        self.enqueue(QueueAddRequest::backlog(repo, issue, actor, false), close_sheet_id);
     }
 
-    pub(crate) fn queue_with_pr(
-        &self,
-        repo: String,
-        issue: u64,
-        actor: String,
-        close_sheet_id: Option<u64>,
-        from_pr: Option<u64>,
-    ) {
+    pub(crate) fn mark_ready(&self, repo: String, number: u64) {
         self.spawn_ctx(move |ctx| async move {
-            let req = QueueAddRequest {
-                repo: repo.clone(),
-                issue,
-                actor: Some(actor),
-                spike: false,
-                spike_timebox_secs: None,
-                from_pr,
-            };
+            let result = ctx
+                .client()
+                .mark_pr_ready(&repo, number)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+            if result.is_ok() {
+                ctx.refresh().await;
+            }
+            ctx.send(BackendEvent::ReadyFinished { repo, number, result });
+        });
+    }
+
+    pub(crate) fn enqueue(&self, req: QueueAddRequest, close_sheet_id: Option<u64>) {
+        self.spawn_ctx(move |ctx| async move {
+            let (repo, issue) = (req.repo.clone(), req.issue);
             let res = ctx.client().queue_add(&req).await;
             let ok = res.is_ok();
             let result = res
@@ -612,11 +623,11 @@ impl DesktopBackend {
         });
     }
 
-    pub(crate) fn load_lane_tail(&self, sheet_id: u64, name: String) {
+    pub(crate) fn load_lane_tail(&self, sheet_id: u64, name: String, lines: usize) {
         self.spawn_ctx(move |ctx| async move {
             let result = ctx
                 .client()
-                .lane_tail(&name, Some(140))
+                .lane_tail(&name, Some(lines))
                 .await
                 .map(|res| res.tail)
                 .map_err(|e| e.to_string());
@@ -624,13 +635,16 @@ impl DesktopBackend {
         });
     }
 
-    pub(crate) fn lane_control(&self, name: String, kill: bool, actor: String, close_sheet_id: Option<u64>) {
+    pub(crate) fn lane_control(
+        &self,
+        run: drover_client::presentation::run::RunBinding,
+        kill: bool,
+        actor: String,
+        close_sheet_id: Option<u64>,
+    ) {
         self.spawn_ctx(move |ctx| async move {
-            let res = if kill {
-                ctx.client().lane_kill(&name, Some(&actor)).await
-            } else {
-                ctx.client().lane_stop(&name, Some(&actor)).await
-            };
+            let name = run.name.clone();
+            let res = ctx.client().lane_control_bound(&run, kill, Some(&actor)).await;
             match res {
                 Ok(_) => {
                     let verb = if kill { "killed" } else { "stopped" };
@@ -668,6 +682,22 @@ impl DesktopBackend {
                 .map(|list| list.into_iter().find(|pr| pr.number == pr_number))
                 .map_err(|e| e.to_string());
             ctx.send(BackendEvent::EventPrLoaded { sheet_id, seq, result });
+        });
+    }
+
+    pub(crate) fn load_issue_diff(&self, sheet_id: u64, repo: String, number: u64) {
+        self.spawn_ctx(move |ctx| async move {
+            let result = ctx
+                .client()
+                .pr_diff(&repo, number)
+                .await
+                .map(|d| d.diff)
+                .map_err(|e| e.to_string());
+            ctx.send(BackendEvent::IssueDiffLoaded {
+                sheet_id,
+                number,
+                result,
+            });
         });
     }
 

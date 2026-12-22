@@ -31,8 +31,8 @@ use crate::model::config::{
     load_prefs_checked, normalize_done_hours, parse_launch, save_prefs, save_prefs_if_allowed,
 };
 use crate::model::controller::{
-    ASK_SNOOZE_SECS, ActiveSheet, BacklogSheetState, EventSheetState, InputTarget, JOB_RUN_HOLD_TIMEOUT, LaneTailState,
-    LightboxState, NewIssueState, QueueFilter, UiState,
+    ASK_SNOOZE_SECS, ActiveSheet, BacklogSheetState, EventSheetState, InputTarget, JOB_RUN_HOLD_TIMEOUT, LightboxState,
+    NewIssueState, QueueFilter, UiState,
 };
 use crate::model::fmt::board::{
     DiffLineKind, EventFilter, IssueSheetActions, LaneGroup, QueueSegment, StepState, TranscriptLine,
@@ -651,7 +651,7 @@ fn desktop_backend_roundtrips_snapshot_and_commands_against_mock_server() {
 
     rt.block_on(async {
         wait_for_initial_snapshot(&mut rx).await;
-        backend.load_lane_tail(1, "drv-ui-50".to_owned());
+        backend.load_lane_tail(1, "drv-ui-50".to_owned(), 140);
         backend.load_backlog(2, "drover-ui".to_owned());
         backend.load_event_pr(3, 10, "drover-ui".to_owned(), 99);
         backend.load_event_diff(3, 10, "drover-ui".to_owned(), 99);
@@ -1232,6 +1232,7 @@ fn active_input_clears_when_switching_or_closing_sheets_and_tabs() {
     assert_eq!(ui.active_input, None);
 
     ui.open_sheet(ActiveSheet::Backlog(BacklogSheetState {
+        spike: false,
         repo: "drover-ui".to_owned(),
         search: "perf".to_owned(),
         loading: false,
@@ -1971,6 +1972,7 @@ fn backlog_enqueue_failure_rolls_back_row_for_retry_and_run_job_error_includes_r
     let (backend, mut rx, mut ui) = connect_test_backend(&base_url);
 
     ui.open_sheet(ActiveSheet::Backlog(BacklogSheetState {
+        spike: false,
         repo: "drover-ui".to_owned(),
         search: String::new(),
         loading: false,
@@ -5276,17 +5278,41 @@ fn startup_silent_sse_stream_catches_update_during_initial_fetch_to_subscribe_ga
 }
 
 fn open_test_lane_tail(ui: &mut UiState, name: &str) -> u64 {
-    ui.open_sheet(ActiveSheet::LaneTail(LaneTailState {
-        name: name.to_owned(),
-        loading: true,
-        tail: None,
-        error: None,
-        kill_confirm: false,
-    }))
+    ui.open_lane_tail(name.to_owned())
+}
+
+#[test]
+fn lane_sheet_asks_for_renewed_confirmation_after_a_state_change() {
+    let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
+    let first = LaneInfo {
+        name: "drv-1".to_owned(),
+        state: "running".to_owned(),
+        since: Some(100),
+        ..LaneInfo::default()
+    };
+    ui.board.snapshot.lanes = vec![first.clone()];
+    open_test_lane_tail(&mut ui, "drv-1");
+    assert!(!ui.review_lane_tail_change());
+    let mut next = ui.board.clone();
+    next.snapshot.lanes = vec![LaneInfo {
+        state: "blocked".to_owned(),
+        since: Some(150),
+        ..first
+    }];
+    ui.apply_board_update(next);
+    if let Some(ActiveSheet::LaneTail(lt)) = &mut ui.sheet {
+        lt.kill_confirm = true;
+    }
+    assert!(ui.review_lane_tail_change());
+    assert!(ui.toast.as_ref().is_some_and(|t| t.message.contains("blocked")));
+    assert!(matches!(&ui.sheet, Some(ActiveSheet::LaneTail(lt)) if !lt.kill_confirm
+        && lt.run.controllable_as_seen(&ui.board.snapshot.lanes)));
+    assert!(!ui.review_lane_tail_change());
 }
 
 fn open_test_backlog(ui: &mut UiState, repo: &str) -> u64 {
     ui.open_sheet(ActiveSheet::Backlog(BacklogSheetState {
+        spike: false,
         repo: repo.to_owned(),
         search: String::new(),
         loading: true,
@@ -5546,13 +5572,13 @@ async fn verify_reversed_lane_tail(
     gate: &RequestGate,
 ) {
     let gen1 = open_test_lane_tail(ui, "drv-50");
-    backend.load_lane_tail(gen1, "drv-50".to_owned());
+    backend.load_lane_tail(gen1, "drv-50".to_owned(), 140);
     tokio::time::timeout(Duration::from_secs(15), gate.entered.notified())
         .await
         .expect("tail req1 entered");
     ui.close_sheet();
     let gen2 = open_test_lane_tail(ui, "drv-50");
-    backend.load_lane_tail(gen2, "drv-50".to_owned());
+    backend.load_lane_tail(gen2, "drv-50".to_owned(), 140);
     let (id2, name2, res2) = recv_matching_event(
         rx,
         |ev| match ev {
@@ -5803,4 +5829,41 @@ fn concurrent_backend_refresh_and_done_hours_change_applies_latest_lookback() {
         .expect("RefreshDone after releasing stalled 24h refresh");
         assert_eq!(ui.board.snapshot.done_hours, 168);
     });
+}
+
+#[test]
+fn lane_sheet_stays_bound_to_the_run_it_opened() {
+    let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
+    let first = LaneInfo {
+        name: "drv-1".to_owned(),
+        state: "running".to_owned(),
+        since: Some(100),
+        ..LaneInfo::default()
+    };
+    ui.board.snapshot.lanes = vec![first.clone()];
+    let id = open_test_lane_tail(&mut ui, "drv-1");
+    assert_eq!(ui.lane_tail_run(), Some(&first));
+    assert!(ui.handle_lane_tail_loaded(id, "drv-1", Ok("first run".to_owned())));
+    let done = LaneInfo {
+        state: "done".to_owned(),
+        exit: Some(0),
+        since: Some(160),
+        ..first.clone()
+    };
+    let mut next = ui.board.clone();
+    next.snapshot.lanes = vec![done.clone()];
+    ui.apply_board_update(next);
+    assert_eq!(ui.lane_tail_run(), Some(&done), "completion is the same run");
+    assert!(!ui.lane_tail_replaced());
+    assert!(ui.handle_lane_tail_loaded(id, "drv-1", Ok("final output".to_owned())));
+    ui.board.snapshot.lanes = vec![LaneInfo {
+        since: Some(200),
+        ..first
+    }];
+    assert_eq!(ui.lane_tail_run(), None);
+    assert!(ui.lane_tail_replaced());
+    assert!(!ui.handle_lane_tail_loaded(id, "drv-1", Ok("second run".to_owned())));
+    assert!(
+        matches!(&ui.sheet, Some(ActiveSheet::LaneTail(lt)) if lt.tail.as_deref() == Some("final output") && !lt.loading)
+    );
 }

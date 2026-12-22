@@ -2,8 +2,8 @@
 
 **The board for a drover fleet: one glance at every lane, issue and gate, on your desk or your phone.**
 
-drover-ui is the web board for [drover](https://github.com/jirathip-dev/drover), the workflow driver that runs coding
-agents through issues, reviews and gates. It is plain ES modules, HTML and CSS with no build step, served by
+drover-ui provides browser, desktop and iOS clients for [drover](https://github.com/jirathip-dev/drover), the workflow driver that runs coding
+agents through issues, reviews and gates. The Leptos browser client is served by
 `drover serve --ui-dir`, and it talks to drover only through `/api/v1/*` and the `/api/v1/stream` event stream. It
 installs as a PWA, so it lives on a phone's home screen too.
 
@@ -17,11 +17,11 @@ installs as a PWA, so it lives on a phone's home screen too.
 
 ## Why drover-ui
 
-- **Zero build.** Native ES modules, one stylesheet, SVG sprites. What is in `dist/` is what the browser runs: no
-  bundler, no `node_modules`, no transpile step to drift from the source.
+- **Shared Rust client.** Leptos, GPUI and SwiftUI use the same API models, event groups and presentation rules.
+  The release ships ready to serve with WebAssembly, generated browser bindings and one stylesheet.
 - **Decoupled from drover.** It reads only the public `/api/v1/*` API and the SSE stream, so the board ships and rolls
   back on its own release line.
-- **Live, not polled.** Lanes, queue and events update from `/api/v1/stream`; an open board reloads itself when a newer
+- **Live updates.** Lanes, queue and events update from `/api/v1/stream`; an open board reloads itself when a newer
   build is served, waiting while you type.
 - **Appearance.** Follow the device or choose Light or Dark. The optional read-only dashboard lives separately in Drover Scenes.
 - **Phone first.** Installs as a PWA, works one-handed, and can raise Web Push alerts when a lane needs you.
@@ -30,13 +30,13 @@ installs as a PWA, so it lives on a phone's home screen too.
 
 - Show the whole fleet at a glance: queue, lanes, gates, CI and owner asks.
 - Act on it in a tap: approve an ask, pause or resume a lane, reorder the queue.
-- Stay small and dependency-free: plain modules any browser runs as shipped.
+- Keep the browser bundle small and the controls native to each platform.
 
 ## Non-goals
 
 - No workflow logic: drover owns lanes, queues, reviews, gates and merges; the board only shows and asks.
 - No server of its own: drover serves the files.
-- No framework, bundler or server-driven UI layer.
+- No server-driven UI layer.
 - No chat or threads view.
 
 ## Install
@@ -72,7 +72,7 @@ On the board:
 
 | Key | Does |
 |---|---|
-| `1` `2` `3` | The `queue`, `events` and `lanes` tabs |
+| `1` `2` `3` `4` | Queue, Events, Lanes and Ops |
 | `/` | Focus the filter |
 | `Esc` | Close a sheet or lightbox; leave a text field |
 | `←` `→` | In a mockup lightbox, the previous or next image |

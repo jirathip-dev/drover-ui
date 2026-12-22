@@ -1,14 +1,15 @@
 use std::collections::{HashMap, HashSet};
 
-use drover_client::{
-    AskRecord, EventRecord, HostIssue, IssueStage, LaneInfo, QueueEntry, RecentDoneItem, StatusSnapshot,
+use crate::{
+    AskRecord, EventRecord, FleetIssue, HostIssue, IssueStage, LaneInfo, QueueEntry, RecentDoneItem, StatusSnapshot,
 };
 use serde_json::Value;
 
 use super::{Tone, epic_of, fmt_age, fmt_bytes, fmt_tok_s, queue_key};
 
+/// Board lane grouping bucket matching `LANE_GROUPS` in the Drover board.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LaneGroup {
+pub enum LaneGroup {
     Needs,
     Working,
     Gate,
@@ -17,7 +18,7 @@ pub(crate) enum LaneGroup {
 
 impl LaneGroup {
     #[must_use]
-    pub(crate) const fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Needs => "needs attention",
             Self::Working => "working",
@@ -27,7 +28,7 @@ impl LaneGroup {
     }
 
     #[must_use]
-    pub(crate) const fn tone(self) -> Tone {
+    pub const fn tone(self) -> Tone {
         match self {
             Self::Needs => Tone::Warn,
             Self::Working => Tone::Ok,
@@ -37,8 +38,24 @@ impl LaneGroup {
     }
 }
 
+pub(super) fn lane_hold(q: Option<&QueueEntry>) -> Option<&str> {
+    q.and_then(|item| item.waiting.as_deref()).filter(|wait| {
+        [
+            "held behind",
+            "blocked",
+            "waiting on",
+            "rate-limited",
+            "paused",
+            "heavy build slot busy",
+            "in-flight cap",
+        ]
+        .iter()
+        .any(|p| wait.starts_with(p))
+    })
+}
+
 #[must_use]
-pub(crate) fn classify_lane(lane: &LaneInfo, q: Option<&QueueEntry>, has_open_ask: bool) -> LaneGroup {
+pub fn classify_lane(lane: &LaneInfo, q: Option<&QueueEntry>, has_open_ask: bool) -> LaneGroup {
     let st = lane.state.as_str();
     if matches!(st, "blocked" | "waiting-approval" | "rate-limited") {
         return LaneGroup::Needs;
@@ -47,9 +64,7 @@ pub(crate) fn classify_lane(lane: &LaneInfo, q: Option<&QueueEntry>, has_open_as
         return LaneGroup::Recent;
     }
     let stage = q.map(|item| item.stage);
-    let blocked_wait = q
-        .and_then(|item| item.waiting.as_deref())
-        .is_some_and(|w| w.starts_with("blocked"));
+    let blocked_wait = lane_hold(q).is_some();
     if has_open_ask || stage == Some(IssueStage::WaitingAsk) || blocked_wait {
         return LaneGroup::Needs;
     }
@@ -69,7 +84,7 @@ pub(crate) fn classify_lane(lane: &LaneInfo, q: Option<&QueueEntry>, has_open_as
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct IssueSheetActions {
+pub struct IssueSheetActions {
     /// `true` when the item is actively queued and the underlying issue is open (move-to-top, park/unpark, blockers).
     pub can_queue_act: bool,
     /// `true` when the item is actively queued (allows removing even if the issue closed upstream).
@@ -79,7 +94,7 @@ pub(crate) struct IssueSheetActions {
 }
 
 #[must_use]
-pub(crate) fn issue_sheet_actions(
+pub fn issue_sheet_actions(
     q: Option<&QueueEntry>,
     issue_state: &str,
     fallback_stage: Option<IssueStage>,
@@ -99,7 +114,7 @@ pub(crate) fn issue_sheet_actions(
 }
 
 #[must_use]
-pub(crate) fn prefer_queue_entry<'a>(prev: Option<&'a QueueEntry>, next: &'a QueueEntry) -> &'a QueueEntry {
+pub fn prefer_queue_entry<'a>(prev: Option<&'a QueueEntry>, next: &'a QueueEntry) -> &'a QueueEntry {
     let Some(prev) = prev else {
         return next;
     };
@@ -112,7 +127,7 @@ pub(crate) fn prefer_queue_entry<'a>(prev: Option<&'a QueueEntry>, next: &'a Que
 }
 
 #[must_use]
-pub(crate) fn pick_queue_entry<'a>(queue: &'a [QueueEntry], repo: &str, issue: u64) -> Option<&'a QueueEntry> {
+pub fn pick_queue_entry<'a>(queue: &'a [QueueEntry], repo: &str, issue: u64) -> Option<&'a QueueEntry> {
     let mut picked: Option<&'a QueueEntry> = None;
     for entry in queue.iter().filter(|q| q.repo == repo && q.issue == issue) {
         picked = Some(prefer_queue_entry(picked, entry));
@@ -121,7 +136,7 @@ pub(crate) fn pick_queue_entry<'a>(queue: &'a [QueueEntry], repo: &str, issue: u
 }
 
 #[must_use]
-pub(crate) fn queue_map_by_key(queue: &[QueueEntry]) -> HashMap<String, &QueueEntry> {
+pub fn queue_map_by_key(queue: &[QueueEntry]) -> HashMap<String, &QueueEntry> {
     let mut by_key: HashMap<String, &QueueEntry> = HashMap::new();
     for entry in queue {
         let key = queue_key(&entry.repo, entry.issue);
@@ -132,7 +147,7 @@ pub(crate) fn queue_map_by_key(queue: &[QueueEntry]) -> HashMap<String, &QueueEn
 }
 
 #[must_use]
-pub(crate) fn group_lanes<'a>(lanes: &'a [LaneInfo], queue: &[QueueEntry], asks: &[AskRecord]) -> GroupedLanes<'a> {
+pub fn group_lanes<'a>(lanes: &'a [LaneInfo], queue: &[QueueEntry], asks: &[AskRecord]) -> GroupedLanes<'a> {
     let q_by_key = queue_map_by_key(queue);
     let asked: HashSet<String> = asks
         .iter()
@@ -155,7 +170,7 @@ pub(crate) fn group_lanes<'a>(lanes: &'a [LaneInfo], queue: &[QueueEntry], asks:
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct GroupedLanes<'a> {
+pub struct GroupedLanes<'a> {
     pub needs: Vec<&'a LaneInfo>,
     pub working: Vec<&'a LaneInfo>,
     pub gate: Vec<&'a LaneInfo>,
@@ -164,13 +179,13 @@ pub(crate) struct GroupedLanes<'a> {
 
 impl GroupedLanes<'_> {
     #[must_use]
-    pub(crate) fn active_count(&self) -> usize {
+    pub fn active_count(&self) -> usize {
         self.needs.len() + self.working.len() + self.gate.len()
     }
 }
 
 #[must_use]
-pub(crate) fn lane_state_tone(state: &str) -> Tone {
+pub fn lane_state_tone(state: &str) -> Tone {
     match state {
         "running" | "working" | "starting" => Tone::Ok,
         "blocked" | "waiting-approval" | "rate-limited" => Tone::Warn,
@@ -180,7 +195,7 @@ pub(crate) fn lane_state_tone(state: &str) -> Tone {
 }
 
 #[must_use]
-pub(crate) const fn stage_tone(stage: IssueStage) -> Tone {
+pub const fn stage_tone(stage: IssueStage) -> Tone {
     match stage {
         IssueStage::Impl | IssueStage::Fix | IssueStage::Merged => Tone::Ok,
         IssueStage::Review | IssueStage::Verify | IssueStage::Design | IssueStage::Architect => Tone::Purple,
@@ -191,7 +206,7 @@ pub(crate) const fn stage_tone(stage: IssueStage) -> Tone {
 }
 
 #[must_use]
-pub(crate) fn lane_telemetry_tags(lane: &LaneInfo, q: Option<&QueueEntry>, now_sec: i64) -> Vec<String> {
+pub fn lane_telemetry_tags(lane: &LaneInfo, q: Option<&QueueEntry>, now_sec: i64) -> Vec<String> {
     let mut tags = Vec::new();
     if let Some(role) = lane.role.as_deref().filter(|s| !s.is_empty()) {
         tags.push(role.to_owned());
@@ -233,7 +248,7 @@ pub(crate) fn lane_telemetry_tags(lane: &LaneInfo, q: Option<&QueueEntry>, now_s
 }
 
 #[must_use]
-pub(crate) fn recent_done_items(
+pub fn recent_done_items(
     recent_done: &[RecentDoneItem],
     status: Option<&StatusSnapshot>,
     events: &[EventRecord],
@@ -317,7 +332,7 @@ fn matches_done_search(it: &RecentDoneItem, query: &str) -> bool {
 }
 
 #[must_use]
-pub(crate) fn filter_backlog_issues<'a>(
+pub fn filter_backlog_issues<'a>(
     issues: &'a [HostIssue],
     queue: &[QueueEntry],
     repo: &str,
@@ -340,13 +355,13 @@ pub(crate) fn filter_backlog_issues<'a>(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WorkflowStep {
+pub struct WorkflowStep {
     pub id: &'static str,
     pub state: StepState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StepState {
+pub enum StepState {
     Done,
     Active,
     Fail,
@@ -354,7 +369,7 @@ pub(crate) enum StepState {
 }
 
 #[must_use]
-pub(crate) fn workflow_steps(q: &QueueEntry) -> Vec<WorkflowStep> {
+pub fn workflow_steps(q: &QueueEntry) -> Vec<WorkflowStep> {
     let stages: [(&'static str, IssueStage); 7] = [
         ("design", IssueStage::Design),
         ("architect", IssueStage::Architect),
@@ -391,7 +406,7 @@ pub(crate) fn workflow_steps(q: &QueueEntry) -> Vec<WorkflowStep> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct VerdictEntry {
+pub struct VerdictEntry {
     pub kind: String,
     pub verdict: String,
     pub pass: bool,
@@ -401,7 +416,7 @@ pub(crate) struct VerdictEntry {
 }
 
 #[must_use]
-pub(crate) fn is_verdict_event_kind(kind: &str) -> bool {
+pub fn is_verdict_event_kind(kind: &str) -> bool {
     kind.contains("verdict")
         || matches!(
             kind,
@@ -553,7 +568,7 @@ fn event_to_verdict(ev: &EventRecord) -> Option<VerdictEntry> {
 }
 
 #[must_use]
-pub(crate) fn issue_verdicts<'a>(
+pub fn issue_verdicts<'a>(
     q: Option<&QueueEntry>,
     events: impl IntoIterator<Item = &'a EventRecord>,
     repo: &str,
@@ -589,8 +604,9 @@ pub(crate) fn issue_verdicts<'a>(
     out
 }
 
+/// Event filter chips matching the Events tab in the Drover board.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum EventFilter {
+pub enum EventFilter {
     #[default]
     All,
     Important,
@@ -602,7 +618,7 @@ pub(crate) enum EventFilter {
 }
 
 impl EventFilter {
-    pub(crate) const ALL: [Self; 7] = [
+    pub const ALL: [Self; 7] = [
         Self::All,
         Self::Important,
         Self::Asks,
@@ -613,7 +629,7 @@ impl EventFilter {
     ];
 
     #[must_use]
-    pub(crate) const fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::All => "all",
             Self::Important => "important",
@@ -627,16 +643,35 @@ impl EventFilter {
 }
 
 #[must_use]
-pub(crate) fn event_matches_filter(ev: &EventRecord, filter: EventFilter) -> bool {
-    drover_client::event_in_group(
+pub fn event_matches_filter(ev: &EventRecord, filter: EventFilter) -> bool {
+    crate::event_in_group(
         &ev.kind,
         ev.data.get("body").and_then(Value::as_str).unwrap_or_default(),
         filter.label(),
     )
 }
 
+/// One event keeps its status in the list, its detail and across all three clients.
 #[must_use]
-pub(crate) fn event_summary(ev: &EventRecord) -> (String, String, Tone) {
+pub fn event_tone(kind: &str) -> Tone {
+    if kind.contains("fail") || kind.contains("error") || kind.contains("kill") || kind == "conflict" {
+        Tone::Bad
+    } else if kind == "merged" || kind.ends_with("-pass") || kind == "ask-answered" {
+        Tone::Ok
+    } else if ["ask", "park", "pause", "warn", "limit"]
+        .iter()
+        .any(|s| kind.contains(s))
+    {
+        Tone::Warn
+    } else if kind.starts_with("pr-") || kind.starts_with("review") {
+        Tone::Purple
+    } else {
+        Tone::Muted
+    }
+}
+
+#[must_use]
+pub fn event_summary(ev: &EventRecord) -> (String, String, Tone) {
     let target = match ev.issue {
         Some(num) => format!("{}#{num}", ev.repo),
         None => ev.repo.clone(),
@@ -652,22 +687,12 @@ pub(crate) fn event_summary(ev: &EventRecord) -> (String, String, Tone) {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
-    let tone = if ev.kind == "merged" || ev.kind.ends_with("-pass") || ev.kind == "ask-answered" {
-        Tone::Ok
-    } else if ev.kind.contains("fail") || ev.kind.contains("error") || ev.kind == "conflict" {
-        Tone::Bad
-    } else if ev.kind.starts_with("ask") || ev.kind.contains("park") || ev.kind.contains("pause") {
-        Tone::Warn
-    } else if ev.kind.starts_with("pr-") || ev.kind.starts_with("review") {
-        Tone::Purple
-    } else {
-        Tone::Muted
-    };
+    let tone = event_tone(&ev.kind);
     (format!("{} · {target}", ev.kind), detail, tone)
 }
 
 #[must_use]
-pub(crate) fn event_pr_number(ev: &EventRecord) -> Option<u64> {
+pub fn event_pr_number(ev: &EventRecord) -> Option<u64> {
     ev.data
         .get("pr_number")
         .or_else(|| ev.data.get("pr"))
@@ -675,7 +700,7 @@ pub(crate) fn event_pr_number(ev: &EventRecord) -> Option<u64> {
 }
 
 #[must_use]
-pub(crate) fn event_sha(ev: &EventRecord) -> Option<&str> {
+pub fn event_sha(ev: &EventRecord) -> Option<&str> {
     ev.data
         .get("merge_sha")
         .or_else(|| ev.data.get("head_sha"))
@@ -685,7 +710,7 @@ pub(crate) fn event_sha(ev: &EventRecord) -> Option<&str> {
 }
 
 #[must_use]
-pub(crate) fn event_lane_name(ev: &EventRecord) -> Option<&str> {
+pub fn event_lane_name(ev: &EventRecord) -> Option<&str> {
     ev.data
         .get("lane")
         .or_else(|| ev.data.get("name"))
@@ -694,7 +719,7 @@ pub(crate) fn event_lane_name(ev: &EventRecord) -> Option<&str> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DiffLineKind {
+pub enum DiffLineKind {
     File,
     Meta,
     Hunk,
@@ -704,7 +729,7 @@ pub(crate) enum DiffLineKind {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct DiffStats {
+pub struct DiffStats {
     pub files: usize,
     pub additions: usize,
     pub deletions: usize,
@@ -792,7 +817,7 @@ fn classify_diff_line_with_state(line: &str, state: &mut DiffHunkState) -> DiffL
 }
 
 #[must_use]
-pub(crate) fn classify_diff_lines(diff: &str) -> Vec<(DiffLineKind, &str)> {
+pub fn classify_diff_lines(diff: &str) -> Vec<(DiffLineKind, &str)> {
     let mut state = DiffHunkState::Outside;
     diff.lines()
         .map(|line| (classify_diff_line_with_state(line, &mut state), line))
@@ -800,7 +825,7 @@ pub(crate) fn classify_diff_lines(diff: &str) -> Vec<(DiffLineKind, &str)> {
 }
 
 #[must_use]
-pub(crate) fn diff_stats(diff: &str) -> DiffStats {
+pub fn diff_stats(diff: &str) -> DiffStats {
     let mut stats = DiffStats::default();
     let mut plus_headers: usize = 0;
     for (kind, line) in classify_diff_lines(diff) {
@@ -821,7 +846,7 @@ pub(crate) fn diff_stats(diff: &str) -> DiffStats {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TranscriptLine {
+pub enum TranscriptLine {
     Tool { title: String, status: String },
     Heading(String),
     Code(String),
@@ -829,7 +854,7 @@ pub(crate) enum TranscriptLine {
 }
 
 #[must_use]
-pub(crate) fn parse_lane_transcript(tail: &str) -> Vec<TranscriptLine> {
+pub fn parse_lane_transcript(tail: &str) -> Vec<TranscriptLine> {
     let mut out = Vec::new();
     let mut in_fence = false;
     for raw in tail.lines() {
@@ -869,18 +894,18 @@ fn parse_tool_status(rest: &str) -> (String, String) {
 }
 
 #[must_use]
-pub(crate) fn is_queue_entry_in_progress(q: &QueueEntry) -> bool {
+pub fn is_queue_entry_in_progress(q: &QueueEntry) -> bool {
     q.lane.is_some() || !matches!(q.stage, IssueStage::Queued | IssueStage::Parked)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RankedQueueEntry<'a> {
+pub struct RankedQueueEntry<'a> {
     pub entry: &'a QueueEntry,
     pub rank: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum QueueSegment<'a> {
+pub enum QueueSegment<'a> {
     Epic {
         slug: String,
         items: Vec<RankedQueueEntry<'a>>,
@@ -889,7 +914,7 @@ pub(crate) enum QueueSegment<'a> {
 }
 
 #[must_use]
-pub(crate) fn queue_ranks(queue: &[QueueEntry], repo_filter: &str) -> HashMap<String, usize> {
+pub fn queue_ranks(queue: &[QueueEntry], repo_filter: &str) -> HashMap<String, usize> {
     let mut waiting: Vec<(usize, &QueueEntry)> = queue
         .iter()
         .enumerate()
@@ -908,14 +933,14 @@ pub(crate) fn queue_ranks(queue: &[QueueEntry], repo_filter: &str) -> HashMap<St
 }
 
 #[must_use]
-pub(crate) fn partition_queue_sections<'a>(
+pub fn partition_queue_sections<'a>(
     queue: &'a [QueueEntry],
-    labels_by_key: &HashMap<String, &[String]>,
+    labels_by_key: &HashMap<String, &[String], impl std::hash::BuildHasher>,
     repo_filter: &str,
     search: &str,
 ) -> (Vec<RankedQueueEntry<'a>>, Vec<RankedQueueEntry<'a>>) {
     let ranks = queue_ranks(queue, repo_filter);
-    let query = search.trim().to_ascii_lowercase();
+    let query = search.trim().to_lowercase();
     let mut active = Vec::new();
     let mut queued = Vec::new();
     for entry in queue {
@@ -942,25 +967,47 @@ pub(crate) fn partition_queue_sections<'a>(
 }
 
 fn matches_queue_search(q: &QueueEntry, labels: &[String], query: &str) -> bool {
-    if query.is_empty() {
-        return true;
-    }
-    let hay = format!(
-        "{}#{} {} {} {}",
+    query.is_empty() || queue_search_text(q, labels).contains(query)
+}
+
+/// Lowercase text a queue search matches: reference, title, stage, labels, lane, hold reason, blockers and draft status.
+#[must_use]
+pub fn queue_search_text(q: &QueueEntry, labels: &[String]) -> String {
+    let waiting = q.waiting.as_deref().unwrap_or("").trim();
+    let noted = if waiting.to_ascii_lowercase().starts_with("blocked") {
+        waiting
+    } else {
+        ""
+    };
+    let ids = q.blocked_by.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
+    let blockers = crate::presentation::parse_blockers(&format!("{ids} {noted}"), q.issue);
+    let blocked = if blockers.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "blocked by {}",
+            blockers.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ")
+        )
+    };
+    format!(
+        "{}#{} {} {} {} {} {} {} {}",
         q.repo,
         q.issue,
         q.title.as_deref().unwrap_or(""),
         q.stage.as_str(),
-        labels.join(" ")
+        labels.join(" "),
+        q.lane.as_deref().unwrap_or(""),
+        waiting,
+        blocked,
+        if q.pr_draft { "draft" } else { "" }
     )
-    .to_ascii_lowercase();
-    hay.contains(query)
+    .to_lowercase()
 }
 
 #[must_use]
-pub(crate) fn group_queue_segments<'a>(
+pub fn group_queue_segments<'a>(
     entries: &[RankedQueueEntry<'a>],
-    labels_by_key: &HashMap<String, &[String]>,
+    labels_by_key: &HashMap<String, &[String], impl std::hash::BuildHasher>,
     epic_group: bool,
 ) -> Vec<QueueSegment<'a>> {
     if !epic_group {
@@ -988,4 +1035,123 @@ pub(crate) fn group_queue_segments<'a>(
         }
     }
     out
+}
+
+/// Merged and total member counts of one epic.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EpicProgress {
+    pub merged: usize,
+    pub total: usize,
+}
+
+/// Epic slug to merged/total over every known member, open or closed, counting each issue once.
+#[must_use]
+pub fn epic_progress(
+    open: &[FleetIssue],
+    closed: &[FleetIssue],
+    queue: &[QueueEntry],
+) -> HashMap<String, EpicProgress> {
+    let merged = queue
+        .iter()
+        .filter(|q| q.stage == IssueStage::Merged)
+        .map(|q| queue_key(&q.repo, q.issue))
+        .collect::<HashSet<_>>();
+    let mut seen = HashSet::new();
+    let mut out: HashMap<String, EpicProgress> = HashMap::new();
+    for issue in open.iter().chain(closed) {
+        let Some(slug) = epic_of(&issue.labels) else {
+            continue;
+        };
+        let key = queue_key(&issue.repo, issue.number);
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        let p = out.entry(slug.to_owned()).or_default();
+        p.total += 1;
+        if issue.state.eq_ignore_ascii_case("closed") || merged.contains(&key) {
+            p.merged += 1;
+        }
+    }
+    out
+}
+
+/// Epic header count, `merged/total merged`, falling back to the visible member count for an unknown epic.
+#[must_use]
+pub fn epic_progress_label(
+    progress: &HashMap<String, EpicProgress, impl std::hash::BuildHasher>,
+    slug: &str,
+    visible: usize,
+) -> String {
+    let p = progress.get(slug).copied().unwrap_or(EpicProgress {
+        merged: 0,
+        total: visible,
+    });
+    format!("{}/{} merged", p.merged, p.total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn issue(number: u64, state: &str, epic: &str) -> FleetIssue {
+        serde_json::from_value(serde_json::json!({
+            "repo": "app", "number": number, "title": format!("issue {number}"),
+            "state": state, "labels": [format!("epic:{epic}")]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn epic_progress_counts_closed_members_and_merged_queue_entries() {
+        let open = [
+            issue(1, "open", "auth"),
+            issue(2, "open", "auth"),
+            issue(9, "open", "billing"),
+        ];
+        let closed = [
+            issue(3, "closed", "auth"),
+            issue(4, "closed", "auth"),
+            issue(1, "closed", "auth"),
+        ];
+        let queue = [QueueEntry {
+            repo: "app".into(),
+            issue: 2,
+            stage: IssueStage::Merged,
+            ..QueueEntry::default()
+        }];
+        let progress = epic_progress(&open, &closed, &queue);
+        assert_eq!(progress["auth"], EpicProgress { merged: 3, total: 4 });
+        assert_eq!(progress["billing"], EpicProgress { merged: 0, total: 1 });
+        assert_eq!(epic_progress_label(&progress, "auth", 1), "3/4 merged");
+        assert_eq!(epic_progress_label(&progress, "ghost", 2), "0/2 merged");
+    }
+
+    #[test]
+    fn queue_search_matches_holds_blockers_and_drafts() {
+        let held = QueueEntry {
+            repo: "app".into(),
+            issue: 7,
+            waiting: Some("held behind PR #999".into()),
+            ..QueueEntry::default()
+        };
+        let blocked = QueueEntry {
+            repo: "app".into(),
+            issue: 8,
+            blocked_by: vec![5],
+            waiting: Some("blocked by #6".into()),
+            pr_draft: true,
+            ..QueueEntry::default()
+        };
+        let queue = [held, blocked];
+        let labels: HashMap<String, &[String]> = HashMap::new();
+        let found = |query: &str| {
+            let (active, queued) = partition_queue_sections(&queue, &labels, "", query);
+            active.iter().chain(&queued).map(|r| r.entry.issue).collect::<Vec<_>>()
+        };
+        assert_eq!(found("Held behind"), [7]);
+        assert_eq!(found("blocked by #5, #6"), [8]);
+        assert_eq!(found("#6"), [8]);
+        assert_eq!(found("draft"), [8]);
+        assert_eq!(found("app#7"), [7]);
+    }
 }

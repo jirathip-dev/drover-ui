@@ -184,7 +184,21 @@ fn render_job_row(
             });
             cx.notify();
         }))
-        .child(render_job_row_info(job, &eff, &timing, palette, cx))
+        .child(render_job_row_info(
+            job,
+            &eff,
+            &timing,
+            app.fresh()
+                && !job.repo_paused
+                && eff.is_running
+                && drover_client::presentation::fleet::job_moving(
+                    &app.ui.board.snapshot,
+                    eff.active_lane.as_deref(),
+                    true,
+                ),
+            palette,
+            cx,
+        ))
         .child({
             let is_running = eff.is_running;
             bracket_btn(
@@ -209,12 +223,18 @@ fn render_job_row_info(
     job: &JobInfo,
     eff: &EffectiveJobStatus,
     timing: &JobTiming,
+    moving: bool,
     palette: &Palette,
     cx: &mut Context<DroverApp>,
 ) -> Div {
     let cadence = fmt_cadence(job.interval_secs);
     let mut top = wrap_row(6.0)
-        .child(toned("●", 12.0, eff.tone, palette))
+        .child(super::style::signal(
+            &format!("job-{}-{}", job.repo, job.job),
+            tone_hsla(palette, eff.tone),
+            moving,
+            cx,
+        ))
         .child(fg_bold(job.job.clone(), 12.0, palette))
         .child(pill(eff.status.to_owned(), tone_hsla(palette, eff.tone)))
         .when_some(job_tone_tag(job), |r, (lbl, t)| {

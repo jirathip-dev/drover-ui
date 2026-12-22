@@ -37,8 +37,8 @@ internal struct OpsView: View {
 
     private var fleetOpsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("FLEET OPERATIONS")
-                .mono(11, .bold)
+            Text("Fleet operations")
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(look.palette.mute)
 
             Button {
@@ -83,7 +83,7 @@ internal struct OpsView: View {
                                 if busy {
                                     ProgressView().controlSize(.small)
                                 } else {
-                                    Text("run")
+                                    Label("Run", systemImage: "play")
                                         .mono(10, .bold)
                                         .foregroundStyle(look.palette.link)
                                 }
@@ -112,8 +112,8 @@ internal struct OpsView: View {
         let grouped = model.groupedJobs(now: nowSecs)
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("SCHEDULED JOBS & RATCHETS")
-                    .mono(11, .bold)
+                Text("Scheduled jobs & ratchets")
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(look.palette.mute)
                 Spacer()
                 if model.runningJobsCount > 0 {
@@ -187,7 +187,7 @@ internal struct OpsView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text("\(group.repo) (\(group.jobs.count))")
-                    .mono(11, .bold)
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(look.palette.mute)
                 if showPausedBadge {
                     TagBadge(text: "paused", tone: .warn)
@@ -222,10 +222,9 @@ internal struct OpsView: View {
                 }
             } label: {
                 HStack(alignment: .top, spacing: 10) {
-                    Circle()
-                        .fill(eff.tone.color(in: look.palette))
-                        .frame(width: 8, height: 8)
-                        .padding(.top, 5)
+                    WorkSignal(model: model, moving: eff.isRunning && model.runningJob(eff.activeLane, paused: job.repoPaused))
+                        .foregroundStyle(eff.tone.color(in: look.palette))
+                        .padding(.top, 4)
 
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 6) {
@@ -281,8 +280,7 @@ internal struct OpsView: View {
                 } label: {
                     if eff.isRunning {
                         HStack(spacing: 4) {
-                            ProgressView().controlSize(.mini)
-                            Text("running")
+                            Text("Running")
                                 .mono(11, .semibold)
                         }
                         .foregroundStyle(look.palette.cyan)
@@ -290,8 +288,8 @@ internal struct OpsView: View {
                         .padding(.vertical, 5)
                         .panelCard(look, radius: 8)
                     } else {
-                        Text("run")
-                            .mono(11, .bold)
+                        Label("Run", systemImage: "play")
+                            .font(.footnote.weight(.semibold))
                             .foregroundStyle(look.palette.link)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
@@ -323,8 +321,8 @@ internal struct OpsView: View {
 
     private var reposSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("MANAGED REPOSITORIES (\(model.repos.count))")
-                .mono(11, .bold)
+            Text("Repositories (\(model.repos.count))")
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(look.palette.mute)
 
             if model.repos.isEmpty {
@@ -349,7 +347,7 @@ internal struct OpsView: View {
                                     TagBadge(text: "recovery", tone: .bad)
                                 }
                             }
-                            Text("in flight \(repo.inFlight)/\(repo.effectiveCap) · queued \(model.queuedCount(for: repo.name)) · max rounds \(repo.maxRounds)")
+                            Text("\(repo.inFlight) in flight · \(repo.effectiveCap) slots · \(model.queuedCount(for: repo.name)) queued · \(repo.maxRounds) max rounds")
                                 .mono(11)
                                 .foregroundStyle(look.palette.mute)
                         }
@@ -357,7 +355,7 @@ internal struct OpsView: View {
                         Button(repo.paused ? "Resume" : "Pause") {
                             Task { await model.toggleRepoPause(repo) }
                         }
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(repo.paused ? look.palette.green : look.palette.amber)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
@@ -375,8 +373,8 @@ internal struct OpsView: View {
         let readiness = model.setupReadiness
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("SETUP & READINESS GAPS")
-                    .mono(11, .bold)
+                Text("Setup & readiness")
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(look.palette.mute)
                 Spacer()
                 Button("Inspect All") { model.showSetup = true }

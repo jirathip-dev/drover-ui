@@ -110,41 +110,67 @@ internal struct StatsStripView: View {
     @Environment(\.look) private var look
     let stats: FfiDashboardStats
 
-    let liveLanes: Int
+    let model: BoardModel
+    @State private var expanded = false
 
     internal var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 2), spacing: 8) {
-            statTile(title: "Live lanes", value: "\(liveLanes)", tone: liveLanes > 0 ? .good : .neutral)
-            statTile(title: "Needs you", value: "\(stats.needsYou)", tone: stats.needsYou > 0 ? .warn : .neutral)
-            statTile(title: "Queued", value: "\(stats.queued)", tone: .accent)
-            statTile(title: "Merged · 24h", value: "\(stats.doneToday)", tone: .good)
-        }
-        .padding(.horizontal, 16)
+        let values = model.snapshot.presentation?.summary ?? [UInt64(model.liveLaneCount), UInt64(model.allOpenAsksCount), stats.queued, stats.doneToday]
+        VStack(spacing: Metrics.inline) {
+            Button { expanded.toggle() } label: {
+                Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                    GridRow {
+                        statTile(title: "Live lanes", value: values.first ?? 0, tone: .good)
+                        statTile(title: "Needs you", value: values.dropFirst().first ?? 0, tone: .warn)
+                    }
+                    Divider().gridCellUnsizedAxes(.horizontal)
+                    GridRow {
+                        statTile(title: "Queued", value: values.dropFirst(2).first ?? 0, tone: .accent)
+                        statTile(title: "Merged · 24h", value: values.last ?? 0, tone: .good)
+                    }
+                }
+                .background(look.palette.card, in: .rect(cornerRadius: 14))
+            }.buttonStyle(.plain).accessibilityHint(expanded ? "Collapse statistics" : "Show statistics")
+            if expanded {
+                FieldLine(spacing: 18, lineSpacing: 8) {
+                    sparkTile
+                    if let ui = model.snapshot.presentation { Text("\(ui.blocked) blocked") }
+                    Text("\(stats.inFlight) in flight")
+                    Text("\(stats.inFlightCap) slots")
+                    Text("\(stats.busy) busy")
+                    Text("\(stats.approval) approvals")
+                    Text("\(stats.owner) owner")
+                    Text("\(stats.rateLimited) rate limited")
+                    Text("\(stats.roundsPerIssue, specifier: "%.1f") rounds per issue")
+                    Text("\(stats.inProgress) in progress")
+                    Text("\(model.snapshot.issues.count) open issues")
+                }.font(.footnote).monospacedDigit().foregroundStyle(look.palette.mute)
+            }
+        }.padding(.horizontal, Metrics.sheet)
     }
 
-    private func statTile(title: String, value: String, tone: Tone) -> some View {
+    private func statTile(title: String, value: UInt64, tone: Tone) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(look.palette.mute)
-            Text(value)
-                .mono(18, .bold)
-                .foregroundStyle(tone.color(in: look.palette))
+            Text(value, format: .number)
+                .font(.title3.weight(.semibold)).monospacedDigit()
+                .foregroundStyle((value == 0 ? Tone.neutral : tone).color(in: look.palette))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .panelCard(look, radius: 12)
+
     }
 
     private var sparkTile: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
-                Text("merged 7d")
+                Text("Merged · 7d")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(look.palette.mute)
                 Text("\(stats.merged7d)")
-                    .mono(13, .bold)
+                    .font(.footnote.weight(.medium)).monospacedDigit()
                     .foregroundStyle(look.palette.lead)
             }
             SparklineView(values: stats.mergedDaily, color: look.palette.lead)
@@ -152,7 +178,7 @@ internal struct StatsStripView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .panelCard(look, radius: 12)
+
     }
 }
 
@@ -247,13 +273,13 @@ internal struct RepoPillBar: View {
                     title: "All",
                     count: model.selectedTab == .queue ? model.snapshot.queue.count : nil,
                     paused: false,
-                    asks: model.allOpenAsksCount,
+                    asks: 0,
                     selected: model.selectedRepo == nil
                 ) {
                     model.selectedRepo = nil
                 }
 
-                Menu("All Repos") {
+                Menu("All Repos", systemImage: "chevron.down") {
                     ForEach(model.repos.filter { !$0.paused }) { repo in
                         Button(repo.name) { model.selectedRepo = repo.name }
                     }
@@ -263,6 +289,7 @@ internal struct RepoPillBar: View {
                         }
                     }
                 }
+                .font(.subheadline).foregroundStyle(look.palette.mute)
                 ForEach(model.repos.filter(isVisible)) { repo in
                     pill(
                         title: repo.name,
@@ -289,6 +316,7 @@ internal struct RepoPillBar: View {
 
     private func isVisible(_ repo: FfiRepoStatus) -> Bool {
         if model.selectedRepo == repo.name { return true }
+        if let ui = model.snapshot.presentation { return ui.activeRepos.contains(repo.name) }
         return !repo.paused && (repo.queued > 0 || repo.openAsks > 0 || !repo.externalPrs.isEmpty
             || model.snapshot.queue.contains { $0.repo == repo.name && $0.prNumber != nil }
             || model.snapshot.lanes.contains { $0.repo == repo.name && $0.isLive })
@@ -308,12 +336,17 @@ internal struct RepoPillBar: View {
                 Text(title)
                     .font(.system(size: 12, weight: selected ? .bold : .medium, design: look.design))
                     .foregroundStyle(selected ? look.palette.background : look.palette.foreground)
-                if let count { Text("\(count)")
+                if let count, count > 0 { Text("\(count)")
                     .mono(11, .semibold)
                     .foregroundStyle(selected ? look.palette.background.opacity(0.85) : look.palette.mute)
                 }
+                if (model.snapshot.presentation?.pulls ?? []).contains(where: { $0.repo == title }) {
+                    Image(systemName: FfiIcon.pull.symbol).font(.caption)
+                        .foregroundStyle(selected ? look.palette.background : look.palette.link)
+                        .accessibilityLabel("Untracked or draft pull requests")
+                }
                 if asks > 0 {
-                    Text("\(asks)?")
+                    Label("\(asks)", systemImage: "exclamationmark.bubble")
                         .mono(10, .bold)
                         .foregroundStyle(selected ? look.palette.background : look.palette.amber)
                 }
@@ -357,55 +390,11 @@ internal struct DiffViewer: View {
             .padding(.vertical, 7)
             .overlay(alignment: .bottom) { Divider().overlay(look.palette.line) }
 
-            ScrollView([.horizontal, .vertical]) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(diff.lines) { line in
-                        Text(line.text.isEmpty ? " " : line.text)
-                            .mono(11, line.kind == .file ? .bold : .regular)
-                            .foregroundStyle(foreground(for: line.kind))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 1.5)
-                            .background(background(for: line.kind))
-                    }
-                }
-                .padding(.vertical, 6)
-            }
-            .frame(maxHeight: 320)
-
-            if diff.truncated {
-                Text("Diff truncated at 800 lines")
-                    .mono(11)
-                    .foregroundStyle(look.palette.mute)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-            }
-        }
-        .panelCard(look, radius: 10)
-    }
-
-    private func foreground(for kind: ParsedDiff.Kind) -> Color {
-        switch kind {
-        case .file: look.palette.foreground
-        case .meta: look.palette.mute
-        case .hunk: look.palette.cyan
-        case .added: look.palette.green
-        case .removed: look.palette.red
-        case .context: look.palette.foreground.opacity(0.9)
-        }
-    }
-
-    private func background(for kind: ParsedDiff.Kind) -> Color {
-        switch kind {
-        case .hunk: look.palette.cyan.opacity(0.10)
-        case .added: look.palette.green.opacity(0.12)
-        case .removed: look.palette.red.opacity(0.12)
-        case .file, .meta, .context: .clear
+            ActivityText(blocks: activityBlocks(raw: diffText, lane: false, diff: true))
         }
     }
 }
 
-/// Clean empty-state placeholder card.
 internal struct EmptyStateCard: View {
     @Environment(\.look) private var look
     let icon: String

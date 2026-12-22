@@ -3218,3 +3218,16 @@ private final class PaginationGate: @unchecked Sendable {
         #expect(serviceB.fetchedBeforeSeqs == [91, 96])
     }
 }
+
+@Test @MainActor func snoozeIsLocalReversibleAndLeavesGlobalCountIntact() throws {
+    let model = makeModel()
+    let ask = try #require(model.openAsks.first)
+    let count = model.allOpenAsksCount
+    let now = Date(timeIntervalSince1970: 9000)
+    model.snooze(ask, at: now)
+    #expect(model.allOpenAsksCount == count)
+    #expect(model.snoozed(ask, at: now.addingTimeInterval(899)))
+    #expect(!model.snoozed(ask, at: now.addingTimeInterval(900)))
+    model.showAllRequests()
+    #expect(!model.snoozed(ask, at: now))
+}

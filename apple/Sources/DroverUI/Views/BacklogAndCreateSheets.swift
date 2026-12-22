@@ -35,10 +35,11 @@ internal struct BacklogSheet: View {
                             .padding(.vertical, 8)
                             .panelCard(look, radius: 10)
 
-                        Toggle("Spike", isOn: $spikeMode)
+                        Toggle("Spike · 30 min", isOn: $spikeMode)
                             .toggleStyle(.button)
+                            .fixedSize(horizontal: false, vertical: true)
                             .tint(look.palette.purple)
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .font(.footnote.weight(.semibold))
                     }
 
                     if !model.repos.isEmpty {
@@ -62,14 +63,14 @@ internal struct BacklogSheet: View {
                         ForEach(filtered) { issue in
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 6) {
-                                    Text("\(issue.repo)#\(issue.number)")
-                                        .mono(12, .bold)
-                                        .foregroundStyle(look.palette.foreground)
+                                    Label("\(issue.repo)#\(issue.number)", systemImage: "circle.circle")
+                                        .font(.footnote.weight(.medium))
+                                        .foregroundStyle(look.palette.link)
                                     if issue.paused {
                                         TagBadge(text: "paused", tone: .warn)
                                     }
                                     Spacer()
-                                    Button(spikeMode ? "Queue Spike" : "Enqueue") {
+                                    Button(spikeMode ? "Queue Spike" : "Enqueue", systemImage: "plus") {
                                         Task {
                                             await model.enqueueIssue(
                                                 repo: issue.repo,
@@ -93,15 +94,15 @@ internal struct BacklogSheet: View {
                                     .ui(14, .medium, look)
                                     .foregroundStyle(look.palette.foreground)
                                 if !issue.labels.isEmpty {
-                                    HStack(spacing: 4) {
+                                    FieldLine(spacing: 4) {
                                         ForEach(issue.labels.prefix(4), id: \.self) { label in
                                             TagBadge(text: label, tone: .neutral)
                                         }
                                     }
                                 }
                             }
-                            .padding(12)
-                            .panelCard(look, radius: 12)
+                            .padding(.vertical, Metrics.row)
+                            .overlay(alignment: .bottom) { Divider().overlay(look.palette.line) }
                         }
                     }
                 }

@@ -68,6 +68,13 @@ pub(crate) struct IssueSheetState {
     pub blockers_open: bool,
     pub extra_events: Vec<EventRecord>,
     pub extra_events_error: Option<String>,
+    pub diff: Option<IssueDiff>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct IssueDiff {
+    pub number: u64,
+    pub response: Option<Result<String, String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -82,6 +89,7 @@ pub(crate) struct NewIssueState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BacklogSheetState {
+    pub spike: bool,
     pub repo: String,
     pub search: String,
     pub loading: bool,
@@ -111,6 +119,7 @@ pub(crate) struct EventSheetState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LaneTailState {
     pub name: String,
+    pub run: drover_client::presentation::run::RunBinding,
     pub loading: bool,
     pub tail: Option<String>,
     pub error: Option<String>,
@@ -263,6 +272,11 @@ pub(crate) struct UiState {
     pub ask_feedback_open: HashSet<String>,
     pub ask_submitting: HashSet<String>,
     pub dependencies: bool,
+    pub focused_node: Option<(String, u64)>,
+    pub summary_open: bool,
+    pub pulls_open: bool,
+    pub confirm_ready: Option<drover_client::presentation::fleet::PullRow>,
+    pub ready_pending: HashSet<(String, u64)>,
     pub confirm_link: Option<(String, u64, u64)>,
     pub epic_collapsed: HashSet<String>,
     pub job_running: HashSet<String>,
@@ -421,6 +435,9 @@ impl UiState {
     }
 
     pub(crate) fn set_repo_filter(&mut self, repo: impl AsRef<str>) {
+        self.focused_node = None;
+        self.confirm_ready = None;
+        self.confirm_link = None;
         let next = repo.as_ref();
         if self.repo_filter != next {
             next.clone_into(&mut self.repo_filter);
@@ -503,6 +520,9 @@ impl UiState {
             self.on_live_events_trimmed(&next, next_min);
         }
         self.board = next;
+        if let Some(ActiveSheet::LaneTail(lt)) = &mut self.sheet {
+            lt.run.observe(&self.board.snapshot.lanes);
+        }
         if let Some(ActiveSheet::NewIssue(form)) = &self.sheet
             && !form.submitting
             && form.repo.is_empty()
@@ -841,6 +861,45 @@ impl UiState {
         self.lane_actions_busy.insert(name.to_owned())
     }
 
+    #[must_use]
+    pub(crate) fn lane_tail_run(&self) -> Option<&drover_client::LaneInfo> {
+        let Some(ActiveSheet::LaneTail(lt)) = &self.sheet else {
+            return None;
+        };
+        lt.run.current(&self.board.snapshot.lanes)
+    }
+
+    #[must_use]
+    pub(crate) fn lane_tail_replaced(&self) -> bool {
+        matches!(&self.sheet, Some(ActiveSheet::LaneTail(lt))
+            if lt.run.replaced_in(&self.board.snapshot.lanes))
+    }
+
+    pub(crate) fn review_lane_tail_change(&mut self) -> bool {
+        let Some(ActiveSheet::LaneTail(lt)) = &mut self.sheet else {
+            return false;
+        };
+        let Some(notice) = lt.run.unconfirmed_notice() else {
+            return false;
+        };
+        lt.run.acknowledge();
+        lt.kill_confirm = false;
+        self.show_toast(notice, Tone::Warn);
+        true
+    }
+
+    pub(crate) fn open_lane_tail(&mut self, name: String) -> u64 {
+        let run = drover_client::presentation::run::RunBinding::bind(&self.board.snapshot.lanes, &name);
+        self.open_sheet(ActiveSheet::LaneTail(LaneTailState {
+            name,
+            run,
+            loading: true,
+            tail: None,
+            error: None,
+            kill_confirm: false,
+        }))
+    }
+
     pub(crate) fn finish_lane_action(
         &mut self,
         name: &str,
@@ -1162,10 +1221,16 @@ impl UiState {
         name: &str,
         result: Result<String, String>,
     ) -> bool {
+        let replaced = self.lane_tail_replaced();
         let Some(ActiveSheet::LaneTail(lt)) = self.matching_sheet_mut(sheet_id) else {
             return false;
         };
         if lt.name != name {
+            return false;
+        }
+        if replaced {
+            lt.loading = false;
+            lt.kill_confirm = false;
             return false;
         }
         apply_load(&mut lt.loading, &mut lt.error, result, |tail| lt.tail = Some(tail));
@@ -1397,7 +1462,6 @@ impl UiState {
             .or_else(|| fleet.map(|i| i.state.clone()))
             .unwrap_or_else(|| if done.is_some() { "closed" } else { "open" }.to_owned());
         let stage = q.map(|e| e.stage).or_else(|| done.map(|_| IssueStage::Merged));
-        let actions = issue_sheet_actions(q, &issue_state, stage);
         let blockers = q.map_or_default(|e| e.blocked_by.iter().map(u64::to_string).collect::<Vec<_>>().join(", "));
         let merge_sha = done
             .and_then(|d| d.merge_sha.clone())
@@ -1407,17 +1471,18 @@ impl UiState {
             .filter(|&ts| ts > 0 || done_override.is_none())
             .or_else(|| done_override.map(|d| d.merged_at).filter(|&ts| ts > 0));
         IssueSheetState {
+            diff: None,
             repo: repo.to_owned(),
             number,
             title,
             body: host.map_or_else(|| fleet.map_or_default(|i| i.body.clone()), |i| i.body.clone()),
-            state: issue_state,
             stage,
             labels: host.map_or_else(|| fleet.map_or_default(|i| i.labels.clone()), |i| i.labels.clone()),
             paused: fleet.map_or(repo_paused, |i| i.paused),
             merge_sha,
             merged_at,
-            blockers_open: actions.can_queue_act && !blockers.is_empty(),
+            blockers_open: issue_sheet_actions(q, &issue_state, stage).can_queue_act && !blockers.is_empty(),
+            state: issue_state,
             blockers_input: blockers,
             extra_events: Vec::new(),
             extra_events_error: None,

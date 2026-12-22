@@ -2,6 +2,7 @@
 
 mod bug_classes;
 mod mock;
+mod parity;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,6 +16,51 @@ use drover_client::{
     refresh_into_state_with_clocks, watch_board, watch_board_with, watch_board_with_generation,
 };
 use tokio::sync::{Notify, mpsc};
+
+#[tokio::test]
+async fn snapshots_count_closed_epic_members_and_refetch_them_at_most_once_a_minute() {
+    let (url, mock_state) = mock::start_mock().await;
+    let client = DroverClient::new(ClientConfig::new(&url)).unwrap();
+    let plain = client.fetch_board_snapshot(24, 10).await.unwrap();
+    assert_eq!(plain.closed_epic_issues, Vec::new());
+    assert_eq!(mock_state.closed_issue_hits.load(Ordering::SeqCst), 0);
+    mock_state.epic_issues.store(true, Ordering::SeqCst);
+    let first = client.fetch_board_snapshot(24, 10).await.unwrap();
+    assert_eq!(
+        first.closed_epic_issues.iter().map(|i| i.number).collect::<Vec<_>>(),
+        [40]
+    );
+    let progress =
+        drover_client::presentation::board::epic_progress(&first.issues, &first.closed_epic_issues, &first.queue);
+    assert_eq!(
+        drover_client::presentation::board::epic_progress_label(&progress, "wave", 1),
+        "1/2 merged"
+    );
+    let again = client.fetch_board_snapshot(24, 10).await.unwrap();
+    assert_eq!(again.closed_epic_issues, first.closed_epic_issues);
+    assert_eq!(mock_state.closed_issue_hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn bound_lane_control_refuses_a_replacement_run() {
+    let (url, mock_state) = mock::start_mock().await;
+    let client = DroverClient::new(ClientConfig::new(&url)).unwrap();
+    let lanes = client.lanes(None).await.unwrap();
+    let run = drover_client::presentation::run::RunBinding::bind(&lanes, "drv-drover-ui-49-impl");
+    *mock_state.lane_role.lock().await = Some("review".into());
+    let refused = client.lane_control_bound(&run, true, Some("ui")).await.unwrap_err();
+    assert!(matches!(refused, ClientError::Local { .. }), "{refused:?}");
+    assert_eq!(mock_state.lane_controls.load(Ordering::SeqCst), 0);
+    *mock_state.lane_role.lock().await = None;
+    *mock_state.lane_since.lock().await = Some(1_700_000_900);
+    let restarted = client.lane_control_bound(&run, true, Some("ui")).await.unwrap_err();
+    assert!(matches!(restarted, ClientError::Local { .. }), "{restarted:?}");
+    assert_eq!(mock_state.lane_controls.load(Ordering::SeqCst), 0);
+    *mock_state.lane_since.lock().await = None;
+    let sent = client.lane_control_bound(&run, true, Some("ui")).await.unwrap();
+    assert_eq!(sent.action, "kill");
+    assert_eq!(mock_state.lane_controls.load(Ordering::SeqCst), 1);
+}
 
 #[tokio::test]
 async fn typed_reads_roundtrip() {
@@ -60,10 +106,14 @@ async fn typed_reads_roundtrip() {
 
     let tail = client.lane_tail("drv-drover-ui-49-impl", Some(40)).await.unwrap();
     assert!(tail.tail.contains("drover-client"));
-    assert_eq!(
-        client.ask_image("ask-1", "mockup.png").await.unwrap(),
-        vec![137, 80, 78, 71]
-    );
+    assert_eq!(snap.asks[0].images, ["mockup.png", "home é.png"]);
+    for name in &snap.asks[0].images {
+        assert_eq!(
+            client.ask_image("ask-1", name).await.unwrap(),
+            vec![137, 80, 78, 71],
+            "{name}"
+        );
+    }
     assert_eq!(client.repo_issues("drover-ui").await.unwrap().len(), 1);
     assert_eq!(client.jobs(Some("drover-ui")).await.unwrap().len(), 1);
     assert_eq!(

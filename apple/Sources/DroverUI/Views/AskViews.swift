@@ -10,22 +10,21 @@ internal struct AskStripView: View {
     internal var body: some View {
         let asks = model.openAsks
         if !asks.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.bubble.fill")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(look.palette.amber)
-                    Text("NEEDS YOU (\(asks.count))")
-                        .mono(11, .bold)
-                        .foregroundStyle(look.palette.amber)
-                    Spacer()
-                }
-                ForEach(asks) { ask in
-                    AskCardView(ask: ask, model: model)
+            TimelineView(.periodic(from: .now, by: 15)) { tick in
+                let hidden = asks.filter { model.snoozed($0, at: tick.date) }.count
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(asks) { ask in
+                        AskCardView(ask: ask, model: model, hidden: model.snoozed(ask, at: tick.date))
+                    }
+                    if hidden > 0 {
+                        Button("Show \(hidden) snoozed", systemImage: "clock.arrow.circlepath") {
+                            model.showAllRequests()
+                        }.font(.subheadline).foregroundStyle(look.palette.amber)
+                    }
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 8)
+            .padding(.top, 2)
         }
     }
 }
@@ -35,22 +34,44 @@ internal struct AskCardView: View {
     @Environment(\.look) private var look
     let ask: FfiAskRecord
     let model: BoardModel
+    var hidden = false
     @State private var customReply = ""
     @State private var showSpec = false
+    @State private var showImages = false
+    @State private var replying = false
 
     private var parsed: ParsedAsk { ParsedAsk.parse(ask.question) }
     private var isBusy: Bool { model.busyIDs.contains("ask:\(ask.id)") }
+    private var buttons: [FfiAskButton] { askButtons(ask: ask) }
+    private var approval: Bool { askIsApproval(ask: ask) }
 
     internal var body: some View {
+        // Keep the card's state alive while hidden, so a draft is never lost.
+        if !hidden { content }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                TagBadge(text: ask.kind.isEmpty ? "ask" : ask.kind, tone: .warn, filled: true)
+                Label("Needs you", systemImage: "exclamationmark.bubble")
+                    .foregroundStyle(look.palette.amber)
+                    .font(.caption.weight(.semibold))
                 Text(ask.issue.map { "\(ask.repo)#\($0)" } ?? ask.repo)
-                    .mono(12, .semibold)
-                    .foregroundStyle(look.palette.foreground)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(look.palette.link)
+                if !ask.kind.isEmpty, ask.kind != "question" {
+                    Text(ask.kind).font(.caption).foregroundStyle(look.palette.mute)
+                }
                 Spacer()
+                Button { model.snooze(ask) } label: {
+                    Image(systemName: "clock").padding(5)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Snooze for 15 minutes")
+                .foregroundStyle(look.palette.mute)
+                .disabled(isBusy)
                 Text(Formatting.relativeAge(from: ask.createdAt, now: model.referenceNow))
-                    .mono(11)
+                    .font(.caption).monospacedDigit()
                     .foregroundStyle(look.palette.mute)
             }
 
@@ -88,76 +109,88 @@ internal struct AskCardView: View {
                 .foregroundStyle(look.palette.link)
             }
 
+            if !buttons.isEmpty {
+                FieldLine {
+                    ForEach(Array(buttons.enumerated()), id: \.offset) { idx, option in
+                        let primary = idx == 0
+                        let shape = RoundedRectangle(cornerRadius: look.radius(10))
+                        Button {
+                            Task { await model.answerAsk(ask, choice: option.answer) }
+                        } label: {
+                            Text(option.label)
+                                .ui(13, .semibold, look)
+                                .foregroundStyle(primary ? look.palette.green : look.palette.foreground)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(primary ? look.palette.green.opacity(0.14) : look.palette.background.opacity(0.6), in: shape)
+                                .overlay(shape.strokeBorder(primary ? look.palette.green.opacity(0.55) : look.palette.edge, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy)
+                    }
+                    Button(approval ? "Feedback" : "Reply", systemImage: "arrowshape.turn.up.left") { replying.toggle() }
+                        .foregroundStyle(look.palette.link)
+                        .accessibilityValue(replying ? "Expanded" : "Collapsed")
+                }.font(.footnote.weight(.medium))
+            }
             if !ask.images.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(ask.images, id: \.self) { imageName in
-                            AskImageThumb(askID: ask.id, name: imageName, model: model) {
-                                model.selectedAskImage = AskImageSelection(askID: ask.id, name: imageName)
+                Button("\(ask.images.count) attachment\(ask.images.count == 1 ? "" : "s")", systemImage: "paperclip") {
+                    showImages.toggle()
+                }.font(.footnote).foregroundStyle(look.palette.link)
+                    .accessibilityValue(showImages ? "Expanded" : "Collapsed")
+                if showImages {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(ask.images, id: \.self) { imageName in
+                                AskImageThumb(askID: ask.id, name: imageName, model: model) {
+                                    model.selectedAskImage = AskImageSelection(askID: ask.id, name: imageName)
+                                }
                             }
                         }
                     }
                 }
             }
-
-            if !ask.options.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(Array(ask.options.enumerated()), id: \.offset) { idx, option in
-                            let primary = idx == 0
-                            let shape = RoundedRectangle(cornerRadius: look.radius(10))
-                            Button {
-                                Task { await model.answerAsk(ask, choice: option) }
-                            } label: {
-                                Text(option)
-                                    .ui(13, .semibold, look)
-                                    .foregroundStyle(primary ? look.palette.green : look.palette.foreground)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .background(primary ? look.palette.green.opacity(0.14) : look.palette.background.opacity(0.6), in: shape)
-                                    .overlay(shape.strokeBorder(primary ? look.palette.green.opacity(0.55) : look.palette.edge, lineWidth: 1))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(isBusy)
-                        }
+            if replying || buttons.isEmpty {
+                HStack(spacing: 8) {
+                    TextField(approval ? "Revision feedback…" : "Custom reply…", text: $customReply)
+                        .textFieldStyle(.plain)
+                        .ui(13, .regular, look)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(look.palette.background.opacity(0.65), in: RoundedRectangle(cornerRadius: look.radius(10)))
+                        .overlay(RoundedRectangle(cornerRadius: look.radius(10)).strokeBorder(look.palette.edge, lineWidth: 1))
+                        .onSubmit(sendCustom)
+                    Button(action: sendCustom) {
+                        Image(systemName: "paperplane.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(look.palette.background)
+                            .frame(width: 34, height: 34)
+                            .background(look.palette.lead, in: RoundedRectangle(cornerRadius: look.radius(10)))
                     }
+                    .buttonStyle(.plain)
+                    .disabled(customReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isBusy)
+                    .accessibilityLabel("Send custom reply")
                 }
-            }
-
-            HStack(spacing: 8) {
-                TextField("Custom reply…", text: $customReply)
-                    .textFieldStyle(.plain)
-                    .ui(13, .regular, look)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(look.palette.background.opacity(0.65), in: RoundedRectangle(cornerRadius: look.radius(10)))
-                    .overlay(RoundedRectangle(cornerRadius: look.radius(10)).strokeBorder(look.palette.edge, lineWidth: 1))
-                    .onSubmit(sendCustom)
-                Button(action: sendCustom) {
-                    Image(systemName: "paperplane.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(look.palette.background)
-                        .frame(width: 34, height: 34)
-                        .background(look.palette.lead, in: RoundedRectangle(cornerRadius: look.radius(10)))
-                }
-                .buttonStyle(.plain)
-                .disabled(customReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isBusy)
-                .accessibilityLabel("Send custom reply")
             }
         }
-        .padding(14)
-        .surface(look, radius: 16)
-        .overlay(
-            RoundedRectangle(cornerRadius: look.radius(16))
-                .strokeBorder(look.palette.amber.opacity(0.5), lineWidth: 1)
-        )
+        .padding(.vertical, 5)
+        .padding(.leading, Metrics.row)
+        .overlay(alignment: .leading) {
+            Capsule().fill(look.palette.amber.opacity(0.75)).frame(width: 2)
+        }
     }
 
     private func sendCustom() {
-        let reply = customReply.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !reply.isEmpty else { return }
+        let choice: String?
+        do {
+            choice = try askTextAnswer(ask: ask, draft: customReply)
+        } catch {
+            model.showToast(error.localizedDescription, tone: .warn)
+            return
+        }
+        guard let choice else { return }
         customReply = ""
-        Task { await model.answerAsk(ask, choice: reply) }
+        Task { await model.answerAsk(ask, choice: choice) }
     }
 }
 

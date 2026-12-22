@@ -46,8 +46,8 @@ internal struct JobDetailSheet: View {
 
                     if let skip = job.skipReason, !skip.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("SKIP REASON")
-                                .mono(11, .bold)
+                            Text("Skip reason")
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(look.palette.mute)
                             Text(skip)
                                 .mono(12)
@@ -64,8 +64,8 @@ internal struct JobDetailSheet: View {
 
                     if let summary = job.lastSummary, !summary.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("LAST SUMMARY")
-                                .mono(11, .bold)
+                            Text("Last summary")
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(look.palette.mute)
                             Text(summary)
                                 .ui(13, .regular, look)
@@ -79,8 +79,8 @@ internal struct JobDetailSheet: View {
                     if let tail = outputTail {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text("LAST OUTPUT TAIL")
-                                    .mono(11, .bold)
+                                Text("Recent output")
+                                    .font(.footnote.weight(.semibold))
                                     .foregroundStyle(look.palette.mute)
                                 Spacer()
                                 Button("Copy") {
@@ -170,7 +170,7 @@ internal struct JobDetailSheet: View {
             } label: {
                 HStack(spacing: 6) {
                     if effective.isRunning {
-                        ProgressView().controlSize(.small)
+                        WorkSignal(model: model, moving: model.runningJob(effective.activeLane, paused: job.repoPaused))
                     } else {
                         Image(systemName: "play.fill")
                             .font(.system(size: 11, weight: .bold))
@@ -192,7 +192,7 @@ internal struct JobDetailSheet: View {
                     model.jumpToLane(named: laneName)
                 } label: {
                     Label("Lane Log", systemImage: "terminal")
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(look.palette.cyan)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
@@ -207,7 +207,7 @@ internal struct JobDetailSheet: View {
                     model.openJobIssue(openIssue, repo: job.repo)
                 } label: {
                     Label("Issue #\(openIssue.number)", systemImage: "number")
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(look.palette.link)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
@@ -222,8 +222,8 @@ internal struct JobDetailSheet: View {
 
     private var metricsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("RATCHET METRICS (\(job.metrics.count))")
-                .mono(11, .bold)
+            Text("Ratchet metrics (\(job.metrics.count))")
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(look.palette.mute)
 
             ForEach(job.metrics) { metric in
@@ -257,8 +257,8 @@ internal struct JobDetailSheet: View {
 
     private var recentRunsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("RECENT RUNS (\(recentEvents.count))")
-                .mono(11, .bold)
+            Text("Recent runs (\(recentEvents.count))")
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(look.palette.mute)
 
             ForEach(recentEvents) { ev in

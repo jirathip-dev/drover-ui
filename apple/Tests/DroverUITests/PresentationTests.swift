@@ -1,0 +1,77 @@
+import DroverFFI
+@testable import DroverUI
+import Foundation
+import Testing
+
+@Suite("Shared presentation")
+struct PresentationTests {
+    @Test func eventColorsMatchAcrossTheListAndDetail() {
+        #expect(eventTone(kind: "checks-fail") == .bad)
+        #expect(eventTone(kind: "merged") == .ok)
+        #expect(eventTone(kind: "ask-answered") == .ok)
+        #expect(eventTone(kind: "rate-limited") == .warn)
+        #expect(eventTone(kind: "review-start") == .purple)
+        #expect(eventTone(kind: "other") == .muted)
+    }
+
+    @Test func preserveNativeToolStatesAndTokens() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let raw = try String(contentsOf: root.appendingPathComponent("design/output.txt"), encoding: .utf8)
+        let blocks = activityBlocks(raw: raw, lane: true, diff: false)
+        #expect(blocks.first?.kind == "prompt")
+        #expect(blocks.filter { $0.kind == "tool" }.map(\.status) == ["completed", "failed"])
+        #expect(blocks.contains { $0.kind == "error" && $0.lines.first?.text == "error: assertion failed" })
+        let source = try #require(blocks.first { $0.kind == "code" })
+        let tokens = source.lines.flatMap(\.spans)
+        #expect(tokens.contains { $0.ink == "keyword" && $0.text == "fn" })
+        #expect(tokens.contains { $0.ink == "string" && $0.text.contains("ไทย") })
+        #expect(blocks.first { $0.kind == "diff" }?.lines.map(\.kind) == ["meta", "del", "add"])
+    }
+
+    @Test func approvalAnswersUseTheSharedContract() throws {
+        let approval = FfiAskRecord(
+            id: "a1", repo: "atlas", issue: 7, kind: "design-approval", question: "Ship it?",
+            options: ["Approve design", "Request revisions", "Park", "Split it"], status: "open",
+            answer: nil, answeredBy: nil, createdAt: 1, answeredAt: nil, images: []
+        )
+        #expect(askIsApproval(ask: approval))
+        #expect(askButtons(ask: approval).map(\.answer) == ["1", "3", "4"])
+        #expect(askButtons(ask: approval).map(\.label) == ["Approve design", "Park", "Split it"])
+        #expect(try askTextAnswer(ask: approval, draft: " tighten scope ") == "Request revisions: tighten scope")
+        #expect(throws: FfiError.self) { try askTextAnswer(ask: approval, draft: " ") }
+        let plain = FfiAskRecord(
+            id: "a2", repo: "atlas", issue: nil, kind: "question", question: "Pick one",
+            options: ["Yes", "No"], status: "open",
+            answer: nil, answeredBy: nil, createdAt: 1, answeredAt: nil, images: []
+        )
+        #expect(askButtons(ask: plain).map(\.answer) == ["1", "2"])
+        #expect(try askTextAnswer(ask: plain, draft: " free ") == "free")
+    }
+
+    @Test func laneRunsSurviveCompletionButNotReplacement() {
+        func lane(_ state: String, _ since: Int64, exit: Int32? = nil) -> FfiLaneInfo {
+            FfiLaneInfo(
+                name: "drv-1", repo: "atlas", issue: 7, role: "impl", state: state, cwd: "/w", exit: exit,
+                acp: nil, account: nil, model: nil, effort: nil, since: since, tokS: nil, rssBytes: nil,
+                cpuPct: nil, branch: nil, prNumber: nil, isLive: state == "running"
+            )
+        }
+        let done = [lane("done", 160, exit: 0)]
+        let run = runObserve(run: runBindLane(lane: lane("running", 100)), lanes: done)
+        #expect(runCurrent(run: run, lanes: done) == done.first)
+        #expect(!runReplaced(run: run, lanes: done))
+        let next = [lane("running", 200)]
+        #expect(runCurrent(run: run, lanes: next) == nil)
+        #expect(runObserve(run: run, lanes: next).phase == .replaced)
+    }
+
+    @Test func anvilLinksResolveForRemoteDevices() {
+        let url = forgeUrl(
+            kind: .pull, repo: "atlas", number: 14, url: "http://127.0.0.1:7781/api/v1/repos/atlas/pulls/14",
+            provider: "anvil", slug: "", base: "", pageHost: "mini.tail.ts.net"
+        )
+        #expect(url == "https://mini.tail.ts.net:3443/atlas/pulls/14")
+    }
+}

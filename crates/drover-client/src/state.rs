@@ -36,6 +36,9 @@ pub struct BoardSnapshot {
     pub asks: Vec<AskRecord>,
     pub events: Vec<EventRecord>,
     pub issues: Vec<FleetIssue>,
+    /// Closed issues carrying an `epic:` label, counted toward each epic's merged progress.
+    #[serde(default)]
+    pub closed_epic_issues: Vec<FleetIssue>,
     pub setup: Option<SetupSnapshot>,
     /// Transient fetch error from `GET /api/v1/setup` (`None` on success or `404`/`405`/`501` unsupported). When `Some`, [`BoardState::reduce`] preserves any previously loaded `setup` instead of clearing it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -63,6 +66,7 @@ impl Default for BoardSnapshot {
             asks: Vec::new(),
             events: Vec::new(),
             issues: Vec::new(),
+            closed_epic_issues: Vec::new(),
             setup: None,
             setup_error: None,
             jobs: None,

@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Move the browser board to Leptos with a shared Rust client. Keep the tab or repo name in the header,
+  distinguish current dependencies from past holds, and show formatted lane Activity alongside Raw output.
+
 - Refresh Light and Dark appearance, navigation and Whisper app icons.
 
 ### Added

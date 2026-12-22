@@ -282,6 +282,12 @@ impl DroverFfiClient {
         .await
     }
 
+    /// Marks a pull request ready. This does not merge, approve or link it.
+    pub async fn mark_pr_ready(&self, repo: String, number: u64) -> Result<(), FfiError> {
+        self.call(move |c| async move { c.mark_pr_ready(&repo, number).await.map(|_| ()) })
+            .await
+    }
+
     /// `POST /api/v1/queue`.
     pub async fn queue_add(
         &self,
@@ -373,6 +379,17 @@ impl DroverFfiClient {
     /// `POST /api/v1/lanes/{name}/kill`.
     pub async fn lane_kill(&self, name: String, actor: Option<String>) -> Result<FfiLaneActionResult, FfiError> {
         self.call(move |c| async move { c.lane_kill(&name, actor.as_deref()).await })
+            .await
+    }
+
+    /// Re-reads lanes and sends stop or kill only while `run` still owns the lane name.
+    pub async fn lane_control_bound(
+        &self,
+        run: crate::links::FfiRunBinding,
+        kill: bool,
+        actor: Option<String>,
+    ) -> Result<FfiLaneActionResult, FfiError> {
+        self.call(move |c| async move { c.lane_control_bound(&run.into(), kill, actor.as_deref()).await })
             .await
     }
 

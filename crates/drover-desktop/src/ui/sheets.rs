@@ -18,6 +18,8 @@ use super::style::{
     between, bold, bracket_btn, btn, card, chip, col, empty_line, fg, fg_bold, hsla, muted, pill, row, section_heading,
     tone_hsla, toned, wrap_row,
 };
+use super::style::{glyph, list_row};
+use drover_client::icons::Icon;
 
 fn scrim_overlay(palette: &Palette) -> Div {
     div()
@@ -34,6 +36,7 @@ fn scrim_overlay(palette: &Palette) -> Div {
 pub(crate) fn render_active_sheet(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Option<Div> {
     let sheet = app.ui.sheet.as_ref()?;
     let title = sheet_title(sheet);
+    let log = matches!(sheet, ActiveSheet::LaneTail(_));
     let body = match sheet {
         ActiveSheet::Issue(st) => issue::render_issue_sheet(app, st, palette, cx),
         ActiveSheet::NewIssue(st) => issue::render_new_issue_sheet(app, st, palette, cx),
@@ -53,6 +56,7 @@ pub(crate) fn render_active_sheet(app: &DroverApp, palette: &Palette, cx: &mut C
         scrim_overlay(palette).child(
             div()
                 .w(px(760.0))
+                .when(log, |s| s.h(px(730.)))
                 .max_w_full()
                 .max_h_full()
                 .rounded(px(8.0))
@@ -62,13 +66,14 @@ pub(crate) fn render_active_sheet(app: &DroverApp, palette: &Palette, cx: &mut C
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .child(render_sheet_header(&title, palette, cx))
+                .child(render_sheet_header(sheet, &title, palette, cx))
                 .child(
                     div()
                         .id("sheet-scroll")
                         .flex_1()
-                        .overflow_y_scroll()
-                        .p(px(14.0))
+                        .min_h(px(0.))
+                        .when(!log, gpui::StatefulInteractiveElement::overflow_y_scroll)
+                        .p(px(drover_client::presentation::fleet::SHEET_SPACE))
                         .child(body),
                 ),
         ),
@@ -78,19 +83,19 @@ pub(crate) fn render_active_sheet(app: &DroverApp, palette: &Palette, cx: &mut C
 fn sheet_title(sheet: &ActiveSheet) -> String {
     match sheet {
         ActiveSheet::Issue(s) => format!("{}#{}", s.repo, s.number),
-        ActiveSheet::NewIssue(_) => "new issue".to_owned(),
-        ActiveSheet::Backlog(b) => format!("backlog · {}", b.repo),
-        ActiveSheet::Fleets => "fleets".to_owned(),
-        ActiveSheet::Limits { .. } => "limits & usage".to_owned(),
-        ActiveSheet::Setup { .. } => "setup · readiness gaps".to_owned(),
-        ActiveSheet::Event(e) => format!("event #{} · {}", e.event.seq, e.event.kind),
-        ActiveSheet::LaneTail(l) => format!("lane · {}", l.name),
-        ActiveSheet::JobDetail { repo, job } => format!("job · {repo}/{job}"),
-        ActiveSheet::Settings(_) => "settings".to_owned(),
+        ActiveSheet::NewIssue(_) => "New issue".to_owned(),
+        ActiveSheet::Backlog(b) => format!("Backlog · {}", b.repo),
+        ActiveSheet::Fleets => "All repos".to_owned(),
+        ActiveSheet::Limits { .. } => "Limits & usage".to_owned(),
+        ActiveSheet::Setup { .. } => "Setup · readiness gaps".to_owned(),
+        ActiveSheet::Event(e) => format!("Event #{} · {}", e.event.seq, e.event.kind),
+        ActiveSheet::LaneTail(_) => "Lane".to_owned(),
+        ActiveSheet::JobDetail { repo, job } => format!("Job · {repo}/{job}"),
+        ActiveSheet::Settings(_) => "Settings".to_owned(),
     }
 }
 
-fn render_sheet_header(title: &str, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
+fn render_sheet_header(sheet: &ActiveSheet, title: &str, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     between(8.0)
         .w_full()
         .px(px(14.0))
@@ -98,9 +103,25 @@ fn render_sheet_header(title: &str, palette: &Palette, cx: &mut Context<DroverAp
         .bg(hsla(palette.card))
         .border_b_1()
         .border_color(hsla(palette.line))
-        .child(fg_bold(title.to_owned(), 13.0, palette))
         .child(
-            btn("sheet-close", "close (esc)", palette, Some(Tone::Muted)).on_click(cx.listener(|this, _, _, cx| {
+            row(8.)
+                .child(glyph(
+                    match sheet {
+                        ActiveSheet::Issue(_) | ActiveSheet::NewIssue(_) => Icon::Queue,
+                        ActiveSheet::Backlog(_) | ActiveSheet::Fleets => Icon::Repo,
+                        ActiveSheet::Setup { .. } | ActiveSheet::Limits { .. } => Icon::Setup,
+                        ActiveSheet::Event(_) => Icon::Events,
+                        ActiveSheet::LaneTail(_) => Icon::Lanes,
+                        ActiveSheet::JobDetail { .. } => Icon::Ops,
+                        ActiveSheet::Settings(_) => Icon::Settings,
+                    },
+                    hsla(palette.mute),
+                    16.,
+                ))
+                .child(fg_bold(title.to_owned(), 15.0, palette)),
+        )
+        .child(
+            btn("sheet-close", "Close  ⎋", palette, Some(Tone::Muted)).on_click(cx.listener(|this, _, _, cx| {
                 this.ui.close_sheet();
                 cx.notify();
             })),
@@ -112,43 +133,55 @@ fn render_fleets_sheet(app: &DroverApp, palette: &Palette, cx: &mut Context<Drov
     if repos.is_empty() {
         return div().child(empty_line("no repositories configured on this server", palette));
     }
-    repos.iter().fold(col(8.0), |c, r| {
-        let (name, paused) = (r.name.clone(), r.paused);
-        let meta = format!(
-            "{} · {} · in flight {} · queued {}",
-            r.provider, r.integration, r.in_flight, r.queued
-        );
-        let (lbl, tone) = if paused {
-            ("resume", Tone::Ok)
-        } else {
-            ("pause", Tone::Warn)
-        };
-        c.child(
-            card(palette, None)
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    col(3.0)
-                        .child(
-                            row(6.0)
-                                .child(fg_bold(r.name.clone(), 13.0, palette))
-                                .when(paused, |rw| rw.child(pill("paused", hsla(palette.warn)))),
-                        )
-                        .child(muted(meta, 11.0, palette)),
-                )
-                .child(
-                    btn(format!("flt-pause-{name}"), lbl, palette, Some(tone)).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            let actor = this.ui.effective_actor().to_owned();
-                            this.backend.set_repo_paused(name.clone(), !paused, actor);
-                            cx.notify();
-                        },
-                    )),
-                ),
-        )
+    [false, true].into_iter().fold(col(4.), |mut stack, paused_group| {
+        if !repos.iter().any(|r| r.paused == paused_group) {
+            return stack;
+        }
+        stack = stack.child(section_heading(
+            if paused_group { "Paused" } else { "Enabled" },
+            Tone::Muted,
+            palette,
+        ));
+        repos.iter().filter(|r| r.paused == paused_group).fold(stack, |c, r| {
+            let (name, paused) = (r.name.clone(), r.paused);
+            let counts = format!("{} in progress · {} queued", r.in_flight, r.queued);
+            let meta = [r.provider.as_str(), r.integration.as_str(), counts.as_str()]
+                .into_iter()
+                .filter(|value| !value.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let (lbl, tone) = if paused {
+                ("Resume", Tone::Ok)
+            } else {
+                ("Pause", Tone::Warn)
+            };
+            c.child(
+                list_row(format!("repo-item-{name}"), palette)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        col(3.0)
+                            .child(
+                                row(6.0)
+                                    .child(fg_bold(r.name.clone(), 13.0, palette))
+                                    .when(paused, |rw| rw.child(pill("paused", hsla(palette.warn)))),
+                            )
+                            .child(muted(meta, 11.0, palette)),
+                    )
+                    .child(
+                        btn(format!("flt-pause-{name}"), lbl, palette, Some(tone)).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                let actor = this.ui.effective_actor().to_owned();
+                                this.backend.set_repo_paused(name.clone(), !paused, actor);
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+        })
     })
 }
 
@@ -405,7 +438,7 @@ fn render_settings_quick_links(app: &DroverApp, palette: &Palette, cx: &mut Cont
     let setup = normalize_setup(app.ui.board.snapshot.setup.as_ref(), &app.ui.board.snapshot.issues);
     wrap_row(8.0)
         .child(
-            btn("set-open-limits", "limits & usage →", palette, Some(Tone::Cyan)).on_click(cx.listener(
+            btn("set-open-limits", "Limits & usage →", palette, Some(Tone::Cyan)).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.ui.open_sheet(ActiveSheet::Limits {
                         signed_out_expanded: HashSet::new(),
@@ -570,7 +603,9 @@ pub(crate) fn render_lightbox(lb: &LightboxState, palette: &Palette, cx: &mut Co
 
     scrim_overlay(palette).child(
         card(palette, Some(Tone::Cyan))
-            .max_w(px(780.0))
+            .w(px(760.0))
+            .max_w_full()
+            .max_h_full()
             .flex()
             .flex_col()
             .gap(px(10.0))
@@ -616,7 +651,12 @@ fn render_lightbox_body(lb: &LightboxState, name: &str, palette: &Palette) -> gp
         toned(err.clone(), 12.0, Tone::Bad, palette).into_any_element()
     } else if let Some(bytes) = lb.loaded.get(name) {
         let image = Arc::new(Image::from_bytes(detect_image_format(bytes, name), bytes.clone()));
-        img(image).max_w(px(720.0)).max_h(px(480.0)).into_any_element()
+        img(image)
+            .w_full()
+            .h(px(420.0))
+            .max_h_full()
+            .object_fit(gpui::ObjectFit::Contain)
+            .into_any_element()
     } else {
         empty_line("no image bytes loaded", palette)
     }

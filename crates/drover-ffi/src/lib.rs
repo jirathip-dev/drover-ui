@@ -2,7 +2,9 @@ uniffi::setup_scaffolding!();
 
 pub mod client;
 pub mod error;
+pub mod links;
 pub mod models;
+pub mod presentation;
 pub mod sse;
 pub mod stream;
 
@@ -30,4 +32,11 @@ pub fn event_in_group(kind: &str, data_json: &str, group: &str) -> bool {
         .flatten();
     let body = data.as_ref().and_then(|d| d.get("body")?.as_str()).unwrap_or_default();
     drover_client::event_in_group(kind, body, group)
+}
+
+/// Semantic event color, shared by list rows and detail views.
+#[uniffi::export]
+#[must_use]
+pub fn event_tone(kind: &str) -> models::FfiTone {
+    drover_client::presentation::board::event_tone(kind).into()
 }

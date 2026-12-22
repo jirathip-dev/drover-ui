@@ -1,14 +1,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use drover_client::{
-    EventRecord, FleetIssue, JobInfo, JobMetric, JobOpenIssue, LaneInfo, RepoStatus, SetupGap, SetupSnapshot,
-};
+use crate::{EventRecord, FleetIssue, JobInfo, JobMetric, JobOpenIssue, LaneInfo, RepoStatus, SetupGap, SetupSnapshot};
 use serde_json::Value;
 
 use super::{Tone, fmt_compact_dur};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EffectiveJobStatus {
+pub struct EffectiveJobStatus {
     pub status: &'static str,
     pub active_lane: Option<String>,
     pub is_running: bool,
@@ -16,14 +14,14 @@ pub(crate) struct EffectiveJobStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct JobTiming {
+pub struct JobTiming {
     pub last_text: String,
     pub next_text: String,
     pub due: bool,
 }
 
 #[must_use]
-pub(crate) fn is_job_lane_live(lane: &LaneInfo) -> bool {
+pub fn is_job_lane_live(lane: &LaneInfo) -> bool {
     if lane.exit.is_some() {
         return false;
     }
@@ -34,7 +32,8 @@ pub(crate) fn is_job_lane_live(lane: &LaneInfo) -> bool {
     )
 }
 
-pub(crate) fn saved_job_status(raw: &str) -> Option<&'static str> {
+#[must_use]
+pub fn saved_job_status(raw: &str) -> Option<&'static str> {
     match raw {
         "ok" | "pass" | "success" => Some("ok"),
         "error" | "err" | "fail" | "failed" => Some("error"),
@@ -44,7 +43,7 @@ pub(crate) fn saved_job_status(raw: &str) -> Option<&'static str> {
 }
 
 #[must_use]
-pub(crate) fn has_live_job_lane(repo: &str, job_name: &str, active_lane: Option<&str>, lanes: &[LaneInfo]) -> bool {
+pub fn has_live_job_lane(repo: &str, job_name: &str, active_lane: Option<&str>, lanes: &[LaneInfo]) -> bool {
     let expected_lane = format!("drv-{repo}-job-{job_name}");
     let job_lane = active_lane.unwrap_or("").trim();
     lanes.iter().any(|l| {
@@ -103,10 +102,10 @@ fn pick_job_lane<'a>(candidates: &[&'a LaneInfo], preferred_name: &str) -> Optio
 }
 
 #[must_use]
-pub(crate) fn effective_job_status(
+pub fn effective_job_status(
     job: &JobInfo,
     lanes: &[LaneInfo],
-    running_keys: &HashSet<String>,
+    running_keys: &HashSet<String, impl std::hash::BuildHasher>,
 ) -> EffectiveJobStatus {
     let key = format!("{}/{}", job.repo, job.job);
     let expected_lane = format!("drv-{}-job-{}", job.repo, job.job);
@@ -161,7 +160,7 @@ pub(crate) fn effective_job_status(
 }
 
 #[must_use]
-pub(crate) fn job_timing(job: &JobInfo, now_sec: i64, is_running: bool) -> JobTiming {
+pub fn job_timing(job: &JobInfo, now_sec: i64, is_running: bool) -> JobTiming {
     let last_text = match job.last_run_at.filter(|&ts| ts > 0) {
         Some(ts) => {
             let delta = u64::try_from(now_sec.saturating_sub(ts).max(0)).unwrap_or(0);
@@ -240,7 +239,7 @@ fn next_from_target(last_text: String, target: i64, now_sec: i64) -> JobTiming {
 }
 
 #[must_use]
-pub(crate) fn job_tone_tag(job: &JobInfo) -> Option<(String, Tone)> {
+pub fn job_tone_tag(job: &JobInfo) -> Option<(String, Tone)> {
     if job.ratchet || job.kind == "ratchet" {
         return Some(("ratchet".to_owned(), Tone::Purple));
     }
@@ -255,7 +254,7 @@ pub(crate) fn job_tone_tag(job: &JobInfo) -> Option<(String, Tone)> {
 }
 
 #[must_use]
-pub(crate) fn job_open_issue(job: &JobInfo) -> Option<JobOpenIssue> {
+pub fn job_open_issue(job: &JobInfo) -> Option<JobOpenIssue> {
     let oi = job.open_issue.as_ref()?;
     match oi {
         Value::Number(n) => n.as_u64().filter(|&v| v > 0).map(|number| JobOpenIssue {
@@ -280,14 +279,14 @@ pub(crate) fn job_open_issue(job: &JobInfo) -> Option<JobOpenIssue> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MetricTrend {
+pub struct MetricTrend {
     pub label: String,
     pub prev_text: String,
     pub tone: Tone,
 }
 
 #[must_use]
-pub(crate) fn metric_trend(metric: &JobMetric) -> MetricTrend {
+pub fn metric_trend(metric: &JobMetric) -> MetricTrend {
     let val_num = metric.value.as_ref().and_then(Value::as_f64);
     let prev_num = metric.prev_value.as_ref().and_then(Value::as_f64);
     let val_text = fmt_metric_value(metric.value.as_ref(), &metric.unit);
@@ -358,7 +357,7 @@ fn fmt_metric_value(val: Option<&Value>, unit: &str) -> String {
 }
 
 #[derive(Debug)]
-pub(crate) struct RepoJobGroup<'a> {
+pub struct RepoJobGroup<'a> {
     pub repo: String,
     pub paused: bool,
     pub jobs: Vec<&'a JobInfo>,
@@ -367,11 +366,11 @@ pub(crate) struct RepoJobGroup<'a> {
 }
 
 #[must_use]
-pub(crate) fn group_jobs_by_repo<'a>(
+pub fn group_jobs_by_repo<'a>(
     jobs: &'a [JobInfo],
     repos: &[RepoStatus],
     lanes: &[LaneInfo],
-    running_keys: &HashSet<String>,
+    running_keys: &HashSet<String, impl std::hash::BuildHasher>,
     now_sec: i64,
 ) -> (Vec<RepoJobGroup<'a>>, Vec<RepoJobGroup<'a>>) {
     let status_by_name: HashMap<&str, &RepoStatus> = repos.iter().map(|r| (r.name.as_str(), r)).collect();
@@ -428,7 +427,7 @@ pub(crate) fn group_jobs_by_repo<'a>(
 }
 
 #[must_use]
-pub(crate) fn job_events_for<'a>(events: &'a [EventRecord], repo: &str, job: &str) -> Vec<&'a EventRecord> {
+pub fn job_events_for<'a>(events: &'a [EventRecord], repo: &str, job: &str) -> Vec<&'a EventRecord> {
     let target = format!("job-{job}");
     let mut out: Vec<&'a EventRecord> = events
         .iter()
@@ -439,7 +438,7 @@ pub(crate) fn job_events_for<'a>(events: &'a [EventRecord], repo: &str, job: &st
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum SetupFilter {
+pub enum SetupFilter {
     #[default]
     All,
     Required,
@@ -447,7 +446,7 @@ pub(crate) enum SetupFilter {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct NormalizedGap {
+pub struct NormalizedGap {
     pub id: String,
     pub repo: String,
     pub gap: String,
@@ -460,7 +459,7 @@ pub(crate) struct NormalizedGap {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct NormalizedSetup {
+pub struct NormalizedSetup {
     pub available: bool,
     pub scanned_repos: usize,
     pub scanned_at: Option<i64>,
@@ -472,7 +471,7 @@ pub(crate) struct NormalizedSetup {
 }
 
 #[must_use]
-pub(crate) fn normalize_setup(raw: Option<&SetupSnapshot>, issues: &[FleetIssue]) -> NormalizedSetup {
+pub fn normalize_setup(raw: Option<&SetupSnapshot>, issues: &[FleetIssue]) -> NormalizedSetup {
     let Some(snap) = raw else {
         return NormalizedSetup::default();
     };
