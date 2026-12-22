@@ -1,5 +1,3 @@
-//! Pure-Rust desktop UI controller state managing tabs, filters, asks, sheets, and lightbox.
-
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -8,22 +6,17 @@ use drover_client::{
     QueueEntry, RecentDoneItem, RepoStatus, SetupSnapshot, merge_events,
 };
 
-use crate::model::config::{LaunchOverrides, OriginToken, Prefs, SceneLight, Tab, normalize_done_hours};
+use crate::model::config::{LaunchOverrides, OriginToken, Prefs, Tab, normalize_done_hours};
 use crate::model::fmt::board::{EventFilter, IssueSheetActions, issue_sheet_actions, pick_queue_entry};
 use crate::model::fmt::ops::{SetupFilter, effective_job_status, has_live_job_lane, saved_job_status};
-use crate::model::fmt::{Tone, now_unix_secs, parse_labels, resolve_ask_text_reply};
-use crate::model::scene::{SceneRepoMode, SceneRepoModePill, ordered_scene_repos, scene_repo_mode_pill};
+use crate::model::fmt::{Tone, now_unix_secs, parse_labels, queue_key, resolve_ask_text_reply};
 use crate::model::theme::Palette;
 use crate::model::updater::UpdateState;
 
-/// Bounded hold window retaining an optimistic job-run lock after `POST /run` succeeds (or 409s)
-/// while waiting for the server to report a live lane or completed run (matches web `JOB_RUN_HOLD_MS`).
 pub(crate) const JOB_RUN_HOLD_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Duration for which a snoozed ask card stays hidden (15 minutes).
 pub(crate) const ASK_SNOOZE_SECS: i64 = 900;
 
-/// Identifies which editable text field currently owns keyboard input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum InputTarget {
     Search,
@@ -39,14 +32,12 @@ pub(crate) enum InputTarget {
 }
 
 impl InputTarget {
-    /// True if Enter inserts a newline instead of submitting.
     #[must_use]
     pub(crate) const fn is_multiline(&self) -> bool {
         matches!(self, Self::NewIssueBody)
     }
 }
 
-/// Active filter mode on the Queue tab.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum QueueFilter {
     #[default]
@@ -55,14 +46,12 @@ pub(crate) enum QueueFilter {
     Paused,
 }
 
-/// Ephemeral feedback banner displayed at the top of the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ToastBanner {
     pub message: String,
     pub tone: Tone,
 }
 
-/// Issue Detail sheet state (queue entry, open issue, or recently merged item).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct IssueSheetState {
     pub repo: String,
@@ -81,8 +70,7 @@ pub(crate) struct IssueSheetState {
     pub extra_events_error: Option<String>,
 }
 
-/// New Issue modal form state.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct NewIssueState {
     pub repo: String,
     pub title: String,
@@ -92,7 +80,6 @@ pub(crate) struct NewIssueState {
     pub submitting: bool,
 }
 
-/// Backlog drawer state (`GET /api/v1/repos/{repo}/issues`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BacklogSheetState {
     pub repo: String,
@@ -104,7 +91,6 @@ pub(crate) struct BacklogSheetState {
     pub queued_now: HashSet<u64>,
 }
 
-/// Structured Events drawer state (`#56`: PR summary, inline diff viewer, collapsed raw JSON).
 #[allow(
     clippy::struct_excessive_bools,
     reason = "tracks independent async load and disclosure states for PR, diff, and raw JSON"
@@ -122,7 +108,6 @@ pub(crate) struct EventSheetState {
     pub raw_json_expanded: bool,
 }
 
-/// Lane detail & live log tail sheet state (`#48`: stop / 2-step kill confirmation).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LaneTailState {
     pub name: String,
@@ -132,8 +117,7 @@ pub(crate) struct LaneTailState {
     pub kill_confirm: bool,
 }
 
-/// Settings modal state (`#47`: connection, limits/setup entries, collapsible 16 schemes, 5 packs).
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct SettingsSheetState {
     pub url: String,
     pub token: String,
@@ -156,8 +140,7 @@ impl std::fmt::Debug for SettingsSheetState {
     }
 }
 
-/// Resolved connection parameters prepared from the active Settings sheet.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SettingsSubmission {
     pub url: String,
     pub actor: String,
@@ -165,24 +148,12 @@ pub(crate) struct SettingsSubmission {
 }
 
 impl SettingsSubmission {
-    /// Returns the bearer token only if bound to [`Self::url`]'s origin.
     #[must_use]
     pub(crate) fn bearer_token(&self) -> Option<&str> {
         self.credential.as_ref().and_then(|c| c.for_url(&self.url))
     }
 }
 
-impl std::fmt::Debug for SettingsSubmission {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SettingsSubmission")
-            .field("url", &self.url)
-            .field("actor", &self.actor)
-            .field("credential", &self.credential)
-            .finish()
-    }
-}
-
-/// Active modal/drawer sheet displayed over the board.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ActiveSheet {
     Issue(IssueSheetState),
@@ -197,7 +168,6 @@ pub(crate) enum ActiveSheet {
     Settings(SettingsSheetState),
 }
 
-/// Image lightbox viewer for Ask mockup attachments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LightboxState {
     pub ask_id: String,
@@ -209,19 +179,15 @@ pub(crate) struct LightboxState {
 }
 
 impl LightboxState {
-    /// Name of the currently displayed image attachment.
     #[must_use]
     pub(crate) fn current_image(&self) -> Option<&str> {
         self.images.get(self.index).map(String::as_str)
     }
 
-    /// Moves to the next image, wrapping around.
     pub(crate) fn step(&mut self, delta: isize) {
-        self.index = wrap_lightbox_index(self.index, self.images.len(), delta);
+        self.index = step_index(self.index, self.images.len(), delta);
     }
 
-    /// Applies an async image load result, caching any fetched bytes for this ask and updating
-    /// `loading`/`error` only when `image_name` matches the currently displayed image.
     pub(crate) fn on_image_loaded(&mut self, ask_id: &str, image_name: &str, result: Result<Vec<u8>, String>) {
         if self.ask_id != ask_id {
             return;
@@ -235,26 +201,12 @@ impl LightboxState {
                     self.error = None;
                 }
             }
-            Err(err) => {
-                if is_current {
-                    self.loading = false;
-                    self.error = Some(err);
-                }
+            Err(err) if is_current => {
+                self.loading = false;
+                self.error = Some(err);
             }
+            Err(_) => {}
         }
-    }
-}
-
-const fn wrap_lightbox_index(index: usize, len: usize, delta: isize) -> usize {
-    if len == 0 {
-        return index;
-    }
-    if delta < 0 {
-        if index == 0 { len - 1 } else { index - 1 }
-    } else if index + 1 == len {
-        0
-    } else {
-        (index + 1) % len
     }
 }
 
@@ -269,19 +221,17 @@ mod kani_proofs {
         let delta: isize = kani::any();
         if len == 0 {
             kani::assume(init_idx == 0);
-            assert_eq!(wrap_lightbox_index(init_idx, 0, delta), 0);
+            assert_eq!(step_index(init_idx, 0, delta), 0);
         } else {
             kani::assume(init_idx < len);
-            let next = wrap_lightbox_index(init_idx, len, delta);
+            let next = step_index(init_idx, len, delta);
             assert!(next < len);
-            let back = wrap_lightbox_index(next, len, if delta < 0 { 1 } else { -1 });
+            let back = step_index(next, len, if delta < 0 { 1 } else { -1 });
             assert_eq!(back, init_idx);
         }
     }
 }
 
-/// Tracks an accepted or in-flight single-job run until execution is confirmed, completion is observed,
-/// or the bounded hold timeout expires.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PendingJobRun {
     pub repo: String,
@@ -292,12 +242,11 @@ pub(crate) struct PendingJobRun {
     pub expires_at: Option<Instant>,
 }
 
-/// Complete client-side UI state for `drover-desktop`.
 #[allow(
     clippy::struct_excessive_bools,
     reason = "tracks independent async loading, drive-in-flight, and event pagination flags"
 )]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct UiState {
     pub board: BoardState,
     pub session_id: u64,
@@ -309,12 +258,12 @@ pub(crate) struct UiState {
     pub search: String,
     pub issue_limit: usize,
     pub event_filter: EventFilter,
-    pub scene_repo_idx: usize,
-    pub scene_repo_mode: SceneRepoMode,
     pub snoozed_asks: HashMap<String, i64>,
     pub ask_drafts: HashMap<String, String>,
     pub ask_feedback_open: HashSet<String>,
     pub ask_submitting: HashSet<String>,
+    pub dependencies: bool,
+    pub confirm_link: Option<(String, u64, u64)>,
     pub epic_collapsed: HashSet<String>,
     pub job_running: HashSet<String>,
     pub job_run_pending: HashMap<String, PendingJobRun>,
@@ -330,11 +279,8 @@ pub(crate) struct UiState {
     pub events_cap_reached: bool,
     /// Widest fallback `limit` queried for the active event filter when an older server ignores `before_seq`.
     pub events_fallback_limit: usize,
-    /// Widest fallback `limit` queried for all-repos events (`board.snapshot.events`), retained across
-    /// repo-filter switches until history is replaced or the client reconnects.
     all_repos_events_fallback_limit: usize,
-    /// Older events loaded while `repo_filter` is non-empty, kept separate from the all-repos
-    /// `board.snapshot.events` so filtered pagination never leaves cross-repo holes.
+    /// Older events loaded while `repo_filter` is non-empty, kept separate from the all-repos `board.snapshot.events` so filtered pagination never leaves cross-repo holes.
     pub repo_older_events: Vec<EventRecord>,
     pub toast: Option<ToastBanner>,
     pub sheet: Option<ActiveSheet>,
@@ -345,7 +291,6 @@ pub(crate) struct UiState {
     pub update: UpdateState,
 }
 
-/// Payload returned by [`crate::model::backend::DesktopBackend::load_older_events`].
 #[derive(Debug)]
 pub(crate) struct OlderEventsResponse {
     pub repo: Option<String>,
@@ -359,94 +304,54 @@ pub(crate) struct OlderEventsResponse {
 }
 
 impl UiState {
-    /// Initializes UI state from persisted preferences and session launch overrides.
     #[must_use]
     pub(crate) fn new(prefs: Prefs, overrides: LaunchOverrides, credential: Option<OriginToken>) -> Self {
         Self {
-            board: BoardState::default(),
             session_id: 1,
             prefs,
             overrides,
             credential,
-            queue_filter: QueueFilter::All,
-            repo_filter: String::new(),
-            search: String::new(),
             issue_limit: 80,
-            event_filter: EventFilter::All,
-            scene_repo_idx: 0,
-            scene_repo_mode: SceneRepoMode::Active,
-            snoozed_asks: HashMap::new(),
-            ask_drafts: HashMap::new(),
-            ask_feedback_open: HashSet::new(),
-            ask_submitting: HashSet::new(),
-            epic_collapsed: HashSet::new(),
-            job_running: HashSet::new(),
-            job_run_pending: HashMap::new(),
             job_run_hold_timeout: JOB_RUN_HOLD_TIMEOUT,
-            ops_busy: HashSet::new(),
-            enqueuing_issues: HashSet::new(),
-            queue_actions_busy: HashSet::new(),
-            lane_actions_busy: HashSet::new(),
-            drive_busy: false,
             loading: true,
-            events_loading_before: None,
-            events_exhausted: false,
-            events_cap_reached: false,
-            events_fallback_limit: 0,
-            all_repos_events_fallback_limit: 0,
-            repo_older_events: Vec::new(),
-            toast: None,
-            sheet: None,
-            sheet_id: 0,
-            lightbox: None,
-            lightbox_id: 0,
-            active_input: None,
-            update: UpdateState::Idle,
+            ..Self::default()
         }
     }
 
-    /// Returns `true` when `session_id` matches the active backend connection.
     #[must_use]
     pub(crate) const fn accepts_session(&self, session_id: u64) -> bool {
         self.session_id == session_id
     }
 
-    /// Effective Drover server URL for the active session.
     #[must_use]
     pub(crate) fn effective_server_url(&self) -> &str {
         self.overrides.server_url.as_deref().unwrap_or(&self.prefs.server_url)
     }
 
-    /// Returns the active session bearer token only if its bound origin matches `url`.
     #[must_use]
     pub(crate) fn token_for_url(&self, url: &str) -> Option<&str> {
         self.credential.as_ref().and_then(|c| c.for_url(url))
     }
 
-    /// Returns the active session bearer token for [`Self::effective_server_url`], if any.
     #[must_use]
     pub(crate) fn active_token(&self) -> Option<&str> {
         self.token_for_url(self.effective_server_url())
     }
 
-    /// Effective actor name sent on write operations.
     #[must_use]
     pub(crate) fn effective_actor(&self) -> &str {
         self.overrides.actor.as_deref().unwrap_or(&self.prefs.actor)
     }
 
-    /// Active colour palette from the chosen colour scheme.
     #[must_use]
     pub(crate) const fn palette(&self) -> Palette {
         self.prefs.scheme.palette()
     }
 
-    /// Clears any active text field focus.
     pub(crate) fn clear_input(&mut self) {
         self.active_input = None;
     }
 
-    /// Focuses `target` only if it belongs to a currently visible, editable control.
     pub(crate) fn focus_input(&mut self, target: InputTarget) -> bool {
         if self.is_input_valid(&target) {
             self.active_input = Some(target);
@@ -456,7 +361,6 @@ impl UiState {
         }
     }
 
-    /// Returns `true` when `ask_id` exists in the current board snapshot and is still open.
     #[must_use]
     pub(crate) fn is_ask_open(&self, ask_id: &str) -> bool {
         self.board
@@ -466,14 +370,13 @@ impl UiState {
             .any(|ask| ask.id == ask_id && ask.is_open())
     }
 
-    /// Returns `true` if `target` belongs to a currently visible, editable view/sheet.
     #[must_use]
     pub(crate) fn is_input_valid(&self, target: &InputTarget) -> bool {
         if self.lightbox.is_some() {
             return false;
         }
         match target {
-            InputTarget::Search => self.sheet.is_none() && !self.prefs.scene_open && self.prefs.tab == Tab::Queue,
+            InputTarget::Search => self.sheet.is_none() && self.prefs.tab == Tab::Queue,
             InputTarget::AskReply(ask_id) => {
                 self.sheet.is_none()
                     && self.is_ask_open(ask_id)
@@ -498,7 +401,6 @@ impl UiState {
         }
     }
 
-    /// Clears `active_input` if its owning sheet or view is no longer visible.
     pub(crate) fn prune_stale_input(&mut self) {
         if self
             .active_input
@@ -509,81 +411,15 @@ impl UiState {
         }
     }
 
-    /// Switches primary tab and exits Scene mode if active.
     pub(crate) fn select_tab(&mut self, tab: Tab) {
         self.prefs.tab = tab;
-        self.prefs.scene_open = false;
         self.clear_input();
     }
 
-    /// Toggles Scene mode on or off.
-    pub(crate) fn toggle_scene(&mut self) {
-        self.prefs.scene_open = !self.prefs.scene_open;
-        self.clear_input();
-    }
-
-    /// Returns the ordered Scene repositories for the active [`SceneRepoMode`].
-    #[must_use]
-    pub(crate) fn ordered_scene_repos(&self) -> Vec<&RepoStatus> {
-        let repos = self
-            .board
-            .snapshot
-            .status
-            .as_ref()
-            .map_or(&[][..], |st| st.repos.as_slice());
-        let open = self.board.open_asks();
-        ordered_scene_repos(repos, &open, self.scene_repo_mode)
-    }
-
-    /// Returns the `[active N]` / `[all M]` Scene chrome pill when both active and paused repos exist.
-    #[must_use]
-    pub(crate) fn scene_repo_mode_pill(&self) -> Option<SceneRepoModePill> {
-        let repos = self
-            .board
-            .snapshot
-            .status
-            .as_ref()
-            .map_or(&[][..], |st| st.repos.as_slice());
-        let open = self.board.open_asks();
-        scene_repo_mode_pill(repos, &open, self.scene_repo_mode)
-    }
-
-    /// Toggles Scene repo filtering between active-only and all repos, preserving the current repo if visible.
-    pub(crate) fn toggle_scene_repo_mode(&mut self) {
-        let cur_name = {
-            let cur = self.ordered_scene_repos();
-            cur.get(self.scene_repo_idx % cur.len().max(1)).map(|r| r.name.clone())
-        };
-        self.scene_repo_mode = self.scene_repo_mode.toggled();
-        let next = self.ordered_scene_repos();
-        self.scene_repo_idx = cur_name
-            .as_deref()
-            .and_then(|name| next.iter().position(|r| r.name == name))
-            .unwrap_or(0);
-    }
-
-    /// Steps the active Scene repo left (`-1`) or right (`+1`).
-    pub(crate) fn step_scene_repo(&mut self, delta: isize) {
-        let count = self.ordered_scene_repos().len();
-        if count == 0 {
-            self.scene_repo_idx = 0;
-            return;
-        }
-        let cur = self.scene_repo_idx % count;
-        self.scene_repo_idx = if delta < 0 {
-            if cur == 0 { count - 1 } else { cur - 1 }
-        } else {
-            (cur + 1) % count
-        };
-    }
-
-    /// Updates `done_hours` (`24`, `72`, `168`).
     pub(crate) fn set_done_hours(&mut self, hours: u64) {
         self.prefs.done_hours = normalize_done_hours(hours);
     }
 
-    /// Sets the active repository filter, resetting per-filter event pagination state while preserving
-    /// fallback pagination bounds for already-retained events.
     pub(crate) fn set_repo_filter(&mut self, repo: impl AsRef<str>) {
         let next = repo.as_ref();
         if self.repo_filter != next {
@@ -592,12 +428,10 @@ impl UiState {
         }
     }
 
-    /// Clears the active repository filter, resetting per-filter event pagination state if one was active.
     pub(crate) fn clear_repo_filter(&mut self) {
         self.set_repo_filter("");
     }
 
-    /// Toggles `repo` as the active repository filter and returns whether it is now active.
     pub(crate) fn toggle_repo_filter(&mut self, repo: &str) -> bool {
         if self.repo_filter == repo {
             self.clear_repo_filter();
@@ -643,17 +477,12 @@ impl UiState {
         }
     }
 
-    /// Effective fallback `limit` for the active filter on older servers that ignore `before_seq`,
-    /// never regressing below the already-retained event count for the active filter.
     #[must_use]
     pub(crate) fn effective_events_fallback_limit(&self) -> usize {
         self.events_fallback_limit
             .max(self.baseline_fallback_limit_for_active_filter())
     }
 
-    /// Applies a reduced [`BoardState`] snapshot from the backend, resetting event pagination state
-    /// only when the event history was replaced (for example after a sequence gap), while preserving
-    /// in-flight pagination and repo-filtered older pages across normal rolling-window cap trims.
     pub(crate) fn apply_board_update(&mut self, next: BoardState) {
         let prev_bounds = event_seq_bounds(&self.board.snapshot.events);
         let next_bounds = event_seq_bounds(&next.snapshot.events);
@@ -733,13 +562,11 @@ impl UiState {
         }
     }
 
-    /// Currently active repo filter for Events pagination (`None` for all repos).
     #[must_use]
     pub(crate) fn active_events_repo(&self) -> Option<&str> {
         (!self.repo_filter.is_empty()).then_some(self.repo_filter.as_str())
     }
 
-    /// Events visible on the Events tab for the active `repo_filter`, newest first and deduplicated by `seq`.
     #[must_use]
     pub(crate) fn events_for_active_repo(&self) -> Vec<EventRecord> {
         if self.repo_filter.is_empty() {
@@ -760,7 +587,6 @@ impl UiState {
         }
     }
 
-    /// Oldest sequence cursor for `[load older]` under the current `repo_filter`.
     #[must_use]
     pub(crate) fn oldest_events_seq(&self) -> Option<i64> {
         let board_min = self.board.snapshot.events.iter().map(|e| e.seq).min();
@@ -774,13 +600,11 @@ impl UiState {
         }
     }
 
-    /// `true` while an older-events page request is in flight.
     #[must_use]
     pub(crate) const fn is_loading_older_events(&self) -> bool {
         self.events_loading_before.is_some()
     }
 
-    /// Label shown on the Events tab `[load older]` button, distinguishing end-of-history from hitting the retention limit.
     #[must_use]
     pub(crate) fn load_older_label(&self) -> String {
         if self.is_loading_older_events() {
@@ -799,7 +623,6 @@ impl UiState {
         }
     }
 
-    /// Starts loading an older events page before `before_seq`; returns `false` if already loading or exhausted.
     pub(crate) fn begin_load_older_events(&mut self, before_seq: i64) -> bool {
         if self.events_loading_before.is_some() || self.events_exhausted {
             return false;
@@ -808,8 +631,6 @@ impl UiState {
         true
     }
 
-    /// Applies the full backend response of an older-events page fetch, validating history generation,
-    /// staleness, active repo filter, and cursor, and updating older-server fallback window state.
     pub(crate) fn apply_older_events_response(&mut self, resp: OlderEventsResponse) {
         if resp.history_gen != self.board.events_history_gen
             || self.active_events_repo() != resp.repo.as_deref()
@@ -875,11 +696,6 @@ impl UiState {
         }
     }
 
-    /// Resolves connection parameters from the active Settings sheet.
-    ///
-    /// Preserves the current session's bearer token only when reconnecting to the same server
-    /// origin without clearing it; switching to a different origin requires explicit token entry
-    /// so credentials are never forwarded across servers.
     #[must_use]
     pub(crate) fn prepare_settings_submission(&self) -> Option<SettingsSubmission> {
         let ActiveSheet::Settings(st) = self.sheet.as_ref()? else {
@@ -898,7 +714,6 @@ impl UiState {
         Some(SettingsSubmission { url, actor, credential })
     }
 
-    /// Commits a successful Settings reconnect, preserving CLI/env `--actor`/`DROVER_ACTOR` when the actor field is blank.
     pub(crate) fn apply_settings_reconnect(
         &mut self,
         url: String,
@@ -917,35 +732,23 @@ impl UiState {
         self.show_toast("reconnected", Tone::Ok);
     }
 
-    /// Resets transient per-server UI state after switching servers via `reconnect`.
     pub(crate) fn on_reconnect(&mut self, next_session_id: u64) {
-        self.session_id = next_session_id;
-        self.board = BoardState::default();
-        self.loading = true;
-        self.queue_filter = QueueFilter::All;
-        self.repo_filter.clear();
-        self.search.clear();
-        self.issue_limit = 80;
-        self.event_filter = EventFilter::All;
-        self.scene_repo_idx = 0;
-        self.epic_collapsed.clear();
-        self.reset_event_pagination();
-        self.snoozed_asks.clear();
-        self.ask_drafts.clear();
-        self.ask_feedback_open.clear();
-        self.ops_busy.clear();
-        self.job_running.clear();
-        self.job_run_pending.clear();
-        self.ask_submitting.clear();
-        self.enqueuing_issues.clear();
-        self.queue_actions_busy.clear();
-        self.lane_actions_busy.clear();
-        self.drive_busy = false;
-        self.close_sheet();
-        self.lightbox = None;
+        *self = Self {
+            session_id: next_session_id,
+            prefs: std::mem::take(&mut self.prefs),
+            overrides: std::mem::take(&mut self.overrides),
+            credential: self.credential.take(),
+            job_run_hold_timeout: self.job_run_hold_timeout,
+            toast: self.toast.take(),
+            sheet_id: self.sheet_id,
+            lightbox_id: self.lightbox_id,
+            update: std::mem::take(&mut self.update),
+            issue_limit: 80,
+            loading: true,
+            ..Self::default()
+        };
     }
 
-    /// Marks a drive tick as in flight; returns `false` if one is already running.
     pub(crate) fn begin_drive(&mut self) -> bool {
         if self.drive_busy {
             return false;
@@ -954,14 +757,11 @@ impl UiState {
         true
     }
 
-    /// Completes an in-flight drive tick and shows feedback.
     pub(crate) fn finish_drive(&mut self, message: impl Into<String>, tone: Tone) {
         self.drive_busy = false;
         self.show_toast(message, tone);
     }
 
-    /// Completes a Setup / Gaps refresh, clearing the busy indicator only for the matching sheet
-    /// generation and showing a success toast only when applied.
     pub(crate) fn finish_setup_refresh(
         &mut self,
         sheet_id: Option<u64>,
@@ -980,15 +780,36 @@ impl UiState {
         }
     }
 
-    /// Returns `true` if a queue mutation (move to top, park, remove, blockers) for `(repo, issue)` is in flight.
     #[must_use]
     pub(crate) fn is_issue_action_busy(&self, repo: &str, issue: u64) -> bool {
-        self.queue_actions_busy.contains(&Self::enqueue_key(repo, issue))
+        self.queue_actions_busy.contains(&queue_key(repo, issue))
     }
 
-    /// Marks `(repo, issue)` as having an in-flight queue mutation; returns `false` if one is already running.
+    pub(crate) fn can_link(&self, repo: &str, issue: u64) -> bool {
+        let queued = self.find_queue_entry(repo, issue);
+        let open = self
+            .board
+            .snapshot
+            .issues
+            .iter()
+            .any(|i| i.repo == repo && i.number == issue && i.state == "open");
+        (queued.is_some() || open)
+            && !self.is_issue_enqueuing(repo, issue)
+            && queued.is_none_or(|q| {
+                q.stage == drover_client::IssueStage::Queued
+                    && q.pr_number.is_none()
+                    && q.lane.is_none()
+                    && q.blocked_by.is_empty()
+                    && q.waiting.is_none()
+            })
+    }
+
+    pub(crate) fn begin_link(&mut self, repo: &str, issue: u64) -> bool {
+        self.can_link(repo, issue) && self.enqueuing_issues.insert(queue_key(repo, issue))
+    }
+
     pub(crate) fn begin_issue_action(&mut self, repo: &str, issue: u64) -> bool {
-        if !self.queue_actions_busy.insert(Self::enqueue_key(repo, issue)) {
+        if !self.queue_actions_busy.insert(queue_key(repo, issue)) {
             return false;
         }
         if self.active_input == Some(InputTarget::IssueBlockers)
@@ -999,7 +820,6 @@ impl UiState {
         true
     }
 
-    /// Completes an in-flight queue mutation for `(repo, issue)` and applies feedback / sheet close.
     pub(crate) fn finish_issue_action(
         &mut self,
         repo: &str,
@@ -1008,22 +828,19 @@ impl UiState {
         tone: Tone,
         close_sheet: Option<u64>,
     ) {
-        self.queue_actions_busy.remove(&Self::enqueue_key(repo, issue));
+        self.queue_actions_busy.remove(&queue_key(repo, issue));
         self.apply_mutation_feedback(message, tone, close_sheet);
     }
 
-    /// Returns `true` if a stop/kill lane control request for `name` is in flight.
     #[must_use]
     pub(crate) fn is_lane_action_busy(&self, name: &str) -> bool {
         self.lane_actions_busy.contains(name)
     }
 
-    /// Marks lane `name` as having an in-flight stop/kill request; returns `false` if one is already running.
     pub(crate) fn begin_lane_action(&mut self, name: &str) -> bool {
         self.lane_actions_busy.insert(name.to_owned())
     }
 
-    /// Completes an in-flight lane control request for `name` and applies feedback / sheet close.
     pub(crate) fn finish_lane_action(
         &mut self,
         name: &str,
@@ -1035,7 +852,6 @@ impl UiState {
         self.apply_mutation_feedback(message, tone, close_sheet);
     }
 
-    /// Returns `true` if `(repo, job)` is currently running (optimistically or via an active live job lane).
     #[must_use]
     pub(crate) fn is_job_running(&self, repo: &str, job: &str) -> bool {
         let key = format!("{repo}/{job}");
@@ -1048,7 +864,6 @@ impl UiState {
         has_live_job_lane(repo, job, None, &self.board.snapshot.lanes)
     }
 
-    /// Marks `(repo, job)` as optimistically running if it is not already running; returns `false` if already running.
     pub(crate) fn begin_job_run(&mut self, repo: &str, job: &str) -> bool {
         if self.is_job_running(repo, job) {
             return false;
@@ -1070,9 +885,6 @@ impl UiState {
         true
     }
 
-    /// Handles the immediate HTTP outcome of `POST /api/v1/jobs/{repo}/{job}/run`, retaining `(repo, job)`
-    /// in the optimistic hold set when `keep_running` is `true` until execution is confirmed by a live lane,
-    /// completion is observed, or the bounded hold timeout expires.
     pub(crate) fn finish_job_run(
         &mut self,
         repo: &str,
@@ -1112,14 +924,10 @@ impl UiState {
         self.show_toast(message, tone);
     }
 
-    /// Reconciles pending job-run locks against the current board snapshot and hold deadline.
     pub(crate) fn reconcile_job_running(&mut self) -> bool {
         self.reconcile_job_running_at(Instant::now())
     }
 
-    /// Reconciles pending job-run locks against the current board snapshot at `now`, releasing each
-    /// non-in-flight entry only when a live job lane appears, a newer completed `last_run_at` with a
-    /// terminal status is observed, or its bounded hold deadline has expired.
     pub(crate) fn reconcile_job_running_at(&mut self, now: Instant) -> bool {
         if self.job_run_pending.is_empty() {
             return false;
@@ -1155,8 +963,6 @@ impl UiState {
         true
     }
 
-    /// Releases the optimistic hold for `(repo, job)` when its backend hold timer fires for `hold_id`,
-    /// ignoring stale timers from superseded runs.
     pub(crate) fn expire_job_run_hold(&mut self, repo: &str, job: &str, hold_id: u64) -> bool {
         let key = format!("{repo}/{job}");
         let matches_hold = self
@@ -1176,35 +982,33 @@ impl UiState {
         self.job_running.remove(key);
     }
 
-    /// Resolves the outgoing `choice` string for an inline ask reply draft, matching Web's `approvalChoice`
-    /// contract for approval asks and trimmed free-text for standard asks.
     pub(crate) fn resolve_ask_text_reply(&self, ask_id: &str) -> Result<Option<String>, &'static str> {
         let draft = self.ask_drafts.get(ask_id).map_or("", String::as_str);
         let ask = self.board.open_asks().into_iter().find(|a| a.id == ask_id);
         resolve_ask_text_reply(ask, draft)
     }
 
-    /// Marks `ask_id` as submitting without clearing its draft; returns `false` if already in flight.
+    fn clear_ask_input_if(&mut self, ask_id: &str) {
+        if matches!(&self.active_input, Some(InputTarget::AskReply(id)) if id == ask_id) {
+            self.active_input = None;
+        }
+    }
+
     pub(crate) fn begin_ask_answer(&mut self, ask_id: &str) -> bool {
         if !self.ask_submitting.insert(ask_id.to_owned()) {
             return false;
         }
-        if matches!(&self.active_input, Some(InputTarget::AskReply(id)) if id == ask_id) {
-            self.active_input = None;
-        }
+        self.clear_ask_input_if(ask_id);
         true
     }
 
-    /// Completes an ask answer request, clearing the draft only on success and preserving it on error.
     pub(crate) fn finish_ask_answer(&mut self, ask_id: &str, result: Result<(), String>) -> bool {
         self.ask_submitting.remove(ask_id);
         match result {
             Ok(()) => {
                 self.ask_drafts.remove(ask_id);
                 self.ask_feedback_open.remove(ask_id);
-                if matches!(&self.active_input, Some(InputTarget::AskReply(id)) if id == ask_id) {
-                    self.active_input = None;
-                }
+                self.clear_ask_input_if(ask_id);
                 self.show_toast("answered", Tone::Ok);
                 true
             }
@@ -1215,7 +1019,6 @@ impl UiState {
         }
     }
 
-    /// Repositories currently configured on the connected server.
     #[must_use]
     pub(crate) fn known_repos(&self) -> &[RepoStatus] {
         self.board
@@ -1225,14 +1028,11 @@ impl UiState {
             .map_or(&[], |st| st.repos.as_slice())
     }
 
-    /// Returns `true` when `repo` is present in the connected server's configured repository list.
     #[must_use]
     pub(crate) fn is_known_repo(&self, repo: &str) -> bool {
         self.known_repos().iter().any(|r| r.name == repo)
     }
 
-    /// Resolves the preferred repository on the connected server: the active `repo_filter` when it
-    /// belongs to the current server, otherwise the server's first configured repository.
     #[must_use]
     pub(crate) fn default_repo(&self) -> Option<String> {
         let repos = self.known_repos();
@@ -1242,24 +1042,17 @@ impl UiState {
         repos.first().map(|r| r.name.clone())
     }
 
-    /// Returns `true` when the New Issue form has a valid configured repository, non-empty title,
-    /// and is not already submitting.
     #[must_use]
     pub(crate) fn can_submit_new_issue(&self, form: &NewIssueState) -> bool {
         let repo = form.repo.trim();
         !form.submitting && !repo.is_empty() && self.is_known_repo(repo) && !form.title.trim().is_empty()
     }
 
-    /// Begins submitting the active New Issue form, validating the selected repository against the
-    /// connected server and preventing duplicate in-flight submissions.
     pub(crate) fn begin_new_issue_submit(&mut self) -> Option<(String, IssueCreateRequest, u64)> {
         let actor = self.effective_actor().to_owned();
         let sheet_id = self.sheet_id;
         let repo = match &self.sheet {
-            Some(ActiveSheet::NewIssue(form)) => {
-                if form.submitting || form.title.trim().is_empty() {
-                    return None;
-                }
+            Some(ActiveSheet::NewIssue(form)) if !form.submitting && !form.title.trim().is_empty() => {
                 form.repo.trim().to_owned()
             }
             _ => return None,
@@ -1283,7 +1076,6 @@ impl UiState {
         Some((repo, req, sheet_id))
     }
 
-    /// Completes a New Issue submission, closing the matching sheet on success or re-enabling retry on error.
     pub(crate) fn finish_new_issue_submit(&mut self, sheet_id: Option<u64>, result: Result<String, String>) -> bool {
         match result {
             Ok(msg) => {
@@ -1302,25 +1094,18 @@ impl UiState {
         }
     }
 
-    fn enqueue_key(repo: &str, issue: u64) -> String {
-        format!("{repo}#{issue}")
-    }
-
-    /// Returns `true` if a `queue_add` request for `(repo, issue)` is currently in flight.
     #[must_use]
     pub(crate) fn is_issue_enqueuing(&self, repo: &str, issue: u64) -> bool {
-        self.enqueuing_issues.contains(&Self::enqueue_key(repo, issue))
+        self.enqueuing_issues.contains(&queue_key(repo, issue))
     }
 
-    /// Marks `(repo, issue)` as enqueuing to block duplicate clicks; returns `false` if already in flight or present in the queue.
     pub(crate) fn begin_issue_enqueue(&mut self, repo: &str, issue: u64) -> bool {
         if self.find_queue_entry(repo, issue).is_some() {
             return false;
         }
-        self.enqueuing_issues.insert(Self::enqueue_key(repo, issue))
+        self.enqueuing_issues.insert(queue_key(repo, issue))
     }
 
-    /// Marks `issue` as enqueuing in the active Backlog drawer for `repo`; returns `false` if already in flight or queued.
     pub(crate) fn begin_backlog_enqueue(&mut self, repo: &str, issue: u64) -> bool {
         let can_backlog = matches!(
             &self.sheet,
@@ -1335,7 +1120,6 @@ impl UiState {
         true
     }
 
-    /// Completes a `queue_add` mutation, clearing in-flight state and updating the Backlog row or rolling it back on error.
     pub(crate) fn finish_queue_add(
         &mut self,
         repo: &str,
@@ -1343,7 +1127,7 @@ impl UiState {
         close_sheet: Option<u64>,
         result: Result<String, String>,
     ) -> bool {
-        self.enqueuing_issues.remove(&Self::enqueue_key(repo, issue));
+        self.enqueuing_issues.remove(&queue_key(repo, issue));
         if let Some(ActiveSheet::Backlog(bl)) = &mut self.sheet
             && bl.repo == repo
         {
@@ -1366,108 +1150,73 @@ impl UiState {
         }
     }
 
-    /// Applies a lane tail read response only if the matching sheet generation and lane are still open.
+    fn matching_sheet_mut(&mut self, sheet_id: u64) -> Option<&mut ActiveSheet> {
+        (self.current_sheet_id() == Some(sheet_id))
+            .then_some(&mut self.sheet)
+            .and_then(Option::as_mut)
+    }
+
     pub(crate) fn handle_lane_tail_loaded(
         &mut self,
         sheet_id: u64,
         name: &str,
         result: Result<String, String>,
     ) -> bool {
-        if self.current_sheet_id() != Some(sheet_id) {
+        let Some(ActiveSheet::LaneTail(lt)) = self.matching_sheet_mut(sheet_id) else {
+            return false;
+        };
+        if lt.name != name {
             return false;
         }
-        if let Some(ActiveSheet::LaneTail(lt)) = &mut self.sheet
-            && lt.name == name
-        {
-            lt.loading = false;
-            match result {
-                Ok(tail) => {
-                    lt.tail = Some(tail);
-                    lt.error = None;
-                }
-                Err(err) => lt.error = Some(err),
-            }
-            return true;
-        }
-        false
+        apply_load(&mut lt.loading, &mut lt.error, result, |tail| lt.tail = Some(tail));
+        true
     }
 
-    /// Applies a backlog issues read response only if the matching sheet generation and repo are still open.
     pub(crate) fn handle_backlog_loaded(
         &mut self,
         sheet_id: u64,
         repo: &str,
         result: Result<Vec<HostIssue>, String>,
     ) -> bool {
-        if self.current_sheet_id() != Some(sheet_id) {
+        let Some(ActiveSheet::Backlog(bl)) = self.matching_sheet_mut(sheet_id) else {
+            return false;
+        };
+        if bl.repo != repo {
             return false;
         }
-        if let Some(ActiveSheet::Backlog(bl)) = &mut self.sheet
-            && bl.repo == repo
-        {
-            bl.loading = false;
-            match result {
-                Ok(issues) => {
-                    bl.issues = issues;
-                    bl.error = None;
-                }
-                Err(err) => bl.error = Some(err),
-            }
-            return true;
-        }
-        false
+        apply_load(&mut bl.loading, &mut bl.error, result, |issues| bl.issues = issues);
+        true
     }
 
-    /// Applies an event PR metadata read response only if the matching sheet generation and event are still open.
     pub(crate) fn handle_event_pr_loaded(
         &mut self,
         sheet_id: u64,
         seq: i64,
         result: Result<Option<HostPr>, String>,
     ) -> bool {
-        if self.current_sheet_id() != Some(sheet_id) {
+        let Some(ActiveSheet::Event(ev)) = self.matching_sheet_mut(sheet_id) else {
+            return false;
+        };
+        if ev.event.seq != seq {
             return false;
         }
-        if let Some(ActiveSheet::Event(ev)) = &mut self.sheet
-            && ev.event.seq == seq
-        {
-            ev.pr_loading = false;
-            match result {
-                Ok(pr) => {
-                    ev.pr = pr;
-                    ev.pr_error = None;
-                }
-                Err(err) => ev.pr_error = Some(err),
-            }
-            return true;
-        }
-        false
+        apply_load(&mut ev.pr_loading, &mut ev.pr_error, result, |pr| ev.pr = pr);
+        true
     }
 
-    /// Applies an event unified diff read response only if the matching sheet generation and event are still open.
     pub(crate) fn handle_event_diff_loaded(&mut self, sheet_id: u64, seq: i64, result: Result<String, String>) -> bool {
-        if self.current_sheet_id() != Some(sheet_id) {
+        let Some(ActiveSheet::Event(ev)) = self.matching_sheet_mut(sheet_id) else {
+            return false;
+        };
+        if ev.event.seq != seq {
             return false;
         }
-        if let Some(ActiveSheet::Event(ev)) = &mut self.sheet
-            && ev.event.seq == seq
-        {
-            ev.diff_loading = false;
-            match result {
-                Ok(diff) => {
-                    ev.diff = Some(diff);
-                    ev.diff_error = None;
-                }
-                Err(err) => ev.diff_error = Some(err),
-            }
-            return true;
-        }
-        false
+        apply_load(&mut ev.diff_loading, &mut ev.diff_error, result, |diff| {
+            ev.diff = Some(diff);
+        });
+        true
     }
 
-    /// Applies the result of fetching repo-scoped events for the active Issue Detail sheet,
-    /// preserving any already-fetched partial history while surfacing pagination warnings/errors,
-    /// and ignoring delayed responses from closed or reopened sheet generations.
     pub(crate) fn handle_issue_events_loaded(
         &mut self,
         sheet_id: u64,
@@ -1476,23 +1225,19 @@ impl UiState {
         events: Vec<EventRecord>,
         error: Option<String>,
     ) -> bool {
-        if self.current_sheet_id() != Some(sheet_id) {
+        let Some(ActiveSheet::Issue(s)) = self.matching_sheet_mut(sheet_id) else {
+            return false;
+        };
+        if s.repo != repo || s.number != issue {
             return false;
         }
-        if let Some(ActiveSheet::Issue(s)) = &mut self.sheet
-            && s.repo == repo
-            && s.number == issue
-        {
-            if !events.is_empty() || error.is_none() {
-                s.extra_events = events;
-            }
-            s.extra_events_error = error;
-            return true;
+        if !events.is_empty() || error.is_none() {
+            s.extra_events = events;
         }
-        false
+        s.extra_events_error = error;
+        true
     }
 
-    /// Opens an ask attachment lightbox with a fresh generation ID and returns `(lightbox_id, initial_image)`.
     pub(crate) fn open_lightbox(&mut self, ask_id: String, images: Vec<String>, index: usize) -> (u64, Option<String>) {
         let current = images.get(index).cloned();
         self.clear_input();
@@ -1508,7 +1253,6 @@ impl UiState {
         (self.lightbox_id, current)
     }
 
-    /// Returns the generation ID of the currently open lightbox, if any.
     #[must_use]
     pub(crate) const fn current_lightbox_id(&self) -> Option<u64> {
         if self.lightbox.is_some() {
@@ -1518,7 +1262,6 @@ impl UiState {
         }
     }
 
-    /// Applies an async ask image load result only if the matching lightbox generation is still open.
     pub(crate) fn handle_ask_image_loaded(
         &mut self,
         lightbox_id: u64,
@@ -1536,7 +1279,6 @@ impl UiState {
         false
     }
 
-    /// Opens a modal/drawer sheet with a fresh generation ID so stale responses cannot close or overwrite a later sheet.
     pub(crate) fn open_sheet(&mut self, sheet: ActiveSheet) -> u64 {
         self.sheet_id = self.sheet_id.wrapping_add(1).max(1);
         self.sheet = Some(sheet);
@@ -1544,13 +1286,11 @@ impl UiState {
         self.sheet_id
     }
 
-    /// Closes any currently open sheet.
     pub(crate) fn close_sheet(&mut self) {
         self.sheet = None;
         self.clear_input();
     }
 
-    /// Returns the generation ID of the currently open sheet, if any.
     #[must_use]
     pub(crate) const fn current_sheet_id(&self) -> Option<u64> {
         if self.sheet.is_some() {
@@ -1560,7 +1300,6 @@ impl UiState {
         }
     }
 
-    /// Records mutation feedback and closes the open sheet only if its generation ID matches `close_sheet`.
     pub(crate) fn apply_mutation_feedback(
         &mut self,
         message: impl Into<String>,
@@ -1577,7 +1316,6 @@ impl UiState {
         false
     }
 
-    /// Records a toast banner.
     pub(crate) fn show_toast(&mut self, message: impl Into<String>, tone: Tone) {
         self.toast = Some(ToastBanner {
             message: message.into(),
@@ -1585,34 +1323,27 @@ impl UiState {
         });
     }
 
-    /// Snoozes an ask for 15 minutes (`now_sec + ASK_SNOOZE_SECS`).
     pub(crate) fn snooze_ask(&mut self, ask_id: &str, now_sec: i64) {
         self.snoozed_asks
             .insert(ask_id.to_owned(), now_sec.saturating_add(ASK_SNOOZE_SECS));
-        if matches!(&self.active_input, Some(InputTarget::AskReply(id)) if id == ask_id) {
-            self.active_input = None;
-        }
+        self.clear_ask_input_if(ask_id);
     }
 
-    /// Clears all snoozed asks.
     pub(crate) fn unsnooze_all(&mut self) {
         self.snoozed_asks.clear();
     }
 
-    /// True if `ask_id` is currently snoozed at `now_sec`.
     #[must_use]
     pub(crate) fn is_ask_snoozed(&self, ask_id: &str, now_sec: i64) -> bool {
         self.snoozed_asks.get(ask_id).is_some_and(|&until| until > now_sec)
     }
 
-    /// Removes snooze entries whose deadline has passed at `now_sec`, returning `true` if any expired.
     pub(crate) fn prune_expired_snoozes(&mut self, now_sec: i64) -> bool {
         let before = self.snoozed_asks.len();
         self.snoozed_asks.retain(|_, until| *until > now_sec);
         self.snoozed_asks.len() != before
     }
 
-    /// Returns the duration until the earliest snooze deadline at `now_sec`, or `None` when no asks are snoozed.
     #[must_use]
     pub(crate) fn next_snooze_expiry_delay(&self, now_sec: i64) -> Option<Duration> {
         let earliest = self.snoozed_asks.values().copied().min()?;
@@ -1620,162 +1351,105 @@ impl UiState {
         Some(Duration::from_secs(u64::try_from(remaining).unwrap_or(0)))
     }
 
-    /// Advances timer-driven UI state at `now_sec` and returns `true` when the view should redraw
-    /// (either because a snoozed ask expired or automatic Scene lighting is active).
     pub(crate) fn needs_periodic_redraw(&mut self, now_sec: i64) -> bool {
-        let snooze_expired = self.prune_expired_snoozes(now_sec);
-        snooze_expired || (self.prefs.scene_open && self.prefs.scene_light == SceneLight::Auto)
+        self.prune_expired_snoozes(now_sec)
     }
 
-    /// Opens the Issue Detail sheet for a fleet issue, queue entry, or merged item, returning its sheet generation ID.
-    pub(crate) fn open_issue_sheet_for(&mut self, repo: &str, number: u64) -> u64 {
+    fn build_issue_sheet(
+        &self,
+        repo: &str,
+        number: u64,
+        host: Option<&HostIssue>,
+        done_override: Option<&RecentDoneItem>,
+    ) -> IssueSheetState {
         let q = self.find_queue_entry(repo, number);
-        let fleet = self
-            .board
-            .snapshot
-            .issues
-            .iter()
-            .find(|i| i.repo == repo && i.number == number);
+        let fleet = host
+            .is_none()
+            .then(|| {
+                self.board
+                    .snapshot
+                    .issues
+                    .iter()
+                    .find(|i| i.repo == repo && i.number == number)
+            })
+            .flatten();
         let done = self
             .board
             .snapshot
             .recent_done
             .iter()
-            .find(|d| d.repo == repo && d.issue == number);
+            .find(|d| d.repo == repo && d.issue == number)
+            .or(done_override);
         let repo_paused = self
-            .board
-            .snapshot
-            .status
-            .as_ref()
-            .and_then(|st| st.repos.iter().find(|r| r.name == repo))
+            .known_repos()
+            .iter()
+            .find(|r| r.name == repo)
             .is_some_and(|r| r.paused);
-        let title = fleet
+        let title = host
             .map(|i| i.title.clone())
-            .or_else(|| q.and_then(|entry| entry.title.clone()))
+            .or_else(|| fleet.map(|i| i.title.clone()))
+            .or_else(|| q.and_then(|e| e.title.clone()))
             .or_else(|| done.and_then(|d| d.title.clone()))
+            .or_else(|| done_override.and_then(|d| d.title.clone()))
             .unwrap_or_else(|| format!("(issue #{number})"));
-        let issue_state = fleet.map_or_else(
-            || if done.is_some() { "closed" } else { "open" }.to_owned(),
-            |i| i.state.clone(),
-        );
-        let stage = q.map(|entry| entry.stage).or_else(|| done.map(|_| IssueStage::Merged));
+        let issue_state = host
+            .map(|i| i.state.clone())
+            .or_else(|| fleet.map(|i| i.state.clone()))
+            .unwrap_or_else(|| if done.is_some() { "closed" } else { "open" }.to_owned());
+        let stage = q.map(|e| e.stage).or_else(|| done.map(|_| IssueStage::Merged));
         let actions = issue_sheet_actions(q, &issue_state, stage);
-        let blockers = q.map_or_default(|entry| {
-            entry
-                .blocked_by
-                .iter()
-                .map(u64::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        });
-        let blockers_open = actions.can_queue_act && !blockers.is_empty();
-        self.open_sheet(ActiveSheet::Issue(IssueSheetState {
+        let blockers = q.map_or_default(|e| e.blocked_by.iter().map(u64::to_string).collect::<Vec<_>>().join(", "));
+        let merge_sha = done
+            .and_then(|d| d.merge_sha.clone())
+            .or_else(|| done_override.and_then(|d| d.merge_sha.clone()));
+        let merged_at = done
+            .map(|d| d.merged_at)
+            .filter(|&ts| ts > 0 || done_override.is_none())
+            .or_else(|| done_override.map(|d| d.merged_at).filter(|&ts| ts > 0));
+        IssueSheetState {
             repo: repo.to_owned(),
             number,
             title,
-            body: fleet.map_or_default(|i| i.body.clone()),
+            body: host.map_or_else(|| fleet.map_or_default(|i| i.body.clone()), |i| i.body.clone()),
             state: issue_state,
             stage,
-            labels: fleet.map_or_default(|i| i.labels.clone()),
+            labels: host.map_or_else(|| fleet.map_or_default(|i| i.labels.clone()), |i| i.labels.clone()),
             paused: fleet.map_or(repo_paused, |i| i.paused),
-            merge_sha: done.and_then(|d| d.merge_sha.clone()),
-            merged_at: done.map(|d| d.merged_at),
+            merge_sha,
+            merged_at,
+            blockers_open: actions.can_queue_act && !blockers.is_empty(),
             blockers_input: blockers,
-            blockers_open,
             extra_events: Vec::new(),
             extra_events_error: None,
-        }))
-    }
-
-    /// Opens the Issue Detail sheet directly from a [`HostIssue`] (e.g. from the Backlog drawer), returning its sheet generation ID.
-    pub(crate) fn open_host_issue_sheet(&mut self, repo: &str, issue: &HostIssue) -> u64 {
-        let q = self.find_queue_entry(repo, issue.number);
-        let done = self
-            .board
-            .snapshot
-            .recent_done
-            .iter()
-            .find(|d| d.repo == repo && d.issue == issue.number);
-        let stage = q.map(|entry| entry.stage).or_else(|| done.map(|_| IssueStage::Merged));
-        let actions = issue_sheet_actions(q, &issue.state, stage);
-        let blockers = q.map_or_default(|entry| {
-            entry
-                .blocked_by
-                .iter()
-                .map(u64::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        });
-        let blockers_open = actions.can_queue_act && !blockers.is_empty();
-        let paused = self
-            .board
-            .snapshot
-            .status
-            .as_ref()
-            .and_then(|st| st.repos.iter().find(|r| r.name == repo))
-            .is_some_and(|r| r.paused);
-        self.open_sheet(ActiveSheet::Issue(IssueSheetState {
-            repo: repo.to_owned(),
-            number: issue.number,
-            title: issue.title.clone(),
-            body: issue.body.clone(),
-            state: issue.state.clone(),
-            stage,
-            labels: issue.labels.clone(),
-            paused,
-            merge_sha: done.and_then(|d| d.merge_sha.clone()),
-            merged_at: done.map(|d| d.merged_at),
-            blockers_input: blockers,
-            blockers_open,
-            extra_events: Vec::new(),
-            extra_events_error: None,
-        }))
-    }
-
-    /// Opens the Issue Detail sheet for a recently merged item, returning its sheet generation ID.
-    pub(crate) fn open_done_issue_sheet(&mut self, item: &RecentDoneItem) -> u64 {
-        let sheet_id = self.open_issue_sheet_for(&item.repo, item.issue);
-        let q_stage = self.find_queue_entry(&item.repo, item.issue).map(|entry| entry.stage);
-        let q_present = q_stage.is_some();
-        if let Some(ActiveSheet::Issue(sheet)) = &mut self.sheet {
-            if sheet.stage.is_none() {
-                sheet.stage = Some(IssueStage::Merged);
-            }
-            if sheet.merge_sha.is_none() {
-                sheet.merge_sha.clone_from(&item.merge_sha);
-            }
-            if sheet.merged_at.is_none() && item.merged_at > 0 {
-                sheet.merged_at = Some(item.merged_at);
-            }
-            if let Some(title) = &item.title
-                && sheet.title.starts_with("(issue #")
-            {
-                sheet.title.clone_from(title);
-            }
-            let can_queue_act = q_present
-                && q_stage.is_some_and(|stage| !stage.is_terminal())
-                && !sheet.state.eq_ignore_ascii_case("closed");
-            if !can_queue_act {
-                sheet.blockers_open = false;
-            }
         }
-        sheet_id
     }
 
-    /// Computes legal queue actions for an open Issue Detail sheet against the current board snapshot.
+    pub(crate) fn open_issue_sheet_for(&mut self, repo: &str, number: u64) -> u64 {
+        let sheet = self.build_issue_sheet(repo, number, None, None);
+        self.open_sheet(ActiveSheet::Issue(sheet))
+    }
+
+    pub(crate) fn open_host_issue_sheet(&mut self, repo: &str, issue: &HostIssue) -> u64 {
+        let sheet = self.build_issue_sheet(repo, issue.number, Some(issue), None);
+        self.open_sheet(ActiveSheet::Issue(sheet))
+    }
+
+    pub(crate) fn open_done_issue_sheet(&mut self, item: &RecentDoneItem) -> u64 {
+        let sheet = self.build_issue_sheet(&item.repo, item.issue, None, Some(item));
+        self.open_sheet(ActiveSheet::Issue(sheet))
+    }
+
     #[must_use]
     pub(crate) fn issue_sheet_actions(&self, sheet: &IssueSheetState) -> IssueSheetActions {
         let q = self.find_queue_entry(&sheet.repo, sheet.number);
         issue_sheet_actions(q, &sheet.state, sheet.stage)
     }
 
-    /// Finds the preferred queue entry for `(repo, number)`, preferring active entries over terminal ones.
     #[must_use]
     pub(crate) fn find_queue_entry(&self, repo: &str, number: u64) -> Option<&QueueEntry> {
         pick_queue_entry(&self.board.snapshot.queue, repo, number)
     }
 
-    /// Finds a job by `(repo, job)`.
     #[must_use]
     pub(crate) fn find_job(&self, repo: &str, job: &str) -> Option<&JobInfo> {
         self.board
@@ -1786,30 +1460,45 @@ impl UiState {
             .find(|j| j.repo == repo && j.job == job)
     }
 
-    /// Opens the New Issue sheet preselected to the active repo filter (if present on the connected
-    /// server) or the server's first configured repository.
     pub(crate) fn open_new_issue_sheet(&mut self) {
-        let default_repo = self.default_repo().unwrap_or_default();
+        let repo = self.default_repo().unwrap_or_default();
         self.open_sheet(ActiveSheet::NewIssue(NewIssueState {
-            repo: default_repo,
-            title: String::new(),
-            labels: String::new(),
-            body: String::new(),
-            enqueue: false,
-            submitting: false,
+            repo,
+            ..NewIssueState::default()
         }));
     }
 
-    /// Opens the Settings sheet prefilled with current connection parameters (excluding the bearer token secret).
     pub(crate) fn open_settings_sheet(&mut self) {
         self.open_sheet(ActiveSheet::Settings(SettingsSheetState {
             url: self.effective_server_url().to_owned(),
-            token: String::new(),
-            clear_token: false,
             actor: self.effective_actor().to_owned(),
-            schemes_expanded: false,
-            error: None,
+            ..SettingsSheetState::default()
         }));
+    }
+}
+
+const fn step_index(index: usize, len: usize, delta: isize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let cur = if index < len { index } else { index % len };
+    if delta < 0 {
+        if cur == 0 { len - 1 } else { cur - 1 }
+    } else if cur + 1 == len {
+        0
+    } else {
+        cur + 1
+    }
+}
+
+fn apply_load<T>(loading: &mut bool, error: &mut Option<String>, result: Result<T, String>, on_ok: impl FnOnce(T)) {
+    *loading = false;
+    match result {
+        Ok(val) => {
+            on_ok(val);
+            *error = None;
+        }
+        Err(err) => *error = Some(err),
     }
 }
 
@@ -1825,7 +1514,6 @@ fn event_seq_bounds(events: &[EventRecord]) -> Option<(i64, i64)> {
 
 #[cfg(test)]
 impl UiState {
-    /// Applies the result of an older-events page fetch for the current history generation.
     pub(crate) fn handle_older_events_loaded(
         &mut self,
         repo: Option<&str>,
@@ -1846,7 +1534,6 @@ impl UiState {
         });
     }
 
-    /// Returns the recorded hold expiry deadline for a pending job run, if any.
     pub(crate) fn job_run_hold_expires_at(&self, repo: &str, job: &str) -> Option<Instant> {
         let key = format!("{repo}/{job}");
         self.job_run_pending.get(&key).and_then(|entry| entry.expires_at)

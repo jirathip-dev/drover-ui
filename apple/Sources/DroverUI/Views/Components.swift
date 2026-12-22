@@ -62,14 +62,13 @@ internal struct ConnectionBadge: View {
         let color = tone.color(in: look.palette)
         HStack(spacing: 6) {
             Circle().fill(color).frame(width: 8, height: 8)
-            Text(label)
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+            Text(label.capitalized)
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(color)
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 4)
-        .surface(look, radius: 12)
-        .accessibilityLabel("Connection \(label)")
+         .accessibilityLabel("Connection \(label)")
     }
 }
 
@@ -111,50 +110,28 @@ internal struct StatsStripView: View {
     @Environment(\.look) private var look
     let stats: FfiDashboardStats
 
+    let liveLanes: Int
+
     internal var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                statTile(
-                    title: "in flight",
-                    value: "\(stats.inFlight)/\(stats.inFlightCap)",
-                    tone: stats.inFlight > 0 ? .good : .neutral
-                )
-                statTile(
-                    title: "needs you",
-                    value: "\(stats.needsYou)",
-                    tone: stats.needsYou > 0 ? .warn : .neutral
-                )
-                statTile(
-                    title: "queued",
-                    value: "\(stats.queued)",
-                    tone: .accent
-                )
-                statTile(
-                    title: "done today",
-                    value: "\(stats.doneToday)",
-                    tone: stats.doneToday > 0 ? .good : .neutral
-                )
-                sparkTile
-                statTile(
-                    title: "rounds/issue",
-                    value: String(format: "%.1f", stats.roundsPerIssue),
-                    tone: stats.roundsPerIssue > 3 ? .warn : .neutral
-                )
-            }
-            .padding(.horizontal, 16)
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 2), spacing: 8) {
+            statTile(title: "Live lanes", value: "\(liveLanes)", tone: liveLanes > 0 ? .good : .neutral)
+            statTile(title: "Needs you", value: "\(stats.needsYou)", tone: stats.needsYou > 0 ? .warn : .neutral)
+            statTile(title: "Queued", value: "\(stats.queued)", tone: .accent)
+            statTile(title: "Merged · 24h", value: "\(stats.doneToday)", tone: .good)
         }
+        .padding(.horizontal, 16)
     }
 
     private func statTile(title: String, value: String, tone: Tone) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .font(.caption.weight(.medium))
                 .foregroundStyle(look.palette.mute)
             Text(value)
                 .mono(18, .bold)
                 .foregroundStyle(tone.color(in: look.palette))
         }
-        .frame(minWidth: 86, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .panelCard(look, radius: 12)
@@ -164,7 +141,7 @@ internal struct StatsStripView: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text("merged 7d")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(look.palette.mute)
                 Text("\(stats.merged7d)")
                     .mono(13, .bold)
@@ -254,7 +231,7 @@ internal struct HostQuotaStrip: View {
             .surface(look, radius: 12, interactive: true)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Open \(look.pack.barnTitle)")
+        .accessibilityLabel("Open limits and usage")
     }
 }
 
@@ -267,8 +244,8 @@ internal struct RepoPillBar: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 pill(
-                    title: "all",
-                    count: model.snapshot.queue.count,
+                    title: "All",
+                    count: model.selectedTab == .queue ? model.snapshot.queue.count : nil,
                     paused: false,
                     asks: model.allOpenAsksCount,
                     selected: model.selectedRepo == nil
@@ -276,10 +253,20 @@ internal struct RepoPillBar: View {
                     model.selectedRepo = nil
                 }
 
-                ForEach(model.repos) { repo in
+                Menu("All Repos") {
+                    ForEach(model.repos.filter { !$0.paused }) { repo in
+                        Button(repo.name) { model.selectedRepo = repo.name }
+                    }
+                    Section("Paused") {
+                        ForEach(model.repos.filter(\.paused)) { repo in
+                            Button(repo.name) { model.selectedRepo = repo.name }
+                        }
+                    }
+                }
+                ForEach(model.repos.filter(isVisible)) { repo in
                     pill(
                         title: repo.name,
-                        count: model.queuedCount(for: repo.name),
+                        count: model.selectedTab == .queue ? model.queuedCount(for: repo.name) : nil,
                         paused: repo.paused,
                         asks: Int(repo.openAsks),
                         selected: model.selectedRepo == repo.name
@@ -300,8 +287,15 @@ internal struct RepoPillBar: View {
         }
     }
 
+    private func isVisible(_ repo: FfiRepoStatus) -> Bool {
+        if model.selectedRepo == repo.name { return true }
+        return !repo.paused && (repo.queued > 0 || repo.openAsks > 0 || !repo.externalPrs.isEmpty
+            || model.snapshot.queue.contains { $0.repo == repo.name && $0.prNumber != nil }
+            || model.snapshot.lanes.contains { $0.repo == repo.name && $0.isLive })
+    }
+
     private func pill(
-        title: String, count: Int, paused: Bool, asks: Int, selected: Bool, action: @escaping () -> Void
+        title: String, count: Int?, paused: Bool, asks: Int, selected: Bool, action: @escaping () -> Void
     ) -> some View {
         let shape = RoundedRectangle(cornerRadius: look.radius(14))
         return Button(action: action) {
@@ -314,9 +308,10 @@ internal struct RepoPillBar: View {
                 Text(title)
                     .font(.system(size: 12, weight: selected ? .bold : .medium, design: look.design))
                     .foregroundStyle(selected ? look.palette.background : look.palette.foreground)
-                Text("\(count)")
+                if let count { Text("\(count)")
                     .mono(11, .semibold)
                     .foregroundStyle(selected ? look.palette.background.opacity(0.85) : look.palette.mute)
+                }
                 if asks > 0 {
                     Text("\(asks)?")
                         .mono(10, .bold)

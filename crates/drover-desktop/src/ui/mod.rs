@@ -1,27 +1,23 @@
-//! macOS GPUI desktop application shell, event bridge, keyboard routing, and root view.
-
 mod events;
 mod input;
 mod jobs;
 mod lanes;
 mod queue;
-mod scene;
 mod sheets;
 mod shell;
 mod style;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use drover_client::{ClientConfig, EventRecord};
 use gpui::prelude::*;
 use gpui::{
-    App, Application, Bounds, Context, FocusHandle, Image, ImageFormat, KeyDownEvent, Task, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, px, size,
+    App, Application, Bounds, Context, FocusHandle, KeyDownEvent, Task, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, div, px, size,
 };
+use std::time::Duration;
 
 use crate::model::backend::{BackendEvent, DesktopBackend, SessionEvent};
 use crate::model::config::{LaunchConfig, Tab, save_prefs_if_allowed};
@@ -29,20 +25,14 @@ use crate::model::controller::{ActiveSheet, BacklogSheetState, EventSheetState, 
 use crate::model::fmt::board::event_pr_number;
 use crate::model::fmt::{Tone, now_unix_secs, parse_blockers};
 use crate::model::keys::{KeyAction, KeyContext, KeyInput, map_key};
-use crate::model::scene::SceneNavGesture;
-use crate::model::theme::PackId;
 use crate::model::updater::{
     AvailableUpdate, BuildInfo, NO_UPDATE_CHECK_ENV, acknowledge_startup_if_pending, recover_interrupted_swaps,
     running_app_bundle_path, should_run_startup_update_check,
 };
 
 use self::input::{InputTarget, apply_paste_text, apply_text_key};
-use self::style::{MONO_FONT, hsla};
+use self::style::hsla;
 
-const SCENE_ANIM_TICK: Duration = Duration::from_millis(125);
-const SCENE_IMAGE_CACHE_MAX: usize = 256;
-
-/// Launches the native macOS GPUI desktop window.
 pub(crate) fn launch(config: LaunchConfig) -> Result<(), String> {
     let client_cfg = config.client_config();
     let backend = DesktopBackend::connect(client_cfg, config.cache_path.clone(), config.saved_prefs.done_hours)?;
@@ -84,18 +74,13 @@ pub(crate) fn launch(config: LaunchConfig) -> Result<(), String> {
     Ok(())
 }
 
-/// Root GPUI view entity for `drover-desktop`.
 pub(crate) struct DroverApp {
     pub(crate) ui: UiState,
     pub(crate) backend: DesktopBackend,
     pub(crate) prefs_path: Option<PathBuf>,
     pub(crate) prefs_can_persist: bool,
-    pub(crate) scene_nav: SceneNavGesture,
     focus_handle: FocusHandle,
     snooze_timer: Option<Task<()>>,
-    scene_started_at: Instant,
-    scene_anim_timer: Option<Task<()>>,
-    scene_images: HashMap<String, Arc<Image>>,
 }
 
 impl DroverApp {
@@ -143,19 +128,14 @@ impl DroverApp {
         ) {
             backend.check_for_updates(true);
         }
-        let mut app = Self {
+        let app = Self {
             ui,
             backend,
             prefs_path,
             prefs_can_persist,
-            scene_nav: SceneNavGesture::default(),
             focus_handle,
             snooze_timer: None,
-            scene_started_at: Instant::now(),
-            scene_anim_timer: None,
-            scene_images: HashMap::new(),
         };
-        app.sync_scene_animation(cx);
         if let Some(bundle) = app_bundle.as_deref() {
             drop(acknowledge_startup_if_pending(bundle));
             drop(recover_interrupted_swaps(bundle));
@@ -163,72 +143,9 @@ impl DroverApp {
         app
     }
 
-    pub(crate) fn scene_elapsed_ms(&self) -> u128 {
-        self.scene_started_at.elapsed().as_millis()
-    }
-
-    pub(crate) fn scene_image(&mut self, key: String, build: impl FnOnce() -> Option<String>) -> Option<Arc<Image>> {
-        if let Some(cached) = self.scene_images.get(&key) {
-            return Some(Arc::clone(cached));
-        }
-        let svg = build()?;
-        if self.scene_images.len() >= SCENE_IMAGE_CACHE_MAX {
-            self.scene_images.clear();
-        }
-        let image = Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()));
-        self.scene_images.insert(key, Arc::clone(&image));
-        Some(image)
-    }
-
-    pub(crate) fn sync_scene_animation(&mut self, cx: &mut Context<Self>) {
-        let should_animate = self.ui.prefs.scene_open && self.ui.prefs.pack.has_scene();
-        if !should_animate {
-            self.scene_anim_timer = None;
-            return;
-        }
-        if self.scene_anim_timer.is_some() {
-            return;
-        }
-        self.scene_anim_timer = Some(cx.spawn(async move |weak, cx| {
-            loop {
-                cx.background_executor().timer(SCENE_ANIM_TICK).await;
-                let keep_going = weak
-                    .update(cx, |this, cx| {
-                        if this.ui.prefs.scene_open && this.ui.prefs.pack.has_scene() {
-                            cx.notify();
-                            true
-                        } else {
-                            this.scene_anim_timer = None;
-                            false
-                        }
-                    })
-                    .unwrap_or(false);
-                if !keep_going {
-                    break;
-                }
-            }
-        }));
-    }
-
-    pub(crate) fn toggle_scene_view(&mut self, cx: &mut Context<Self>) {
-        self.ui.toggle_scene();
-        self.persist_prefs();
-        self.sync_scene_animation(cx);
-        cx.notify();
-    }
-
     pub(crate) fn select_tab_view(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.ui.select_tab(tab);
         self.persist_prefs();
-        self.sync_scene_animation(cx);
-        cx.notify();
-    }
-
-    pub(crate) fn set_pack(&mut self, pack: PackId, cx: &mut Context<Self>) {
-        self.ui.prefs.pack = pack;
-        self.scene_images.clear();
-        self.persist_prefs();
-        self.sync_scene_animation(cx);
         cx.notify();
     }
 
@@ -614,7 +531,6 @@ impl DroverApp {
             typing: false,
             lightbox_open: self.ui.lightbox.is_some(),
             sheet_open: self.ui.sheet.is_some(),
-            scene_open: self.ui.prefs.scene_open,
         };
         if let Some(action) = map_key(input, ctx) {
             self.apply_key_action(action, cx);
@@ -732,14 +648,9 @@ impl DroverApp {
                 self.select_tab_view(tab, cx);
                 return;
             }
-            KeyAction::ToggleScene => {
-                self.toggle_scene_view(cx);
-                return;
-            }
             KeyAction::FocusFilter => {
                 self.ui.select_tab(Tab::Queue);
                 self.ui.active_input = Some(InputTarget::Search);
-                self.sync_scene_animation(cx);
             }
             KeyAction::Refresh => {
                 self.ui.loading = true;
@@ -756,25 +667,28 @@ impl DroverApp {
                 self.step_lightbox(1, cx);
                 return;
             }
-            KeyAction::ScenePrevRepo => self.ui.step_scene_repo(-1),
-            KeyAction::SceneNextRepo => self.ui.step_scene_repo(1),
         }
         cx.notify();
     }
 }
 
 impl Render for DroverApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.ui.palette();
-        let main_body = if self.ui.prefs.scene_open {
-            scene::render_scene_view(self, &palette, cx)
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::model::theme::SchemeId;
+        let palette = if self.ui.prefs.scheme == SchemeId::System
+            && matches!(
+                window.appearance(),
+                gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
+            ) {
+            SchemeId::CleanLight.palette()
         } else {
-            match self.ui.prefs.tab {
-                Tab::Queue => queue::render_queue_tab(self, &palette, cx),
-                Tab::Events => events::render_events_tab(self, &palette, cx),
-                Tab::Lanes => lanes::render_lanes_tab(self, &palette, cx),
-                Tab::Jobs => jobs::render_jobs_tab(self, &palette, cx),
-            }
+            self.ui.palette()
+        };
+        let main_body = match self.ui.prefs.tab {
+            Tab::Queue => queue::render_queue_tab(self, &palette, cx),
+            Tab::Events => events::render_events_tab(self, &palette, cx),
+            Tab::Lanes => lanes::render_lanes_tab(self, &palette, cx),
+            Tab::Jobs => jobs::render_jobs_tab(self, &palette, cx),
         };
 
         let mut root = div()
@@ -785,10 +699,10 @@ impl Render for DroverApp {
             .size_full()
             .bg(hsla(palette.bg))
             .text_color(hsla(palette.fg))
-            .font_family(MONO_FONT)
             .flex()
             .flex_col()
             .child(shell::render_header(self, &palette, cx))
+            .child(shell::render_nav(self, &palette, cx))
             .child(shell::render_banners(self, &palette, cx))
             .child(
                 div()
@@ -802,9 +716,8 @@ impl Render for DroverApp {
                     .flex()
                     .flex_col()
                     .when_some(shell::render_asks_banner(self, &palette, cx), ParentElement::child)
-                    .child(main_body),
-            )
-            .child(shell::render_bottom_nav(self, &palette, cx));
+                    .child(main_body.flex_shrink_0()),
+            );
 
         if let Some(sheet) = sheets::render_active_sheet(self, &palette, cx) {
             root = root.child(sheet);

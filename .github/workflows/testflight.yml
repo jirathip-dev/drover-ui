@@ -46,20 +46,10 @@ jobs:
           INPUT_REF: ${{ inputs.ref }}
         run: |
           set -euo pipefail
-          # Snapshot trusted branch SHAs into immutable variables before inspecting user input.
-          git fetch --no-tags origin +refs/heads/main:refs/trusted/main
-          main_sha=$(git rev-parse --verify "refs/trusted/main^{commit}")
-          staging_sha=""
-          if git ls-remote --exit-code --heads origin staging >/dev/null 2>&1; then
-            git fetch --no-tags origin +refs/heads/staging:refs/trusted/staging
-            staging_sha=$(git rev-parse --verify "refs/trusted/staging^{commit}")
-          fi
-
-          input_ref=$(printf '%s' "$INPUT_REF" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-          if [ -z "$input_ref" ]; then
-            sha=$(git rev-parse --verify "HEAD^{commit}")
-          else
-            # Reject refspecs (e.g. src:dst), flags, wildcards, traversal, or malformed refs.
+          input_ref="${INPUT_REF#"${INPUT_REF%%[![:space:]]*}"}"
+          input_ref="${input_ref%"${input_ref##*[![:space:]]}"}"
+          if [ -n "$input_ref" ]; then
+            # Reject refspecs (e.g. src:dst), flags, wildcards, traversal, or malformed refs before touching git.
             if [[ ! "$input_ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] \
               || [[ "$input_ref" == *".."* ]] \
               || [[ "$input_ref" == *"//"* ]] \
@@ -71,7 +61,24 @@ jobs:
               echo "::error::Invalid ref input: $input_ref" >&2
               exit 1
             fi
+            if [[ "$input_ref" == refs/* ]] && [[ "$input_ref" != refs/heads/* ]] && [[ "$input_ref" != refs/tags/* ]]; then
+              echo "::error::Unsupported ref namespace: $input_ref (expected commit SHA, branch, or tag)" >&2
+              exit 1
+            fi
+          fi
 
+          # Snapshot trusted branch SHAs into immutable variables before resolving user input.
+          git fetch --no-tags origin +refs/heads/main:refs/trusted/main
+          main_sha=$(git rev-parse --verify "refs/trusted/main^{commit}")
+          staging_sha=""
+          if git ls-remote --exit-code --heads origin staging >/dev/null 2>&1; then
+            git fetch --no-tags origin +refs/heads/staging:refs/trusted/staging
+            staging_sha=$(git rev-parse --verify "refs/trusted/staging^{commit}")
+          fi
+
+          if [ -z "$input_ref" ]; then
+            sha=$(git rev-parse --verify "HEAD^{commit}")
+          else
             sha=""
             if [[ "$input_ref" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
               sha=$(git rev-parse --verify -q "${input_ref}^{commit}" 2>/dev/null || true)
@@ -80,9 +87,6 @@ jobs:
               if [[ "$input_ref" == refs/heads/* ]] || [[ "$input_ref" == refs/tags/* ]]; then
                 git fetch --no-tags origin "+${input_ref}:refs/drover-resolve/target"
                 sha=$(git rev-parse --verify "refs/drover-resolve/target^{commit}")
-              elif [[ "$input_ref" == refs/* ]]; then
-                echo "::error::Unsupported ref namespace: $input_ref (expected commit SHA, branch, or tag)" >&2
-                exit 1
               elif git fetch --no-tags origin "+refs/heads/${input_ref}:refs/drover-resolve/target" 2>/dev/null; then
                 sha=$(git rev-parse --verify "refs/drover-resolve/target^{commit}")
               elif git fetch --no-tags origin "+refs/tags/${input_ref}:refs/drover-resolve/target" 2>/dev/null; then

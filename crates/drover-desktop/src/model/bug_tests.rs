@@ -1,5 +1,3 @@
-//! Property and linked bug-class tests for `drover-desktop` (`#45`, `#47` desktop parity).
-
 use std::collections::HashSet;
 
 use drover_client::{AccountInfo, AccountSummary, UsageWindow};
@@ -11,7 +9,6 @@ use crate::model::fmt::{
 };
 use crate::model::theme::SchemeId;
 
-/// Deterministic generator for zero-dependency desktop bug-class property tests.
 fn next_rand(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = *state;
@@ -25,9 +22,6 @@ fn rand_idx(state: &mut u64, len: usize) -> usize {
     usize::try_from(next_rand(state) % bound).unwrap_or(0)
 }
 
-/// Property test for the desktop blockers editor input parser (`parse_blockers`):
-/// extracts every positive integer run across arbitrary non-digit delimiters, deduplicates in
-/// first-seen order, and excludes `0` and `self_issue`.
 #[test]
 fn prop_parse_blockers_dedup_and_self_exclusion() {
     let seps = [", ", " ", " #", "\t", "/", ";"];
@@ -40,14 +34,13 @@ fn prop_parse_blockers_dedup_and_self_exclusion() {
         let mut expected = Vec::new();
         for _ in 0..token_count {
             let sep = seps[rand_idx(&mut rng, seps.len())];
-            let num = next_rand(&mut rng) % 15; // includes 0 and self_issue
+            let num = next_rand(&mut rng) % 15;
             raw.push_str(sep);
             raw.push_str(&num.to_string());
             if num > 0 && num != self_issue && !expected.contains(&num) {
                 expected.push(num);
             }
         }
-        // Repeat the input to guarantee duplicate issue numbers always exercise deduplication.
         let doubled = format!("{raw} {raw}");
         let parsed = parse_blockers(&doubled, self_issue);
         assert_eq!(parsed, expected, "raw={doubled:?} self={self_issue}");
@@ -148,12 +141,6 @@ fn bug_45_nested_shed_accounts_quota_and_lead_selection() {
     }
 }
 
-/// Desktop Settings state parity for `#47`: verifies the colour scheme picker opens collapsed,
-/// toggles and resets collapsed on reopen, exposes all built-in schemes with distinct `bg`/`fg`
-/// values, and transitions to `ActiveSheet::Limits` while clearing `active_input`.
-///
-/// Note: web Settings DOM section order and `/api/v1/push/vapid-key` timeout/retry live in
-/// `web/src/app.js` / `web/src/push.js` and are covered by the `#47` tests in `scripts/ui.test.mjs`.
 #[test]
 fn bug_47_settings_collapsible_schemes_and_limits_entry() {
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
@@ -165,7 +152,6 @@ fn bug_47_settings_collapsible_schemes_and_limits_entry() {
     assert!(settings.token.is_empty(), "settings token input must open blank");
     assert!(!settings.clear_token);
 
-    // Expanding the scheme picker flips state; reopening Settings resets it to collapsed.
     settings.schemes_expanded = !settings.schemes_expanded;
     assert!(settings.schemes_expanded);
     ui.open_settings_sheet();
@@ -177,14 +163,12 @@ fn bug_47_settings_collapsible_schemes_and_limits_entry() {
         "reopening Settings must reset scheme picker collapsed"
     );
 
-    // All built-in schemes remain registered with distinct background and foreground colours.
-    assert!(SchemeId::ALL.len() >= 12);
+    assert_eq!(SchemeId::ALL.len(), 3);
     for scheme in SchemeId::ALL {
         let pal = scheme.palette();
         assert_ne!(pal.bg.packed_rgba(), pal.fg.packed_rgba(), "scheme {}", scheme.id());
     }
 
-    // Transitioning from Settings to Limits clears any active Settings text input.
     ui.active_input = Some(InputTarget::SettingsUrl);
     ui.open_sheet(ActiveSheet::Limits {
         signed_out_expanded: HashSet::new(),

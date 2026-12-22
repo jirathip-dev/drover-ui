@@ -1,5 +1,3 @@
-//! Shared GPUI styling primitives matching Drover Web UI's authentic terminal board.
-
 use drover_client::StatusSnapshot;
 use gpui::prelude::*;
 use gpui::{AnyElement, Div, FontWeight, Hsla, SharedString, div, px, relative, rgba};
@@ -8,16 +6,11 @@ use crate::model::fmt::ops::NormalizedSetup;
 use crate::model::fmt::{Tone, account_left_pct, parse_host_health, provider_lead_account, provider_short, quota_tone};
 use crate::model::theme::{Palette, RgbaColor};
 
-/// Monospace font family matching Web UI (`SF Mono`, `Menlo`, `Consolas`).
-pub(crate) const MONO_FONT: &str = "SF Mono";
-
-/// Converts a platform-independent [`RgbaColor`] into GPUI [`Hsla`].
 #[must_use]
 pub(crate) fn hsla(color: RgbaColor) -> Hsla {
     rgba(color.packed_rgba()).into()
 }
 
-/// Resolves a semantic [`Tone`] to its foreground [`RgbaColor`] in `palette`.
 #[must_use]
 pub(crate) const fn tone_rgb(palette: &Palette, tone: Tone) -> RgbaColor {
     match tone {
@@ -31,27 +24,72 @@ pub(crate) const fn tone_rgb(palette: &Palette, tone: Tone) -> RgbaColor {
     }
 }
 
-/// Resolves a semantic [`Tone`] to GPUI [`Hsla`].
 #[must_use]
 pub(crate) fn tone_hsla(palette: &Palette, tone: Tone) -> Hsla {
     hsla(tone_rgb(palette, tone))
 }
 
-/// Small 1px-bordered status/label pill matching Web UI `.lbl` / `.tag`.
+#[must_use]
+pub(crate) fn col(gap: f32) -> Div {
+    let d = div().w_full().flex().flex_col();
+    if gap > 0.0 { d.gap(px(gap)) } else { d }
+}
+
+#[must_use]
+pub(crate) fn row(gap: f32) -> Div {
+    div().flex().flex_row().items_center().gap(px(gap))
+}
+
+#[must_use]
+pub(crate) fn wrap_row(gap: f32) -> Div {
+    row(gap).flex_wrap()
+}
+
+#[must_use]
+pub(crate) fn between(gap: f32) -> Div {
+    row(gap).justify_between()
+}
+
+#[must_use]
+pub(crate) fn txt(label: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
+    div().text_size(px(size)).text_color(color).child(label.into())
+}
+
+#[must_use]
+pub(crate) fn bold(label: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
+    txt(label, size, color).font_weight(FontWeight::BOLD)
+}
+
+#[must_use]
+pub(crate) fn fg(label: impl Into<SharedString>, size: f32, palette: &Palette) -> Div {
+    txt(label, size, hsla(palette.fg))
+}
+
+#[must_use]
+pub(crate) fn fg_bold(label: impl Into<SharedString>, size: f32, palette: &Palette) -> Div {
+    bold(label, size, hsla(palette.fg))
+}
+
+#[must_use]
+pub(crate) fn muted(label: impl Into<SharedString>, size: f32, palette: &Palette) -> Div {
+    txt(label, size, hsla(palette.mute))
+}
+
+#[must_use]
+pub(crate) fn toned(label: impl Into<SharedString>, size: f32, tone: Tone, palette: &Palette) -> Div {
+    txt(label, size, tone_hsla(palette, tone))
+}
+
 #[must_use]
 pub(crate) fn pill(label: impl Into<SharedString>, color: Hsla) -> Div {
-    div()
+    txt(label, 11.0, color)
         .px(px(6.0))
         .py(px(1.0))
         .rounded(px(4.0))
         .border_1()
         .border_color(color)
-        .text_color(color)
-        .text_size(px(11.0))
-        .child(label.into())
 }
 
-/// Bracket-style minimal button `[label]` matching Drover Web UI chrome.
 #[must_use]
 pub(crate) fn bracket_btn(
     id: impl Into<SharedString>,
@@ -61,33 +99,46 @@ pub(crate) fn bracket_btn(
     tone: Option<Tone>,
     disabled: bool,
 ) -> gpui::Stateful<Div> {
-    let fg = if disabled {
+    let fg_col = if disabled {
         hsla(palette.mute)
     } else if active {
         hsla(palette.bg)
-    } else if let Some(t) = tone {
-        tone_hsla(palette, t)
     } else {
-        hsla(palette.accent)
+        tone.map_or_else(|| hsla(palette.accent), |t| tone_hsla(palette, t))
     };
-    let bg = if active {
-        hsla(palette.accent)
-    } else {
-        hsla(RgbaColor::rgba(0, 0))
-    };
+    let bg = hsla(if active { palette.accent } else { RgbaColor::rgba(0, 0) });
     div()
         .id(id.into())
         .px(px(6.0))
         .py(px(3.0))
         .rounded(px(4.0))
         .bg(bg)
-        .text_color(fg)
+        .text_color(fg_col)
         .text_size(px(12.0))
         .when(!disabled, Styled::cursor_pointer)
-        .child(format!("[{}]", label.into()))
+        .child(label.into())
 }
 
-/// Surface card container (`radius 6px`, 1px border).
+#[must_use]
+pub(crate) fn btn(
+    id: impl Into<SharedString>,
+    label: impl Into<String>,
+    palette: &Palette,
+    tone: Option<Tone>,
+) -> gpui::Stateful<Div> {
+    bracket_btn(id, label, palette, false, tone, false)
+}
+
+#[must_use]
+pub(crate) fn chip(
+    id: impl Into<SharedString>,
+    label: impl Into<String>,
+    palette: &Palette,
+    active: bool,
+) -> gpui::Stateful<Div> {
+    bracket_btn(id, label, palette, active, None, false)
+}
+
 #[must_use]
 pub(crate) fn card(palette: &Palette, tone: Option<Tone>) -> Div {
     let border = tone.map_or(palette.edge, |t| tone_rgb(palette, t));
@@ -99,25 +150,37 @@ pub(crate) fn card(palette: &Palette, tone: Option<Tone>) -> Div {
         .border_color(hsla(border))
 }
 
-/// Section subheader divider matching Web UI `.sh`.
 #[must_use]
 pub(crate) fn section_heading(title: impl Into<SharedString>, tone: Tone, palette: &Palette) -> Div {
-    div()
+    bold(title, 11.0, tone_hsla(palette, tone))
         .mt(px(12.0))
         .mb(px(4.0))
         .pb(px(3.0))
         .border_b_1()
         .border_color(hsla(palette.line))
-        .text_size(px(11.0))
-        .font_weight(FontWeight::BOLD)
-        .text_color(tone_hsla(palette, tone))
-        .child(title.into())
 }
 
-/// Standard clickable list row with 1px bottom line.
+#[must_use]
+pub(crate) fn disclosure_heading(
+    id: impl Into<SharedString>,
+    label: &str,
+    expanded: bool,
+    tone: Tone,
+    palette: &Palette,
+) -> gpui::Stateful<Div> {
+    let chevron = if expanded { "▾" } else { "▸" };
+    bold(format!("{chevron} {label}"), 11.0, tone_hsla(palette, tone))
+        .id(id.into())
+        .mt(px(10.0))
+        .pb(px(4.0))
+        .border_b_1()
+        .border_color(hsla(palette.line))
+        .cursor_pointer()
+}
+
 #[must_use]
 pub(crate) fn list_row(id: impl Into<SharedString>, palette: &Palette) -> gpui::Stateful<Div> {
-    div()
+    between(10.0)
         .id(id.into())
         .w_full()
         .min_h(px(42.0))
@@ -125,33 +188,20 @@ pub(crate) fn list_row(id: impl Into<SharedString>, palette: &Palette) -> gpui::
         .py(px(7.0))
         .border_b_1()
         .border_color(hsla(palette.line))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(10.0))
         .cursor_pointer()
 }
 
-/// One-line muted empty-state message.
 #[must_use]
 pub(crate) fn empty_line(msg: impl Into<SharedString>, palette: &Palette) -> AnyElement {
-    div()
-        .py(px(12.0))
-        .text_size(px(12.0))
-        .text_color(hsla(palette.mute))
-        .child(msg.into())
-        .into_any_element()
+    muted(msg, 12.0, palette).py(px(12.0)).into_any_element()
 }
 
-/// Converts a `0..=100` integer percentage to a `[0.0, 1.0]` `f32` without `as` casts.
 #[must_use]
 pub(crate) fn pct_ratio(pct: u32) -> f32 {
     let clamped = u16::try_from(pct.min(100)).unwrap_or(100);
     f32::from(clamped) / 100.0
 }
 
-/// Renders a T3-style quota progress bar (`left_pct` fill + optional linear burn-rate pace marker).
 #[must_use]
 pub(crate) fn limit_bar(left_pct: u32, pace: Option<u32>, palette: &Palette) -> Div {
     let fill_color = tone_hsla(palette, quota_tone(left_pct));
@@ -179,7 +229,6 @@ pub(crate) fn limit_bar(left_pct: u32, pace: Option<u32>, palette: &Palette) -> 
     track
 }
 
-/// Renders compact 7-day spark bars for the `merged · 7d` stat card.
 #[must_use]
 pub(crate) fn spark_bars(values: &[usize], palette: &Palette) -> Div {
     let max_val = values.iter().copied().max().unwrap_or(0).max(1);
@@ -206,7 +255,6 @@ pub(crate) fn spark_bars(values: &[usize], palette: &Palette) -> Div {
     row
 }
 
-/// Builds the one-line clickable Host / Heavy-Slot / Provider-Quota strip shared by Queue and Lanes.
 #[must_use]
 pub(crate) fn host_strip_summary(status: Option<&StatusSnapshot>) -> Vec<(String, Tone)> {
     let Some(st) = status else {
@@ -249,7 +297,6 @@ pub(crate) fn host_strip_summary(status: Option<&StatusSnapshot>) -> Vec<(String
     parts
 }
 
-/// Builds the compact Setup / Gaps header badge label and tone (None when unavailable).
 #[must_use]
 pub(crate) fn setup_badge_spec(setup: &NormalizedSetup) -> Option<(String, Tone)> {
     if !setup.available {

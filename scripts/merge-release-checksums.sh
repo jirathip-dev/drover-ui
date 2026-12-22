@@ -50,10 +50,13 @@ if view_out="$(gh release view "$tag" -R "$repo" --json assets --jq 'any(.assets
         has_sums="true"
     fi
 else
-    err_text="$(cat "$view_err")"
-    if [[ "$allow_missing_release" == "true" ]] && grep -qiE 'release not found|HTTP 404|not found' <<< "$err_text"; then
+    err_text="$(<"$view_err")"
+    shopt -s nocasematch
+    if [[ "$allow_missing_release" == "true" ]] && [[ "$err_text" =~ (release\ not\ found|HTTP\ 404|not\ found) ]]; then
         has_sums="false"
+        shopt -u nocasematch
     else
+        shopt -u nocasematch
         echo "merge-release-checksums.sh: failed to inspect release $tag in $repo: $err_text" >&2
         exit 1
     fi
@@ -71,35 +74,36 @@ if [[ "$has_sums" == "true" ]]; then
 fi
 
 merged_tmp="$tmp_dir/SHA256SUMS.merged"
-{
-    if [[ -f "$existing_path" ]]; then
-        awk '
-            NR == FNR {
-                if (NF >= 2) {
-                    name = $2
-                    sub(/^\*/, "", name)
-                    sub(/^\.\//, "", name)
-                    replace[name] = 1
-                }
-                next
-            }
-            NF >= 2 {
+if [[ -f "$existing_path" ]]; then
+    awk '
+        NR == FNR {
+            if (NF >= 2) {
                 name = $2
                 sub(/^\*/, "", name)
                 sub(/^\.\//, "", name)
-                if (!(name in replace)) {
-                    print
-                }
+                replace[name] = 1
+                print
             }
-        ' "$new_sums" "$existing_path"
-    fi
-    cat "$new_sums"
-} | awk 'NF' | sort -k2,2 > "$merged_tmp"
+            next
+        }
+        NF >= 2 {
+            name = $2
+            sub(/^\*/, "", name)
+            sub(/^\.\//, "", name)
+            if (!(name in replace)) {
+                print
+            }
+        }
+    ' "$new_sums" "$existing_path" | sort -k2,2 > "$merged_tmp"
+else
+    awk 'NF' "$new_sums" | sort -k2,2 > "$merged_tmp"
+fi
 
 if [[ ! -s "$merged_tmp" ]]; then
     echo "merge-release-checksums.sh: merged SHA256SUMS is empty" >&2
     exit 1
 fi
 
-mkdir -p "$(dirname "$out_path")"
+out_dir="${out_path%/*}"
+[[ "$out_dir" == "$out_path" || -d "$out_dir" ]] || mkdir -p "$out_dir"
 mv "$merged_tmp" "$out_path"

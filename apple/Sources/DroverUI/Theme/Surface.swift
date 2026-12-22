@@ -74,17 +74,10 @@ internal struct SurfaceModifier: ViewModifier {
 
     internal func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: look.radius(radius))
-        switch look.mode {
-        case .modern where !look.still:
-            content.glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
-        case .modern:
+        if look.still {
             content.background(stillGlass(shape)).overlay(stillRim(shape))
-        case .terminal:
-            content.background(look.palette.background)
-                .overlay(shape.strokeBorder(look.palette.edge, lineWidth: 1))
-        case .scene:
-            content.background(look.cardFill, in: shape)
-                .overlay(shape.strokeBorder(look.cardEdge, lineWidth: 1.5))
+        } else {
+            content.glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
         }
     }
 

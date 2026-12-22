@@ -1,49 +1,31 @@
-//! Typed errors returned by [`crate::DroverClient`], [`crate::SnapshotCache`], and SSE streams.
+use std::fmt;
 
 /// Why a Drover client operation failed.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientError {
-    /// The Drover server answered with a non-2xx HTTP status.
-    #[error("{}", if message.is_empty() { format!("HTTP {status}") } else { message.clone() })]
-    Http {
-        /// HTTP status code (e.g. `400`, `404`, `502`).
-        status: u16,
-        /// Server-supplied error message, if any.
-        message: String,
-    },
-    /// The request failed at the transport layer (DNS, refused, timeout, TLS).
-    #[error("{message}")]
-    Network {
-        /// Human-readable transport error description.
-        message: String,
-        /// `true` when the OS reported no local network connectivity.
-        offline: bool,
-    },
-    /// A `2xx` response body failed JSON decoding or exceeded the safety cap.
-    #[error("{message}")]
-    Decode {
-        /// Decode failure description.
-        message: String,
-    },
-    /// The configured server URL or an interpolated path segment was invalid.
-    #[error("bad URL: {url}")]
-    BadUrl {
-        /// The rejected URL or path.
-        url: String,
-    },
-    /// The request could not be built locally (e.g. invalid header value).
-    #[error("{message}")]
-    Local {
-        /// Local failure description.
-        message: String,
-    },
-    /// Reading, writing, or parsing the offline snapshot cache failed.
-    #[error("{message}")]
-    Cache {
-        /// Cache failure description.
-        message: String,
-    },
+    Http { status: u16, message: String },
+    Network { message: String, offline: bool },
+    Decode { message: String },
+    BadUrl { url: String },
+    Local { message: String },
+    Cache { message: String },
 }
+
+impl fmt::Display for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Http { status, message } if message.is_empty() => write!(f, "HTTP {status}"),
+            Self::Http { message, .. }
+            | Self::Network { message, .. }
+            | Self::Decode { message }
+            | Self::Local { message }
+            | Self::Cache { message } => f.write_str(message),
+            Self::BadUrl { url } => write!(f, "bad URL: {url}"),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {}
 
 impl ClientError {
     /// Whether retrying the same request or stream attempt may succeed.
@@ -89,7 +71,6 @@ impl From<serde_json::Error> for ClientError {
     }
 }
 
-/// Inspects the error chain for `NetworkUnreachable` or `NetworkDown`.
 fn is_offline_error(err: &(dyn std::error::Error + 'static)) -> bool {
     let mut current = Some(err);
     while let Some(source) = current {
@@ -105,30 +86,35 @@ fn is_offline_error(err: &(dyn std::error::Error + 'static)) -> bool {
 }
 
 #[cfg(kani)]
+pub(crate) fn any_client_error() -> ClientError {
+    let variant: u8 = kani::any();
+    kani::assume(variant < 6);
+    let status: u16 = kani::any();
+    let offline: bool = kani::any();
+
+    match variant {
+        0 => ClientError::Http {
+            status,
+            message: String::new(),
+        },
+        1 => ClientError::Network {
+            message: String::new(),
+            offline,
+        },
+        2 => ClientError::Decode { message: String::new() },
+        3 => ClientError::BadUrl { url: String::new() },
+        4 => ClientError::Local { message: String::new() },
+        _ => ClientError::Cache { message: String::new() },
+    }
+}
+
+#[cfg(kani)]
 mod kani_proofs {
     use super::*;
 
     #[kani::proof]
     fn verify_client_error_retryable_and_stops_stream_disjoint() {
-        let variant: u8 = kani::any();
-        kani::assume(variant < 6);
-        let status: u16 = kani::any();
-        let offline: bool = kani::any();
-
-        let err = match variant {
-            0 => ClientError::Http {
-                status,
-                message: String::new(),
-            },
-            1 => ClientError::Network {
-                message: String::new(),
-                offline,
-            },
-            2 => ClientError::Decode { message: String::new() },
-            3 => ClientError::BadUrl { url: String::new() },
-            4 => ClientError::Local { message: String::new() },
-            _ => ClientError::Cache { message: String::new() },
-        };
+        let err = any_client_error();
 
         assert!(!(err.retryable() && err.stops_stream()));
         match &err {

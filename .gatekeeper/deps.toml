@@ -8,7 +8,5 @@ gpui_platform_macos = "macOS AppKit/Metal platform backend for gpui in crates/dr
 reqwest = "async HTTP and SSE transport in drover-client (native-tls on Apple platforms)"
 serde = "typed serialization across Drover API v1 wire models, desktop prefs, and offline snapshot cache"
 serde_json = "JSON encoding/decoding for Drover REST payloads, event data, desktop prefs, and snapshot cache"
-thiserror = "typed ClientError and UniFFI FfiError error enums"
 tokio = "async runtime and timers for HTTP/SSE streams, drover-ffi executor, and drover-desktop background I/O"
-toml = "Cargo manifest lint-parity verification in drover-ffi tests"
 uniffi = "UniFFI 0.33 Swift 6 scaffolding and bindgen CLI for drover-ffi"

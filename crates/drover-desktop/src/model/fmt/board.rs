@@ -1,5 +1,3 @@
-//! Board-level view helpers: lane grouping, telemetry, `done 24h`, backlog, workflow stepper, verdicts, events, diffs, and transcripts.
-
 use std::collections::{HashMap, HashSet};
 
 use drover_client::{
@@ -9,7 +7,6 @@ use serde_json::Value;
 
 use super::{Tone, epic_of, fmt_age, fmt_bytes, fmt_tok_s, queue_key};
 
-/// Board lane grouping bucket matching `LANE_GROUPS` in `web/src/app.js`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LaneGroup {
     Needs,
@@ -19,7 +16,6 @@ pub(crate) enum LaneGroup {
 }
 
 impl LaneGroup {
-    /// Section header label.
     #[must_use]
     pub(crate) const fn label(self) -> &'static str {
         match self {
@@ -30,7 +26,6 @@ impl LaneGroup {
         }
     }
 
-    /// Section header tone.
     #[must_use]
     pub(crate) const fn tone(self) -> Tone {
         match self {
@@ -42,7 +37,6 @@ impl LaneGroup {
     }
 }
 
-/// Classifies one lane into its board section (`needs`, `working`, `gate`, `recent`).
 #[must_use]
 pub(crate) fn classify_lane(lane: &LaneInfo, q: Option<&QueueEntry>, has_open_ask: bool) -> LaneGroup {
     let st = lane.state.as_str();
@@ -74,7 +68,6 @@ pub(crate) fn classify_lane(lane: &LaneInfo, q: Option<&QueueEntry>, has_open_as
     }
 }
 
-/// Queue mutation eligibility for the Issue Detail sheet (matches web `issueSheetActions`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct IssueSheetActions {
     /// `true` when the item is actively queued and the underlying issue is open (move-to-top, park/unpark, blockers).
@@ -85,7 +78,6 @@ pub(crate) struct IssueSheetActions {
     pub can_enqueue: bool,
 }
 
-/// Computes which queue mutations are legal for an Issue Detail sheet (parity with web `issueSheetActions()`).
 #[must_use]
 pub(crate) fn issue_sheet_actions(
     q: Option<&QueueEntry>,
@@ -106,7 +98,6 @@ pub(crate) fn issue_sheet_actions(
     }
 }
 
-/// Chooses the preferred queue entry when snapshots contain both a terminal and an active record for the same issue.
 #[must_use]
 pub(crate) fn prefer_queue_entry<'a>(prev: Option<&'a QueueEntry>, next: &'a QueueEntry) -> &'a QueueEntry {
     let Some(prev) = prev else {
@@ -120,7 +111,6 @@ pub(crate) fn prefer_queue_entry<'a>(prev: Option<&'a QueueEntry>, next: &'a Que
     if next.updated_at >= prev.updated_at { next } else { prev }
 }
 
-/// Finds the preferred queue entry for `(repo, issue)`, preferring active records over terminal ones.
 #[must_use]
 pub(crate) fn pick_queue_entry<'a>(queue: &'a [QueueEntry], repo: &str, issue: u64) -> Option<&'a QueueEntry> {
     let mut picked: Option<&'a QueueEntry> = None;
@@ -130,7 +120,6 @@ pub(crate) fn pick_queue_entry<'a>(queue: &'a [QueueEntry], repo: &str, issue: u
     picked
 }
 
-/// Indexes queue entries by `repo#issue`, preferring active records over terminal ones.
 #[must_use]
 pub(crate) fn queue_map_by_key(queue: &[QueueEntry]) -> HashMap<String, &QueueEntry> {
     let mut by_key: HashMap<String, &QueueEntry> = HashMap::new();
@@ -142,7 +131,6 @@ pub(crate) fn queue_map_by_key(queue: &[QueueEntry]) -> HashMap<String, &QueueEn
     by_key
 }
 
-/// Groups lanes into `(needs, working, gate, recent)` buckets.
 #[must_use]
 pub(crate) fn group_lanes<'a>(lanes: &'a [LaneInfo], queue: &[QueueEntry], asks: &[AskRecord]) -> GroupedLanes<'a> {
     let q_by_key = queue_map_by_key(queue);
@@ -166,7 +154,6 @@ pub(crate) fn group_lanes<'a>(lanes: &'a [LaneInfo], queue: &[QueueEntry], asks:
     out
 }
 
-/// Lanes partitioned by board section.
 #[derive(Debug, Default)]
 pub(crate) struct GroupedLanes<'a> {
     pub needs: Vec<&'a LaneInfo>,
@@ -176,14 +163,12 @@ pub(crate) struct GroupedLanes<'a> {
 }
 
 impl GroupedLanes<'_> {
-    /// Total count of active (`needs + working + gate`) lanes.
     #[must_use]
     pub(crate) fn active_count(&self) -> usize {
         self.needs.len() + self.working.len() + self.gate.len()
     }
 }
 
-/// Maps a lane's raw state string to a semantic color [`Tone`].
 #[must_use]
 pub(crate) fn lane_state_tone(state: &str) -> Tone {
     match state {
@@ -194,7 +179,6 @@ pub(crate) fn lane_state_tone(state: &str) -> Tone {
     }
 }
 
-/// Maps an [`IssueStage`] to a semantic color [`Tone`].
 #[must_use]
 pub(crate) const fn stage_tone(stage: IssueStage) -> Tone {
     match stage {
@@ -206,7 +190,6 @@ pub(crate) const fn stage_tone(stage: IssueStage) -> Tone {
     }
 }
 
-/// Compact telemetry badges for a lane (`role`, `stage`, `account`, `model`, `effort`, `age`, `tok/s`, `rss`, `cpu`, `pr`).
 #[must_use]
 pub(crate) fn lane_telemetry_tags(lane: &LaneInfo, q: Option<&QueueEntry>, now_sec: i64) -> Vec<String> {
     let mut tags = Vec::new();
@@ -249,7 +232,6 @@ pub(crate) fn lane_telemetry_tags(lane: &LaneInfo, q: Option<&QueueEntry>, now_s
     tags
 }
 
-/// Merges and filters recently merged issues within `hours`, newest first (matches `recentDoneItems()`).
 #[must_use]
 pub(crate) fn recent_done_items(
     recent_done: &[RecentDoneItem],
@@ -334,7 +316,6 @@ fn matches_done_search(it: &RecentDoneItem, query: &str) -> bool {
     .contains(query)
 }
 
-/// Filters unqueued backlog issues for one repo by search text.
 #[must_use]
 pub(crate) fn filter_backlog_issues<'a>(
     issues: &'a [HostIssue],
@@ -358,14 +339,12 @@ pub(crate) fn filter_backlog_issues<'a>(
         .collect()
 }
 
-/// One step in an issue's workflow progress bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WorkflowStep {
     pub id: &'static str,
     pub state: StepState,
 }
 
-/// State of one workflow step pill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StepState {
     Done,
@@ -374,7 +353,6 @@ pub(crate) enum StepState {
     Todo,
 }
 
-/// Builds the workflow stage stepper pills (`design -> architect -> impl -> checking -> review -> verify -> merge`).
 #[must_use]
 pub(crate) fn workflow_steps(q: &QueueEntry) -> Vec<WorkflowStep> {
     let stages: [(&'static str, IssueStage); 7] = [
@@ -412,7 +390,6 @@ pub(crate) fn workflow_steps(q: &QueueEntry) -> Vec<WorkflowStep> {
         .collect()
 }
 
-/// One review/verify verdict entry shown in the Issue Detail sheet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VerdictEntry {
     pub kind: String,
@@ -423,7 +400,6 @@ pub(crate) struct VerdictEntry {
     pub ts: i64,
 }
 
-/// Returns `true` when `kind` represents a review or verify verdict event.
 #[must_use]
 pub(crate) fn is_verdict_event_kind(kind: &str) -> bool {
     kind.contains("verdict")
@@ -576,7 +552,6 @@ fn event_to_verdict(ev: &EventRecord) -> Option<VerdictEntry> {
     })
 }
 
-/// Collects latest and historical review/verify verdicts for `(repo, issue)`.
 #[must_use]
 pub(crate) fn issue_verdicts<'a>(
     q: Option<&QueueEntry>,
@@ -614,7 +589,6 @@ pub(crate) fn issue_verdicts<'a>(
     out
 }
 
-/// Event filter chips matching the Events tab in `web/src/app.js`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum EventFilter {
     #[default]
@@ -638,7 +612,6 @@ impl EventFilter {
         Self::Queue,
     ];
 
-    /// Display label.
     #[must_use]
     pub(crate) const fn label(self) -> &'static str {
         match self {
@@ -653,38 +626,15 @@ impl EventFilter {
     }
 }
 
-/// Returns whether `ev` matches the chosen [`EventFilter`].
 #[must_use]
 pub(crate) fn event_matches_filter(ev: &EventRecord, filter: EventFilter) -> bool {
-    let k = ev.kind.as_str();
-    match filter {
-        EventFilter::All => true,
-        EventFilter::Important => {
-            matches!(
-                k,
-                "merged"
-                    | "ask-opened"
-                    | "ask-answered"
-                    | "checks-fail"
-                    | "review-fail"
-                    | "verify-fail"
-                    | "lane-failed"
-                    | "pr-opened"
-                    | "conflict"
-            ) || k.contains("fail")
-                || k.contains("error")
-        }
-        EventFilter::Asks => k.starts_with("ask"),
-        EventFilter::Merges => k == "merged" || k.starts_with("pr-") || k.contains("merge"),
-        EventFilter::Checks => {
-            k.starts_with("check") || k.starts_with("gate") || k.starts_with("review") || k.starts_with("verify")
-        }
-        EventFilter::Lanes => k.starts_with("lane"),
-        EventFilter::Queue => k.starts_with("queue") || k.starts_with("issue") || k.starts_with("stage"),
-    }
+    drover_client::event_in_group(
+        &ev.kind,
+        ev.data.get("body").and_then(Value::as_str).unwrap_or_default(),
+        filter.label(),
+    )
 }
 
-/// Concise human-readable title and detail for an event row.
 #[must_use]
 pub(crate) fn event_summary(ev: &EventRecord) -> (String, String, Tone) {
     let target = match ev.issue {
@@ -716,7 +666,6 @@ pub(crate) fn event_summary(ev: &EventRecord) -> (String, String, Tone) {
     (format!("{} · {target}", ev.kind), detail, tone)
 }
 
-/// Extracts a PR number referenced in an event's JSON `data`, if any.
 #[must_use]
 pub(crate) fn event_pr_number(ev: &EventRecord) -> Option<u64> {
     ev.data
@@ -725,7 +674,6 @@ pub(crate) fn event_pr_number(ev: &EventRecord) -> Option<u64> {
         .and_then(Value::as_u64)
 }
 
-/// Extracts a commit SHA referenced in an event's JSON `data`, if any.
 #[must_use]
 pub(crate) fn event_sha(ev: &EventRecord) -> Option<&str> {
     ev.data
@@ -736,7 +684,6 @@ pub(crate) fn event_sha(ev: &EventRecord) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-/// Extracts a lane name referenced in an event's JSON `data`, if any.
 #[must_use]
 pub(crate) fn event_lane_name(ev: &EventRecord) -> Option<&str> {
     ev.data
@@ -746,7 +693,6 @@ pub(crate) fn event_lane_name(ev: &EventRecord) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-/// Classification of one unified diff line for syntax coloring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DiffLineKind {
     File,
@@ -757,7 +703,6 @@ pub(crate) enum DiffLineKind {
     Context,
 }
 
-/// Diff addition/deletion counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct DiffStats {
     pub files: usize,
@@ -846,9 +791,6 @@ fn classify_diff_line_with_state(line: &str, state: &mut DiffHunkState) -> DiffL
     kind
 }
 
-/// Classifies all lines of a unified diff with hunk-range tracking so added/removed lines starting
-/// with `++` or `--` inside hunks are treated as `Add`/`Del` while subsequent file headers in plain
-/// `diff -u` output are classified as `Meta`.
 #[must_use]
 pub(crate) fn classify_diff_lines(diff: &str) -> Vec<(DiffLineKind, &str)> {
     let mut state = DiffHunkState::Outside;
@@ -857,7 +799,6 @@ pub(crate) fn classify_diff_lines(diff: &str) -> Vec<(DiffLineKind, &str)> {
         .collect()
 }
 
-/// Computes file/addition/deletion counts for a unified diff string.
 #[must_use]
 pub(crate) fn diff_stats(diff: &str) -> DiffStats {
     let mut stats = DiffStats::default();
@@ -879,7 +820,6 @@ pub(crate) fn diff_stats(diff: &str) -> DiffStats {
     stats
 }
 
-/// One parsed row from a lane's live transcript tail (`[tool] title (status)` or plain text).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TranscriptLine {
     Tool { title: String, status: String },
@@ -888,7 +828,6 @@ pub(crate) enum TranscriptLine {
     Text(String),
 }
 
-/// Parses a lane log tail into structured transcript entries matching Web UI `laneLogHtml()`.
 #[must_use]
 pub(crate) fn parse_lane_transcript(tail: &str) -> Vec<TranscriptLine> {
     let mut out = Vec::new();
@@ -929,21 +868,17 @@ fn parse_tool_status(rest: &str) -> (String, String) {
     (rest.to_owned(), String::new())
 }
 
-/// Returns `true` when a non-terminal queue entry belongs in the `in progress` section rather than waiting `queued`.
 #[must_use]
 pub(crate) fn is_queue_entry_in_progress(q: &QueueEntry) -> bool {
     q.lane.is_some() || !matches!(q.stage, IssueStage::Queued | IssueStage::Parked)
 }
 
-/// One queue entry paired with its optional 1-based scheduling rank (`None` for in-progress rows).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RankedQueueEntry<'a> {
     pub entry: &'a QueueEntry,
     pub rank: Option<usize>,
 }
 
-/// One visual queue segment preserving first-occurrence priority order:
-/// either a collapsible `epic:<slug>` group placed at its first member's position, or an ungrouped single row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum QueueSegment<'a> {
     Epic {
@@ -953,8 +888,6 @@ pub(crate) enum QueueSegment<'a> {
     Single(RankedQueueEntry<'a>),
 }
 
-/// Computes 1-based scheduling ranks (`"repo#issue" -> 1..=n`) for waiting queue entries in `position` order,
-/// optionally scoped to one `repo_filter`. Search never renumbers ranks (matches Web `queueRanks`).
 #[must_use]
 pub(crate) fn queue_ranks(queue: &[QueueEntry], repo_filter: &str) -> HashMap<String, usize> {
     let mut waiting: Vec<(usize, &QueueEntry)> = queue
@@ -974,9 +907,6 @@ pub(crate) fn queue_ranks(queue: &[QueueEntry], repo_filter: &str) -> HashMap<St
         .collect()
 }
 
-/// Partitions active (non-terminal) queue entries into `(in_progress, queued)`, filtering by `repo_filter` and `search`.
-/// Waiting entries are sorted by their 1-based scheduling rank, which is computed before search filtering so
-/// searching never renumbers queue priority ranks.
 #[must_use]
 pub(crate) fn partition_queue_sections<'a>(
     queue: &'a [QueueEntry],
@@ -1027,10 +957,6 @@ fn matches_queue_search(q: &QueueEntry, labels: &[String], query: &str) -> bool 
     hay.contains(query)
 }
 
-/// Groups ranked queue rows in first-occurrence order (matches Web `epicSegments`):
-/// - When `epic_group` is `false`, returns every entry as a `Single` in exact input order.
-/// - When `epic_group` is `true`, each epic gathers its members at its first member's position,
-///   while ungrouped issues remain inline at their exact priority position.
 #[must_use]
 pub(crate) fn group_queue_segments<'a>(
     entries: &[RankedQueueEntry<'a>],

@@ -6,7 +6,7 @@
 //   'ui_build'  field in /api/v1/status (when drover sends one)
 //   'probe'     fingerprint of the served UI files: their etag, or else an FNV-1a hash of the body
 
-export const PROBE_PATHS = ['/', '/app.js', '/scene.js', '/board.css', '/build.js', '/push.js'];
+export const PROBE_PATHS = ['/', '/app.js', '/board.css', '/build.js', '/push.js'];
 export const MAX_RELOADS = 3;
 
 /** FNV-1a 32-bit hash of `text`, as 8 hex digits. */

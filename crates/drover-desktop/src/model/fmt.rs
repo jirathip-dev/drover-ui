@@ -1,7 +1,4 @@
-//! Formatting, telemetry, quota, host/backup, and parsing helpers matching `web/src/app.js`.
-
 pub(crate) mod board;
-pub(crate) mod localtime;
 pub(crate) mod ops;
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,7 +6,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use drover_client::{AccountInfo, AccountSummary, AskRecord, UsageWindow};
 use serde_json::Value;
 
-/// Tone used to color status indicators, quota bars, and badges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tone {
     Ok,
@@ -21,7 +17,6 @@ pub(crate) enum Tone {
     Muted,
 }
 
-/// Current Unix epoch timestamp in seconds.
 #[must_use]
 pub(crate) fn now_unix_secs() -> i64 {
     SystemTime::now()
@@ -31,13 +26,11 @@ pub(crate) fn now_unix_secs() -> i64 {
         .unwrap_or(0)
 }
 
-/// Canonical `repo#issue` key.
 #[must_use]
 pub(crate) fn queue_key(repo: &str, issue: u64) -> String {
     format!("{repo}#{issue}")
 }
 
-/// Formats elapsed age since `ts_sec` (`just now`, `42s`, `12m`, `3h`, `4d`).
 #[must_use]
 pub(crate) fn fmt_age(ts_sec: i64, now_sec: i64) -> String {
     if ts_sec <= 0 {
@@ -50,7 +43,6 @@ pub(crate) fn fmt_age(ts_sec: i64, now_sec: i64) -> String {
     fmt_compact_dur(u64::try_from(delta).unwrap_or(0))
 }
 
-/// Compact duration (`45s`, `12m`, `4h`, `3d`).
 #[must_use]
 pub(crate) fn fmt_compact_dur(secs: u64) -> String {
     if secs < 60 {
@@ -64,7 +56,6 @@ pub(crate) fn fmt_compact_dur(secs: u64) -> String {
     }
 }
 
-/// Compact schedule cadence label (`30m`, `1h30m`, `24h`, `7d`).
 #[must_use]
 pub(crate) fn fmt_cadence(interval_secs: u64) -> String {
     if interval_secs == 0 {
@@ -100,7 +91,6 @@ pub(crate) fn fmt_cadence(interval_secs: u64) -> String {
     }
 }
 
-/// Formats byte count for RSS memory badges (`512B`, `42K`, `128M`, `1.2G`).
 #[must_use]
 pub(crate) fn fmt_bytes(bytes: u64) -> String {
     const KIB: u64 = 1024;
@@ -118,13 +108,11 @@ pub(crate) fn fmt_bytes(bytes: u64) -> String {
     }
 }
 
-/// Formats token throughput (`42 tok/s`).
 #[must_use]
 pub(crate) fn fmt_tok_s(tok_s: u64) -> String {
     format!("{tok_s} tok/s")
 }
 
-/// Display label for a `done` lookback window (`24h`, `72h`, `7d`).
 #[must_use]
 pub(crate) const fn done_window_label(hours: u64) -> &'static str {
     match hours {
@@ -134,7 +122,6 @@ pub(crate) const fn done_window_label(hours: u64) -> &'static str {
     }
 }
 
-/// Formats a quota window reset countdown (`resets in 2h 15m`, `resets in 4d 3h`, `resets soon`).
 #[must_use]
 pub(crate) fn fmt_reset_in(resets_at: Option<u64>, now_sec: i64) -> Option<String> {
     let target = i64::try_from(resets_at?).ok()?;
@@ -167,13 +154,11 @@ pub(crate) fn fmt_reset_in(resets_at: Option<u64>, now_sec: i64) -> Option<Strin
     })
 }
 
-/// Quota percentage remaining (`100 - used_pct`, clamped `0..=100`).
 #[must_use]
 pub(crate) const fn window_left_pct(win: &UsageWindow) -> u32 {
     100_u32.saturating_sub(win.used_pct)
 }
 
-/// Expected remaining quota percentage at linear burn rate across the window (`5h` or `7d`), if computable.
 #[must_use]
 pub(crate) fn pace_left_pct(win: &UsageWindow, now_sec: i64) -> Option<u32> {
     let span_secs: u64 = match win.label.to_ascii_lowercase().as_str() {
@@ -192,7 +177,6 @@ pub(crate) fn pace_left_pct(win: &UsageWindow, now_sec: i64) -> Option<u32> {
     u32::try_from(pct.min(100)).ok()
 }
 
-/// Color tone for remaining quota percentage (`>= 50` green, `15..50` amber, `< 15` red), matching Web `quotaTone`.
 #[must_use]
 pub(crate) const fn quota_tone(left_pct: u32) -> Tone {
     if left_pct >= 50 {
@@ -273,7 +257,6 @@ mod kani_proofs {
     }
 }
 
-/// Short display prefix for a Shed provider name.
 #[must_use]
 pub(crate) fn provider_short(provider: &str) -> &str {
     match provider.to_ascii_lowercase().as_str() {
@@ -284,7 +267,6 @@ pub(crate) fn provider_short(provider: &str) -> &str {
     }
 }
 
-/// Computes the remaining percentage for one Shed account (preferring explicit `left_pct`, then `100 - max_used_pct`, then tightest window).
 #[must_use]
 pub(crate) fn account_left_pct(acct: &AccountInfo) -> Option<u32> {
     if let Some(left) = acct.left_pct {
@@ -296,7 +278,6 @@ pub(crate) fn account_left_pct(acct: &AccountInfo) -> Option<u32> {
     acct.windows.iter().map(window_left_pct).min()
 }
 
-/// Whether an account is signed out (`signed_out`, `signed-out`, `logged_out`, `logged-out`, `unauth*`).
 #[must_use]
 pub(crate) fn account_is_signed_out(acct: &AccountInfo) -> bool {
     let lower = acct.state.to_ascii_lowercase();
@@ -315,7 +296,6 @@ pub(crate) fn account_is_signed_out(acct: &AccountInfo) -> bool {
         .any(|pair| matches!(pair, ["signed" | "logged", "out"]))
 }
 
-/// Picks the lead account for a provider group (active signed-in, else highest remaining quota).
 #[must_use]
 pub(crate) fn provider_lead_account(group: &AccountSummary) -> Option<&AccountInfo> {
     let signed_in: Vec<&AccountInfo> = group.accounts.iter().filter(|a| !account_is_signed_out(a)).collect();
@@ -332,7 +312,6 @@ pub(crate) fn provider_lead_account(group: &AccountSummary) -> Option<&AccountIn
         .max_by_key(|a| (account_left_pct(a).unwrap_or(0), a.runs))
 }
 
-/// Parses comma/space separated issue blocker numbers, omitting `self_issue` and duplicates.
 #[must_use]
 pub(crate) fn parse_blockers(raw: &str, self_issue: u64) -> Vec<u64> {
     let mut out = Vec::new();
@@ -351,7 +330,6 @@ pub(crate) fn parse_blockers(raw: &str, self_issue: u64) -> Vec<u64> {
     out
 }
 
-/// Splits comma-separated labels into trimmed non-empty strings.
 #[must_use]
 pub(crate) fn parse_labels(raw: &str) -> Vec<String> {
     raw.split(',')
@@ -361,7 +339,6 @@ pub(crate) fn parse_labels(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// Extracts the `epic:<slug>` label value from an issue's labels, if present (case-insensitive prefix).
 #[must_use]
 pub(crate) fn epic_of(labels: &[String]) -> Option<&str> {
     for label in labels {
@@ -376,14 +353,12 @@ pub(crate) fn epic_of(labels: &[String]) -> Option<&str> {
     None
 }
 
-/// True when an ask is a design/architect approval card (`Approve` / `Request revisions` / `Park` workflow).
 #[must_use]
 pub(crate) fn is_approval_ask(ask: &AskRecord) -> bool {
     let kind = ask.kind.to_ascii_lowercase();
     kind.contains("approval") || kind == "design" || kind == "architect"
 }
 
-/// The three built-in approval card verbs matching Web UI's `APPROVAL_VERBS`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ApprovalVerb {
     Approve,
@@ -392,10 +367,8 @@ pub(crate) enum ApprovalVerb {
 }
 
 impl ApprovalVerb {
-    /// All built-in approval verbs in display order.
     pub(crate) const ALL: [Self; 3] = [Self::Approve, Self::Revise, Self::Park];
 
-    /// Fallback label used when the server did not supply a matching option.
     #[must_use]
     pub(crate) const fn label(self) -> &'static str {
         match self {
@@ -405,10 +378,6 @@ impl ApprovalVerb {
         }
     }
 
-    /// Returns `true` when `option` matches this verb using the same prefix rules as Web's `APPROVAL_VERBS`:
-    /// - `Approve`: `/^approve/i`
-    /// - `Revise`: `/^(request )?revis/i`
-    /// - `Park`: `/^park/i`
     #[must_use]
     pub(crate) fn matches_option(self, option: &str) -> bool {
         let lower = option.trim().to_ascii_lowercase();
@@ -420,7 +389,6 @@ impl ApprovalVerb {
     }
 }
 
-/// One selectable numbered option button on an ask card, preserving its 1-based server index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AskOptionPick {
     pub number: usize,
@@ -428,11 +396,6 @@ pub(crate) struct AskOptionPick {
     pub answer: String,
 }
 
-/// Resolves the outgoing `POST /api/v1/asks/{id}/answer` `choice` string for an approval verb,
-/// matching Web UI's `approvalChoice(ask, verb, feedback)` contract:
-/// - `Approve` / `Park`: 1-based option index (`"1"`, `"3"`, ...) if a server option matches the verb,
-///   otherwise the fallback label (`"Approve and continue"`, `"Park issue"`).
-/// - `Revise`: `None` when `feedback` is blank; otherwise `"{matched_option_or_label}: {trimmed_feedback}"`.
 #[must_use]
 pub(crate) fn approval_choice(options: &[String], verb: ApprovalVerb, feedback: &str) -> Option<String> {
     let idx = options.iter().position(|opt| verb.matches_option(opt));
@@ -447,7 +410,6 @@ pub(crate) fn approval_choice(options: &[String], verb: ApprovalVerb, feedback: 
     Some(idx.map_or_else(|| verb.label().to_owned(), |i| (i + 1).to_string()))
 }
 
-/// Display label for one approval verb button, preserving the server's option text when matched.
 #[must_use]
 pub(crate) fn approval_verb_label(options: &[String], verb: ApprovalVerb) -> String {
     options
@@ -456,8 +418,6 @@ pub(crate) fn approval_verb_label(options: &[String], verb: ApprovalVerb) -> Str
         .map_or_else(|| verb.label().to_owned(), |opt| opt.trim().to_owned())
 }
 
-/// Returns server-provided options on an approval ask not already bound to the first matched
-/// `Approve`, `Revise`, or `Park` verb, preserving each option's original 1-based index.
 #[must_use]
 pub(crate) fn approval_extra_options(options: &[String]) -> Vec<AskOptionPick> {
     let matched: [Option<usize>; 3] = ApprovalVerb::ALL.map(|verb| options.iter().position(|o| verb.matches_option(o)));
@@ -476,7 +436,6 @@ pub(crate) fn approval_extra_options(options: &[String]) -> Vec<AskOptionPick> {
         .collect()
 }
 
-/// Returns numbered option picks for a non-approval ask using Web's 1-based option index answer contract.
 #[must_use]
 pub(crate) fn ask_option_picks(options: &[String]) -> Vec<AskOptionPick> {
     options
@@ -493,9 +452,6 @@ pub(crate) fn ask_option_picks(options: &[String]) -> Vec<AskOptionPick> {
         .collect()
 }
 
-/// Resolves an inline text reply submission for `ask`:
-/// - Approval asks require non-empty revision feedback and format it via [`approval_choice`].
-/// - Other asks submit the trimmed free-text reply (or `Ok(None)` if blank).
 pub(crate) fn resolve_ask_text_reply(ask: Option<&AskRecord>, draft: &str) -> Result<Option<String>, &'static str> {
     if let Some(record) = ask
         && is_approval_ask(record)
@@ -508,7 +464,6 @@ pub(crate) fn resolve_ask_text_reply(ask: Option<&AskRecord>, draft: &str) -> Re
     Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
 }
 
-/// Formats a UTC day label (`YYYY-MM-DD`) from Unix epoch seconds without external date crates.
 #[must_use]
 pub(crate) fn day_bucket(ts_sec: i64) -> String {
     if ts_sec <= 0 {
@@ -519,22 +474,8 @@ pub(crate) fn day_bucket(ts_sec: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-/// Howard Hinnant's civil-from-days algorithm (days since 1970-01-01).
-pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m, d)
-}
+pub(crate) use drover_desktop_assets::civil_from_days;
 
-/// Parsed host and backup health from `StatusSnapshot.{host, backup}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HostHealth {
     pub name: String,
@@ -542,7 +483,6 @@ pub(crate) struct HostHealth {
     pub backup: Option<BackupHealth>,
 }
 
-/// Parsed backup status from `StatusSnapshot.backup` or `status.host.backup`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BackupHealth {
     pub state: String,
@@ -551,7 +491,6 @@ pub(crate) struct BackupHealth {
     pub tone: Tone,
 }
 
-/// Extracts [`HostHealth`] from `status.host` and `status.backup`, matching Web UI `hostHealth()`.
 #[must_use]
 pub(crate) fn parse_host_health(host: Option<&Value>, backup: Option<&Value>) -> Option<HostHealth> {
     let host_obj = host.and_then(Value::as_object);
@@ -661,7 +600,6 @@ fn backup_tone(state: &str, error: &str) -> Tone {
     if is_ok { Tone::Ok } else { Tone::Muted }
 }
 
-/// Concise toast summary from a `/api/v1/ops/*` response payload.
 #[must_use]
 pub(crate) fn ops_summary(label: &str, res: &Value) -> String {
     let Some(obj) = res.as_object() else {

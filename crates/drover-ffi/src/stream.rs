@@ -1,5 +1,3 @@
-//! Live SSE subscription bridge exported to Swift via `UniFFI` 0.33 callback interfaces.
-
 mod gate;
 
 use std::sync::{Arc, Mutex};
@@ -15,13 +13,9 @@ use gate::Gate;
 /// Callback interface implemented in Swift (`@Observable` store) to receive live board updates.
 #[uniffi::export(with_foreign)]
 pub trait BoardListener: Send + Sync {
-    /// Emitted whenever the reduced board state updates (snapshot fetched, SSE tick, optimistic write, or error).
     fn on_state(&self, state: FfiBoardState);
-    /// Emitted only when the SSE connection state transitions.
     fn on_connection(&self, state: FfiConnectionState);
-    /// Emitted for every decoded SSE frame on `/api/v1/stream`.
     fn on_event(&self, event: FfiStreamEvent);
-    /// Emitted once if the stream terminates permanently (`401`, `403`, `404`, `BadUrl`, `Local`, or panic).
     fn on_end(&self, error: Option<FfiError>);
 }
 

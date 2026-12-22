@@ -1,0 +1,18 @@
+[package]
+name = "drover-desktop-assets"
+description = "Layer-0 pure-Rust colour schemes and keymaps for drover-desktop."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+serde.workspace = true
+
+[lints]
+workspace = true

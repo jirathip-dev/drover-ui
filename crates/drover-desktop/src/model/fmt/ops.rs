@@ -1,5 +1,3 @@
-//! Scheduled/ratchet Jobs helpers (`#58`) and Setup / Gaps normalization (`#53`).
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use drover_client::{
@@ -9,7 +7,6 @@ use serde_json::Value;
 
 use super::{Tone, fmt_compact_dur};
 
-/// Reconciled status of one scheduled/ratchet job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EffectiveJobStatus {
     pub status: &'static str,
@@ -18,7 +15,6 @@ pub(crate) struct EffectiveJobStatus {
     pub tone: Tone,
 }
 
-/// Last/next run timing strings for one job row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct JobTiming {
     pub last_text: String,
@@ -26,7 +22,6 @@ pub(crate) struct JobTiming {
     pub due: bool,
 }
 
-/// True if `lane` is currently running a job (live non-dormant state with no exit code).
 #[must_use]
 pub(crate) fn is_job_lane_live(lane: &LaneInfo) -> bool {
     if lane.exit.is_some() {
@@ -48,7 +43,6 @@ pub(crate) fn saved_job_status(raw: &str) -> Option<&'static str> {
     }
 }
 
-/// Returns `true` if `lanes` currently has a live job lane for `(repo, job_name)` or `active_lane`.
 #[must_use]
 pub(crate) fn has_live_job_lane(repo: &str, job_name: &str, active_lane: Option<&str>, lanes: &[LaneInfo]) -> bool {
     let expected_lane = format!("drv-{repo}-job-{job_name}");
@@ -78,7 +72,6 @@ fn dead_job_lane_status(lane: &LaneInfo) -> Option<&'static str> {
     if matches!(st.as_str(), "idle" | "asleep") {
         return None;
     }
-    // Matches web/src/app.js `deadJobLaneStatus()`: any other non-live lane without exit code reports error.
     Some("error")
 }
 
@@ -109,7 +102,6 @@ fn pick_job_lane<'a>(candidates: &[&'a LaneInfo], preferred_name: &str) -> Optio
     Some(best)
 }
 
-/// Reconciles a job's live status against active and finished lanes and optimistic in-flight runs (Web UI parity).
 #[must_use]
 pub(crate) fn effective_job_status(
     job: &JobInfo,
@@ -168,7 +160,6 @@ pub(crate) fn effective_job_status(
     }
 }
 
-/// Computes `last <dur>` and `next <dur> / due now / running now / disabled / paused` for a job.
 #[must_use]
 pub(crate) fn job_timing(job: &JobInfo, now_sec: i64, is_running: bool) -> JobTiming {
     let last_text = match job.last_run_at.filter(|&ts| ts > 0) {
@@ -248,7 +239,6 @@ fn next_from_target(last_text: String, target: i64, now_sec: i64) -> JobTiming {
     }
 }
 
-/// Optional badge beside a job name (`ratchet`, `built-in`, or custom kind).
 #[must_use]
 pub(crate) fn job_tone_tag(job: &JobInfo) -> Option<(String, Tone)> {
     if job.ratchet || job.kind == "ratchet" {
@@ -264,7 +254,6 @@ pub(crate) fn job_tone_tag(job: &JobInfo) -> Option<(String, Tone)> {
     None
 }
 
-/// Extracts linked open issue metadata from `JobInfo::open_issue` (number or object).
 #[must_use]
 pub(crate) fn job_open_issue(job: &JobInfo) -> Option<JobOpenIssue> {
     let oi = job.open_issue.as_ref()?;
@@ -290,7 +279,6 @@ pub(crate) fn job_open_issue(job: &JobInfo) -> Option<JobOpenIssue> {
     }
 }
 
-/// Formatted metric value + trend arrow + tone (`status-ms 14ms ↓`, `status-ms 28ms slipped ↑`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MetricTrend {
     pub label: String,
@@ -298,7 +286,6 @@ pub(crate) struct MetricTrend {
     pub tone: Tone,
 }
 
-/// Computes a concise metric trend matching Web UI `metricTrend()`.
 #[must_use]
 pub(crate) fn metric_trend(metric: &JobMetric) -> MetricTrend {
     let val_num = metric.value.as_ref().and_then(Value::as_f64);
@@ -370,7 +357,6 @@ fn fmt_metric_value(val: Option<&Value>, unit: &str) -> String {
     }
 }
 
-/// One repo's grouped scheduled/ratchet jobs.
 #[derive(Debug)]
 pub(crate) struct RepoJobGroup<'a> {
     pub repo: String,
@@ -380,7 +366,6 @@ pub(crate) struct RepoJobGroup<'a> {
     pub due: usize,
 }
 
-/// Groups jobs into `(active_groups, paused_groups)` in deterministic repo order.
 #[must_use]
 pub(crate) fn group_jobs_by_repo<'a>(
     jobs: &'a [JobInfo],
@@ -442,7 +427,6 @@ pub(crate) fn group_jobs_by_repo<'a>(
     (active, paused)
 }
 
-/// Recent `job-<name>` events for `(repo, job)`, newest first.
 #[must_use]
 pub(crate) fn job_events_for<'a>(events: &'a [EventRecord], repo: &str, job: &str) -> Vec<&'a EventRecord> {
     let target = format!("job-{job}");
@@ -454,7 +438,6 @@ pub(crate) fn job_events_for<'a>(events: &'a [EventRecord], repo: &str, job: &st
     out
 }
 
-/// Setup/Gaps filter chip.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum SetupFilter {
     #[default]
@@ -463,7 +446,6 @@ pub(crate) enum SetupFilter {
     Tool,
 }
 
-/// Normalized readiness gap item for Setup / Gaps sheet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NormalizedGap {
     pub id: String,
@@ -477,7 +459,6 @@ pub(crate) struct NormalizedGap {
     pub linked_issue: Option<(String, u64)>,
 }
 
-/// Repo-grouped Setup / Gaps summary.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct NormalizedSetup {
     pub available: bool,
@@ -490,7 +471,6 @@ pub(crate) struct NormalizedSetup {
     pub groups: Vec<(String, Option<i64>, Vec<NormalizedGap>)>,
 }
 
-/// Normalizes [`SetupSnapshot`] into repo-grouped open gaps matching Web UI `normalizeSetup()`.
 #[must_use]
 pub(crate) fn normalize_setup(raw: Option<&SetupSnapshot>, issues: &[FleetIssue]) -> NormalizedSetup {
     let Some(snap) = raw else {

@@ -14,6 +14,7 @@ ignore = ["README.md", "docs/**"]
 unsafe_crates = ["drover-ffi"]
 
 [rust.exported]
+"crates/drover-sha256/src/**" = "public SHA-256 API re-exported by drover-client and consumed by drover-updater"
 "crates/drover-client/src/**" = "public library API consumed by drover-ffi and wave 2 drover-desktop"
 "crates/drover-ffi/src/**" = "UniFFI 0.33 exports consumed from Swift 6 in wave 3 apple/"
 

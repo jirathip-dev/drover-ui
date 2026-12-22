@@ -246,8 +246,7 @@ public final class BoardModel {
     ) -> BoardModel {
         let rawTab = flagValue("-tab", in: arguments)
         let initialTab = (rawTab == "jobs" ? .ops : rawTab.flatMap(BoardTab.init(rawValue:))) ?? .queue
-        let lookOverride = flagValue("-look", in: arguments).flatMap(LookMode.init(rawValue:))
-        let schemeOverride = flagValue("-scheme", in: arguments).flatMap(SchemeID.init(rawValue:))
+        let schemeOverride = flagValue("-scheme", in: arguments).map(SchemeID.migrated)
 
         let model: BoardModel
         if arguments.contains("-fixtures") {
@@ -312,8 +311,7 @@ public final class BoardModel {
             }
         }
 
-        if let lookOverride { model.preferences.mode = lookOverride }
-        if let schemeOverride { model.preferences.scheme = schemeOverride }
+        if let schemeOverride { model.preferences.followSystem = false; model.preferences.scheme = schemeOverride }
         if arguments.contains("-limits") { model.showLimits = true }
         if arguments.contains("-setup") { model.showSetup = true }
         if arguments.contains("-settings") { model.showSettings = true }
@@ -323,7 +321,7 @@ public final class BoardModel {
     // MARK: - Derived Read-Only Projections (Thin Over Rust Snapshot)
 
     public var look: Look {
-        Look(scheme: preferences.scheme, mode: preferences.mode, pack: preferences.pack)
+        Look(scheme: preferences.scheme.palette.dark ? .cleanDark : .cleanLight)
     }
 
     public var snapshot: FfiBoardSnapshot { boardState.snapshot }
@@ -339,12 +337,25 @@ public final class BoardModel {
 
     public var openAsks: [FfiAskRecord] {
         let all = snapshot.asks.filter { $0.status == "open" }
-        guard let repo = selectedRepo else { return all }
-        return all.filter { $0.repo == repo }
+        return all
     }
 
     public var allOpenAsksCount: Int {
         snapshot.asks.filter { $0.status == "open" }.count
+    }
+
+    public var epicNames: [String: String] {
+        var result = [String: String]()
+        for issue in snapshot.issues {
+            for label in issue.labels where label.lowercased().hasPrefix("epic:") {
+                let slug = label.dropFirst(5).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !slug.isEmpty {
+                    result["\(issue.repo)#\(issue.number)"] = slug
+                    break
+                }
+            }
+        }
+        return result
     }
 
     public var filteredQueue: [FfiQueueEntry] {
@@ -378,13 +389,13 @@ public final class BoardModel {
     }
 
     public var eventKinds: [String] {
-        Array(Set(allEvents.map(\.kind))).sorted()
+        ["important", "asks", "merges", "checks", "lanes", "queue"]
     }
 
     public var filteredEvents: [FfiEventRecord] {
         allEvents.filter { ev in
             if let repo = selectedRepo, ev.repo != repo { return false }
-            if let kind = selectedEventKind, ev.kind != kind { return false }
+            if let kind = selectedEventKind, !eventInGroup(kind: ev.kind, dataJson: ev.dataJson, group: kind) { return false }
             guard !searchText.isEmpty else { return true }
             let q = searchText.lowercased()
             return ev.repo.lowercased().contains(q)
@@ -1166,12 +1177,12 @@ public final class BoardModel {
         }
     }
 
-    public func enqueueIssue(repo: String, issue: UInt64, spike: Bool = false, timeboxSecs: UInt64? = nil) async {
+    public func enqueueIssue(repo: String, issue: UInt64, spike: Bool = false, timeboxSecs: UInt64? = nil, fromPr: UInt64? = nil) async {
         guard let captured = service else { return }
         let gen = generation
         await performBusy("enq:\(repo)#\(issue)", generation: gen) {
             _ = try await captured.queueAdd(
-                repo: repo, issue: issue, spike: spike, spikeTimeboxSecs: timeboxSecs, actor: self.actorName
+                repo: repo, issue: issue, spike: spike, spikeTimeboxSecs: timeboxSecs, actor: self.actorName, fromPr: fromPr
             )
             guard self.isCurrentConnection(captured, generation: gen) else { return }
             self.showToast("Queued \(repo)#\(issue)", tone: .good)
@@ -1286,7 +1297,9 @@ public final class BoardModel {
         let historyEpoch = eventHistoryEpoch
         olderEventsRequestToken &+= 1
         let requestToken = olderEventsRequestToken
-        let filter = EventsFilterKey(repo: selectedRepo, kind: selectedEventKind)
+        // Multi-kind groups use a broad cursor so new event kinds remain reachable.
+        let rawKind = selectedEventKind.flatMap { eventKinds.contains($0) ? nil : $0 }
+        let filter = EventsFilterKey(repo: selectedRepo, kind: rawKind)
         let cursorCandidates = [
             liveWindowOldestSeq,
             eventCursors[filter],

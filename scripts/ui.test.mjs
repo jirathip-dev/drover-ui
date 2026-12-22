@@ -40,7 +40,7 @@ const pure = await import(
   "data:text/javascript," +
     encodeURIComponent(
       pureSrc +
-        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, isActiveQueueItem, activeQueueItems, pickQueueEntry, queueMapByKey, queuedKeySet, issueSheetActions, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, eventDrawerKind, extractVerdict, isActiveLane, heavySlots, shedAccounts, shedAccountGroups, providerShort, providerTitle, quotaTone, fmtResetIn, paceLeftPct, hostHealth, sceneOpenAt, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, blockedHtml, dagLayout, dagNeighbors, dagShown, dagGeom, dagWidth, dagPath, dagSvg, DAG, DAG_TIGHT, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive, FLEET_OPS, JOB_RUN_HOLD_MS, isJobLaneLive, hasLiveJobLane, savedJobStatus, normalizeJobsPayload, fmtCadence, fmtCompactDur, jobTiming, effectiveJobStatus, jobToneTag, fmtMetricValue, metricTrend, jobOpenIssue, groupJobsByRepo, opsSummary, jobEventsFor, parseGapScope, parseGapIssue, normalizeGap, setupFromEvents, normalizeSetup, filterSetupGroups, DONE_WINDOWS, normalizeDoneHours, doneWindowLabel, fmtAge, fmtTokS, fmtBytes, laneTelemetry, normalizeLaneRole, parseJobLaneName, parseIssueLaneName, lookupLaneIssueTitle, laneDisplay, recentDoneItems, filterBacklogIssues, verdictBodyMatches, issueVerdicts, statusQueueItems, isPrDraft, normalizeExternalPr, collectExternalAndDraftPrs, tallyExternalPrs, repoPrCounts, prCountParts, markPrReadyPath, adoptPrPayload };",
+        "\nexport { TABS, MOMENT_MS, queueMoment, laneMoment, momentSnapshot, diffMoments, eventMoments, uniqueMoments, keyAction, isActiveQueueItem, activeQueueItems, pickQueueEntry, queueMapByKey, queuedKeySet, issueSheetActions, repoOrder, toTopOrder, parseBlockers, maxRoundsFor, roundInfo, parseGates, fmtSecs, latestChecks, anvilUiUrl, eventDrawerKind, extractVerdict, isActiveLane, heavySlots, shedAccounts, shedAccountGroups, providerShort, providerTitle, quotaTone, fmtResetIn, paceLeftPct, hostHealth, epicOf, epicSegments, epicProgress, blockedInfo, blockedText, blockedHtml, dagLayout, dagNeighbors, dagShown, dagGeom, dagWidth, dagPath, dagSvg, DAG, DAG_TIGHT, gatePills, checksChip, ciStatus, workflowSteps, loopInfo, BOARD_EVENTS, EVENT_PAGE, EVENT_LIMIT_MAX, EVENT_KINDS, eventsUrl, oldestSeq, pageHonours, mergeEvents, foldLive, FLEET_OPS, JOB_RUN_HOLD_MS, isJobLaneLive, hasLiveJobLane, savedJobStatus, normalizeJobsPayload, fmtCadence, fmtCompactDur, jobTiming, effectiveJobStatus, jobToneTag, fmtMetricValue, metricTrend, jobOpenIssue, groupJobsByRepo, opsSummary, jobEventsFor, parseGapScope, parseGapIssue, normalizeGap, setupFromEvents, normalizeSetup, filterSetupGroups, DONE_WINDOWS, normalizeDoneHours, doneWindowLabel, fmtAge, fmtTokS, fmtBytes, laneTelemetry, normalizeLaneRole, parseJobLaneName, parseIssueLaneName, lookupLaneIssueTitle, laneDisplay, recentDoneItems, filterBacklogIssues, verdictBodyMatches, issueVerdicts, statusQueueItems, isPrDraft, normalizeExternalPr, collectExternalAndDraftPrs, tallyExternalPrs, repoPrCounts, prCountParts, markPrReadyPath, adoptPrPayload };",
     )
 );
 
@@ -84,13 +84,13 @@ test("moments: new merged / FAIL verdict / ask events since the last seq play", 
   assert.deepEqual(pure.uniqueMoments([{ key: "a", k: "fail" }, { key: "a", k: "merged" }]), [{ key: "a", k: "merged" }]);
 });
 
-test("keyboard: 1-4 tabs, s scene, / filter, Esc close; ignored while typing or with modifiers", () => {
+test("keyboard: 1-4 tabs, / filter, Esc close; ignored while typing or with modifiers", () => {
   assert.deepEqual(pure.keyAction({ key: "1" }), { type: "tab", tab: "queue" });
   assert.deepEqual(pure.keyAction({ key: "2" }), { type: "tab", tab: "events" });
   assert.deepEqual(pure.keyAction({ key: "3" }), { type: "tab", tab: "lanes" });
   assert.deepEqual(pure.keyAction({ key: "4" }), { type: "tab", tab: "jobs" });
   assert.equal(pure.keyAction({ key: "5" }), null, "no fifth tab (threads stays removed)");
-  assert.deepEqual(pure.keyAction({ key: "s" }), { type: "scene" });
+  assert.equal(pure.keyAction({ key: "s" }), null);
   assert.deepEqual(pure.keyAction({ key: "/" }), { type: "filter" });
   assert.deepEqual(pure.keyAction({ key: "Escape" }), { type: "escape" });
   for (const key of ["1", "4", "s", "/"]) assert.equal(pure.keyAction({ key, typing: true }), null, `typing ${key}`);
@@ -114,7 +114,7 @@ test("queue: move-to-top order and blocker parsing", () => {
   assert.deepEqual(pure.parseBlockers("7 8", 7), [8], "never blocks on itself");
 });
 
-test("app.js wires queue actions to drover REST endpoints and moments onto rows", () => {
+test("app.js wires queue actions to drover REST endpoints and live summary", () => {
   for (const s of [
     "/reorder`",
     "/park`",
@@ -126,7 +126,7 @@ test("app.js wires queue actions to drover REST endpoints and moments onto rows"
     "act('remove')",
     "data-mo-key=",
     "document.addEventListener('keydown', onShortcut)",
-    "trackMoments();",
+    "Merged · 24h", "Live lanes",
   ]) {
     assert.ok(appSrc.includes(s), `missing ${s}`);
   }
@@ -196,7 +196,7 @@ test("build watcher caps reloads per build id so a flapping server cannot loop",
 });
 
 test("probe fingerprint prefers etag, hashes bodies otherwise, and fails closed", async () => {
-  const files = { "/": "<html>", "/app.js": "x", "/scene.js": "y", "/board.css": "z", "/build.js": "w", "/push.js": "v" };
+  const files = { "/": "<html>", "/app.js": "x", "/board.css": "z", "/build.js": "w", "/push.js": "v" };
   const fake = (etag, ok = true) => async (p) => ({
     ok,
     headers: { get: (h) => (h === "etag" && etag ? `"${etag}${p}"` : null) },
@@ -205,7 +205,7 @@ test("probe fingerprint prefers etag, hashes bodies otherwise, and fails closed"
   const hashed = await probeFingerprint(fake(null));
   assert.equal(hashed.split(".").length, PROBE_PATHS.length);
   assert.ok(hashed.startsWith(`h${fnv1a("<html>")}`));
-  files["/scene.js"] = "y2";
+  files["/board.css"] = "y2";
   assert.notEqual(await probeFingerprint(fake(null)), hashed, "a changed file changes the fingerprint");
   assert.ok((await probeFingerprint(fake("t1"))).startsWith('e"t1/"'));
   assert.equal(await probeFingerprint(fake(null, false)), null);
@@ -288,7 +288,7 @@ function askSandbox(store = {}) {
   vm.createContext(ctx);
   const code = slice(appSrc, "function esc(", "function relAge(") +
     slice(appSrc, "function relAge(", "function dayBucket(") +
-    slice(appSrc, "const SNOOZE_KEY", "function renderScene(") +
+    slice(appSrc, "const SNOOZE_KEY", "function sparkSvg(") +
     "globalThis.__t = { askCardHtml, splitAsks, snoozeAsk, answerAsk, renderAsksBanner, askSnooze: () => askSnooze };";
   vm.runInContext(code, ctx);
   return { t: ctx.__t, ctx, calls, toasts, host, store };
@@ -373,11 +373,7 @@ test("snoozes for asks that closed are pruned", () => {
   assert.deepEqual(JSON.parse(store["drover.ask-snooze"]), {});
 });
 
-test("Scene .hn renders the shared interactive ask cards instead of a tap-to-sheet stub", () => {
-  const sceneSrc = fs.readFileSync(path.join(process.cwd(), "dist/scene.js"), "utf8");
-  assert.ok(sceneSrc.includes("latestCtx.renderAsks(hn, repoAsks)"));
-  assert.ok(!sceneSrc.includes("data-scene-ask"), "old non-interactive scene ask stub must be gone");
-  assert.ok(appSrc.includes("renderAsks: (host, asks) => renderAskCards(host, splitAsks(asks).open)"));
+test("Owner asks use full cards", () => {
   assert.ok(!appSrc.includes("ask-banner"), "compact single-line banner replaced by full cards");
 });
 
@@ -401,8 +397,8 @@ function boardSandbox(over = {}) {
   vm.createContext(ctx);
   const code = slice(appSrc, "function esc(", "function trunc(") +
     slice(appSrc, "// --- pure:begin", "// --- pure:end") +
-    slice(appSrc, "function spriteBox(", "let loading") +
-    slice(appSrc, "const STAGE_TONES", "function renderScene(") +
+    slice(appSrc, "function rowMark(", "let loading") +
+    slice(appSrc, "const STAGE_TONES", "function sparkSvg(") +
     slice(appSrc, "function sparkSvg(", "function classifyEvent(") +
     slice(appSrc, "const LIVE_LANE_STATES", "function openSheet(") +
     "globalThis.__t = { queueRanks, laneGroup, groupLanes, renderQueue, renderLanes };";
@@ -429,9 +425,9 @@ test("queueRanks numbers waiting items 1..n in position order, overall and per r
 test("queued rows show their rank, sorted by it; in-progress rows get none; search does not renumber", () => {
   const { t, ctx, host } = boardSandbox({ queue: Q });
   t.renderQueue();
-  const nums = [...host.innerHTML.matchAll(/<span class="qn"[^>]*>(\d+)<\/span>\s*<span class="rsg">[\s\S]*?<b>([^<]+)<\/b>/g)].map((m) => `${m[1]}:${m[2]}`);
+  const nums = [...host.innerHTML.matchAll(/<span class="qn"[^>]*>(\d+)<\/span>\s*<span class="rsg" aria-hidden="true">[\s\S]*?<b>([^<]+)<\/b>/g)].map((m) => `${m[1]}:${m[2]}`);
   assert.deepEqual(nums, ["1:b#7", "2:a#2", "3:a#5"]);
-  assert.ok(!/class="qn"[^>]*>\d+<\/span>\s*<span class="rsg">[\s\S]{0,200}a#9/.test(host.innerHTML), "in-progress row must not be numbered");
+  assert.ok(!/class="qn"[^>]*>\d+<\/span>\s*<span class="rsg" aria-hidden="true">[\s\S]{0,200}a#9/.test(host.innerHTML), "in-progress row must not be numbered");
   ctx.state.repoFilter = "a";
   t.renderQueue();
   assert.match(host.innerHTML, /class="qn"[^>]*>1<\/span>[\s\S]*?<b>a#2<\/b>/);
@@ -632,8 +628,8 @@ function rowsSandbox(st) {
   vm.runInContext(
     slice(appSrc, "function esc(", "function trunc(") +
       slice(appSrc, "// --- pure:begin", "// --- pure:end") +
-      slice(appSrc, "function spriteIcon(", "let loading") +
-      slice(appSrc, "const STAGE_TONES", "function renderScene(") +
+      slice(appSrc, "function rowMark(", "let loading") +
+      slice(appSrc, "const STAGE_TONES", "function sparkSvg(") +
       slice(appSrc, "function sparkSvg(", "function classifyEvent(") +
       slice(appSrc, "const LIVE_LANE_STATES", "function openSheet(") +
       "globalThis.__r = { renderQueue, renderLanes };",
@@ -685,7 +681,7 @@ test("an open lightbox owns arrows and Esc ahead of the board shortcuts", () => 
     isTyping: () => false,
   };
   vm.createContext(ctx);
-  vm.runInContext(slice(appSrc, "function onShortcut(", "$('#scb')") + "globalThis.__k = onShortcut;", ctx);
+  vm.runInContext(slice(appSrc, "function onShortcut(", "$('#rf')") + "globalThis.__k = onShortcut;", ctx);
   const key = (k) => {
     let prevented = false;
     ctx.__k({ key: k, target: {}, preventDefault: () => { prevented = true; } });
@@ -932,7 +928,7 @@ test("lanes tab leads with a one-line host strip: heavy slots with holders, prov
   assert.ok(!strip.includes("data-strip-backup"), "healthy backup stays out of the strip");
   assert.equal((host.innerHTML.match(/data-hoststrip/g) || []).length, 1);
   const repoRow = (n) => host.innerHTML.split(`data-repo-jump="${n}"`)[1].split("data-repo-jump=")[0];
-  assert.match(repoRow("a"), /1\/1 in flight/);
+  assert.match(repoRow("a"), /1 in flight/);
   assert.match(repoRow("a"), /data-cap>cap 1\/2</);
   assert.match(repoRow("a"), /data-repo-heavy/);
   assert.match(repoRow("a"), /data-recovery="active">recovering</);
@@ -954,7 +950,7 @@ test("host strip adapts to partial status: heavy only, flat accounts, a failing 
   assert.match(g.hostStripHtml({ backup: { state: "<failed>" } }), /class="r" data-strip-backup>backup &lt;failed&gt;</);
 });
 
-test("limits & barn sheet renders provider quota cards, collapsed signed-out rows, heavy slots and host/backup", () => {
+test("limits & usage sheet renders provider quota cards, collapsed signed-out rows, heavy slots and host/backup", () => {
   const { g } = sheetSandbox();
   const html = g.hostSheetHtml(FULL_STATUS);
   assert.ok(html.indexOf("data-sheet-limits") < html.indexOf("data-sheet-heavy"), "provider limits precede heavy slots");
@@ -979,7 +975,7 @@ test("limits & barn sheet renders provider quota cards, collapsed signed-out row
 
 test("the host strip and Settings [limits] button both open the Limits & Barn sheet", () => {
   assert.ok(appSrc.includes("document.querySelectorAll('[data-hoststrip]').forEach((b) => b.addEventListener('click', () => openHostSheet()))"));
-  assert.ok(appSrc.includes("openSheet('limits & barn', hostSheetHtml(state.status))"));
+  assert.ok(appSrc.includes("openSheet('limits & usage', hostSheetHtml(state.status))"));
   const lanes = slice(appSrc, "function renderLanes(", "function openSheet(");
   const queue = slice(appSrc, "function renderQueue(", "function classifyEvent(");
   assert.ok(lanes.includes("bindHostStrip();") && queue.includes("bindHostStrip();"));
@@ -1088,7 +1084,7 @@ test("[queue] epic slugs are escaped in headers", () => {
 });
 
 // ---- #36: active-repo pill counts the repo's queue, not its open issues ----
-test("[queue] active-repo pill shows in_flight/cap · non-merged queue items, not open issues", () => {
+test("[queue] active-repo pill shows non-merged queue items, not open issues", () => {
   const repos = [
     { name: "a", paused: false, in_flight: 1, configured_cap: 4, queued: 2 },
     { name: "b", paused: false, in_flight: 0, configured_cap: 2, queued: 0 },
@@ -1103,8 +1099,8 @@ test("[queue] active-repo pill shows in_flight/cap · non-merged queue items, no
   const { t, host } = boardSandbox({ status: { repos, open_asks: [] }, issues, queue });
   t.renderQueue();
   const h = host.innerHTML;
-  assert.ok(h.includes('data-active-repo="a"><span>● a 1/4 · 3</span>'), "3 non-merged queue items, not 9 open issues");
-  assert.ok(h.includes('data-active-repo="b"><span>● b 0/2 · 0</span>'), "repo with nothing queued shows 0");
+  assert.ok(h.includes('data-active-repo="a"><span>● a 3</span>'), "3 non-merged queue items, not 9 open issues");
+  assert.ok(!h.includes('data-active-repo="b"') && h.includes('<option value="b">b</option>'), "idle repo remains accessible through All Repos");
 });
 
 // ---- #5: Web Push alerts opt-in (drover#10) ----
@@ -1253,60 +1249,6 @@ test("settings sheet shows the alerts row only when push is supported", () => {
   assert.ok(appSrc.includes("from '/push.js"), "push.js import missing");
 });
 
-// ---- #22: Scene pages active repos only by default; rich lane transcript rendering ----
-const sceneSrc22 = fs.readFileSync(path.join(process.cwd(), "dist/scene.js"), "utf8");
-function sceneSandbox(store = {}) {
-  const ctx = {
-    localStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } },
-    String, Number, Object,
-  };
-  vm.createContext(ctx);
-  const code = slice(sceneSrc22, "// Which repos the switcher", "let on = false;") +
-    slice(sceneSrc22, "function orderedRepos(", "function lookStyle(") +
-    "globalThis.__t = { orderedRepos, repoModePill, activeIndex, mode: () => repoMode };";
-  vm.runInContext(code, ctx);
-  return ctx.__t;
-}
-const REPOS = [
-  { name: "a", paused: true, in_flight: 0, queued: 3 },
-  { name: "b", paused: false, in_flight: 1, queued: 0 },
-  { name: "c", paused: true, in_flight: 0, queued: 0 },
-  { name: "d", paused: false, in_flight: 0, queued: 2 },
-];
-
-test("scene: active mode is the default and pages only unpaused repos", () => {
-  const t = sceneSandbox();
-  assert.equal(t.mode(), "active");
-  assert.deepEqual([...t.orderedRepos({ repos: REPOS }).map((r) => r.name)], ["b", "d"]);
-  assert.deepEqual([...t.orderedRepos({ repos: REPOS }, "all").map((r) => r.name)], ["b", "d", "a", "c"]);
-});
-
-test("scene: zero active repos falls back to every repo", () => {
-  const t = sceneSandbox();
-  const paused = REPOS.map((r) => ({ ...r, paused: true, in_flight: 0 }));
-  assert.equal(t.orderedRepos({ repos: paused }).length, 4);
-  assert.equal(t.repoModePill({ repos: paused }), null, "nothing to toggle when none active");
-});
-
-test("scene: a paused repo with lanes in flight or open asks stays in active mode, and the pill counts it", () => {
-  const t = sceneSandbox();
-  const repos = [...REPOS, { name: "e", paused: true, in_flight: 2, queued: 0 }];
-  const asks = [{ id: 1, repo: "c" }];
-  const names = [...t.orderedRepos({ repos, asks }).map((r) => r.name)];
-  assert.deepEqual(names, ["b", "d", "e", "c"], "unpaused first, then most in flight; a (paused, idle, no asks) hidden");
-  assert.equal(t.repoModePill({ repos, asks }, "active").label, `active ${names.length}`, "pill count matches what the scene pages");
-});
-
-test("scene: [active N] / [all M] pill, hidden when every repo is active; mode persists", () => {
-  const t = sceneSandbox();
-  assert.deepEqual({ ...t.repoModePill({ repos: REPOS }, "active") }, { mode: "active", label: "active 2", next: "all" });
-  assert.deepEqual({ ...t.repoModePill({ repos: REPOS }, "all") }, { mode: "all", label: "all 4", next: "active" });
-  assert.equal(t.repoModePill({ repos: REPOS.map((r) => ({ ...r, paused: false })) }), null);
-  assert.equal(sceneSandbox({ "drover.scene-repos": "all" }).mode(), "all");
-  assert.ok(sceneSrc22.includes('class="hrm"'), "pill missing from scene chrome");
-  assert.ok(sceneSrc22.includes("localStorage.setItem('drover.scene-repos', repoMode)"), "pill click must persist the mode");
-});
-
 function laneLog() {
   const ctx = {};
   vm.createContext(ctx);
@@ -1371,7 +1313,7 @@ test("lane sheet renders the tail through laneLogHtml, styled in board.css", () 
   assert.ok(appSrc.includes("laneSheetHeaderHtml(lane, q)"));
   assert.ok(appSrc.includes("logHost.innerHTML = laneLogHtml(res.tail);"));
   const css = fs.readFileSync(path.join(process.cwd(), "dist/board.css"), "utf8");
-  for (const sel of [".lt-prompt", ".lt-tool", ".lt-st.g", ".lt-st.r", ".lt-st.a", ".lt-code", ".tk-k", ".hs .hrm"]) {
+  for (const sel of [".lt-prompt", ".lt-tool", ".lt-st.g", ".lt-st.r", ".lt-st.a", ".lt-code", ".tk-k"]) {
     assert.ok(css.includes(sel), `board.css missing ${sel}`);
   }
 });
@@ -1834,116 +1776,12 @@ test("backup tone matches whole words: unhealthy / broken / not ok are bad, neve
   for (const v of ["token", "booked", "syncing"]) assert.equal(tone(v), "", v);
 });
 
-test("scene: ?scene=1 (manifest Scene shortcut) opens the scene; ?scene=0 closes it; else the stored choice", () => {
-  assert.equal(pure.sceneOpenAt("?scene=1", "0"), true);
-  assert.equal(pure.sceneOpenAt("?scene=0", "1"), false);
-  assert.equal(pure.sceneOpenAt("", "1"), true);
-  assert.equal(pure.sceneOpenAt("?x=1", null), false);
-  const m = JSON.parse(fs.readFileSync(path.join(process.cwd(), "dist/manifest.webmanifest"), "utf8"));
-  assert.ok(m.shortcuts.some((sc) => new URL(sc.url, "https://x/").searchParams.get("scene") === "1"));
-  assert.ok(appSrc.includes("sceneOpen: sceneOpenAt(location.search,"), "state does not read ?scene=");
+test("Scenes are excluded from the board and manifest", () => {
+  assert.ok(!appSrc.includes("scene.js"));
+  assert.ok(!fs.readFileSync("dist/manifest.webmanifest", "utf8").includes("?scene"));
 });
 
-// Scene interaction handlers, run against stub elements so arrows / taps / swipes can be driven.
-function sceneInput({ modal = false } = {}) {
-  const on = {};
-  const el = (name) => ({ addEventListener: (t, f) => { on[`${name}:${t}`] = f; }, classList: { add() {}, remove() {}, contains: () => false }, scrollTop: 0 });
-  const calls = [];
-  class Element { closest() { return null; } }
-  const ctx = {
-    S: el("S"), P: el("P"), HQ: {}, H: { classList: { contains: () => false } },
-    document: { addEventListener: (t, f) => { on[`doc:${t}`] = f; }, querySelector: (q) => (modal && q === '[aria-modal="true"]' ? {} : null) },
-    getSelection: () => null, localStorage: { setItem() {} },
-    Element, Math, Number, Infinity,
-    latestCtx: { repos: [] },
-    orderedRepos: () => [{ name: "a" }, { name: "b" }], activeIndex: () => 0,
-    go: (k) => calls.push(["go", k]), drawScene() {},
-  };
-  vm.createContext(ctx);
-  vm.runInContext("var on = true, repoMode = 'active', builtKey = '';" + slice(sceneSrc22, "let swipe = null;", "document.addEventListener('visibilitychange'"), ctx);
-  const tap = (timeStamp) => {
-    const target = new Element();
-    target.closest = (sel) => (sel === "[data-scene-lane]" ? { dataset: { sceneLane: "L" } } : null);
-    let stopped = false;
-    ctx.latestCtx.onLane = (n) => calls.push(["lane", n]);
-    on["S:click"]({ target, timeStamp, stopPropagation: () => { stopped = true; } });
-    return stopped;
-  };
-  return { on, calls, tap, Element };
-}
-
-test("scene: arrow keys page repos, but not while the mockup lightbox (aria-modal) is open", () => {
-  for (const modal of [false, true]) {
-    const t = sceneInput({ modal });
-    let prevented = false;
-    t.on["doc:keydown"]({ key: "ArrowRight", target: null, preventDefault: () => { prevented = true; } });
-    assert.deepEqual(t.calls, modal ? [] : [["go", 1]], `modal=${modal}`);
-    assert.equal(prevented, !modal);
-  }
-  assert.ok(appSrc.includes("el.setAttribute('aria-modal', 'true');"), "lightbox must stay marked aria-modal for the scene to see it");
-});
-
-test("scene: a swipe swallows only its own click; a later tap still opens the lane", () => {
-  const t = sceneInput();
-  t.on["P:pointerdown"]({ button: 0, clientX: 200, pointerId: 1 });
-  t.on["P:pointerup"]({ clientX: 100, pointerId: 1, timeStamp: 1000 });
-  assert.deepEqual(t.calls, [["go", 1]]);
-  // No click followed the swipe (pointer released off the scene). A tap much later must not be eaten.
-  assert.equal(t.tap(5000), false);
-  assert.deepEqual(t.calls.at(-1), ["lane", "L"]);
-  // The click the swipe itself fires is swallowed.
-  t.on["P:pointerdown"]({ button: 0, clientX: 200, pointerId: 2 });
-  t.on["P:pointerup"]({ clientX: 100, pointerId: 2, timeStamp: 6000 });
-  assert.equal(t.tap(6010), true);
-});
-
-test("scene: each update draws once; opening draws once; an unchanged open/close is a no-op", () => {
-  let draws = 0;
-  const ctx = { S: {}, HQ: {}, drawScene: () => draws++, updateLamp() {} };
-  vm.createContext(ctx);
-  const code = slice(sceneSrc22, "export function updateScene(", "\n}\n\nexport function setSceneOpen") + "\n}\n" +
-    sceneSrc22.slice(sceneSrc22.indexOf("export function setSceneOpen("));
-  vm.runInContext("var on = false, latestCtx = null, builtKey = '';" + code.replace(/export function/g, "function") + "globalThis.__s = { updateScene, setSceneOpen };", ctx);
-  const { updateScene, setSceneOpen } = ctx.__s;
-  // app.js renderScene(): updateScene(...) then setSceneOpen(state.sceneOpen)
-  const render = (open) => { updateScene({ theme: null }); setSceneOpen(open); };
-  render(true);
-  assert.equal(draws, 1, "opening");
-  render(true);
-  assert.equal(draws, 2, "an update while open must draw once, not twice");
-  render(false);
-  assert.equal(draws, 3, "the closing update draws once while still open");
-  render(false);
-  assert.equal(draws, 3, "updates while closed never draw");
-});
-
-test("scene backdrop: a failed fetch is retried later; a 404 is cached as no backdrop", async () => {
-  const run = async (respond) => {
-    const timers = [];
-    let fetches = 0;
-    const ctx = { on: false, latestCtx: null, drawScene() {}, Promise, Error, setTimeout: (f) => timers.push(f), fetch: null };
-    vm.createContext(ctx);
-    vm.runInContext(slice(sceneSrc22, "const rawBackdrops", "function hashStr(") + "globalThis.__g = getBackdrop;", ctx);
-    const f = async () => { fetches++; return respond(fetches); };
-    ctx.__g("bush", f);
-    await new Promise((r) => setTimeout(r, 5));
-    timers.forEach((t) => t());
-    const svg = ctx.__g("bush", f);
-    await new Promise((r) => setTimeout(r, 5));
-    return { fetches, svg, after: ctx.__g("bush", f) };
-  };
-  const flaky = await run((n) => (n === 1 ? Promise.reject(new Error("offline")) : { ok: true, text: async () => "<svg viewBox=\"0 0 1 1\"></svg>" }));
-  assert.equal(flaky.fetches, 2, "network failure must allow a retry");
-  assert.match(flaky.after, /^<svg/);
-  const five = await run((n) => (n === 1 ? { ok: false, status: 503 } : { ok: true, text: async () => "<svg></svg>" }));
-  assert.equal(five.fetches, 2, "a 5xx must allow a retry");
-  const missing = await run(() => ({ ok: false, status: 404 }));
-  assert.equal(missing.fetches, 1, "a pack with no scene.svg is not refetched");
-});
-
-test("issue numbers rendered into scene and lane HTML go through esc()", () => {
-  assert.ok(sceneSrc22.includes('data-scene-issue="${esc(qi.issue)}"') && sceneSrc22.includes("<span>#${esc(qi.issue)}"));
-  assert.ok(!/\$\{qi\.issue\}/.test(sceneSrc22), "raw qi.issue in scene HTML");
+test("lane HTML escapes issue numbers", () => {
   const laneHtmlSrc = slice(appSrc, "function laneHeadHtml(", "function doneSectionHtml(") +
     slice(appSrc, "function renderLanes(", "function openSheet(");
   assert.ok(
@@ -3315,7 +3153,7 @@ test("#48: merged and closed queue entries are excluded from queued chip, search
   b.t.renderQueue();
   assert.match(b.host.innerHTML, /data-qf="queued"><span>queued 2<\/span>/, "queued chip counts only active queue entries");
   assert.match(b.host.innerHTML, /placeholder="filter 2 queued issues/, "search placeholder counts only active queue entries");
-  assert.match(b.host.innerHTML, /data-active-repo="a"><span>● a 1\/2 · 2<\/span>/, "repo pill counts only active queue entries");
+  assert.match(b.host.innerHTML, /data-active-repo="a"><span>● a 2<\/span>/, "repo pill counts only active queue entries");
 
   // Issue sheet: #10 is first active issue even though merged #1 has position 1 -> must NOT show "move to top"
   const sb = issueSheetSandbox({
@@ -3750,9 +3588,9 @@ test("#47: Settings puts push alerts & limits at the top and collapses all colou
   const schemesMatch = appSrc.match(/const SCHEMES = (\[[\s\S]*?\]);/);
   assert.ok(schemesMatch, "SCHEMES array found in app.js");
   const allSchemes = vm.runInNewContext(schemesMatch[1]);
-  assert.ok(allSchemes.length >= 12, `expected >= 12 schemes, got ${allSchemes.length}`);
+  assert.ok(allSchemes.length === 3, `expected 3 schemes, got ${allSchemes.length}`);
 
-  const s = sheetSandbox({ status: NESTED_STATUS, scheme: "dracula" });
+  const s = sheetSandbox({ status: NESTED_STATUS, scheme: "clean-dark" });
   let opened = null;
   const applied = [];
   let closed = 0;
@@ -3792,18 +3630,18 @@ test("#47: Settings puts push alerts & limits at the top and collapses all colou
   const iLimits = html.indexOf("data-open-limits");
   const iScheme = html.indexOf("data-scheme-picker");
   const iPack = html.indexOf("data-set-pack");
-  assert.ok(iPush >= 0 && iLimits > iPush && iScheme > iLimits && iPack > iScheme,
-    "Settings order must be: push alerts -> limits -> collapsed colour scheme -> sprite pack");
+  assert.ok(iPush >= 0 && iLimits > iPush && iScheme > iLimits && iPack === -1,
+    "Settings order must be: push alerts -> limits -> collapsed colour scheme");
 
   assert.match(html, /<details class="sch-fold" data-scheme-picker>/, "colour scheme picker starts collapsed (no open attr)");
   assert.ok(!/<details[^>]*data-scheme-picker[^>]*\bopen\b/.test(html), "colour scheme picker must not be open by default");
-  assert.match(html, /colour scheme[\s\S]*data-scheme-current>Dracula<\/span>[\s\S]*▸/, "summary row shows current scheme and chevron");
+  assert.match(html, /colour scheme[\s\S]*data-scheme-current>Dark<\/span>[\s\S]*▸/, "summary row shows current scheme and chevron");
   for (const sc of allSchemes) {
     assert.ok(html.includes(`data-set-scheme="${sc.id}"`), `scheme ${sc.id} missing from collapsed picker`);
   }
-  const nordRow = schemeRows.find((r) => r.dataset.setScheme === "nord");
-  nordRow.click();
-  assert.deepEqual(applied, ["nord"]);
+  const lightRow = schemeRows.find((r) => r.dataset.setScheme === "clean-light");
+  lightRow.click();
+  assert.deepEqual(applied, ["clean-light"]);
   assert.equal(closed, 1);
 });
 
@@ -5878,7 +5716,7 @@ test("#70: pure helpers collect, dedupe, tally, filter outside/draft PRs and bui
   assert.equal(counts.get("gamma"), undefined);
   assert.deepEqual(
     pure.prCountParts({ draft: 2, outside: 1 }).map((p) => p.text),
-    ["draft 2", "outside 1"],
+    ["draft 2", "untracked 1"],
   );
 
   // Action path & payload builders
@@ -5917,32 +5755,32 @@ test("#70: Queue hides outside/draft strip and pills when empty, and renders pil
       { repo: "alpha", issue: 19, stage: "impl", pr_number: 55, pr_draft: true, title: "WIP draft feature" },
       { repo: "alpha", issue: 21, stage: "review", pr_number: 58, pr_draft: false, title: "Ready PR" },
     ],
-    issues: [{ repo: "alpha", number: 19, title: "WIP draft feature" }],
+    issues: [{ repo: "alpha", number: 19, title: "WIP draft feature" }, { repo: "alpha", number: 12, state: "open" }, { repo: "beta", number: 3, state: "open" }],
   });
   sb.t.renderQueue();
   const html = sb.host.innerHTML;
 
-  // Repo chip pills: alpha has draft 2 + outside 1; beta has outside 1; gamma has none
+  // Repo chip pills: alpha has draft 2 + untracked 1; beta has untracked 1; gamma has none
   const chip = (r) => html.split(`data-active-repo="${r}"`)[1].split("</button>")[0];
-  assert.match(chip("alpha"), /data-repo-draft="2">draft 2<\/i> <i class="chip-pr outside" data-repo-outside="1">outside 1<\/i>/);
-  assert.match(chip("beta"), /data-repo-outside="1">outside 1<\/i>/);
-  assert.ok(!chip("gamma").includes("chip-pr"), "repo with no external/draft PRs has clean chip");
+  assert.match(chip("alpha"), /data-repo-draft="2">draft 2<\/i> <i class="chip-pr outside" data-repo-outside="1">untracked 1<\/i>/);
+  assert.match(chip("beta"), /data-repo-outside="1">untracked 1<\/i>/);
+  assert.ok(!html.includes('data-active-repo="gamma"'), "idle repo is under All Repos");
 
-  // Queue header pill shows scoped total (draft 2, outside 2)
-  assert.match(html, /data-ext-prs-jump[^>]*><span><i class="chip-pr draft" data-hdr-draft="2">draft 2<\/i> <i class="chip-pr outside" data-hdr-outside="2">outside 2<\/i><\/span>/);
+  // Queue header pill shows scoped total (draft 2, untracked 2)
+  assert.match(html, /data-ext-prs-jump[^>]*><span><i class="chip-pr draft" data-hdr-draft="2">draft 2<\/i> <i class="chip-pr outside" data-hdr-outside="2">untracked 2<\/i><\/span>/);
 
   // Collapsible outside / draft PRs strip renders PR #, title, branch, tags, Anvil link, [mark ready], [adopt]
   assert.match(html, /<details class="ext-sec" data-ext-prs-sec open>/);
-  assert.match(html, /outside \/ draft PRs \(4\)/);
+  assert.match(html, /Untracked & draft PRs \(4\)/);
   const extRow = (r, n) => html.split(`data-ext-pr-repo="${r}" data-ext-pr-num="${n}"`)[1].split("</div>")[0] + html.split(`data-ext-pr-repo="${r}" data-ext-pr-num="${n}"`)[1].split("data-ext-pr-repo=")[0];
   const r41 = extRow("alpha", 41);
   assert.match(r41, /<a class="lnk" href="https:\/\/localhost:3443\/alpha\/pulls\/41" target="_blank" rel="noopener" data-ext-pr-link>PR #41<\/a>/);
   assert.match(r41, /Add caching layer/);
-  assert.match(r41, /data-ext-tag="draft">draft<\/span> <span class="lbl outside" data-ext-tag="outside">outside<\/span>/);
+  assert.match(r41, /data-ext-tag="draft">draft<\/span> <span class="lbl outside" data-ext-tag="outside">Untracked<\/span>/);
   assert.match(r41, /data-ext-branch title="claude\/cache → staging">claude\/cache<\/span>/);
   assert.match(r41, /data-ext-issue>#12<\/span>/);
   assert.match(r41, /data-pr-ready-repo="alpha" data-pr-ready-num="41"[^>]*><span>mark ready<\/span>/);
-  assert.match(r41, /data-pr-adopt-repo="alpha" data-pr-adopt-num="41" data-pr-adopt-issue="12"[^>]*><span>adopt<\/span>/);
+  assert.match(r41, /data-pr-adopt-repo="alpha" data-pr-adopt-num="41" data-pr-adopt-issue="12"[^>]*><span>Link to queue<\/span>/);
 
   const r42 = extRow("alpha", 42);
   assert.ok(!r42.includes("data-pr-ready-repo"), "ready outside PR has no [mark ready] button");
@@ -5950,7 +5788,7 @@ test("#70: Queue hides outside/draft strip and pills when empty, and renders pil
 
   const r7 = extRow("beta", 7);
   assert.ok(!r7.includes("data-pr-ready-repo"), "ready outside PR has no [mark ready] button");
-  assert.match(r7, /data-pr-adopt-repo="beta" data-pr-adopt-num="7" data-pr-adopt-issue="3"[^>]*><span>adopt<\/span>/);
+  assert.match(r7, /data-pr-adopt-repo="beta" data-pr-adopt-num="7" data-pr-adopt-issue="3"[^>]*><span>Link to queue<\/span>/);
 
   const r55 = extRow("alpha", 55);
   assert.match(r55, /data-ext-tag="draft">draft<\/span> <span class="lbl queued" data-ext-tag="tracked">tracked<\/span>/);
@@ -5965,7 +5803,7 @@ test("#70: Queue hides outside/draft strip and pills when empty, and renders pil
   // Repo filter scopes the strip & header pill; collapsed state hides rows; XSS payloads are escaped
   sb.ctx.state.repoFilter = "beta";
   sb.t.renderQueue();
-  assert.match(sb.host.innerHTML, /outside \/ draft PRs \(1\)/);
+  assert.match(sb.host.innerHTML, /Untracked & draft PRs \(1\)/);
   assert.ok(sb.host.innerHTML.includes('data-ext-pr-repo="beta" data-ext-pr-num="7"'));
   assert.ok(!sb.host.innerHTML.includes('data-ext-pr-repo="alpha"'));
 
@@ -6073,7 +5911,7 @@ test("#70: markPrReady and adoptExternalPr hit expected endpoints, guard busy st
   // 1. adoptExternalPr with linked issue posts { repo, from_pr, issue, actor } to /api/v1/queue
   assert.equal(await ctx.adoptExternalPr("alpha", 41, 12), true);
   assert.deepEqual(calls.at(-1), ["/api/v1/queue", "POST", { repo: "alpha", from_pr: 41, actor: "ui", issue: 12 }]);
-  assert.deepEqual(toasts.at(-1), ["adopted alpha#12 (PR #41)", "g"]);
+  assert.deepEqual(toasts.at(-1), ["Linked alpha#12 (PR #41)", "g"]);
   assert.equal(refreshed, 1);
 
   // 2. adoptExternalPr without issue surfaces the backend's 422 without retrying /api/v1/queue/adopt
@@ -6083,7 +5921,7 @@ test("#70: markPrReady and adoptExternalPr hit expected endpoints, guard busy st
   assert.deepEqual(calls, [
     ["/api/v1/queue", "POST", { repo: "alpha", from_pr: 42, actor: "ui" }],
   ]);
-  assert.deepEqual(toasts.at(-1), ["adopt failed: 422: missing field `issue`", "r"]);
+  assert.deepEqual(toasts.at(-1), ["Link failed: 422: missing field `issue`", "r"]);
   assert.equal(refreshed, 1, "failed adopt does not trigger refresh");
   assert.equal(ctx.state.prActionBusy.size, 0, "busy state cleared after 422 failure");
 
@@ -6092,7 +5930,7 @@ test("#70: markPrReady and adoptExternalPr hit expected endpoints, guard busy st
   nextHandler = async () => { throw new Error("BASE_MISMATCH: PR #422 base branch must be staging"); };
   assert.equal(await ctx.adoptExternalPr("alpha", 422, 12), false);
   assert.equal(calls.length, 1, "semantic rejection must not retry");
-  assert.deepEqual(toasts.at(-1), ["adopt failed: BASE_MISMATCH: PR #422 base branch must be staging", "r"]);
+  assert.deepEqual(toasts.at(-1), ["Link failed: BASE_MISMATCH: PR #422 base branch must be staging", "r"]);
 
   // 4. markPrReady guards against concurrent duplicate clicks on the same PR
   calls.length = 0;
@@ -6119,3 +5957,13 @@ test("#70: index.html includes outside/draft PR CSS and bumps app.js cache buste
 });
 
 
+
+test("events match the same filters as GPUI and iOS", () => {
+  const context = {};
+  vm.runInNewContext(slice(appSrc, "function classifyEvent(", "function eventSummary("), context);
+  for (const [kind, body, groups] of JSON.parse(fs.readFileSync("scripts/event-cases.json", "utf8"))) {
+    const event = { kind, data: { body } };
+    assert.equal(context.isImportant(event), groups.includes("important"), kind);
+    assert.equal(context.classifyEvent(event), groups.find(g => g !== "important") || "other", kind);
+  }
+});

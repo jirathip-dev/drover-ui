@@ -23,9 +23,7 @@ installs as a PWA, so it lives on a phone's home screen too.
   back on its own release line.
 - **Live, not polled.** Lanes, queue and events update from `/api/v1/stream`; an open board reloads itself when a newer
   build is served, waiting while you type.
-- **A terminal board with character.** Four theme packs (`farm`, `bush`, `garden`, `kitchen`) dress lanes as
-  animated sprites, plus a plain `terminal` pack and 16 colour schemes.
-- **Scene mode.** A full-screen animated view of every repo's lanes, for a spare monitor or a phone on the desk.
+- **Appearance.** Follow the device or choose Light or Dark. The optional read-only dashboard lives separately in Drover Scenes.
 - **Phone first.** Installs as a PWA, works one-handed, and can raise Web Push alerts when a lane needs you.
 
 ## Goals
@@ -75,12 +73,11 @@ On the board:
 | Key | Does |
 |---|---|
 | `1` `2` `3` | The `queue`, `events` and `lanes` tabs |
-| `s` | Scene mode on or off (the `scene` button does the same; the choice is remembered) |
 | `/` | Focus the filter |
 | `Esc` | Close a sheet or lightbox; leave a text field |
-| `←` `→` | Scene mode: the previous or next repo; a mockup lightbox: the previous or next image |
+| `←` `→` | In a mockup lightbox, the previous or next image |
 
-`⚙` picks the sprite pack, the colour scheme and push alerts. Everything else:
+`⚙` picks the appearance and push alerts. Everything else:
 [docs/README.md](docs/README.md).
 
 ## Contributing

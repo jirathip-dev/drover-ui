@@ -6,6 +6,8 @@ internal struct QueueView: View {
     @Environment(\.look) private var look
     let model: BoardModel
     @State private var showDone = true
+    @State private var groupEpics = false
+    @State private var dependencies = false
 
     internal var body: some View {
         ScrollView {
@@ -13,7 +15,7 @@ internal struct QueueView: View {
                 AskStripView(model: model)
 
                 if let stats = model.snapshot.stats {
-                    StatsStripView(stats: stats)
+                    StatsStripView(stats: stats, liveLanes: model.liveLaneCount)
                 }
 
                 if let status = model.snapshot.status,
@@ -29,6 +31,17 @@ internal struct QueueView: View {
 
                 filterRow
                     .padding(.horizontal, 16)
+
+                ForEach(model.repos.filter { model.selectedRepo == nil || model.selectedRepo == $0.name }) { repo in
+                    if !repo.externalPrs.isEmpty {
+                        DisclosureGroup("Untracked PRs · \(repo.name) (\(repo.externalPrs.count))") {
+                            ForEach(repo.externalPrs, id: \.number) { pr in
+                                UntrackedPR(model: model, repo: repo.name, pr: pr)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
 
                 queueSection
                     .padding(.horizontal, 16)
@@ -66,17 +79,19 @@ internal struct QueueView: View {
             .padding(.vertical, 8)
             .panelCard(look, radius: 10)
 
-            Button {
-                model.preferences.groupByRepo.toggle()
+            Menu {
+                Toggle("Group by repository", isOn: Binding(
+                    get: { model.preferences.groupByRepo },
+                    set: { model.preferences.groupByRepo = $0 }
+                ))
+                Toggle("Group by epic", isOn: $groupEpics)
+                Toggle("Dependencies", isOn: $dependencies)
             } label: {
-                Image(systemName: model.preferences.groupByRepo ? "rectangle.3.group" : "list.bullet")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(look.palette.foreground)
-                    .frame(width: 36, height: 36)
+                Image(systemName: "slider.horizontal.3")
+                    .frame(width: 40, height: 40)
                     .panelCard(look, radius: 10)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(model.preferences.groupByRepo ? "Switch to flat list" : "Group by repository")
+            .accessibilityLabel("Queue layout")
 
             Button { model.showBacklog = true } label: {
                 HStack(spacing: 4) {
@@ -108,6 +123,21 @@ internal struct QueueView: View {
     @ViewBuilder
     private var queueSection: some View {
         let items = model.filteredQueue
+        if dependencies {
+            let blocked = items.filter { !$0.blockedBy.isEmpty }
+            DisclosureGroup("Dependencies (\(blocked.count))") {
+                if blocked.isEmpty { Text("No blockers in this view").font(.caption) }
+                ForEach(blocked) { item in
+                    Button {
+                        model.selectedQueueItem = item
+                    } label: {
+                        Text("\(item.repo)#\(item.issue) waits for " + item.blockedBy.map { "#\($0)" }.joined(separator: ", "))
+                            .font(.subheadline)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+        }
         if items.isEmpty {
             EmptyStateCard(
                 icon: "checkmark.circle",
@@ -121,15 +151,26 @@ internal struct QueueView: View {
             ForEach(repoNames, id: \.self) { repoName in
                 VStack(alignment: .leading, spacing: 8) {
                     repoHeader(repoName: repoName, count: grouped[repoName]?.count ?? 0)
-                    ForEach(grouped[repoName] ?? []) { entry in
-                        QueueRowCard(entry: entry, model: model)
-                    }
+                    queueRows(grouped[repoName] ?? [])
                 }
             }
         } else {
-            ForEach(items) { entry in
-                QueueRowCard(entry: entry, model: model)
+            queueRows(items)
+        }
+    }
+
+    @ViewBuilder
+    private func queueRows(_ entries: [FfiQueueEntry]) -> some View {
+        if groupEpics {
+            let labels = model.epicNames
+            let groups = Dictionary(grouping: entries) { labels["\($0.repo)#\($0.issue)"] ?? "" }
+            ForEach(groups.keys.sorted(), id: \.self) { name in
+                DisclosureGroup(name.isEmpty ? "No epic" : name) {
+                    ForEach(groups[name] ?? []) { QueueRowCard(entry: $0, model: model) }
+                }
             }
+        } else {
+            ForEach(entries) { QueueRowCard(entry: $0, model: model) }
         }
     }
 
@@ -146,7 +187,7 @@ internal struct QueueView: View {
                 if status.paused {
                     TagBadge(text: "paused", tone: .warn)
                 }
-                Text("\(status.inFlight)/\(status.effectiveCap) slots")
+                Text("\(status.inFlight) in flight")
                     .mono(10)
                     .foregroundStyle(look.palette.mute)
             }
@@ -259,54 +300,35 @@ internal struct QueueRowCard: View {
     internal var body: some View {
         Button { model.selectedQueueItem = entry } label: {
             VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 6) {
-                    Text("\(entry.repo)#\(entry.issue)")
-                        .mono(12, .bold)
-                        .foregroundStyle(look.palette.foreground)
-                    TagBadge(text: entry.stage.label, tone: entry.stage.tone)
-                    if entry.isSpike {
-                        TagBadge(text: "spike", tone: .purple)
-                    }
-                    if entry.round > 0 {
-                        let maxR = model.maxRounds(for: entry.repo)
-                        let roundText = maxR > 0 ? "r\(entry.round)/\(maxR)" : "r\(entry.round)"
-                        TagBadge(text: roundText, tone: entry.round >= maxR && maxR > 0 ? .bad : .neutral)
-                    }
-                    Spacer()
-                    Text(Formatting.relativeAge(from: entry.updatedAt, now: model.referenceNow))
-                        .mono(11)
-                        .foregroundStyle(look.palette.mute)
-                }
-
-                if let title = entry.title, !title.isEmpty {
-                    Text(title)
-                        .ui(14, .medium, look)
+                HStack(alignment: .top) {
+                    Text(entry.title ?? "Issue #\(entry.issue)")
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(look.palette.foreground)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
+                    Spacer()
+                    TagBadge(text: entry.stage.label, tone: entry.stage.tone)
                 }
-
                 HStack(spacing: 6) {
-                    if let pr = entry.prNumber {
-                        TagBadge(text: "PR #\(pr)", tone: .accent)
-                    }
-                    if let lane = entry.lane, !lane.isEmpty {
-                        TagBadge(text: lane, tone: .cyan)
-                    }
-                    if !entry.blockedBy.isEmpty {
-                        let list = entry.blockedBy.map { "#\($0)" }.joined(separator: ",")
-                        TagBadge(text: "blocked \(list)", tone: .warn)
-                    }
-                    if let verdict = entry.lastVerdict, !verdict.isEmpty {
-                        TagBadge(text: verdict, tone: Formatting.verdictTone(verdict))
-                    }
+                    Text("\(entry.repo)#\(entry.issue)").mono(11, .semibold)
+                    if let pr = entry.prNumber { Text("PR #\(pr)").mono(11) }
+                    if entry.isSpike { Text("Spike") }
+                    if entry.round > 0 { Text("Round \(entry.round)") }
+                    Spacer()
+                    Text(Formatting.relativeAge(from: entry.updatedAt, now: model.referenceNow))
                 }
-
+                .font(.caption)
+                .foregroundStyle(look.palette.mute)
+                if !entry.blockedBy.isEmpty {
+                    Text("Blocked by " + entry.blockedBy.map { "#\($0)" }.joined(separator: ", "))
+                        .font(.caption).foregroundStyle(look.palette.amber)
+                }
                 if let waiting = entry.waiting, !waiting.isEmpty {
                     Text(waiting)
-                        .mono(11)
+                        .font(.caption)
                         .foregroundStyle(look.palette.amber)
-                        .lineLimit(1)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -330,5 +352,39 @@ internal struct QueueRowCard: View {
                 Task { await model.removeFromQueue(entry) }
             }
         }
+    }
+}
+
+private struct UntrackedPR: View {
+    let model: BoardModel
+    let repo: String
+    let pr: FfiExternalPrInfo
+    @State private var confirm = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(pr.title).font(.subheadline.weight(.medium))
+            if let url = URL(string: pr.url), ["http", "https"].contains(url.scheme) {
+                Link("\(repo) #\(pr.number) \(pr.draft ? "· Draft" : "")", destination: url)
+            }
+            if let issue = pr.issue {
+                let entry = model.snapshot.queue.first { $0.repo == repo && $0.issue == issue }
+                let open = model.snapshot.issues.contains { $0.repo == repo && $0.number == issue && $0.state == "open" }
+                if entry == nil && !open {
+                    Text("No open issue found").font(.caption)
+                } else if let reason = entry?.waiting {
+                    Text(reason).font(.caption)
+                } else if (entry == nil || entry?.stage == .queued) && entry?.blockedBy.isEmpty != false && entry?.lane == nil && entry?.prNumber == nil {
+                    Button("Link to queue · #\(issue)") { confirm = true }
+                        .confirmationDialog("Link PR #\(pr.number) to \(repo) #\(issue)?", isPresented: $confirm) {
+                            Button("Link to queue") {
+                                Task { await model.enqueueIssue(repo: repo, issue: issue, fromPr: pr.number) }
+                            }
+                        }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 8)
     }
 }

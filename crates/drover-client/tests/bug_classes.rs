@@ -1,4 +1,3 @@
-//! Zero-dependency deterministic property & bug-class tests for `drover-client` and repo assets.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -15,7 +14,6 @@ use drover_client::{
     QueueEntry, ReducerAction, SseFrame, SseParser, WorkflowState,
 };
 
-/// Minimal deterministic `SplitMix64` generator for reproducible property tests without external crates.
 struct SplitMix64(u64);
 
 impl SplitMix64 {
@@ -230,7 +228,6 @@ fn gen_sse_stream(rng: &mut SplitMix64, initial_id: &str) -> (Vec<u8>, Vec<SseFr
             data_lines.push(line);
             last_eol = leol;
         }
-        // Avoid emitting bare `\r` immediately followed by `\n`, which WHATWG SSE parses as one CRLF.
         let blank_eol = if last_eol == "\r" && eol == "\n" { "\r" } else { eol };
         raw.extend_from_slice(blank_eol.as_bytes());
         expected.push(SseFrame {
@@ -310,7 +307,6 @@ fn prop_board_state_event_folding_and_cap_invariants() {
             let op = rng.range_usize(4);
             match op {
                 0 => {
-                    // Contiguous or overlapping live advance: must preserve history generation.
                     let advance = i64::try_from(rng.range_usize(3) + 1).unwrap();
                     let next_head = head + advance;
                     let fresh: Vec<EventRecord> = (head..=next_head).rev().map(make_event).collect();
@@ -322,7 +318,6 @@ fn prop_board_state_event_folding_and_cap_invariants() {
                     assert_eq!(state.events_history_gen, prev_gen);
                 }
                 1 => {
-                    // Sequence gap (> newest + 1): must replace history and bump generation.
                     let start = head + 5;
                     let fresh = vec![make_event(start + 1), make_event(start)];
                     head = start + 1;
@@ -333,14 +328,12 @@ fn prop_board_state_event_folding_and_cap_invariants() {
                     assert_eq!(state.events_history_gen, prev_gen.wrapping_add(1));
                 }
                 2 => {
-                    // Older pagination page preserves generation.
                     let oldest = state.snapshot.events.last().map_or(10, |e| e.seq);
                     let older = vec![make_event(oldest - 1), make_event(oldest - 2)];
                     let _ = state.apply_older_events_page(&older, 12);
                     assert_eq!(state.events_history_gen, prev_gen);
                 }
                 _ => {
-                    // Backwards reset replaces history and bumps generation.
                     let reset_head = (head - 3).max(2);
                     let fresh = vec![make_event(reset_head), make_event(reset_head - 1)];
                     if reset_head < head {

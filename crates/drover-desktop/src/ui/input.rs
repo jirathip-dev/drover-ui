@@ -1,5 +1,3 @@
-//! Interactive focusable single-line and multiline text field helpers for GPUI views.
-
 use gpui::prelude::*;
 use gpui::{Div, SharedString, div, px};
 
@@ -10,7 +8,6 @@ use super::style::hsla;
 pub(crate) use crate::model::controller::InputTarget;
 pub(crate) use crate::model::keys::{apply_paste_text, apply_text_key};
 
-/// Visual and interactive state of a text field box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FieldState {
     Idle,
@@ -19,7 +16,6 @@ pub(crate) enum FieldState {
 }
 
 impl FieldState {
-    /// Builds [`FieldState`] from `(focused, disabled)` booleans (`disabled` always takes precedence).
     #[must_use]
     pub(crate) const fn from_flags(focused: bool, disabled: bool) -> Self {
         if disabled {
@@ -32,7 +28,6 @@ impl FieldState {
     }
 }
 
-/// Renders a styled text input box with active ring, cursor glyph, and placeholder.
 #[must_use]
 pub(crate) fn text_field_box(
     id: impl Into<SharedString>,
@@ -54,7 +49,6 @@ pub(crate) fn text_field_box(
     )
 }
 
-/// Renders a styled text input box using an explicit [`FieldState`] (idle, focused, or disabled).
 #[must_use]
 pub(crate) fn text_field_box_with_state(
     id: impl Into<SharedString>,

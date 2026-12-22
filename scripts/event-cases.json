@@ -1,0 +1,13 @@
+[
+  ["merged", "", ["important","merges"]],
+  ["ask-opened", "", ["important","asks"]],
+  ["needs-decision", "", ["important","asks"]],
+  ["verdict", "PASS", ["checks"]],
+  ["verdict", "FAIL tests", ["important","checks"]],
+  ["checks-fail", "", ["important","checks"]],
+  ["lane-failed", "", ["important","lanes"]],
+  ["spawned", "", ["lanes"]],
+  ["pr-opened", "", ["important","queue"]],
+  ["queue-added", "", ["queue"]],
+  ["housekeep", "", []]
+]

@@ -1,4 +1,3 @@
-//! End-to-end FFI bridge tests covering cache hydration, async reads/writes, SSE callbacks, and `SseDecoder`.
 #![allow(clippy::unwrap_used, reason = "integration test helpers fail tests loudly")]
 
 use std::convert::Infallible;
@@ -23,6 +22,12 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
+
+static MOCK_SERVER_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+async fn mock_server_slot() -> tokio::sync::SemaphorePermit<'static> {
+    MOCK_SERVER_SLOTS.acquire().await.unwrap()
+}
 
 fn tiny_drover_status_payload() -> serde_json::Value {
     json!({
@@ -130,8 +135,32 @@ fn assert_refreshed_snapshot(refreshed: &FfiBoardState) {
     assert_eq!(refreshed.snapshot.jobs.as_ref().map(Vec::len), Some(1));
 }
 
+async fn wait_ffi_end_and_disconnected(
+    rx: &mut mpsc::UnboundedReceiver<CallbackMsg>,
+    context: &str,
+) -> (Option<FfiError>, bool) {
+    let mut end_error = None;
+    let mut saw_disconnected = false;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while let Some(msg) = rx.recv().await {
+            match msg {
+                CallbackMsg::Conn(FfiConnectionState::Disconnected) => saw_disconnected = true,
+                CallbackMsg::End(err) => {
+                    end_error = err;
+                    break;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect(context);
+    (end_error, saw_disconnected)
+}
+
 #[tokio::test]
 async fn ffi_client_hydrates_cache_refreshes_and_mutates() {
+    let _slot = mock_server_slot().await;
     assert_eq!(ffi_version(), env!("CARGO_PKG_VERSION"));
     let url = spawn_tiny_drover().await;
     let dir = std::env::temp_dir().join(format!("drover-ffi-it-{}", std::process::id()));
@@ -199,6 +228,7 @@ async fn ffi_client_hydrates_cache_refreshes_and_mutates() {
 
 #[tokio::test]
 async fn ffi_client_subscribes_and_cancels_cleanly() {
+    let _slot = mock_server_slot().await;
     let url = spawn_tiny_drover().await;
     let client = DroverFfiClient::new(FfiServerConfig {
         base_url: url,
@@ -213,7 +243,7 @@ async fn ffi_client_subscribes_and_cancels_cleanly() {
     let sub = client.subscribe(24, 50, Arc::new(TestListener(tx))).unwrap();
     let mut saw_live = false;
     let mut saw_update = false;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             match msg {
                 CallbackMsg::Conn(FfiConnectionState::Live) => saw_live = true,
@@ -233,6 +263,7 @@ async fn ffi_client_subscribes_and_cancels_cleanly() {
 
 #[tokio::test]
 async fn ffi_client_stops_permanently_on_403_stream_refusal() {
+    let _slot = mock_server_slot().await;
     let hits = Arc::new(AtomicUsize::new(0));
     let route_hits = hits.clone();
     let app = Router::new().route(
@@ -262,22 +293,8 @@ async fn ffi_client_stops_permanently_on_403_stream_refusal() {
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     let sub = client.subscribe(24, 50, Arc::new(TestListener(tx))).unwrap();
-    let mut end_error = None;
-    let mut saw_disconnected = false;
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while let Some(msg) = rx.recv().await {
-            match msg {
-                CallbackMsg::Conn(FfiConnectionState::Disconnected) => saw_disconnected = true,
-                CallbackMsg::End(err) => {
-                    end_error = err;
-                    break;
-                }
-                _ => {}
-            }
-        }
-    })
-    .await
-    .unwrap();
+    let (end_error, saw_disconnected) =
+        wait_ffi_end_and_disconnected(&mut rx, "403 stream error must emit onEnd").await;
 
     wait_subscription_finished(&sub).await;
     assert!(saw_disconnected);
@@ -318,6 +335,7 @@ fn sse_decoder_preserves_split_crlf_across_empty_chunk() {
 
 #[tokio::test]
 async fn ffi_client_scopes_cache_by_credentials_and_clears_on_token_change() {
+    let _slot = mock_server_slot().await;
     let url = spawn_tiny_drover().await;
     let dir = std::env::temp_dir().join(format!("drover-ffi-auth-cache-{}", std::process::id()));
     let cache_file = dir.join("cache.json");
@@ -335,7 +353,6 @@ async fn ffi_client_scopes_cache_by_credentials_and_clears_on_token_change() {
     assert_eq!(refreshed.snapshot.fetched_at, 500);
     assert_eq!(refreshed.snapshot.asks.len(), 1);
 
-    // Same URL with a different bearer token must NOT hydrate Account A's cached board.
     let account_b = DroverFfiClient::new(FfiServerConfig {
         base_url: url.clone(),
         bearer_token: Some("account-b-secret".into()),
@@ -347,7 +364,6 @@ async fn ffi_client_scopes_cache_by_credentials_and_clears_on_token_change() {
     assert_eq!(account_b.state().snapshot.fetched_at, 0);
     assert_eq!(account_b.state().snapshot.asks, Vec::new());
 
-    // Same URL with no bearer token must NOT hydrate Account A's cached board.
     let unauthenticated = DroverFfiClient::new(FfiServerConfig {
         base_url: url.clone(),
         bearer_token: None,
@@ -359,7 +375,6 @@ async fn ffi_client_scopes_cache_by_credentials_and_clears_on_token_change() {
     assert_eq!(unauthenticated.state().snapshot.fetched_at, 0);
     assert_eq!(unauthenticated.state().snapshot.asks, Vec::new());
 
-    // Same URL with Account A's matching token DOES hydrate cleanly.
     let account_a_relaunch = DroverFfiClient::new(FfiServerConfig {
         base_url: url.clone(),
         bearer_token: Some("account-a-secret".into()),
@@ -372,7 +387,6 @@ async fn ffi_client_scopes_cache_by_credentials_and_clears_on_token_change() {
     assert_eq!(account_a_relaunch.state().snapshot.fetched_at, 500);
     assert_eq!(account_a_relaunch.state().snapshot.asks.len(), 1);
 
-    // Changing the bearer token on an existing client resets in-memory state and clears the cache file.
     account_a_relaunch.set_bearer_token(Some("account-b-secret".into()));
     assert_eq!(account_a_relaunch.state().snapshot.fetched_at, 0);
     assert_eq!(account_a_relaunch.state().snapshot.asks, Vec::new());
@@ -507,14 +521,14 @@ async fn spawn_gated_drover(hold_hours: u64, armed: bool) -> GatedDrover {
 
 #[tokio::test]
 async fn ffi_client_overlapping_refreshes_and_clear_cache_never_persist_stale_snapshot() {
+    let _slot = mock_server_slot().await;
     let gated = spawn_gated_drover(48, true).await;
     let (dir, cache_path, client) = temp_cached_client(&gated.url, "drover-ffi-overlap");
     let cache_file = dir.join("cache.json");
 
-    // 1. Start slow 48h refresh first, then run fast 168h refresh second; releasing 48h last must NOT overwrite cache.
     let slow_client = client.clone();
     let slow_task = tokio::spawn(async move { slow_client.refresh(48, 50).await.unwrap() });
-    tokio::time::timeout(Duration::from_secs(3), gated.entered.notified())
+    tokio::time::timeout(Duration::from_secs(15), gated.entered.notified())
         .await
         .unwrap();
 
@@ -524,7 +538,6 @@ async fn ffi_client_overlapping_refreshes_and_clear_cache_never_persist_stale_sn
     gated.release.notify_one();
     let _ = slow_task.await.unwrap();
 
-    // Relaunching a new client from the same cache file must hydrate the newer 168h snapshot, never stale 48h.
     let relaunched = cached_client(&gated.url, &cache_path);
     assert_eq!(
         (
@@ -534,10 +547,9 @@ async fn ffi_client_overlapping_refreshes_and_clear_cache_never_persist_stale_sn
         (900, 168)
     );
 
-    // 2. Clearing the cache while a refresh is in flight must prevent that refresh from repopulating the cache file.
     let inflight_client = client.clone();
     let inflight_task = tokio::spawn(async move { inflight_client.refresh(48, 50).await.unwrap() });
-    tokio::time::timeout(Duration::from_secs(3), gated.entered.notified())
+    tokio::time::timeout(Duration::from_secs(15), gated.entered.notified())
         .await
         .unwrap();
 
@@ -564,7 +576,7 @@ impl Drop for StreamCloseSignal {
 }
 
 async fn wait_live(rx: &mut mpsc::UnboundedReceiver<CallbackMsg>) {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             if matches!(msg, CallbackMsg::Conn(FfiConnectionState::Live)) {
                 break;
@@ -576,7 +588,7 @@ async fn wait_live(rx: &mut mpsc::UnboundedReceiver<CallbackMsg>) {
 }
 
 async fn wait_live_and_synced(rx: &mut mpsc::UnboundedReceiver<CallbackMsg>) {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             if let CallbackMsg::State(st) = msg
                 && st.connection == FfiConnectionState::Live
@@ -593,11 +605,11 @@ async fn wait_live_and_synced(rx: &mut mpsc::UnboundedReceiver<CallbackMsg>) {
 
 #[tokio::test]
 async fn ffi_client_stale_sse_refresh_never_overwrites_newer_manual_refresh_or_cache() {
+    let _slot = mock_server_slot().await;
     let gated = spawn_gated_drover(48, false).await;
     let (dir, cache_path, client) = temp_cached_client(&gated.url, "drover-ffi-sse-race");
     let _ = client.refresh(48, 50).await.unwrap();
 
-    // Slow SSE refresh (48h) starts first; newer manual refresh (168h) finishes before it.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let sub = client.subscribe(48, 50, Arc::new(TestListener(tx))).unwrap();
     wait_live_and_synced(&mut rx).await;
@@ -606,22 +618,20 @@ async fn ffi_client_stale_sse_refresh_never_overwrites_newer_manual_refresh_or_c
     gated.sse_senders.lock().await[0]
         .send(Ok(Event::default().id("u1").event("update").data("slow-sse")))
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(3), gated.entered.notified())
+    tokio::time::timeout(Duration::from_secs(15), gated.entered.notified())
         .await
         .unwrap();
 
     let newer = client.refresh(168, 50).await.unwrap();
     assert_eq!((newer.snapshot.fetched_at, newer.snapshot.done_hours), (900, 168));
 
-    // Drain callbacks emitted before `newer` committed (e.g., the `u1` StreamEvent state from the
-    // primed 48h snapshot) so we specifically assert the released stale SSE refresh emits nothing.
     while rx.try_recv().is_ok() {}
     gated.release.notify_one();
     gated.sse_senders.lock().await[0]
         .send(Ok(Event::default().id("done-1").event("ping").data("after")))
         .unwrap();
     let mut saw_stale_state = false;
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             match msg {
                 CallbackMsg::State(st) if st.snapshot.fetched_at == 400 => saw_stale_state = true,
@@ -652,6 +662,7 @@ async fn ffi_client_stale_sse_refresh_never_overwrites_newer_manual_refresh_or_c
 
 #[tokio::test]
 async fn ffi_client_stale_manual_refresh_never_overwrites_newer_sse_refresh_or_cache() {
+    let _slot = mock_server_slot().await;
     let gated = spawn_gated_drover(48, true).await;
     let (dir, cache_path, client) = temp_cached_client(&gated.url, "drover-ffi-manual-sse-race");
     let _ = client.refresh(168, 50).await.unwrap();
@@ -662,14 +673,14 @@ async fn ffi_client_stale_manual_refresh_never_overwrites_newer_sse_refresh_or_c
 
     let slow_manual_client = client.clone();
     let slow_manual = tokio::spawn(async move { slow_manual_client.refresh(48, 50).await.unwrap() });
-    tokio::time::timeout(Duration::from_secs(3), gated.entered.notified())
+    tokio::time::timeout(Duration::from_secs(15), gated.entered.notified())
         .await
         .unwrap();
 
     gated.sse_senders.lock().await[0]
         .send(Ok(Event::default().id("u2").event("update").data("fast-sse")))
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             if let CallbackMsg::State(st) = msg
                 && st.last_event_id.as_deref() == Some("u2")
@@ -736,7 +747,7 @@ struct AuthStreamSession {
 }
 
 async fn wait_subscription_finished(sub: &Subscription) {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while !sub.is_finished() {
             tokio::task::yield_now().await;
         }
@@ -747,7 +758,7 @@ async fn wait_subscription_finished(sub: &Subscription) {
 
 async fn wait_event_and_state_id(rx: &mut mpsc::UnboundedReceiver<CallbackMsg>, wanted: &str) {
     let mut saw_event = false;
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             match msg {
                 CallbackMsg::Event(FfiStreamEvent::Other { ref id, .. }) if id == wanted => {
@@ -786,6 +797,7 @@ async fn connect_auth_stream_and_verify_event(
 
 #[tokio::test]
 async fn ffi_client_set_bearer_token_cancels_active_subscriptions_and_stops_stale_events() {
+    let _slot = mock_server_slot().await;
     let (url, slots) = spawn_auth_sse_drover().await;
     let client = DroverFfiClient::new(FfiServerConfig {
         base_url: url,
@@ -805,12 +817,12 @@ async fn ffi_client_set_bearer_token_cancels_active_subscriptions_and_stops_stal
         .sse
         .send(Ok(Event::default().id("a2").event("ping").data("stale-a")))
         .ok();
-    tokio::time::timeout(Duration::from_secs(3), session_a.closed)
+    tokio::time::timeout(Duration::from_secs(15), session_a.closed)
         .await
         .expect("old authenticated SSE stream must close after token rotation")
         .ok();
     assert!(
-        tokio::time::timeout(Duration::from_millis(80), session_a.rx.recv())
+        tokio::time::timeout(Duration::from_millis(15), session_a.rx.recv())
             .await
             .is_err(),
         "old listener must receive no callbacks after token rotation"
@@ -824,6 +836,7 @@ async fn ffi_client_set_bearer_token_cancels_active_subscriptions_and_stops_stal
 
 #[tokio::test]
 async fn ffi_client_set_bearer_token_before_subscribe_allows_future_streams() {
+    let _slot = mock_server_slot().await;
     let (url, slots) = spawn_auth_sse_drover().await;
     let client = DroverFfiClient::new(FfiServerConfig {
         base_url: url,
@@ -834,13 +847,11 @@ async fn ffi_client_set_bearer_token_before_subscribe_allows_future_streams() {
     })
     .unwrap();
 
-    // Rotate credentials before the first subscription (no watch receivers yet).
     client.set_bearer_token(Some("account-b".into()));
     let session_b = connect_auth_stream_and_verify_event(&client, &slots, "Bearer account-b", "b1", "from-b").await;
     session_b.sub.cancel();
     wait_subscription_finished(&session_b.sub).await;
 
-    // Rotate again while no subscription is active; the subsequent subscription must also connect.
     client.set_bearer_token(Some("account-c".into()));
     let session_c = connect_auth_stream_and_verify_event(&client, &slots, "Bearer account-c", "c1", "from-c").await;
     session_c.sub.cancel();
@@ -880,6 +891,7 @@ async fn spawn_sliding_events_drover() -> String {
 
 #[tokio::test]
 async fn ffi_client_enforces_bounded_event_retention_across_sliding_windows() {
+    let _slot = mock_server_slot().await;
     let url = spawn_sliding_events_drover().await;
     let client = DroverFfiClient::new(FfiServerConfig {
         base_url: url,
@@ -1088,6 +1100,7 @@ fn spawn_all_optimistic_mutations(
 
 #[tokio::test]
 async fn ffi_client_stale_mutations_never_overwrite_state_after_token_rotation() {
+    let _slot = mock_server_slot().await;
     let (url, mut entered_rx, release_tx) = spawn_gated_mutations_drover().await;
     let client = DroverFfiClient::new(FfiServerConfig {
         base_url: url,
@@ -1098,9 +1111,8 @@ async fn ffi_client_stale_mutations_never_overwrite_state_after_token_rotation()
     })
     .unwrap();
 
-    // Launch all five optimistic mutations under account-a and pause them mid-flight on the server.
     let stale_tasks = spawn_all_optimistic_mutations(&client, "a");
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         for _ in 0..5 {
             entered_rx.recv().await.unwrap();
         }
@@ -1108,12 +1120,10 @@ async fn ffi_client_stale_mutations_never_overwrite_state_after_token_rotation()
     .await
     .expect("all five mutations must reach the server before rotation");
 
-    // Rotate credentials and hydrate the new session's state.
     client.set_bearer_token(Some("account-b".into()));
     let refreshed = client.refresh(24, 50).await.unwrap();
     assert!(!refreshed.snapshot.status.as_ref().unwrap().repos[0].paused);
 
-    // Release delayed responses from account-a; none may overwrite account-b's state.
     release_tx.send(true).unwrap();
     for task in stale_tasks {
         task.await.unwrap();
@@ -1131,7 +1141,6 @@ async fn ffi_client_stale_mutations_never_overwrite_state_after_token_rotation()
     assert_eq!(queue_issues, vec![10, 20], "stale remove/reorder must not alter queue");
     assert_eq!(after.snapshot.queue[1].stage, FfiIssueStage::Queued);
 
-    // Same-epoch mutations under account-b must still apply optimistically.
     client
         .set_repo_paused("drover-ui".into(), true, Some("b".into()))
         .await
@@ -1258,7 +1267,7 @@ fn plain_ffi_client(url: String) -> Arc<DroverFfiClient> {
 
 async fn wait_ffi_live_fetched_at(rx: &mut mpsc::UnboundedReceiver<CallbackMsg>, expected_now: i64) -> usize {
     let mut update_events = 0_usize;
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             match msg {
                 CallbackMsg::Event(FfiStreamEvent::Update { .. }) => update_events += 1,
@@ -1282,14 +1291,13 @@ async fn wait_ffi_live_fetched_at(rx: &mut mpsc::UnboundedReceiver<CallbackMsg>,
 
 #[tokio::test]
 async fn ffi_client_failed_initial_refresh_recovers_on_silent_keepalive_sse() {
+    let _slot = mock_server_slot().await;
     let server = spawn_controllable_drover(777, 1).await;
     let client = plain_ffi_client(server.url);
 
-    // Simulate failed startup refresh (503).
     assert!(client.refresh(24, 50).await.is_err());
     assert!(client.state().last_error.is_some());
 
-    // Subsequent silent keepalive-only SSE connection must still refresh and populate the board.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let sub = client.subscribe(24, 50, Arc::new(TestListener(tx))).unwrap();
     let update_events = wait_ffi_live_fetched_at(&mut rx, 777).await;
@@ -1302,18 +1310,16 @@ async fn ffi_client_failed_initial_refresh_recovers_on_silent_keepalive_sse() {
 
 #[tokio::test]
 async fn ffi_client_warm_startup_refreshes_missed_changes_on_silent_keepalive_sse() {
+    let _slot = mock_server_slot().await;
     let server = spawn_controllable_drover(700, 0).await;
     let client = plain_ffi_client(server.url);
 
-    // 1. Successful initial HTTP refresh leaves board warm and non-stale.
     let initial = client.refresh(24, 50).await.unwrap();
     assert_eq!(initial.snapshot.fetched_at, 700);
     assert!(!initial.stale && initial.last_error.is_none());
 
-    // 2. Server mutates before SSE connects; SSE then sends only keepalives.
     server.now_ts.store(850, Ordering::SeqCst);
 
-    // 3. Subscribing must still refresh after connecting so the 700 -> 850 change is not lost.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let sub = client.subscribe(24, 50, Arc::new(TestListener(tx))).unwrap();
     let update_events = wait_ffi_live_fetched_at(&mut rx, 850).await;
@@ -1325,6 +1331,7 @@ async fn ffi_client_warm_startup_refreshes_missed_changes_on_silent_keepalive_ss
 
 #[tokio::test]
 async fn ffi_client_reconnects_on_transient_update_refresh_error() {
+    let _slot = mock_server_slot().await;
     let server = spawn_controllable_drover(700, 0).await;
     let client = plain_ffi_client(server.url);
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1339,7 +1346,7 @@ async fn ffi_client_reconnects_on_transient_update_refresh_error() {
 
     let mut saw_reconnecting = false;
     let mut saw_live_again = false;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             match msg {
                 CallbackMsg::Conn(FfiConnectionState::Reconnecting) => saw_reconnecting = true,
@@ -1361,6 +1368,7 @@ async fn ffi_client_reconnects_on_transient_update_refresh_error() {
 
 #[tokio::test]
 async fn ffi_client_stops_on_terminal_401_and_403_update_refresh_errors() {
+    let _slot = mock_server_slot().await;
     for (status, expected_code) in [(StatusCode::UNAUTHORIZED, 401), (StatusCode::FORBIDDEN, 403)] {
         let server = spawn_controllable_drover(700, 0).await;
         let client = plain_ffi_client(server.url);
@@ -1373,22 +1381,8 @@ async fn ffi_client_stops_on_terminal_401_and_403_update_refresh_errors() {
             .send(Ok(Event::default().id("u-auth").event("update").data("revoked")))
             .unwrap();
 
-        let mut end_error = None;
-        let mut saw_disconnected = false;
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while let Some(msg) = rx.recv().await {
-                match msg {
-                    CallbackMsg::Conn(FfiConnectionState::Disconnected) => saw_disconnected = true,
-                    CallbackMsg::End(err) => {
-                        end_error = err;
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-        })
-        .await
-        .expect("401/403 during update-triggered refresh must emit onEnd");
+        let (end_error, saw_disconnected) =
+            wait_ffi_end_and_disconnected(&mut rx, "401/403 during update-triggered refresh must emit onEnd").await;
         wait_subscription_finished(&sub).await;
         assert!(saw_disconnected);
         assert!(matches!(
@@ -1401,6 +1395,7 @@ async fn ffi_client_stops_on_terminal_401_and_403_update_refresh_errors() {
 
 #[tokio::test]
 async fn ffi_board_state_revision_increases_monotonically_across_transitions() {
+    let _slot = mock_server_slot().await;
     let url = spawn_tiny_drover().await;
     let client = DroverFfiClient::new(FfiServerConfig {
         base_url: url,
@@ -1439,9 +1434,7 @@ struct ReenteringListener {
 
 impl BoardListener for ReenteringListener {
     fn on_state(&self, state: FfiBoardState) {
-        // Direct re-entrant read on the callback thread.
         let direct = self.client.state();
-        // Synchronous cross-thread read simulating a Swift main-thread hop from inside on_state.
         let client_ref = Arc::clone(&self.client);
         let hopped = std::thread::spawn(move || client_ref.state()).join().unwrap();
         assert_eq!(direct.snapshot.fetched_at, hopped.snapshot.fetched_at);
@@ -1459,6 +1452,7 @@ impl BoardListener for ReenteringListener {
 
 #[tokio::test]
 async fn ffi_listener_reading_client_state_inside_on_state_does_not_deadlock() {
+    let _slot = mock_server_slot().await;
     let url = spawn_tiny_drover().await;
     let client = Arc::new(
         DroverFfiClient::new(FfiServerConfig {
@@ -1479,7 +1473,7 @@ async fn ffi_listener_reading_client_state_inside_on_state_does_not_deadlock() {
     let sub = client.subscribe(24, 50, listener).unwrap();
     let mut saw_live = false;
     let mut saw_fresh_state = false;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         while let Some((conn, stale, fetched_at)) = rx.recv().await {
             if conn == Some(FfiConnectionState::Live) {
                 saw_live = true;

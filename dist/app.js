@@ -1,38 +1,21 @@
-// Drover UI — authentic terminal theme + full-screen animated v1 Scene (zero Blocks, no Threads tab)
-import { updateScene, setSceneOpen } from '/scene.js?v=10';
 import { createBuildWatcher, probeFingerprint } from '/build.js?v=2';
 import { pushSupported, pushStatus, enablePush, disablePush, pushLabel } from '/push.js?v=3';
 const $ = (s) => document.querySelector(s);
 const H = document.documentElement;
 
 const SCHEMES = [
-  { id: 'clean-dark', label: 'Clean dark (default)', file: 'clean.json', mode: 'dark' },
-  { id: 'clean-light', label: 'Clean light', file: 'clean.json', mode: 'light' },
-  { id: 'farm', label: 'Farm dark', file: 'farm.json' },
-  { id: 'farm-light', label: 'Farm light', file: 'farm-light.json' },
-  { id: 'bush-dark', label: 'Bush dark', file: 'bush-dark.json' },
-  { id: 'bush-light', label: 'Bush light', file: 'bush-light.json' },
-  { id: 'garden-dark', label: 'Garden dark', file: 'garden-dark.json' },
-  { id: 'garden-light', label: 'Garden light', file: 'garden-light.json' },
-  { id: 'kitchen', label: 'Kitchen dark', file: 'kitchen.json' },
-  { id: 'kitchen-light', label: 'Kitchen light', file: 'kitchen-light.json' },
-  { id: 'github-dark', label: 'GitHub dark', file: 'github-dark.json' },
-  { id: 'dracula', label: 'Dracula', file: 'dracula.json' },
-  { id: 'gruvbox', label: 'Gruvbox', file: 'gruvbox.json' },
-  { id: 'nord', label: 'Nord', file: 'nord.json' },
-  { id: 'solarized-dark', label: 'Solarized dark', file: 'solarized-dark.json' },
-  { id: 'paper', label: 'Paper', file: 'paper.json' },
+  { id: 'system', label: 'System', file: 'clean.json' },
+  { id: 'clean-dark', label: 'Dark', file: 'clean.json', mode: 'dark' },
+  { id: 'clean-light', label: 'Light', file: 'clean.json', mode: 'light' },
 ];
 
-const PACKS = ['farm', 'bush', 'garden', 'kitchen', 'terminal'];
+const appearance = window.matchMedia('(prefers-color-scheme: dark)');
+const saved = localStorage.getItem('drover.scheme');
 
 const state = {
   tab: (location.hash.replace(/^#/, '') || localStorage.getItem('drover.tab') || 'queue'),
-  scheme: localStorage.getItem('drover.scheme') || 'clean-dark',
-  pack: localStorage.getItem('drover.pack') || 'farm',
-  sceneOpen: sceneOpenAt(location.search, localStorage.getItem('drover.scene')),
+  scheme: !saved || saved === 'system' ? 'system' : (/light$|^paper$/.test(saved) ? 'clean-light' : 'clean-dark'),
   reposExpanded: localStorage.getItem('drover.repos-expanded') === '1',
-  themeJson: null,
   status: null,
   stats: null,
   issues: [],
@@ -369,7 +352,7 @@ function uniqueMoments(list) {
   return [...new Map(list.map((m) => [m.key, m])).values()];
 }
 
-/** The shortcut a keypress means: `1`-`4` tabs, `s` scene, `/` filter, `Esc` close; nothing while typing or with a modifier. */
+/** The shortcut a keypress means: `1`-`4` tabs, `/` filter, `Esc` close; nothing while typing or with a modifier. */
 function keyAction(e) {
   if (!e || e.altKey || e.ctrlKey || e.metaKey) return null;
   if (e.typing) return e.key === 'Escape' ? { type: 'blur' } : null;
@@ -378,16 +361,10 @@ function keyAction(e) {
     const tab = TABS[Number(e.key) - 1];
     return tab ? { type: 'tab', tab } : null;
   }
-  if (e.key === 's' || e.key === 'S') return { type: 'scene' };
   if (e.key === '/') return { type: 'filter' };
   return null;
 }
 
-/** Whether the board boots into the Scene: `?scene=1` / `?scene=0` (the manifest's Scene shortcut) beat the stored choice. */
-function sceneOpenAt(search, stored) {
-  const v = new URLSearchParams(search || '').get('scene');
-  return v === '1' || v === '0' ? v === '1' : stored === '1';
-}
 
 /** Whether a queue entry is still active (not merged or closed). */
 function isActiveQueueItem(q) {
@@ -2355,7 +2332,7 @@ function repoPrCounts(status = null, queue = []) {
 function prCountParts(counts) {
   const parts = [];
   if (counts?.draft > 0) parts.push({ kind: 'draft', count: counts.draft, text: `draft ${counts.draft}` });
-  if (counts?.outside > 0) parts.push({ kind: 'outside', count: counts.outside, text: `outside ${counts.outside}` });
+  if (counts?.outside > 0) parts.push({ kind: 'outside', count: counts.outside, text: `untracked ${counts.outside}` });
   return parts;
 }
 
@@ -2487,7 +2464,8 @@ async function applyScheme(id) {
   localStorage.setItem('drover.scheme', def.id);
   try {
     const raw = await fetch(`/schemes/${def.file}`).then((r) => r.json());
-    const obj = def.mode ? raw.schemes[def.mode] : raw;
+    if (state.scheme !== def.id) return;
+    const obj = raw.schemes[def.mode || (appearance.matches ? 'dark' : 'light')];
     const cs = obj['color-scheme'] || 'dark';
     const toks = Object.entries(obj.tokens || {}).map(([k, v]) => `${k}:${v}`).join(';');
     $('#sch').textContent = `:root{color-scheme:${cs};${toks}}`;
@@ -2499,116 +2477,8 @@ async function applyScheme(id) {
   }
 }
 
-async function applyPack(pack) {
-  state.pack = PACKS.includes(pack) ? pack : 'farm';
-  localStorage.setItem('drover.pack', state.pack);
-  H.dataset.theme = state.pack;
-  if (state.pack === 'terminal') {
-    $('#sprites-host').innerHTML = '';
-    state.themeJson = null;
-    renderAll();
-    return;
-  }
-  try {
-    const [spritesText, themeJson] = await Promise.all([
-      fetch(`/packs/${state.pack}/sprites.svg`).then((r) => (r.ok ? r.text() : '')),
-      fetch(`/packs/${state.pack}/theme.json`).then((r) => (r.ok ? r.json() : null)),
-    ]);
-    const inner = spritesText.replace(/^[\s\S]*?<svg[^>]*>/i, '').replace(/<\/svg>\s*$/i, '');
-    $('#sprites-host').innerHTML = inner;
-    state.themeJson = themeJson;
-  } catch (e) {
-    console.warn('pack load failed', e);
-  }
-  renderAll();
-}
-
-function spriteBox(id) {
-  const el = id ? document.getElementById(id) : null;
-  return el?.getAttribute('data-box') || '0 0 132 100';
-}
-
-function lookStyle(idx = 0) {
-  const looks = state.themeJson?.looks;
-  if (!Array.isArray(looks) || !looks.length) return '';
-  const obj = looks[Math.abs(idx) % looks.length] || {};
-  return Object.entries(obj).map(([k, v]) => `${k}:${v}`).join(';');
-}
-
-function spriteIcon(key, fallbackAscii = '·', idx = 0) {
-  if (state.pack === 'terminal') {
-    return `<span class="rsg"><i class="rsa">${esc(fallbackAscii)}</i></span>`;
-  }
-  const id = state.themeJson?.row_sprites?.[key] || state.themeJson?.row_sprites?.queued || 'row-merged';
-  const vb = spriteBox(id);
-  const st = lookStyle(idx);
-  return `<span class="rsg"><svg class="rsp" viewBox="${esc(vb)}" style="${esc(st)}"><use href="#${esc(id)}"></use></svg></span>`;
-}
-
-// v1 theme.ts moments: 2.4 s on a row that just arrived at one (merged hops, FAIL shakes, needs-you pulses);
-// a rebuilt row resumes it via --mo-d; with no visible row the #mo mark plays instead. Terminal pack shows none.
-const PLAYING = new Map();
-let momentWas = null;
-let momentSeq = null;
-
-function rowsFor(key) {
-  return [...document.querySelectorAll('#main [data-mo-key]')]
-    .filter((r) => r.dataset.moKey.split(' ').includes(key));
-}
-
-function paintMoment(r, k, t0) {
-  if (r.dataset.mo === k) return;
-  r.dataset.mo = k;
-  r.style.setProperty('--mo-d', `${t0 - Date.now()}ms`);
-  const w = state.themeJson?.words?.[MOMENT_WORD[k]];
-  if (!r.querySelector('.mot') && typeof w === 'string') {
-    r.insertAdjacentHTML('beforeend', `<i class="mot">${esc(w)}${k === 'merged' ? '!' : ''}</i>`);
-  }
-}
-
-function applyMoments() {
-  PLAYING.forEach((m, key) => rowsFor(key).forEach((r) => paintMoment(r, m.k, m.t0)));
-}
-
-function momentOverlay(k) {
-  const m = state.themeJson?.moments?.[k];
-  const id = m?.sprite;
-  if (!id || !document.getElementById(id)) return;
-  let o = $('#mo');
-  if (!o) {
-    o = document.createElement('i');
-    o.id = 'mo';
-    document.body.append(o);
-  }
-  o.className = `mo-${String(m.anim || 'hop')}`;
-  o.innerHTML = `<svg viewBox="${esc(spriteBox(id))}" aria-hidden="true"><use href="#${esc(id)}"></use></svg>`;
-  o.hidden = false;
-  clearTimeout(Number(o.dataset.t));
-  o.dataset.t = String(setTimeout(() => { o.hidden = true; }, MOMENT_MS));
-}
-
-function playMoments(list) {
-  if (state.pack === 'terminal') return;
-  for (const { key, k } of uniqueMoments(list)) {
-    const rows = rowsFor(key).filter((r) => r.offsetParent);
-    if (!rows.length) { momentOverlay(k); continue; }
-    const t0 = Date.now();
-    PLAYING.set(key, { k, t0 });
-    setTimeout(() => {
-      if (PLAYING.get(key)?.t0 !== t0) return;
-      PLAYING.delete(key);
-      rowsFor(key).forEach((r) => { delete r.dataset.mo; r.querySelector('.mot')?.remove(); });
-    }, MOMENT_MS);
-  }
-  applyMoments();
-}
-
-function trackMoments() {
-  const now = momentSnapshot(state.queue, state.lanes, state.status?.open_asks || []);
-  const found = [...diffMoments(momentWas, now), ...eventMoments(state.events, momentSeq)];
-  momentWas = now;
-  momentSeq = state.events.reduce((m, ev) => Math.max(m, Number(ev.seq) || 0), momentSeq ?? 0);
-  playMoments(found);
+function rowMark(_kind, mark = '·') {
+  return '<span class="rsg" aria-hidden="true">' + esc(mark) + '</span>';
 }
 
 let loading = false;
@@ -2720,7 +2590,6 @@ async function refresh(silent = false) {
     renderAll();
     if (!$('#sheet').hidden && document.querySelector('#sheet-body [data-setup-sheet]')) openSetupSheet();
     if (typeof refreshOpenJobSheet === 'function') refreshOpenJobSheet();
-    trackMoments();
     refreshEpicClosed().then((changed) => { if (changed) renderAll(); });
   } catch (e) {
     showToast(`refresh failed: ${e.message}`, 'r');
@@ -2785,7 +2654,6 @@ function syncHeader() {
   const dot = $('#dot');
   dot.className = state.live === 'on' ? 'g' : navigator.onLine ? 'a' : 'r';
   dot.title = state.live === 'on' ? 'live (SSE)' : 'reconnecting';
-  $('#scb').setAttribute('aria-pressed', String(state.sceneOpen));
   if (state.lastUpdate) {
     const d = new Date(state.lastUpdate);
     const hm = d.toTimeString().slice(0, 5);
@@ -2809,7 +2677,7 @@ function syncHeader() {
 }
 
 // v1 Needs-You ask cards: full question, every option inline, custom reply, later (snooze).
-// Shared by #cards and the Scene `.hn` strip; drafts survive SSE re-renders.
+// Owner asks. drafts survive SSE re-renders.
 const SNOOZE_KEY = 'drover.ask-snooze';
 const askDrafts = new Map();
 let askSnooze = {};
@@ -3299,7 +3167,7 @@ function hostStripHtml(status) {
     parts.push(`<span class="${heavy.full ? 'a' : ''}" data-strip-heavy>heavy ${heavy.active}${heavy.max != null ? `/${heavy.max}` : ''}${who.length ? ` (${esc(who.join(', '))})` : ''}</span>`);
   }
   parts.push(...provParts);
-  return `<button type="button" class="hoststrip" data-hoststrip aria-haspopup="dialog" aria-label="limits &amp; barn details"><span class="hs-line">${parts.join('<span class="m"> · </span>')}</span><i class="hs-go" aria-hidden="true">▸</i></button>`;
+  return `<button type="button" class="hoststrip" data-hoststrip aria-haspopup="dialog" aria-label="limits &amp; usage details"><span class="hs-line">${parts.join('<span class="m"> · </span>')}</span><i class="hs-go" aria-hidden="true">▸</i></button>`;
 }
 
 /** One segmented terminal quota bar showing remaining `% left`, with optional vertical linear-pace tick. */
@@ -3713,7 +3581,7 @@ function doneSectionHtml(doneItems = [], { hours = 24, expanded = false, nowSec 
       const age = fmtAge(d.merged_at, nowSec);
       return `
         <div class="row tap" data-done-repo="${esc(d.repo)}" data-done-num="${d.issue}">
-          ${spriteIcon('merged', '✓')}
+          ${rowMark('merged', '✓')}
           <div class="rm">
             <span class="rt"><b>${esc(d.repo)}#${d.issue}</b> ${esc(d.title || `(issue #${d.issue})`)}</span>
             <span class="rs wrap">${prHtml} ${shaHtml}</span>
@@ -3749,11 +3617,11 @@ function queuePrHeaderPillHtml(items = []) {
   const inner = parts
     .map((p) => `<i class="chip-pr ${p.kind}" data-hdr-${p.kind}="${p.count}">${esc(p.text)}</i>`)
     .join(' ');
-  return `<button type="button" class="ext-hdr-pill" data-ext-prs-jump title="outside-agent &amp; draft PRs"><span>${inner}</span></button>`;
+  return `<button type="button" class="ext-hdr-pill" data-ext-prs-jump title="Untracked &amp; draft PRs"><span>${inner}</span></button>`;
 }
 
 /**
- * Collapsible Queue `outside / draft PRs` strip with PR #, title, branch, `draft` / `outside` tags,
+ * Collapsible Queue `Untracked & draft PRs` strip with PR #, title, branch, `draft` / `outside` tags,
  * Anvil link, and 1-tap `[mark ready]` + `[adopt]` actions. Gracefully hidden when `items` is empty.
  */
 function externalPrsSectionHtml(items = [], { expanded = true, busy = null, nowSec = Math.floor(Date.now() / 1000) } = {}) {
@@ -3774,7 +3642,7 @@ function externalPrsSectionHtml(items = [], { expanded = true, busy = null, nowS
         : `<span class="lbl" data-ext-pr-link>PR #${prNum}</span>`;
       const tagHtml = [
         p.draft ? '<span class="lbl draft" data-ext-tag="draft">draft</span>' : '',
-        p.external ? '<span class="lbl outside" data-ext-tag="outside">outside</span>' : '<span class="lbl queued" data-ext-tag="tracked">tracked</span>',
+        p.external ? '<span class="lbl outside" data-ext-tag="outside">Untracked</span>' : '<span class="lbl queued" data-ext-tag="tracked">tracked</span>',
       ].filter(Boolean).join(' ');
       const brTitle = p.base_branch ? `${p.head_branch} → ${p.base_branch}` : p.head_branch;
       const branchHtml = p.head_branch
@@ -3789,13 +3657,15 @@ function externalPrsSectionHtml(items = [], { expanded = true, busy = null, nowS
       const readyBtn = p.draft
         ? `<button type="button" class="btn-ready" data-pr-ready-repo="${esc(p.repo)}" data-pr-ready-num="${prNum}"${busySet.has(readyKey) ? ' disabled aria-busy="true"' : ''}><span>mark ready</span></button>`
         : '';
-      const adoptBtn = p.external && !p.tracked && issueNum
-        ? `<button type="button" class="btn-adopt" data-pr-adopt-repo="${esc(p.repo)}" data-pr-adopt-num="${prNum}" data-pr-adopt-issue="${issueNum}"${busySet.has(adoptKey) ? ' disabled aria-busy="true"' : ''}><span>adopt</span></button>`
+      const eligible = state.issues?.some(i => i.repo === p.repo && i.number === issueNum && i.state === 'open')
+        || state.queue?.some(q => q.repo === p.repo && q.issue === issueNum && q.stage === 'queued' && !q.waiting && !q.lane && !q.pr_number && !q.blocked_by?.length);
+      const adoptBtn = p.external && !p.tracked && issueNum && eligible
+        ? `<button type="button" class="btn-adopt" data-pr-adopt-repo="${esc(p.repo)}" data-pr-adopt-num="${prNum}" data-pr-adopt-issue="${issueNum}"${busySet.has(adoptKey) ? ' disabled aria-busy="true"' : ''}><span>Link to queue</span></button>`
         : '';
       const acts = `${readyBtn}${adoptBtn}`;
       return `
         <div class="row ext-row" data-ext-pr-repo="${esc(p.repo)}" data-ext-pr-num="${prNum}">
-          ${spriteIcon(p.draft ? 'needs' : 'rev', p.draft ? '~' : '+')}
+          ${rowMark(p.draft ? 'needs' : 'rev', p.draft ? '~' : '+')}
           <div class="rm">
             <span class="rt"><b>${esc(p.repo)}</b> ${prLink} ${esc(p.title || `(PR #${prNum})`)}</span>
             <span class="rs wrap">${tagHtml} ${branchHtml} ${issueHtml} ${authorHtml} ${ageHtml}</span>
@@ -3806,7 +3676,7 @@ function externalPrsSectionHtml(items = [], { expanded = true, busy = null, nowS
     inner = `<div class="list ext-list" data-ext-prs-list>${rows}</div>`;
   }
   return `<details class="ext-sec" data-ext-prs-sec${expanded ? ' open' : ''}>` +
-    `<summary class="ext-sum" data-ext-prs-toggle><span class="ext-tw">▸</span><span>outside / draft PRs (${items.length})</span>${sumPills ? ` ${sumPills}` : ''}</summary>` +
+    `<summary class="ext-sum" data-ext-prs-toggle><span class="ext-tw">▸</span><span>Untracked & draft PRs (${items.length})</span>${sumPills ? ` ${sumPills}` : ''}</summary>` +
     `${inner}</details>`;
 }
 
@@ -3861,25 +3731,6 @@ function backlogListHtml(items = [], repo = '', nowSec = Math.floor(Date.now() /
         </span>
       </div>`;
   }).join('')}</div>`;
-}
-
-function renderScene() {
-  updateScene({
-    pack: state.pack,
-    theme: state.themeJson,
-    repos: state.status?.repos || [],
-    lanes: state.lanes,
-    queue: state.queue,
-    asks: state.status?.open_asks || [],
-    issues: state.issues,
-    onLane: (name) => openLaneTail(name),
-    renderAsks: (host, asks) => renderAskCards(host, splitAsks(asks).open),
-    onIssue: (repo, num) => {
-      const it = state.issues.find((x) => x.repo === repo && x.number === num);
-      if (it) openIssueSheet(it);
-    },
-  });
-  setSceneOpen(state.sceneOpen);
 }
 
 function sparkSvg(values, { tight = false } = {}) {
@@ -4008,7 +3859,7 @@ function renderQueue() {
     return `
       <div class="row tap${cls ? ` ${cls}` : ''}" data-issue-repo="${esc(it.repo)}" data-issue-num="${it.number}" data-mo-key="${esc(queueKey(it.repo, it.number))}" data-dag-i="${di}">
         ${it.rank ? `<span class="qn" title="queue position">${it.rank}</span>` : ''}
-        ${spriteIcon(spKey, it.queued ? '>' : '#')}
+        ${rowMark(spKey, it.queued ? '>' : '#')}
         <div class="rm">
           <span class="rt"><b>${esc(it.repo)}#${it.number}</b> ${esc(it.title)}</span>
           <span class="rs wrap">${stageTag} ${waitTag} ${blockTag} ${labels}</span>
@@ -4035,7 +3886,7 @@ function renderQueue() {
     .filter((r) => !qLower || `${r.name} ${r.provider} ${r.integration}`.toLowerCase().includes(qLower))
     .map((r) => `
       <div class="row tap" data-paused-repo="${esc(r.name)}">
-        ${spriteIcon('idle', '||')}
+        ${rowMark('idle', '||')}
         <div class="rm">
           <span class="rt"><b>${esc(r.name)}</b> <span class="m">(${esc(r.integration)})</span></span>
           <span class="rs">${openCountByRepo.get(r.name) || 0} open · ${r.queued} queued · cap ${r.configured_cap}</span>
@@ -4067,13 +3918,14 @@ function renderQueue() {
     busy: state.prActionBusy,
   });
 
-  const activeRepos = repos.filter((r) => !r.paused);
+  const activeRepos = repos.filter(r => !r.paused && (r.name === state.repoFilter || r.queued || r.open_asks ||
+    queueCountByRepo.has(r.name) || r.external_prs?.length || state.status?.active_lanes?.some(l => l.repo === r.name)));
   const selectedRepoObj = state.repoFilter ? repoByName.get(state.repoFilter) : null;
   const activeRepoChips = activeRepos.map((r) => {
     const isOn = state.repoFilter === r.name && state.queueFilter !== 'paused';
     const queueN = queueCountByRepo.get(r.name) || 0;
     const prHint = repoPrChipHintHtml(prCountsByRepo.get(r.name));
-    return `<button type="button" class="${isOn ? 'on' : ''}" data-active-repo="${esc(r.name)}"><span>● ${esc(r.name)} ${r.in_flight}/${r.configured_cap} · ${queueN}${prHint ? ` ${prHint}` : ''}</span></button>`;
+    return `<button type="button" class="${isOn ? 'on' : ''}" data-active-repo="${esc(r.name)}"><span>● ${esc(r.name)} ${queueN}${prHint ? ` ${prHint}` : ''}</span></button>`;
   }).join('');
 
   const doneHours = normalizeDoneHours(state.doneHours);
@@ -4126,7 +3978,7 @@ function renderQueue() {
 
   $('#main').innerHTML = `
     <div class="tabh">
-      <span class="tw"><b>the paddock</b> <span class="m">· queue</span></span>
+      <span class="tw"><b>Queue</b></span>
       ${queuePrHeaderPillHtml(scopedExternalPrs)}
       ${setupBadgeHtml(state.setup)}
       <button id="btn-fleets" type="button"><span>fleets…</span></button>
@@ -4138,6 +3990,9 @@ function renderQueue() {
     <div class="chips">
       <button type="button" class="${state.queueFilter === 'all' && !state.repoFilter ? 'on' : ''}" data-qf="all"><span>all ${state.issues.length}</span></button>
       <button type="button" class="${state.queueFilter === 'queued' ? 'on' : ''}" data-qf="queued"><span>queued ${activeQueue.length}</span></button>
+      <select id="all-repos" aria-label="All Repos"><option value="">All Repos</option>
+        ${repos.filter(r => !r.paused).map(r => '<option value="' + esc(r.name) + '"' + (r.name === state.repoFilter ? ' selected' : '') + '>' + esc(r.name) + '</option>').join('')}
+      </select>
       ${activeRepoChips}
       <button type="button" class="${state.queueFilter === 'paused' ? 'on' : ''}" data-qf="paused"><span>paused ${pausedReposCount}</span></button>
       ${epics.size && state.queueFilter !== 'paused' ? `<button type="button" class="${state.epicGroup ? 'on' : ''}" data-epic-toggle><span>epics</span></button>` : ''}
@@ -4146,22 +4001,20 @@ function renderQueue() {
       ${selectedRepoObj ? `<button type="button" class="${selectedRepoObj.paused ? 'btn-resume' : 'btn-pause'}" data-toggle-pause="${esc(selectedRepoObj.name)}" data-next-paused="${selectedRepoObj.paused ? 'false' : 'true'}"><span>${selectedRepoObj.paused ? `resume ${esc(selectedRepoObj.name)}` : `pause ${esc(selectedRepoObj.name)}`}</span></button>` : ''}
     </div>
 
-    <div class="stats">
+    <details><summary>Fleet details</summary><div class="stats">
       <div class="st"><b>${stats.merged_7d}</b><span class="m">merged · 7d</span>${sparkSvg(stats.merged_daily)}</div>
       <div class="st"><b>${stats.busy}</b><span class="m">busy</span></div>
       <div class="st ${stats.approval ? 'warn' : ''}"><b>${stats.approval}</b><span class="m">approval</span></div>
       <div class="st ${stats.owner ? 'warn' : ''}"><b>${stats.owner}</b><span class="m">owner</span></div>
       <div class="st ${stats.rate_limited ? 'warn' : ''}"><b>${stats.rate_limited}</b><span class="m">rate-limited</span></div>
       <div class="st"><b>${Number(stats.rounds_per_issue || 1).toFixed(1)}</b><span class="m">rounds / issue</span></div>
-      <div class="st"><b>${stats.in_flight}/${stats.in_flight_cap}</b><span class="m">in flight</span></div>
-      <div class="st"><b>${state.issues.length}</b><span class="m">open issues</span></div>
-    </div>
+    </div></details>
 
-    <div class="stats">
-      <div class="st ${stats.needs_you ? 'warn' : ''}"><b>${stats.needs_you}</b><span class="m">needs you</span></div>
-      <div class="st"><b>${stats.in_progress}</b><span class="m">in progress</span></div>
-      <div class="st"><b>${stats.queued}</b><span class="m">queued</span></div>
-      <div class="st"><b>${stats.done_today}</b><span class="m">done today</span></div>
+    <div class="stats summary">
+      <div class="st"><b>${state.status?.active_lanes?.length ?? 0}</b><span>Live lanes</span></div>
+      <div class="st ${stats.needs_you ? 'warn' : ''}"><b>${stats.needs_you}</b><span class="m">Needs you</span></div>
+      <div class="st"><b>${stats.queued}</b><span class="m">Queued</span></div>
+      <div class="st"><b>${stats.done_today}</b><span class="m">Merged · 24h</span></div>
     </div>
 
     <div class="filter-bar">
@@ -4212,9 +4065,25 @@ function renderQueue() {
     });
   });
 
+  main.querySelector?.('#all-repos')?.addEventListener('change', (e) => {
+    state.repoFilter = e.target.value;
+    state.queueFilter = 'all';
+    renderQueue();
+  });
   main.querySelectorAll('[data-pr-adopt-repo]').forEach((b) => {
     b.addEventListener('click', (e) => {
       e.stopPropagation();
+      const tracked = state.queue.find(q => q.repo === b.dataset.prAdoptRepo && q.issue === Number(b.dataset.prAdoptIssue));
+      const open = state.issues.some(i => i.repo === b.dataset.prAdoptRepo && i.number === Number(b.dataset.prAdoptIssue) && i.state === 'open');
+      if (!tracked && !open) {
+        showToast('No open issue found', 'a');
+        return;
+      }
+      if (tracked && (tracked.stage !== 'queued' || tracked.blocked_by?.length || tracked.waiting || tracked.lane || tracked.pr_number)) {
+        showToast(tracked.waiting || 'This issue is blocked or already in progress', 'a');
+        return;
+      }
+      if (!window.confirm('Link PR #' + b.dataset.prAdoptNum + ' to ' + b.dataset.prAdoptRepo + '#' + b.dataset.prAdoptIssue + ' in the queue?')) return;
       adoptExternalPr(
         b.dataset.prAdoptRepo,
         Number(b.dataset.prAdoptNum),
@@ -4348,7 +4217,6 @@ function renderQueue() {
   });
 
   bindDag();
-  applyMoments();
 }
 
 let dagObserver = null;
@@ -4507,11 +4375,11 @@ async function adoptExternalPr(repo, prNum, issueNum = null) {
   const body = adoptPrPayload({ repo: r, number: num, issue: issueNum });
   try {
     await api('/api/v1/queue', { method: 'POST', body: JSON.stringify(body) });
-    showToast(body.issue ? `adopted ${r}#${body.issue} (PR #${num})` : `adopted ${r} PR #${num}`, 'g');
+    showToast(body.issue ? `Linked ${r}#${body.issue} (PR #${num})` : `Linked ${r} PR #${num}`, 'g');
     refresh(true);
     return true;
   } catch (e) {
-    showToast(`adopt failed: ${e.message}`, 'r');
+    showToast(`Link failed: ${e.message}`, 'r');
     return false;
   } finally {
     busy.delete(key);
@@ -4522,15 +4390,17 @@ async function adoptExternalPr(repo, prNum, issueNum = null) {
 function classifyEvent(ev) {
   const k = String(ev.kind || '');
   if (k === 'merged') return 'merges';
-  if (k === 'verdict') return 'verdicts';
-  if (k.includes('ask') || k === 'needs-decision') return 'asks';
-  if (k.includes('spawn') || k.includes('lane') || k === 'run-done') return 'lanes';
+  if (k.startsWith('ask') || k === 'needs-decision') return 'asks';
+  if (/^(check|gate|review|verify)/.test(k) || k === 'verdict') return 'checks';
+  if (/lane|spawn/.test(k) || k === 'run-done') return 'lanes';
+  if (/^(issue|stage|queue|pr-)/.test(k)) return 'queue';
   return 'other';
 }
 
 function isImportant(ev) {
-  const c = classifyEvent(ev);
-  return c === 'merges' || c === 'asks' || (c === 'verdicts' && String(ev.data?.body || '').startsWith('FAIL'));
+  const k = String(ev.kind || '');
+  return ['merges','asks'].includes(classifyEvent(ev)) || /fail|error/.test(k)
+    || k === 'pr-opened' || k === 'conflict' || (k === 'verdict' && String(ev.data?.body || '').startsWith('FAIL'));
 }
 
 function eventSummary(ev) {
@@ -4664,7 +4534,7 @@ async function loadOlderEvents() {
   if (label) label.textContent = 'loading…';
   const repo = state.repoFilter;
   const caps = state.eventCaps;
-  const kindsFor = () => (caps.kind === false ? null : EVENT_KINDS[state.eventFilter] || null);
+  const kindsFor = () => (caps.kind === false || ['asks', 'important'].includes(state.eventFilter) ? null : EVENT_KINDS[state.eventFilter] || null);
   const learn = (page, opts) => {
     const h = pageHonours(page, opts);
     if (opts.kinds && (!h.kind || page.length)) caps.kind = h.kind;
@@ -4716,7 +4586,7 @@ function watchOlder(btn) {
 }
 
 function renderEvents() {
-  const filters = ['all', 'merges', 'verdicts', 'lanes', 'asks', 'important'];
+  const filters = ['all', 'important', 'asks', 'merges', 'checks', 'lanes', 'queue'];
   const log = logbook();
   const filtered = log.events.filter((ev) => {
     if (state.repoFilter && ev.repo !== state.repoFilter) return false;
@@ -4739,7 +4609,7 @@ function renderEvents() {
       const s = eventSummary(ev);
       return `
         <div class="row tap" data-ev-seq="${ev.seq}">
-          ${spriteIcon(s.sprite, s.ascii)}
+          ${rowMark(s.sprite, s.ascii)}
           <div class="rm">
             <span class="rt">${esc(s.title)}</span>
             <span class="rs ${s.tone || ''}">${esc(s.sub)}</span>
@@ -4847,7 +4717,7 @@ function renderLanes() {
     const spriteRole = ['rev', 'review', 'verify', 'architect', 'design'].includes(disp.role || l.role) ? 'rev' : 'impl';
     return `
     <div class="row tap" data-lane-name="${esc(l.name)}"${tip} data-mo-key="${moKey}">
-      ${spriteIcon(spriteRole, '>')}
+      ${rowMark(spriteRole, '>')}
       <div class="rm">
         ${laneHeadHtml(disp)}
         ${laneMetaHtml(l, qEff, undefined, disp)}
@@ -4860,10 +4730,10 @@ function renderLanes() {
     const openN = countsByRepo.get(r.name) || 0;
     return `
       <div class="row tap" data-repo-jump="${esc(r.name)}">
-        ${spriteIcon(r.paused ? 'idle' : 'queued', r.paused ? '||' : '●')}
+        ${rowMark(r.paused ? 'idle' : 'queued', r.paused ? '||' : '●')}
         <div class="rm">
           <span class="rt"><b>${esc(r.name)}</b> <span class="m">(${esc(r.provider)} · ${esc(r.integration)})</span></span>
-          <span class="rs wrap">${openN} open · ${r.in_flight}/${r.effective_cap ?? r.configured_cap} in flight · ${r.queued} queued ${repoCapsHtml(r)}</span>
+          <span class="rs wrap">${openN} open · ${r.in_flight} in flight · ${r.queued} queued ${repoCapsHtml(r)}</span>
         </div>
         <span class="row-act">
           <span class="tag ${r.paused ? 'warn' : 'ok'}">${r.paused ? 'paused' : 'active'}</span>
@@ -4872,7 +4742,8 @@ function renderLanes() {
       </div>`;
   };
 
-  const activeRepos = repos.filter((r) => !r.paused);
+  const activeRepos = repos.filter(r => !r.paused && (r.queued || r.open_asks || r.external_prs?.length ||
+    state.queue.some(q => q.repo === r.name && isActiveQueueItem(q)) || state.status?.active_lanes?.some(l => l.repo === r.name)));
   const pausedRepos = repos.filter((r) => r.paused);
 
   $('#main').innerHTML = `
@@ -4892,7 +4763,7 @@ function renderLanes() {
     }).join('')}
 
     ${activeRepos.length ? `<p class="sh g">active repos (${activeRepos.length})</p><div class="list">${activeRepos.map(repoRow).join('')}</div>` : ''}
-
+    <details><summary>All Repos</summary><div class="list">${repos.filter(r => !r.paused).map(repoRow).join('')}</div></details>
     <button id="btn-toggle-repos" type="button" class="sh-toggle" aria-expanded="${String(state.reposExpanded)}">
       <span>${state.reposExpanded ? '▾' : '▸'} paused repos (${pausedRepos.length} of ${repos.length})</span>
       <span>${state.reposExpanded ? 'hide' : 'show'}</span>
@@ -4915,7 +4786,6 @@ function renderLanes() {
       openLaneTail(row.dataset.laneName);
     });
   });
-  applyMoments();
   document.querySelectorAll('[data-repo-jump]').forEach((row) => {
     row.addEventListener('click', () => {
       state.repoFilter = row.dataset.repoJump;
@@ -5533,7 +5403,7 @@ function openFleetsSheet() {
         <div class="row tap" data-pick-repo="${esc(r.name)}">
           <div class="rm">
             <span class="rt"><b>${esc(r.name)}</b></span>
-            <span class="rs">${counts.get(r.name) || 0} open · ${r.in_flight}/${r.configured_cap} in flight · ${r.queued} queued</span>
+            <span class="rs">${counts.get(r.name) || 0} open · ${r.in_flight} in flight · ${r.queued} queued</span>
           </div>
           <span class="row-act">
             <span class="tag ${r.paused ? 'warn' : 'ok'}">${r.paused ? 'paused' : 'active'}</span>
@@ -5561,7 +5431,7 @@ function openFleetsSheet() {
 }
 
 function openHostSheet() {
-  openSheet('limits & barn', hostSheetHtml(state.status));
+  openSheet('limits & usage', hostSheetHtml(state.status));
 }
 
 function openSetupSheet() {
@@ -6165,7 +6035,7 @@ function openSettingsSheet() {
         <span class="rv" data-push-state>${pushLabel(null)}</span>
       </div>
     </div>` : ''}
-    <p class="sh">limits &amp; barn</p>
+    <p class="sh">limits &amp; usage</p>
     <div class="bar lim-entry">
       <button type="button" data-open-limits><span>limits</span></button>
       ${limParts.length ? `<span class="lim-sum" data-settings-limits>${limParts.join('<span class="m"> · </span>')}</span>` : ''}
@@ -6189,10 +6059,6 @@ function openSettingsSheet() {
         `).join('')}
       </div>
     </details>
-    <p class="sh">sprite pack</p>
-    <div class="chips">
-      ${PACKS.map((p) => `<button type="button" class="${state.pack === p ? 'on' : ''}" data-set-pack="${p}"><span>${p}</span></button>`).join('')}
-    </div>
   `, (root) => {
     const pushRow = root.querySelector('[data-push-toggle]');
     if (pushRow) bindPushRow(pushRow);
@@ -6201,12 +6067,6 @@ function openSettingsSheet() {
     root.querySelectorAll('[data-set-scheme]').forEach((row) => {
       row.addEventListener('click', () => {
         applyScheme(row.dataset.setScheme);
-        closeSheet();
-      });
-    });
-    root.querySelectorAll('[data-set-pack]').forEach((b) => {
-      b.addEventListener('click', () => {
-        applyPack(b.dataset.setPack);
         closeSheet();
       });
     });
@@ -6316,7 +6176,6 @@ async function triggerDrive(repo) {
 function renderAll() {
   syncHeader();
   renderAsksBanner();
-  renderScene();
   if (state.tab === 'queue') renderQueue();
   else if (state.tab === 'events') renderEvents();
   else if (state.tab === 'jobs') renderJobs();
@@ -6328,13 +6187,6 @@ function connectSse() {
   es.onopen = () => { state.live = 'on'; syncHeader(); };
   es.addEventListener('update', () => { refresh(true); });
   es.onerror = () => { state.live = 'wait'; syncHeader(); };
-}
-
-function setScene(open) {
-  state.sceneOpen = Boolean(open);
-  localStorage.setItem('drover.scene', state.sceneOpen ? '1' : '0');
-  syncHeader();
-  renderScene();
 }
 
 function setTab(tab) {
@@ -6349,7 +6201,7 @@ function isTyping(el) {
   return el instanceof Element && Boolean(el.closest('input, textarea, select, [contenteditable]'));
 }
 
-// v1 keyboard: 1-4 tabs, s scene, / filter, Esc closes the sheet then the scene; never while typing.
+// v1 keyboard: 1-4 tabs, / filter, Esc closes the sheet; never while typing.
 function onShortcut(e) {
   // An open mockup lightbox owns the keyboard: arrows step, Esc closes it, other shortcuts wait.
   if (lightbox) {
@@ -6370,24 +6222,18 @@ function onShortcut(e) {
   }
   if (a.type === 'escape') {
     if (sheetOpen) closeSheet();
-    else if (state.sceneOpen) setScene(false);
     else return;
   } else if (sheetOpen) {
     return;
   } else if (a.type === 'tab') {
-    if (state.sceneOpen) setScene(false);
     setTab(a.tab);
-  } else if (a.type === 'scene') {
-    setScene(!state.sceneOpen);
   } else if (a.type === 'filter') {
-    if (state.sceneOpen) setScene(false);
     if (state.tab !== 'queue') setTab('queue');
     $('#issue-search')?.focus();
   }
   e.preventDefault();
 }
 
-$('#scb').addEventListener('click', () => setScene(!state.sceneOpen));
 $('#rf').addEventListener('click', () => refresh(false));
 $('#sysb').addEventListener('click', openSettingsSheet);
 $('#sheet-close').addEventListener('click', closeSheet);
@@ -6414,15 +6260,10 @@ setInterval(syncHeader, 30000);
 if (probeSecs > 0) setInterval(probeBuild, probeSecs * 1000);
 document.addEventListener('visibilitychange', probeBuild);
 
-if (new URLSearchParams(location.search).has('scene')) {
-  localStorage.setItem('drover.scene', state.sceneOpen ? '1' : '0');
-  const u = new URL(location.href);
-  u.searchParams.delete('scene');
-  history.replaceState(null, '', u.pathname + u.search + u.hash);
-}
-
+appearance.addEventListener('change', () => {
+  if (state.scheme === 'system') applyScheme('system');
+});
 await applyScheme(state.scheme);
-await applyPack(state.pack);
 await refresh(false);
 connectSse();
 probeBuild();

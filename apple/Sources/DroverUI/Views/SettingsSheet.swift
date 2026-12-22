@@ -117,7 +117,7 @@ internal struct SettingsSheet: View {
                     Image(systemName: "gauge.with.dots.needle.67percent")
                         .foregroundStyle(look.palette.cyan)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(look.pack.barnTitle)
+                        Text("Limits & usage")
                             .ui(14, .semibold, look)
                             .foregroundStyle(look.palette.foreground)
                         Text(quotaSummaryText)
@@ -254,94 +254,16 @@ internal struct SettingsSheet: View {
                 .mono(11, .bold)
                 .foregroundStyle(look.palette.mute)
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Surface Style")
-                    .ui(12, .semibold, look)
-                    .foregroundStyle(look.palette.mute)
-                Picker("Surface", selection: Binding(
-                    get: { model.preferences.mode },
-                    set: { model.preferences.mode = $0 }
-                )) {
-                    ForEach(LookMode.allCases) { mode in
-                        Text(mode.label).tag(mode)
-                    }
+            Picker("Appearance", selection: Binding(
+                get: { model.preferences.followSystem ? "System" : (model.look.palette.dark ? "Dark" : "Light") },
+                set: { value in
+                    model.preferences.followSystem = value == "System"
+                    if value != "System" { model.preferences.scheme = value == "Dark" ? .cleanDark : .cleanLight }
                 }
-                .pickerStyle(.segmented)
+            )) {
+                ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) }
             }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Theme Pack")
-                    .ui(12, .semibold, look)
-                    .foregroundStyle(look.palette.mute)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(PackID.allCases) { pack in
-                            let active = model.preferences.pack == pack
-                            Button(pack.label) { model.preferences.pack = pack }
-                                .font(.system(size: 12, weight: active ? .bold : .medium, design: .monospaced))
-                                .foregroundStyle(active ? look.palette.background : look.palette.foreground)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(
-                                    active ? look.palette.lead : look.palette.background,
-                                    in: RoundedRectangle(cornerRadius: look.radius(8))
-                                )
-                                .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-
-            Divider().overlay(look.palette.line)
-
-            DisclosureGroup(isExpanded: $schemesExpanded) {
-                VStack(spacing: 6) {
-                    ForEach(SchemeID.allCases) { scheme in
-                        let active = model.preferences.scheme == scheme
-                        let p = scheme.palette
-                        Button {
-                            model.preferences.scheme = scheme
-                        } label: {
-                            HStack(spacing: 10) {
-                                HStack(spacing: 2) {
-                                    Circle().fill(p.background).frame(width: 12, height: 12)
-                                        .overlay(Circle().strokeBorder(p.edge, lineWidth: 1))
-                                    Circle().fill(p.green).frame(width: 10, height: 10)
-                                    Circle().fill(p.amber).frame(width: 10, height: 10)
-                                    Circle().fill(p.link).frame(width: 10, height: 10)
-                                }
-                                Text(scheme.label)
-                                    .ui(13, active ? .bold : .regular, look)
-                                    .foregroundStyle(look.palette.foreground)
-                                Spacer()
-                                if active {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 12, weight: .bold))
-                                        .foregroundStyle(look.palette.green)
-                                }
-                            }
-                            .padding(.vertical, 6)
-                            .padding(.horizontal, 8)
-                            .background(
-                                active ? look.palette.lead.opacity(0.14) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: look.radius(8))
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.top, 6)
-            } label: {
-                HStack {
-                    Text("Colour Scheme")
-                        .ui(14, .semibold, look)
-                        .foregroundStyle(look.palette.foreground)
-                    Spacer()
-                    Text(model.preferences.scheme.label)
-                        .mono(12)
-                        .foregroundStyle(look.palette.mute)
-                }
-            }
+            .pickerStyle(.segmented)
         }
         .padding(14)
         .panelCard(look, radius: 14)

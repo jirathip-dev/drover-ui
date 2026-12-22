@@ -105,6 +105,7 @@ for size in 16 32 128 256 512; do
     sips -z "$size" "$size" "$icon_png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
     sips -z "$double" "$double" "$icon_png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
+cp "$root/dist/favicon-light.png" "$iconset/icon_16x16.png"
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/Drover.icns"
 
 cat > "$app/Contents/Info.plist" <<EOF

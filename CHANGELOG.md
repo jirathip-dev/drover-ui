@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Refresh Light and Dark appearance, navigation and Whisper app icons.
+
 ### Added
 
 - A README in the style of the sibling tools, a horse logo (`assets/logo/drover.svg`), focused docs under `docs/`,
@@ -18,6 +20,9 @@ All notable changes to this project are documented here. The format follows
   present (#64).
 
 ### Changed
+
+- Enforce the strict Rust and TypeScript comment policy in source and tests.
+  Document server identity and listener cancellation. See [API contracts](docs/public-contracts.md).
 
 - Queue rows no longer carry inline `top` / `park` / `block` / `remove` buttons; tap a row for the issue sheet, whose
   action bar now has `block`, which opens and highlights the `blocked by` editor (#31).

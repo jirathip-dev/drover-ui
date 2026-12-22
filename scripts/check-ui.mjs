@@ -9,7 +9,7 @@ const fail = (msg) => {
 };
 
 // 1. JS syntax check on every UI module, in dist/ and web/src/
-const MODULES = ["app.js", "scene.js", "build.js", "push.js"];
+const MODULES = ["app.js", "build.js", "push.js"];
 for (const rel of MODULES.flatMap((m) => [`dist/${m}`, `web/src/${m}`])) {
   const fp = path.join(root, rel);
   if (!fs.existsSync(fp)) fail(`missing ${rel}`);
@@ -37,14 +37,18 @@ for (const [label, re, text] of [
 
 // 4. Required CSS & HTML elements
 if (!fs.existsSync(path.join(root, "dist/board.css"))) fail("missing dist/board.css");
-for (const id of ["sprites-host", "cards", "hlt", "main", "nav", "sheet"]) {
+for (const id of ["cards", "main", "nav", "sheet"]) {
   if (!html.includes(`id="${id}"`)) fail(`index.html missing #${id}`);
 }
 
 // 5. Validate every colour scheme JSON
 const schemesDir = path.join(root, "dist/schemes");
 const schemeFiles = fs.readdirSync(schemesDir).filter((f) => f.endsWith(".json"));
-if (schemeFiles.length < 10) fail(`expected >= 10 schemes, found ${schemeFiles.length}`);
+if (schemeFiles.length !== 1 || schemeFiles[0] !== 'clean.json') fail('Expected the shared Clean palette');
+for (const mode of ['light', 'dark']) {
+  const theme = JSON.parse(fs.readFileSync(path.join(schemesDir, 'clean.json'), 'utf8')).schemes[mode];
+  if (!theme?.tokens?.['--bg'] || !theme.tokens['--fg'] || theme['color-scheme'] !== mode) fail('Invalid ' + mode);
+}
 for (const f of schemeFiles) {
   const parsed = JSON.parse(fs.readFileSync(path.join(schemesDir, f), "utf8"));
   const obj = parsed.schemes ? parsed.schemes.dark : parsed;
@@ -53,15 +57,9 @@ for (const f of schemeFiles) {
   }
 }
 
-// 6. Validate every sprite pack (farm, bush, garden, kitchen)
-for (const pack of ["farm", "bush", "garden", "kitchen"]) {
-  const pdir = path.join(root, "dist/packs", pack);
-  const tj = JSON.parse(fs.readFileSync(path.join(pdir, "theme.json"), "utf8"));
-  if (!tj.row_sprites || !tj.actions) fail(`pack ${pack}/theme.json missing row_sprites/actions`);
-  const svg = fs.readFileSync(path.join(pdir, "sprites.svg"), "utf8");
-  if (!svg.includes("<g ") || !svg.includes("</g>")) fail(`pack ${pack}/sprites.svg invalid`);
+for (const obsolete of ['dist/packs', 'dist/scene.js', 'web/src/scene.js']) {
+  if (fs.existsSync(path.join(root, obsolete))) fail('Move scene assets to drover-scenes: ' + obsolete);
 }
-
 // 7. PWA app icon + manifest: authentic v1 horse, not a sprite-pack icon
 for (const [tag, href] of [
   ["manifest", "/manifest.webmanifest"],
@@ -89,4 +87,27 @@ for (const sc of manifest.shortcuts || []) {
   }
 }
 
-console.log(`drover-ui checks OK (${schemeFiles.length} schemes, 4 sprite packs, syntax + hygiene clean)`);
+// Shared visible labels are a smoke check. Behavioral cases live in event-cases.json.
+const source = file => fs.readFileSync(path.join(root, file), "utf8");
+const desktop = "crates/drover-desktop/src/";
+const apple = "apple/Sources/DroverUI/";
+const summary = ["Live lanes", "Needs you", "Queued", "Merged · 24h"];
+for (const file of ["web/src/app.js", desktop + "ui/queue.rs", apple + "Views/Components.swift"]) {
+  const text = source(file);
+  for (const label of summary) {
+    if (!text.includes(label)) fail(file + " missing Queue metric " + label);
+  }
+}
+const groups = ["important", "asks", "merges", "checks", "lanes", "queue"];
+const filters = [
+  ["Web", source("web/src/app.js").match(/function renderEvents\(\) \{\s*const filters = \[([^\]]+)\]/)?.[1]],
+  ["GPUI", source(desktop + "model/fmt/board.rs").match(/impl EventFilter \{[\s\S]+?const ALL[^=]+= \[([^\]]+)\]/)?.[1]],
+  ["iOS", source(apple + "Model/BoardModel.swift").match(/var eventKinds: \[String\] \{\s*\[([^\]]+)\]/)?.[1]],
+];
+for (const [platform, raw] of filters) {
+  const actual = raw?.toLowerCase().replaceAll("self::", "").match(/[a-z]+/g);
+  const expected = platform === "iOS" ? groups : ["all", ...groups];
+  if (actual?.join() !== expected.join()) fail(platform + " event filters differ from " + expected.join());
+}
+
+console.log(`drover-ui checks OK (${schemeFiles.length} palette file, Light and Dark, syntax + hygiene clean)`);

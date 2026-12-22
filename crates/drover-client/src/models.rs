@@ -1,5 +1,3 @@
-//! Typed wire models for Drover's `/api/v1/*` JSON REST API.
-
 mod jobs;
 mod requests;
 
@@ -21,14 +19,20 @@ pub const DEFAULT_DONE_HOURS: u64 = 24;
 /// Default page size for `GET /api/v1/events`.
 pub const DEFAULT_EVENTS_LIMIT: usize = 150;
 
-/// Response from `GET /api/v1/health`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HealthResponse {
-    pub ok: bool,
-    #[serde(default)]
-    pub version: String,
-    #[serde(default)]
-    pub sha: String,
+macro_rules! wire_struct {
+    (@emit $(#[$meta:meta])* pub struct $name:ident [ $($acc:tt)* ]) => {
+        $(#[$meta])*
+        pub struct $name { $($acc)* }
+    };
+    (@emit $(#[$meta:meta])* pub struct $name:ident [ $($acc:tt)* ] $(#[$fmeta:meta])* @req pub $f:ident : $ty:ty $(, $($rest:tt)*)?) => {
+        wire_struct!(@emit $(#[$meta])* pub struct $name [ $($acc)* $(#[$fmeta])* pub $f: $ty, ] $($($rest)*)?);
+    };
+    (@emit $(#[$meta:meta])* pub struct $name:ident [ $($acc:tt)* ] $(#[$fmeta:meta])* pub $f:ident : $ty:ty $(, $($rest:tt)*)?) => {
+        wire_struct!(@emit $(#[$meta])* pub struct $name [ $($acc)* $(#[$fmeta])* #[serde(default)] pub $f: $ty, ] $($($rest)*)?);
+    };
+    ($(#[$meta:meta])* pub struct $name:ident { $($body:tt)* }) => {
+        wire_struct!(@emit $(#[$meta])* pub struct $name [] $($body)*);
+    };
 }
 
 /// Lifecycle stage of a queued Drover issue.
@@ -50,7 +54,6 @@ pub enum IssueStage {
     WaitingAsk,
     Parked,
     Closed,
-    /// Forward-compatible fallback for stages introduced by newer Drover servers.
     #[serde(other)]
     Unknown,
 }
@@ -129,33 +132,36 @@ pub enum SpikeDecision {
     Drop,
 }
 
+wire_struct! {
+    /// Response from `GET /api/v1/health`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct HealthResponse { @req pub ok: bool, pub version: String, pub sha: String }
+}
+
 /// Progress of a time-boxed spike lane.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SpikeState {
-    #[serde(default)]
     pub timebox_secs: u64,
-    #[serde(default)]
     pub branch: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub wrapup_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub findings: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub decision: Option<SpikeDecision>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub filed: Vec<u64>,
 }
 
-/// Merge conflict recorded while updating a PR branch against the integration branch.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UpdateConflict {
-    pub head: String,
-    #[serde(default)]
-    pub files: Vec<String>,
+wire_struct! {
+    /// Merge conflict recorded while updating a PR branch against the integration branch.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct UpdateConflict { @req pub head: String, pub files: Vec<String> }
 }
 
 /// Pass/fail verdict recorded for a specific head SHA.
@@ -167,71 +173,40 @@ pub struct StageVerdict {
 
 /// Optional multi-stage workflow metadata attached to a [`QueueEntry`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WorkflowState {
-    #[serde(default)]
     pub done: Vec<String>,
-    #[serde(default)]
     pub notes: BTreeMap<String, String>,
-    #[serde(default)]
     pub verify: Option<StageVerdict>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub update_conflict: Option<UpdateConflict>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub spike: Option<SpikeState>,
 }
 
-/// One queued issue returned by `GET /api/v1/queue`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct QueueEntry {
-    pub repo: String,
-    pub issue: u64,
-    #[serde(default)]
-    pub position: i64,
-    #[serde(default)]
-    pub stage: IssueStage,
-    #[serde(default)]
-    pub round: u32,
-    #[serde(default)]
-    pub blocked_by: Vec<u64>,
-    #[serde(default)]
-    pub lane: Option<String>,
-    #[serde(default)]
-    pub pr_number: Option<u64>,
-    #[serde(default)]
-    pub pr_url: Option<String>,
-    #[serde(default)]
-    pub pr_draft: bool,
-    #[serde(default)]
-    pub issue_url: Option<String>,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub head_sha: Option<String>,
-    #[serde(default)]
-    pub failed_heads: Vec<String>,
-    #[serde(default)]
-    pub last_verdict: Option<String>,
-    #[serde(default)]
-    pub waiting: Option<String>,
-    #[serde(default)]
-    pub updated_at: i64,
-    #[serde(default)]
-    pub workflow: WorkflowState,
+wire_struct! {
+    /// One queued issue returned by `GET /api/v1/queue`.
+    #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+    pub struct QueueEntry {
+        @req pub repo: String, @req pub issue: u64,
+        pub position: i64, pub stage: IssueStage, pub round: u32, pub blocked_by: Vec<u64>,
+        pub lane: Option<String>, pub pr_number: Option<u64>, pub pr_url: Option<String>,
+        pub pr_draft: bool, pub issue_url: Option<String>, pub title: Option<String>,
+        pub head_sha: Option<String>, pub failed_heads: Vec<String>, pub last_verdict: Option<String>,
+        pub waiting: Option<String>, pub updated_at: i64, pub workflow: WorkflowState,
+    }
 }
 
-/// One recently merged issue (within `done_hours`, default 24h), newest first.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecentDoneItem {
-    pub repo: String,
-    pub issue: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pr_number: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub merge_sha: Option<String>,
-    #[serde(default)]
-    pub merged_at: i64,
+wire_struct! {
+    /// One recently merged issue (within `done_hours`, default 24h), newest first.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct RecentDoneItem {
+        @req pub repo: String, @req pub issue: u64,
+        #[serde(skip_serializing_if = "Option::is_none")] pub title: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub pr_number: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub merge_sha: Option<String>,
+        pub merged_at: i64,
+    }
 }
 
 /// Normalized response for `GET /api/v1/queue` (handles both bare array and `{items, recent_done, done_hours}`).
@@ -242,7 +217,6 @@ pub struct QueueResponse {
     pub done_hours: Option<u64>,
 }
 
-/// Wire helper supporting both bare array and object responses from `/api/v1/queue`.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum QueueWire {
@@ -278,42 +252,23 @@ impl From<QueueWire> for QueueResponse {
     }
 }
 
-/// One agent lane returned by `GET /api/v1/lanes` or inside [`StatusSnapshot::active_lanes`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LaneInfo {
-    pub name: String,
-    #[serde(default)]
-    pub repo: Option<String>,
-    #[serde(default)]
-    pub issue: Option<u64>,
-    #[serde(default)]
-    pub role: Option<String>,
-    #[serde(default)]
-    pub state: String,
-    #[serde(default)]
-    pub cwd: String,
-    #[serde(default)]
-    pub exit: Option<i32>,
-    #[serde(default)]
-    pub acp: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub since: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tok_s: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rss_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cpu_pct: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pr_number: Option<u64>,
+wire_struct! {
+    /// One agent lane returned by `GET /api/v1/lanes` or inside [`StatusSnapshot::active_lanes`].
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct LaneInfo {
+        @req pub name: String,
+        pub repo: Option<String>, pub issue: Option<u64>, pub role: Option<String>,
+        pub state: String, pub cwd: String, pub exit: Option<i32>, pub acp: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub account: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub model: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub effort: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub since: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub tok_s: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub rss_bytes: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub cpu_pct: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub branch: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub pr_number: Option<u64>,
+    }
 }
 
 impl LaneInfo {
@@ -327,12 +282,10 @@ impl LaneInfo {
     }
 }
 
-/// Response from `GET /api/v1/lanes/{name}/tail`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LaneTail {
-    pub name: String,
-    #[serde(default)]
-    pub tail: String,
+wire_struct! {
+    /// Response from `GET /api/v1/lanes/{name}/tail`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct LaneTail { @req pub name: String, pub tail: String }
 }
 
 /// Response from `POST /api/v1/lanes/{name}/{stop,kill}`.
@@ -343,30 +296,15 @@ pub struct LaneActionResult {
     pub action: String,
 }
 
-/// One owner ask returned by `GET /api/v1/asks` or `POST /api/v1/asks/{id}/answer`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AskRecord {
-    pub id: String,
-    pub repo: String,
-    #[serde(default)]
-    pub issue: Option<u64>,
-    #[serde(default)]
-    pub kind: String,
-    pub question: String,
-    #[serde(default)]
-    pub options: Vec<String>,
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub answer: Option<String>,
-    #[serde(default)]
-    pub answered_by: Option<String>,
-    #[serde(default)]
-    pub created_at: i64,
-    #[serde(default)]
-    pub answered_at: Option<i64>,
-    #[serde(default)]
-    pub images: Vec<String>,
+wire_struct! {
+    /// One owner ask returned by `GET /api/v1/asks` or `POST /api/v1/asks/{id}/answer`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AskRecord {
+        @req pub id: String, @req pub repo: String, pub issue: Option<u64>, pub kind: String,
+        @req pub question: String, pub options: Vec<String>, pub status: String,
+        pub answer: Option<String>, pub answered_by: Option<String>, pub created_at: i64,
+        pub answered_at: Option<i64>, pub images: Vec<String>,
+    }
 }
 
 impl AskRecord {
@@ -377,19 +315,13 @@ impl AskRecord {
     }
 }
 
-/// One event returned by `GET /api/v1/events`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EventRecord {
-    pub seq: i64,
-    pub ts: i64,
-    pub repo: String,
-    #[serde(default)]
-    pub issue: Option<u64>,
-    pub kind: String,
-    #[serde(default)]
-    pub actor: String,
-    #[serde(default)]
-    pub data: Value,
+wire_struct! {
+    /// One event returned by `GET /api/v1/events`.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct EventRecord {
+        @req pub seq: i64, @req pub ts: i64, @req pub repo: String, pub issue: Option<u64>,
+        @req pub kind: String, pub actor: String, pub data: Value,
+    }
 }
 
 impl EventRecord {
@@ -400,263 +332,146 @@ impl EventRecord {
     }
 }
 
-/// One lane holding a fleet-wide heavy build slot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HeavyHolder {
-    pub repo: String,
-    #[serde(default)]
-    pub issue: Option<u64>,
-    pub lane: String,
-    pub role: String,
+wire_struct! {
+    /// One lane holding a fleet-wide heavy build slot.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct HeavyHolder { @req pub repo: String, pub issue: Option<u64>, @req pub lane: String, @req pub role: String }
 }
 
 /// Fleet-wide heavy build slot utilization.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HeavySlots {
-    #[serde(default)]
     pub active: usize,
-    #[serde(default)]
     pub max: usize,
-    #[serde(default)]
     pub holders: Vec<HeavyHolder>,
 }
 
-/// One Shed quota usage window (`5h`, `7d`, `30d`, `quota`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UsageWindow {
-    pub label: String,
-    pub used_pct: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resets_at: Option<u64>,
+wire_struct! {
+    /// One Shed quota usage window (`5h`, `7d`, `30d`, `quota`).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct UsageWindow {
+        @req pub label: String, @req pub used_pct: u32,
+        #[serde(skip_serializing_if = "Option::is_none")] pub resets_at: Option<u64>,
+    }
 }
 
-/// One Shed account and its quota snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountInfo {
-    pub name: String,
-    pub state: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limited_until: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_used_pct: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub left_pct: Option<u32>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub windows: Vec<UsageWindow>,
-    #[serde(default)]
-    pub ending: bool,
-    #[serde(default)]
-    pub runs: u32,
+wire_struct! {
+    /// One Shed account and its quota snapshot.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AccountInfo {
+        @req pub name: String, @req pub state: String,
+        #[serde(skip_serializing_if = "Option::is_none")] pub limited_until: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub max_used_pct: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub left_pct: Option<u32>,
+        #[serde(skip_serializing_if = "Vec::is_empty")] pub windows: Vec<UsageWindow>,
+        pub ending: bool, pub runs: u32,
+    }
 }
 
-/// Provider-grouped Shed accounts returned in [`StatusSnapshot::accounts`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountSummary {
-    pub provider: String,
-    #[serde(default)]
-    pub active: Option<String>,
-    #[serde(default)]
-    pub rotation: Vec<String>,
-    #[serde(default)]
-    pub accounts: Vec<AccountInfo>,
+wire_struct! {
+    /// Provider-grouped Shed accounts returned in [`StatusSnapshot::accounts`].
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AccountSummary {
+        @req pub provider: String, pub active: Option<String>, pub rotation: Vec<String>, pub accounts: Vec<AccountInfo>,
+    }
 }
 
-/// Open pull request on the forge not currently tracked in Drover's queue.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExternalPrInfo {
-    pub number: u64,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub head_branch: String,
-    #[serde(default)]
-    pub base_branch: String,
-    #[serde(default)]
-    pub draft: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub issue: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub author: Option<String>,
-    #[serde(default)]
-    pub url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub updated_at: Option<i64>,
+wire_struct! {
+    /// Open pull request on the forge not currently tracked in Drover's queue.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ExternalPrInfo {
+        @req pub number: u64,
+        pub title: String, pub head_branch: String, pub base_branch: String, pub draft: bool,
+        #[serde(skip_serializing_if = "Option::is_none")] pub issue: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub author: Option<String>,
+        pub url: String,
+        #[serde(skip_serializing_if = "Option::is_none")] pub updated_at: Option<i64>,
+    }
 }
 
-/// Status summary for one managed repository.
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "mirrors Drover's flat RepoStatus REST JSON contract"
-)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RepoStatus {
-    pub name: String,
-    #[serde(default)]
-    pub provider: String,
-    #[serde(default)]
-    pub slug: String,
-    #[serde(default)]
-    pub integration: String,
-    #[serde(default)]
-    pub paused: bool,
-    #[serde(default)]
-    pub auto_recovery: bool,
-    #[serde(default)]
-    pub recovery_active: bool,
-    #[serde(default)]
-    pub in_flight: usize,
-    #[serde(default)]
-    pub effective_cap: usize,
-    #[serde(default)]
-    pub configured_cap: usize,
-    #[serde(default)]
-    pub queued: usize,
-    #[serde(default)]
-    pub open_asks: usize,
-    #[serde(default)]
-    pub web_url: String,
-    #[serde(default)]
-    pub max_rounds: u32,
-    #[serde(default)]
-    pub heavy: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub external_prs: Vec<ExternalPrInfo>,
+wire_struct! {
+    /// Status summary for one managed repository.
+    #[allow(clippy::struct_excessive_bools, reason = "mirrors Drover's flat RepoStatus REST JSON contract")]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct RepoStatus {
+        @req pub name: String,
+        pub provider: String, pub slug: String, pub integration: String, pub paused: bool,
+        pub auto_recovery: bool, pub recovery_active: bool, pub in_flight: usize,
+        pub effective_cap: usize, pub configured_cap: usize, pub queued: usize, pub open_asks: usize,
+        pub web_url: String, pub max_rounds: u32, pub heavy: bool,
+        #[serde(skip_serializing_if = "Vec::is_empty")] pub external_prs: Vec<ExternalPrInfo>,
+    }
 }
 
 /// Snapshot returned by `GET /api/v1/status`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct StatusSnapshot {
-    #[serde(default)]
     pub now: i64,
-    #[serde(default)]
     pub heavy: HeavySlots,
-    #[serde(default)]
     pub heavy_in_flight: usize,
-    #[serde(default)]
     pub heavy_cap: usize,
-    #[serde(default)]
     pub repos: Vec<RepoStatus>,
-    #[serde(default)]
     pub active_lanes: Vec<LaneInfo>,
-    #[serde(default)]
     pub open_asks: Vec<AskRecord>,
-    #[serde(default)]
     pub recent_events: Vec<EventRecord>,
-    #[serde(default)]
     pub recent_done: Vec<RecentDoneItem>,
-    #[serde(default)]
     pub accounts: Vec<AccountSummary>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub backup: Option<Value>,
 }
 
 /// Dashboard counters returned by `GET /api/v1/stats`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DashboardStats {
-    #[serde(default)]
     pub merged_7d: usize,
-    #[serde(default)]
     pub merged_daily: Vec<usize>,
-    #[serde(default)]
     pub done_today: usize,
-    #[serde(default)]
     pub busy: usize,
-    #[serde(default)]
     pub approval: usize,
-    #[serde(default)]
     pub owner: usize,
-    #[serde(default)]
     pub rate_limited: usize,
-    #[serde(default)]
     pub rounds_per_issue: f64,
-    #[serde(default)]
     pub in_flight: usize,
-    #[serde(default)]
     pub in_flight_cap: usize,
-    #[serde(default)]
     pub needs_you: usize,
-    #[serde(default)]
     pub in_progress: usize,
-    #[serde(default)]
     pub queued: usize,
 }
 
-/// Cross-repo issue item returned by `GET /api/v1/issues`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FleetIssue {
-    pub repo: String,
-    #[serde(default)]
-    pub paused: bool,
-    pub number: u64,
-    pub title: String,
-    #[serde(default)]
-    pub body: String,
-    #[serde(default)]
-    pub state: String,
-    #[serde(default)]
-    pub labels: Vec<String>,
-    #[serde(default)]
-    pub url: String,
-    #[serde(default)]
-    pub queued: bool,
-    #[serde(default)]
-    pub stage: Option<IssueStage>,
-    #[serde(default)]
-    pub round: u32,
-    #[serde(default)]
-    pub pr_number: Option<u64>,
-    #[serde(default)]
-    pub pr_draft: bool,
-    #[serde(default)]
-    pub lane: Option<String>,
-    #[serde(default)]
-    pub blocked_by: Vec<u64>,
-    #[serde(default)]
-    pub waiting: Option<String>,
+wire_struct! {
+    /// Cross-repo issue item returned by `GET /api/v1/issues`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct FleetIssue {
+        @req pub repo: String, pub paused: bool, @req pub number: u64, @req pub title: String,
+        pub body: String, pub state: String, pub labels: Vec<String>, pub url: String,
+        pub queued: bool, pub stage: Option<IssueStage>, pub round: u32,
+        pub pr_number: Option<u64>, pub pr_draft: bool, pub lane: Option<String>,
+        pub blocked_by: Vec<u64>, pub waiting: Option<String>,
+    }
 }
 
-/// Forge issue returned by `GET /api/v1/repos/{repo}/issues` or `POST /api/v1/repos/{repo}/issues`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HostIssue {
-    pub number: u64,
-    pub title: String,
-    #[serde(default)]
-    pub body: String,
-    #[serde(default)]
-    pub state: String,
-    #[serde(default)]
-    pub labels: Vec<String>,
-    #[serde(default)]
-    pub url: String,
-    #[serde(default)]
-    pub created_at: i64,
+wire_struct! {
+    /// Forge issue returned by `GET /api/v1/repos/{repo}/issues` or `POST /api/v1/repos/{repo}/issues`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct HostIssue {
+        @req pub number: u64, @req pub title: String,
+        pub body: String, pub state: String, pub labels: Vec<String>, pub url: String, pub created_at: i64,
+    }
 }
 
-/// Pull request returned by `GET /api/v1/repos/{repo}/prs`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HostPr {
-    pub number: u64,
-    #[serde(default)]
-    pub issue: Option<u64>,
-    pub title: String,
-    #[serde(default)]
-    pub body: String,
-    #[serde(default)]
-    pub state: String,
-    #[serde(default)]
-    pub head_branch: String,
-    #[serde(default)]
-    pub head_sha: String,
-    #[serde(default)]
-    pub base_branch: String,
-    #[serde(default)]
-    pub mergeable: bool,
-    #[serde(default)]
-    pub draft: bool,
-    #[serde(default)]
-    pub url: String,
+wire_struct! {
+    /// Pull request returned by `GET /api/v1/repos/{repo}/prs`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct HostPr {
+        @req pub number: u64, pub issue: Option<u64>, @req pub title: String,
+        pub body: String, pub state: String, pub head_branch: String, pub head_sha: String,
+        pub base_branch: String, pub mergeable: bool, pub draft: bool, pub url: String,
+    }
 }
 
 /// Unified diff returned by `GET /api/v1/repos/{repo}/prs/{number}/diff`.
@@ -665,60 +480,44 @@ pub struct PrDiff {
     pub diff: String,
 }
 
-/// One setup readiness gap reported by `GET /api/v1/setup`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SetupGap {
-    pub id: String,
-    pub gap: String,
-    #[serde(default)]
-    pub fix: String,
-    #[serde(default)]
-    pub scope: String,
-    #[serde(default)]
-    pub required: bool,
-    #[serde(default)]
-    pub feature: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub issue: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub issue_repo: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub issue_url: Option<String>,
+wire_struct! {
+    /// One setup readiness gap reported by `GET /api/v1/setup`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct SetupGap {
+        @req pub id: String, @req pub gap: String,
+        pub fix: String, pub scope: String, pub required: bool, pub feature: String,
+        #[serde(skip_serializing_if = "Option::is_none")] pub status: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub tool: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub issue: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub issue_repo: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub issue_url: Option<String>,
+    }
 }
 
-/// Setup readiness snapshot for one repo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RepoSetupSnapshot {
-    pub repo: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scanned_at: Option<i64>,
-    #[serde(default)]
-    pub gaps: Vec<SetupGap>,
+wire_struct! {
+    /// Setup readiness snapshot for one repo.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct RepoSetupSnapshot {
+        @req pub repo: String,
+        #[serde(skip_serializing_if = "Option::is_none")] pub scanned_at: Option<i64>,
+        pub gaps: Vec<SetupGap>,
+    }
 }
 
 /// Fleet-wide setup readiness snapshot returned by `GET /api/v1/setup`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SetupSnapshot {
-    #[serde(default)]
     pub repos: Vec<RepoSetupSnapshot>,
 }
 
-/// Result of one repo tick returned by `POST /api/v1/drive`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DriveReport {
-    pub repo: String,
-    #[serde(default)]
-    pub actions: Vec<String>,
-    #[serde(default)]
-    pub recovery_active: bool,
-    #[serde(default)]
-    pub effective_cap: usize,
-    #[serde(default)]
-    pub in_flight: usize,
+wire_struct! {
+    /// Result of one repo tick returned by `POST /api/v1/drive`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct DriveReport {
+        @req pub repo: String,
+        pub actions: Vec<String>, pub recovery_active: bool, pub effective_cap: usize, pub in_flight: usize,
+    }
 }
 
 /// Generic `{ "ok": true }` mutation response.
@@ -763,90 +562,5 @@ mod kani_proofs {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn issue_stage_as_str_and_lifecycle_predicates() {
-        let cases = [
-            (IssueStage::Queued, "queued", false, false),
-            (IssueStage::Spike, "spike", true, false),
-            (IssueStage::Design, "design", true, false),
-            (IssueStage::Architect, "architect", true, false),
-            (IssueStage::Impl, "impl", true, false),
-            (IssueStage::Checking, "checking", true, false),
-            (IssueStage::Review, "review", true, false),
-            (IssueStage::Verify, "verify", true, false),
-            (IssueStage::Fix, "fix", true, false),
-            (IssueStage::ReadyToMerge, "ready-to-merge", true, false),
-            (IssueStage::Merged, "merged", false, true),
-            (IssueStage::WaitingAsk, "waiting-ask", false, false),
-            (IssueStage::Parked, "parked", false, false),
-            (IssueStage::Closed, "closed", false, true),
-            (IssueStage::Unknown, "unknown", false, false),
-        ];
-        for (stage, expected_str, expected_in_flight, expected_terminal) in cases {
-            assert_eq!(stage.as_str(), expected_str);
-            assert_eq!(stage.is_in_flight(), expected_in_flight, "{expected_str}");
-            assert_eq!(stage.is_terminal(), expected_terminal, "{expected_str}");
-        }
-    }
-
-    #[test]
-    fn lane_ask_event_and_job_defaults_match_wire_contract() {
-        for live in [
-            "starting",
-            "running",
-            "working",
-            "blocked",
-            "waiting-approval",
-            "rate-limited",
-        ] {
-            let lane = LaneInfo {
-                state: live.into(),
-                ..LaneInfo::default()
-            };
-            assert!(lane.is_live(), "{live} must be live");
-        }
-        for inactive in ["done", "dead", "failed", "idle", ""] {
-            let lane = LaneInfo {
-                state: inactive.into(),
-                ..LaneInfo::default()
-            };
-            assert!(!lane.is_live(), "{inactive} must not be live");
-        }
-
-        let open_ask = AskRecord {
-            id: "a1".into(),
-            repo: "r".into(),
-            issue: None,
-            kind: "owner".into(),
-            question: "?".into(),
-            options: Vec::new(),
-            status: "open".into(),
-            answer: None,
-            answered_by: None,
-            created_at: 0,
-            answered_at: None,
-            images: Vec::new(),
-        };
-        let mut closed_ask = open_ask.clone();
-        closed_ask.status = "answered".into();
-        assert!(open_ask.is_open());
-        assert!(!closed_ask.is_open());
-
-        let ev = EventRecord {
-            seq: 1,
-            ts: 10,
-            repo: "r".into(),
-            issue: None,
-            kind: "k".into(),
-            actor: "a".into(),
-            data: serde_json::json!({ "ok": true }),
-        };
-        assert_eq!(ev.data_json(), r#"{"ok":true}"#);
-
-        let job: JobInfo = serde_json::from_str(r#"{"repo":"drover-ui","job":"bug-tests"}"#).unwrap();
-        assert!(job.enabled, "JobInfo::enabled must default to true when omitted");
-    }
-}
+#[path = "models_tests.rs"]
+mod tests;
