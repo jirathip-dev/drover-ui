@@ -2,6 +2,9 @@
 pub mod cache;
 pub mod client;
 pub mod error;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod glance;
+pub mod push;
 pub use drover_sha256 as sha256;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod stream;
@@ -16,6 +19,11 @@ pub use client::{
 pub use client::{DroverClient, LiveStream};
 pub use drover_protocol::*;
 pub use error::ClientError;
+#[cfg(not(target_arch = "wasm32"))]
+pub use glance::{FleetCounters, FleetRow, FleetSnapshot, FleetUpdate};
+pub use push::{
+    ActivityToken, ApnsEnv, ApnsRegistration, DeepLink, PushAlert, PushStatus, apns_token_hex, push_status,
+};
 pub use sha256::{Sha256Hasher, sha256_file, sha256_hex};
 #[cfg(not(target_arch = "wasm32"))]
 pub use stream::{BoardStore, RefreshTicket, SetupClock, StreamCallbacks, WatchOptions};

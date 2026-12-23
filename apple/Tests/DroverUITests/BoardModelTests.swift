@@ -255,6 +255,15 @@ final class ControlledBoardService: BoardService, @unchecked Sendable {
         func isCancelled() -> Bool { lock.withLock { cancelled } }
     }
 
+    /// Push calls in the order one server saw them, whichever connection sent them.
+    private final class PushLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var calls: [String] = []
+
+        var all: [String] { lock.withLock { calls } }
+        func append(_ call: String) { lock.withLock { calls.append(call) } }
+    }
+
     let baseURLString: String
     private let inner: FixtureBoardService
     private let lock = NSLock()
@@ -291,14 +300,20 @@ final class ControlledBoardService: BoardService, @unchecked Sendable {
     private var runJobOverride: Result<String, FfiError>?
     private var jobRuns: [(repo: String, job: String, force: Bool)] = []
     private var healthOverride: FfiHealth?
+    private let pushLog: PushLog
+    private var pushReply: Result<FfiApnsRegistration, FfiError> = .success(.init(registered: true, enabled: true))
+    private var pushGate: (@Sendable () async -> Void)?
+    private var fleet: FfiFleetGlance?
 
     init(
         url: String = "https://server-a.example",
         state: FfiBoardState = FixtureData.initialState,
         eventArchive: [FfiEventRecord]? = nil,
-        healthOverride: FfiHealth? = nil
+        healthOverride: FfiHealth? = nil,
+        sharingPushLogOf other: ControlledBoardService? = nil
     ) {
         self.baseURLString = url
+        self.pushLog = other?.pushLog ?? PushLog()
         self.inner = FixtureBoardService(state: state)
         self.eventArchive = eventArchive
         self.healthOverride = healthOverride
@@ -337,6 +352,47 @@ final class ControlledBoardService: BoardService, @unchecked Sendable {
             laneKillOverride = laneKill
             repoPauseOverride = repoPause
             runOpOverride = runOp
+        }
+    }
+
+    var pushCalls: [String] { pushLog.all }
+    func setPushReply(_ reply: Result<FfiApnsRegistration, FfiError>) { lock.withLock { pushReply = reply } }
+    func setPushGate(_ gate: (@Sendable () async -> Void)?) { lock.withLock { pushGate = gate } }
+    func setFleet(_ glance: FfiFleetGlance?) { lock.withLock { fleet = glance } }
+
+    private func push(_ call: String) async throws -> FfiApnsRegistration {
+        pushLog.append(call)
+        let (reply, gate) = lock.withLock { (pushReply, pushGate) }
+        await gate?()
+        return try reply.get()
+    }
+
+    func registerApns(token: Data, env: FfiApnsEnv, deviceId: String) async throws -> FfiApnsRegistration {
+        try await push("+alert \(String(decoding: token, as: UTF8.self)) \(env)")
+    }
+
+    func registerApnsActivity(
+        token: Data, env: FfiApnsEnv, deviceId: String, activity: FfiActivityToken
+    ) async throws -> FfiApnsRegistration {
+        try await push("+\(Self.name(activity)) \(String(decoding: token, as: UTF8.self))")
+    }
+
+    func unregisterApns(deviceId: String) async throws -> Bool {
+        try await push("-alert").registered
+    }
+
+    func unregisterApnsActivity(deviceId: String, activity: FfiActivityToken?) async throws -> Bool {
+        try await push("-\(activity.map(Self.name) ?? "all")").registered
+    }
+
+    func publishFleet(path: String?, now: Int64) async throws -> FfiFleetUpdate {
+        FfiFleetUpdate(glance: lock.withLock { fleet }, changed: true)
+    }
+
+    private static func name(_ activity: FfiActivityToken) -> String {
+        switch activity {
+        case .start: "start"
+        case .update(let id, let pinned): "\(id)\(pinned ? " pinned" : "")"
         }
     }
 

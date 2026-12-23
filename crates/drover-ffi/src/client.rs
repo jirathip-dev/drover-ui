@@ -18,7 +18,7 @@ use crate::stream::{BoardListener, Subscription};
 /// UniFFI-exported stateful Drover client owning the HTTP pool, reduced [`BoardState`], and optional offline cache.
 #[derive(uniffi::Object)]
 pub struct DroverFfiClient {
-    store: Arc<BoardStore>,
+    pub(crate) store: Arc<BoardStore>,
     subscriptions: Mutex<Vec<Weak<Subscription>>>,
 }
 
@@ -437,7 +437,7 @@ impl DroverFfiClient {
 }
 
 impl DroverFfiClient {
-    async fn call<T, R, Fut>(
+    pub(crate) async fn call<T, R, Fut>(
         &self,
         request: impl FnOnce(DroverClient) -> Fut + Send + 'static,
         convert: impl FnOnce(T) -> R + Send + 'static,

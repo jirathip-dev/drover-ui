@@ -41,6 +41,38 @@ refresh. `404`/`405`/`501` degrades softly to `None` with no error, while transi
 preserves any previously loaded `setup`/`jobs` while still updating status, queue, lanes, asks,
 and events.
 
+## [`crates/drover-client/src/push.rs`](../crates/drover-client/src/push.rs)
+
+**`push_status`**
+
+Push reads as on only when the owner wants it, iOS allows it, Apple issued a token, and the server answered
+`registered: true` with `enabled: true`. A server without the endpoint, one with iOS push turned off, or a failed
+request each give their own note.
+
+**`DeepLink`**
+
+`drover://asks/<id>`, `drover://status` and `drover://lanes` are the only links the app opens. An ask id must be a
+plain path segment.
+
+**`PushAlert`**
+
+Only `kind`, `ask_id` and `url` are read from a notification, and only the link survives parsing. A payload whose
+link and `ask_id` name different asks is refused. `shown_in_app` is set only for a question that links to
+its ask, because the ask id proves the open board raises the same one. A rate-limit alert names no account, so the app
+cannot match it to a board alert and always shows it, even if the board then alerts too.
+
+## [`crates/drover-client/src/glance.rs`](../crates/drover-client/src/glance.rs)
+
+**`FleetSnapshot`**
+
+The file widgets read from the App Group. It holds numbers, fixed labels and `drover://` links; repo names, issue
+titles and questions never enter it. Writes replace the file atomically and are serialized within the process.
+
+- A cached board never replaces a newer file. An unchanged board rewrites the file at most once a minute.
+- `disk_free_gb` is `0` when unknown. Drover's REST API has no free-disk field, so the value comes from a recent
+  `disk-warning` event or a Live Activity push, and expires after an hour.
+- `alerts` counts recovering and rate-limited repos, or the count a push delivered in the last 15 minutes if higher.
+
 ## [`crates/drover-client/src/error.rs`](../crates/drover-client/src/error.rs)
 
 - `ClientError::Http` — The Drover server answered with a non-2xx HTTP status.
@@ -283,6 +315,16 @@ reduced state or cache. Sequence checks, state reduction, and cache persistence 
 - `FfiBoardSnapshot` — Complete board snapshot held inside `FfiBoardState`.
 
 - `FfiBoardState` — Complete reduced board state pushed to Swift `@Observable` stores.
+
+## [`crates/drover-ffi/src/push.rs`](../crates/drover-ffi/src/push.rs)
+
+- `register_apns` and `register_apns_activity` take the raw token bytes Apple issued. The device id is the caller's.
+
+- `unregister_apns_activity` with no activity forgets every activity token of the device.
+
+- `publish_fleet` writes the reduced board for widgets. `changed` says whether widgets should reload.
+
+- `fleet_glance` reads that file without a client, so a widget extension needs no server address or credentials.
 
 ## [`crates/drover-ffi/src/stream.rs`](../crates/drover-ffi/src/stream.rs)
 

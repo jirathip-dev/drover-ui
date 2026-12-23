@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Add iOS push alerts while the app is closed, Home and Lock Screen widgets, and a Live Activity you can pin from the
+  board. Settings shows alerts as on only after iOS, Apple and the server have all accepted the device (#113).
 - Add a macOS menu bar item to `Drover.app` with a badge for offline, health alerts and open asks. Its popover shows
   fleet counts, quota left, open asks and active lanes, and can launch Drover at login or hide the Dock icon.
   Closing the main window now keeps Drover running in the menu bar. Quit from the popover or the Dock.

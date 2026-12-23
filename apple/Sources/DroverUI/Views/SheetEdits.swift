@@ -28,6 +28,7 @@ struct SheetEdits: ViewModifier {
     var label = "Cancel"
     var required = false
     var cancelPending: (() -> Void)?
+    var model: BoardModel?
 
     private var exit: SheetExit {
         SheetExit(dirty: dirty, pending: pending, required: required, cancellable: cancelPending != nil)
@@ -46,6 +47,8 @@ struct SheetEdits: ViewModifier {
     func body(content: Content) -> some View {
         content
             .interactiveDismissDisabled(exit.blocksSwipe)
+            .onChange(of: dirty || pending, initial: true) { _, editing in model?.hasUnsavedEdits = editing }
+            .onDisappear { model?.hasUnsavedEdits = false }
             .toolbar {
                 if exit.showsButton {
                     ToolbarItem(placement: .cancellationAction) {

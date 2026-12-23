@@ -2,6 +2,7 @@
 // Use scripts/browser.mjs to exercise the installed WASM, including forms and confirmations.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {readFileSync as read,readdirSync} from 'node:fs';
 import {design,modes} from './design.mjs';
 import {board,boardResponse,output,patch} from './mock-board.mjs';
@@ -81,4 +82,28 @@ test("adapters reject appearance and behavioral drift",()=>{
       return name.endsWith(suffix)? original.replace(from,to):original;
     }),message,suffix);
   }
+});
+test('a failed TestFlight run names a signing cause only when Apple reported one',()=>{
+  const source=read('scripts/testflight.sh','utf8').match(/^explain\(\) \{\n[\s\S]*?^\}$/m)[0];
+  const explain=log=>execFileSync('bash',['-c',
+    `set -euo pipefail; bundle=com.example.app; LOG=$(mktemp); trap 'rm -f "$LOG"' EXIT; cat > "$LOG"; ${source}; explain 2>&1`],
+    {input:log,encoding:'utf8'});
+  const signed=[
+    'Entitlements:',
+    '    "aps-environment" = production;',
+    '    "com.apple.security.application-groups" = ( "group.com.example.app" );',
+    'ProcessProductPackaging Drover.entitlements',
+    'note: No signing certificate check needed',
+  ].join('\n');
+  assert.equal(explain(signed+'\nerror: exportArchive: Upload failed'),'');
+  assert.equal(explain(signed+"\nBoard.swift:4:2: error: cannot find 'appGroup' in scope"),'');
+  for(const cause of [
+    "No profiles for 'com.example.app.widgets' were found",
+    'Provisioning profile "Drover" doesn\'t support the group.com.example.app App Group.',
+    'Provisioning profile "Drover" doesn\'t include the aps-environment entitlement.',
+    '"Drover" requires a provisioning profile with the App Groups and Push Notifications features.',
+  ]) assert.match(explain(signed+'\nDrover.xcodeproj: error: '+cause),/Create the App Group group\.com\.example\.app/);
+  const key=explain(signed+'\nerror: exportArchive: Cloud signing permission error');
+  assert.match(key,/Admin role/);
+  assert.doesNotMatch(key,/App Group/);
 });

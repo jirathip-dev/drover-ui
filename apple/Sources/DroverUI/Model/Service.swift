@@ -81,6 +81,13 @@ public protocol BoardService: AnyObject, Sendable {
     func runOp(_ op: FleetOpKind, repo: String?, force: Bool?) async throws -> String
     func runJob(repo: String, job: String, force: Bool) async throws -> String
     func setMaxRetainedEvents(_ maxEvents: UInt32)
+    func registerApns(token: Data, env: FfiApnsEnv, deviceId: String) async throws -> FfiApnsRegistration
+    func registerApnsActivity(
+        token: Data, env: FfiApnsEnv, deviceId: String, activity: FfiActivityToken
+    ) async throws -> FfiApnsRegistration
+    func unregisterApns(deviceId: String) async throws -> Bool
+    func unregisterApnsActivity(deviceId: String, activity: FfiActivityToken?) async throws -> Bool
+    func publishFleet(path: String?, now: Int64) async throws -> FfiFleetUpdate
 }
 
 public extension BoardService {
@@ -88,6 +95,19 @@ public extension BoardService {
         throw CocoaError(.featureUnsupported)
     }
     func setMaxRetainedEvents(_ maxEvents: UInt32) {}
+    func registerApns(token: Data, env: FfiApnsEnv, deviceId: String) async throws -> FfiApnsRegistration {
+        throw FfiError.Http(status: 404, message: "")
+    }
+    func registerApnsActivity(
+        token: Data, env: FfiApnsEnv, deviceId: String, activity: FfiActivityToken
+    ) async throws -> FfiApnsRegistration {
+        throw FfiError.Http(status: 404, message: "")
+    }
+    func unregisterApns(deviceId: String) async throws -> Bool { false }
+    func unregisterApnsActivity(deviceId: String, activity: FfiActivityToken?) async throws -> Bool { false }
+    func publishFleet(path: String?, now: Int64) async throws -> FfiFleetUpdate {
+        FfiFleetUpdate(glance: nil, changed: false)
+    }
     func laneControlBound(run: FfiRunBinding, kill: Bool, actor: String?) async throws -> FfiLaneActionResult {
         guard runControllableAsSeen(run: run, lanes: currentState().snapshot.lanes) else {
             throw FfiError.Local(message: "\(run.name) changed since you opened it; check the lane and try again")

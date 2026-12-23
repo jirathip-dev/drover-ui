@@ -6,6 +6,7 @@ pub mod client;
 pub mod error;
 pub mod links;
 pub mod presentation;
+pub mod push;
 pub mod sse;
 pub mod stream;
 

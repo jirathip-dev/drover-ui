@@ -84,7 +84,7 @@ internal struct IssueDetailSheet: View {
                 if !edited { loadBlockers() }
             }
             .onChange(of: liveEntry.prNumber) { prDiffText = nil; showDiff = false; prError = nil }
-            .modifier(SheetEdits(dirty: edited, pending: busy, label: "Done"))
+            .modifier(SheetEdits(dirty: edited, pending: busy, label: "Done", model: model))
             .boardSheet(item: $lane, model: model) { LaneDetailSheet(lane: $0, model: model) }
             .boardSheet(isPresented: $requests, model: model) { RequestsSheet(model: model) }
         }

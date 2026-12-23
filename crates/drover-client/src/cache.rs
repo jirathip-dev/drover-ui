@@ -173,7 +173,7 @@ fn normalize_url(url: &str) -> String {
     url.get(..end).unwrap_or_default().to_owned()
 }
 
-fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         fs::create_dir_all(dir)?;
     }
@@ -189,7 +189,7 @@ fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
-fn cache_io(err: &std::io::Error) -> ClientError {
+pub(crate) fn cache_io(err: &std::io::Error) -> ClientError {
     ClientError::Cache {
         message: err.to_string(),
     }

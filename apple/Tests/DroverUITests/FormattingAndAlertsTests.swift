@@ -139,7 +139,7 @@ final class RecordingNotificationDispatcher: NotificationDispatcher, @unchecked 
     #expect(sent[0].title.contains("drover-ui#99"))
 }
 
-private func makeBoardState(
+func makeBoardState(
     accounts: [FfiAccountSummary]? = nil,
     asks: [FfiAskRecord]? = nil,
     events: [FfiEventRecord]? = nil,
@@ -184,7 +184,7 @@ private func makeBoardState(
     )
 }
 
-private func makeAccountGroup(provider: String, name: String, limited: Bool) -> FfiAccountSummary {
+func makeAccountGroup(provider: String, name: String, limited: Bool) -> FfiAccountSummary {
     FfiAccountSummary(
         provider: provider,
         active: name,

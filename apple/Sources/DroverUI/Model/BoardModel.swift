@@ -133,7 +133,27 @@ public final class BoardModel {
     public var showSetup: Bool = false
     public var showSettings: Bool = false
     public var showServerSetup: Bool = false
+    /// Ask a tapped alert opened, scrolled into view by the requests sheet.
+    public private(set) var focusedAskID: String?
+    /// Set by an open sheet with unsaved edits; a tapped alert waits until they are saved or discarded.
+    var hasUnsavedEdits = false {
+        didSet {
+            guard !hasUnsavedEdits, let link = waitingLink else { return }
+            waitingLink = nil
+            open(link)
+        }
+    }
+    private var waitingLink: FfiDeepLink?
 
+    /// Where the app is between leaving the screen and showing a board loaded after its return.
+    private enum Presence { case here, away, returning }
+    private var presence = Presence.here
+    private var pushedAway = false
+    /// Whether the server, not the board, alerts for asks that are new right now.
+    private var serverAlerts: Bool { presence != .here && (pushedAway || push.status.on) }
+
+    public let push: PushCoordinator
+    public let share: FleetShare
     public let notifications: NotificationCoordinator
     private let credentials: any CredentialStore
     private let preferencesStore: any PreferencesStore
@@ -204,6 +224,8 @@ public final class BoardModel {
         credentials: any CredentialStore = ServerKeychain(),
         preferencesStore: any PreferencesStore = DefaultsPreferencesStore(),
         notifications: NotificationCoordinator = NotificationCoordinator(),
+        push: PushCoordinator = PushCoordinator(),
+        share: FleetShare = FleetShare(),
         cachePath: String? = nil,
         actorName: String = "ios",
         initialTab: BoardTab = .queue,
@@ -220,6 +242,8 @@ public final class BoardModel {
         self.credentials = credentials
         self.preferencesStore = preferencesStore
         self.notifications = notifications
+        self.push = push
+        self.share = share
         self.cachePath = cachePath
         self.actorName = actorName
         self.reconnectBaseDelay = reconnectBaseDelay
@@ -237,6 +261,7 @@ public final class BoardModel {
         } else {
             self.showServerSetup = true
         }
+        push.attach(isDemoMode ? nil : service)
     }
 
     /// Creates a `BoardModel` from process launch arguments, environment variables, or Keychain credentials.
@@ -546,6 +571,7 @@ public final class BoardModel {
         {
             selectedJob = latest
         }
+        shareFleet()
         return true
     }
 
@@ -654,14 +680,24 @@ public final class BoardModel {
 
     public func start() async {
         await notifications.refreshPermission()
+        applyAlertSettings()
+        push.sync(again: true)
         guard service != nil else { return }
         wantsLiveStream = true
         reconnectTask?.cancel()
         reconnectTask = nil
+        if presence == .away { presence = .returning }
         await performRefresh()
     }
 
+    /// Leaves new asks to the server's alerts, when push is on, until a board loaded after the next `start()`.
+    public func leaveScreen() {
+        pushedAway = push.status.on || (presence != .here && pushedAway)
+        presence = .away
+    }
+
     public func stop() {
+        leaveScreen()
         suspendSubscription()
         wantsLiveStream = false
         reconnectAttempt = 0
@@ -714,10 +750,11 @@ public final class BoardModel {
             if next.connection == .live {
                 reconnectAttempt = 0
             }
-            await notifications.process(state: next, settings: preferences.alerts)
+            await announce(next)
         case .connection(let conn):
             if conn == .live {
                 reconnectAttempt = 0
+                push.sync()
             }
             boardState = FfiBoardState(
                 revision: boardState.revision,
@@ -814,9 +851,7 @@ public final class BoardModel {
                 }
                 return
             }
-            if applyBoardState(next) {
-                await notifications.process(state: next, settings: preferences.alerts)
-            }
+            await showRefreshed(next)
             if wantsLiveStream, subscription == nil, isCurrentConnection(captured, generation: gen),
                 refreshToken == reqToken, preferences.doneWindow.rawValue == requestedDoneHours
             {
@@ -840,6 +875,19 @@ public final class BoardModel {
                 scheduleReconnect(for: captured, generation: gen)
             }
         }
+    }
+
+    private func showRefreshed(_ next: FfiBoardState) async {
+        let applied = applyBoardState(next)
+        let pushed = serverAlerts
+        if presence == .returning { presence = .here }
+        if applied { await announce(next, asksPushed: pushed) }
+    }
+
+    private func announce(_ next: FfiBoardState, asksPushed: Bool? = nil) async {
+        await notifications.process(
+            state: next, settings: preferences.alerts, asksPushed: asksPushed ?? serverAlerts
+        )
     }
 
     /// Mirrors Rust `ClientError::stops_stream()` (`401`, `403`, `404`, `BadUrl`, `Local`).
@@ -881,12 +929,8 @@ public final class BoardModel {
                 }
                 return
             }
-            if applyBoardState(next) {
-                if next.connection == .live {
-                    reconnectAttempt = 0
-                }
-                await notifications.process(state: next, settings: preferences.alerts)
-            }
+            if next.connection == .live, next.revision >= appliedStateRevision { reconnectAttempt = 0 }
+            await showRefreshed(next)
             if wantsLiveStream, subscription == nil, isCurrentConnection(captured, generation: gen),
                 refreshToken == reqToken, preferences.doneWindow.rawValue == requestedDoneHours
             {
@@ -999,6 +1043,7 @@ public final class BoardModel {
     public func disconnect() {
         cancelPendingConnect()
         stop()
+        presence = .here
         generation &+= 1
         appliedStateRevision = 0
         refreshToken &+= 1
@@ -1018,6 +1063,8 @@ public final class BoardModel {
             clearError = error
         }
         service = nil
+        push.attach(nil)
+        share.leave()
         isDemoMode = false
         serverURL = nil
         boardState = .empty
@@ -1057,6 +1104,7 @@ public final class BoardModel {
     private func replaceService(_ next: any BoardService, isDemo: Bool) {
         cancelPendingConnect()
         stop()
+        presence = .here
         generation &+= 1
         appliedStateRevision = 0
         refreshToken &+= 1
@@ -1070,6 +1118,8 @@ public final class BoardModel {
         runningJobKeys.removeAll()
         service = next
         isDemoMode = isDemo
+        push.attach(isDemo ? nil : next)
+        share.leave()
         serverURL = next.baseURLString
         resetEventHistory()
         askImageCache = [:]
@@ -1095,6 +1145,105 @@ public final class BoardModel {
         showNewIssue = false
         showLimits = false
         showSetup = false
+        focusedAskID = nil
+        waitingLink = nil
+        hasUnsavedEdits = false
+    }
+
+    // MARK: - Alerts, Widgets & Live Activity
+
+    /// Turns alerts on, asking iOS for permission first, or off.
+    public func setAlerts(_ on: Bool) async {
+        let granted = on ? await notifications.enableAlerts() : false
+        preferences.alerts.enabled = granted
+        applyAlertSettings()
+    }
+
+    private func applyAlertSettings() {
+        push.setAlerts(wanted: preferences.alerts.enabled, permitted: notifications.permission.isGranted)
+    }
+
+    private func shareFleet() {
+        guard let service, !isDemoMode else { return }
+        share.publish(from: service) { [weak self] counters in
+            guard let self, !boardState.stale else { return }
+            push.fleetChanged(counters)
+        }
+    }
+
+    /// Handles a server alert that arrived while the app is open; `false` when the board raises the same ask itself.
+    func receive(_ alert: FfiPushAlert?) -> Bool {
+        var covered = false
+        if let alert, case .ask(let id) = alert.link {
+            covered = alert.shownInApp && preferences.alerts.enabled
+                && boardState.connection == .live && !boardState.stale && !serverAlerts
+                && notifications.promiseAsk(id)
+            if !covered { notifications.markAskSeen(id) }
+        }
+        Task { await refresh() }
+        return !covered
+    }
+
+    /// Opens a `drover://` link from a widget or Live Activity.
+    public func open(url: URL) {
+        guard let link = parseDeepLink(url: url.absoluteString) else { return }
+        open(link)
+    }
+
+    /// Opens what an alert, widget or Live Activity points at, after any unsaved edits are dealt with.
+    public func open(_ link: FfiDeepLink) {
+        guard service != nil else { return }
+        if case .ask(let id) = link { notifications.markAskSeen(id) }
+        guard !hasUnsavedEdits else {
+            waitingLink = link
+            showToast("Save or discard your edits to open the alert", tone: .warn)
+            return
+        }
+        closeSheets()
+        switch link {
+        case .status: showLimits = true
+        case .lanes: selectedTab = .lanes
+        case .ask(let id):
+            focusedAskID = id
+            snoozedUntil[id] = nil
+            showRequests = true
+            Task { await confirmAsk(id) }
+        }
+    }
+
+    /// Pins the fleet's Live Activity, or unpins it.
+    public func togglePinnedWatch() {
+        if push.isPinned {
+            push.unpin()
+        } else if let counters = share.latest?.counters {
+            push.pin(counters)
+        }
+    }
+
+    private func confirmAsk(_ id: String) async {
+        let gen = generation
+        let known = { self.openAsks.contains { $0.id == id } }
+        guard !known() else { return }
+        await refresh()
+        guard generation == gen, focusedAskID == id, !boardState.stale, !known() else { return }
+        showToast("That question is no longer open", tone: .neutral)
+    }
+
+    private func closeSheets() {
+        selectedQueueItem = nil
+        selectedLane = nil
+        selectedEvent = nil
+        selectedJob = nil
+        selectedAskImage = nil
+        focusedAskID = nil
+        showJobs = false
+        showRequests = false
+        showBacklog = false
+        showNewIssue = false
+        showLimits = false
+        showSetup = false
+        showSettings = false
+        showServerSetup = false
     }
 
     // MARK: - Board Mutations (Thin Delegates to Rust FFI)

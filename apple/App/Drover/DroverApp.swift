@@ -12,10 +12,19 @@ import SwiftUI
 
 @main
 struct DroverApp: App {
-    @State private var model = Launch.makeModel()
+    #if os(iOS)
+        @UIApplicationDelegateAdaptor(PushDelegate.self) private var pushDelegate
+    #endif
+    @State private var model: BoardModel
 
     init() {
+        let model = Launch.makeModel()
+        _model = State(initialValue: model)
+        ForegroundNotificationDelegate.board = model
         ForegroundNotificationDelegate.install()
+        #if os(iOS)
+            PushDelegate.attach(model)
+        #endif
     }
 
     var body: some Scene {

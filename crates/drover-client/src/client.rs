@@ -10,6 +10,7 @@ use crate::models::{
     QueueAddRequest, QueueEntry, QueueParkResult, QueueRemoveResult, QueueResponse, QueueWire, RepoStatus,
     SetupSnapshot, StatusSnapshot, is_plain_file_name,
 };
+use crate::push::{ActivityToken, ApnsEnv, ApnsRegistration};
 use crate::run::RunBinding;
 use crate::state::BoardSnapshot;
 
@@ -161,6 +162,63 @@ impl DroverClient {
         let method = if remove { Method::DELETE } else { Method::POST };
         self.send_json(method, "/push/subscribe", &[], Some(serde_json::to_vec(payload)?))
             .await
+    }
+
+    /// `POST /api/v1/push/apns`: registers this device's alert token.
+    pub async fn register_apns(
+        &self,
+        token: &str,
+        env: ApnsEnv,
+        device_id: &str,
+    ) -> Result<ApnsRegistration, ClientError> {
+        let body = json!({ "token": token, "env": env, "device_id": device_id });
+        self.post_json("/push/apns", &body).await
+    }
+
+    /// `DELETE /api/v1/push/apns`: forgets every alert token of this device.
+    pub async fn unregister_apns(&self, device_id: &str) -> Result<bool, ClientError> {
+        self.forget_tokens("/push/apns", &json!({ "device_id": device_id }))
+            .await
+    }
+
+    /// `POST /api/v1/push/apns/activity`: registers a Live Activity push-to-start or update token.
+    pub async fn register_apns_activity(
+        &self,
+        token: &str,
+        env: ApnsEnv,
+        device_id: &str,
+        activity: &ActivityToken,
+    ) -> Result<ApnsRegistration, ClientError> {
+        let body = match activity {
+            ActivityToken::Start => json!({ "token": token, "env": env, "device_id": device_id, "kind": "start" }),
+            ActivityToken::Update { activity_id, pinned } => json!({
+                "token": token, "env": env, "device_id": device_id, "kind": "update",
+                "activity_id": activity_id, "pinned": pinned,
+            }),
+        };
+        self.post_json("/push/apns/activity", &body).await
+    }
+
+    /// `DELETE /api/v1/push/apns/activity`: forgets one kind of activity token, or all of this device's.
+    pub async fn unregister_apns_activity(
+        &self,
+        device_id: &str,
+        activity: Option<&ActivityToken>,
+    ) -> Result<bool, ClientError> {
+        let body = match activity {
+            None => json!({ "device_id": device_id }),
+            Some(ActivityToken::Start) => json!({ "device_id": device_id, "kind": "start" }),
+            Some(ActivityToken::Update { activity_id, .. }) => {
+                json!({ "device_id": device_id, "kind": "update", "activity_id": activity_id })
+            }
+        };
+        self.forget_tokens("/push/apns/activity", &body).await
+    }
+
+    async fn forget_tokens(&self, path: &str, body: &Value) -> Result<bool, ClientError> {
+        let payload = Some(serde_json::to_vec(body)?);
+        let reply: Value = self.send_json(Method::DELETE, path, &[], payload).await?;
+        Ok(reply.get("removed").and_then(Value::as_bool).unwrap_or_default())
     }
 
     /// `GET /api/v1/setup`.

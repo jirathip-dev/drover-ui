@@ -81,3 +81,7 @@ and `upload` (`boolean`, default `false`). The signing job runs inside the prote
 the `drover-ffi` XCFramework (`scripts/build-apple-ffi.sh --release --platforms ios`), and archives/exports
 `apple/App/Drover.xcodeproj` via `scripts/testflight.sh` using `ASC_KEY_ID`, `ASC_ISSUER_ID`, and `ASC_KEY_P8`.
 
+The app and its `.widgets` extension sign separately. `scripts/testflight.sh` registers both App IDs and enables
+App Groups on each, plus Push Notifications on the app. The App Store Connect API cannot create the group itself, so
+do this once in Certificates, Identifiers & Profiles: create the App Group `group.com.jirathip.drover` and assign it
+to both App IDs. TestFlight builds use Apple's production push service and Xcode debug builds use the sandbox.
