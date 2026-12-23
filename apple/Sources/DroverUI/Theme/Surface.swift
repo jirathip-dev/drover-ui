@@ -116,7 +116,7 @@ internal struct TagBadge: View {
         let tint = tone.color(in: look.palette)
         let shape = RoundedRectangle(cornerRadius: look.radius(6))
         Text(text)
-            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+            .font(.caption.weight(.medium))
             .lineLimit(1)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)

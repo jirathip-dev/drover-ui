@@ -1,7 +1,13 @@
 #![allow(clippy::unwrap_used, reason = "integration test helpers fail tests loudly")]
 
 mod bug_classes;
+mod client_faults;
 mod mock;
+mod parity;
+#[path = "../src/sim.rs"]
+#[allow(dead_code, reason = "shared harness: each test target uses a subset")]
+mod sim;
+mod stream_faults;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,10 +17,56 @@ use axum::http::StatusCode;
 use axum::response::sse::Event;
 use drover_client::{
     BoardState, CacheScope, ClientConfig, ClientError, ConnectionState, DroverClient, EventsQuery, QueueAddRequest,
-    ReducerAction, SetupClock, SnapshotCache, SseEvent, StreamCallbacks, WatchOptions, refresh_into_state,
-    refresh_into_state_with_clocks, watch_board, watch_board_with, watch_board_with_generation,
+    ReducerAction, SetupClock, SetupSnapshot, SnapshotCache, SseEvent, StreamCallbacks, WatchOptions,
+    commit_refresh_with, refresh_into_state, refresh_into_state_with_clocks, watch_board, watch_board_with,
+    watch_board_with_generation,
 };
 use tokio::sync::{Notify, mpsc};
+
+#[tokio::test]
+async fn snapshots_count_closed_epic_members_and_refetch_them_at_most_once_a_minute() {
+    let (url, mock_state) = mock::start_mock().await;
+    let client = DroverClient::new(ClientConfig::new(&url)).unwrap();
+    let plain = client.fetch_board_snapshot(24, 10).await.unwrap();
+    assert_eq!(plain.closed_epic_issues, Vec::new());
+    assert_eq!(mock_state.closed_issue_hits.load(Ordering::SeqCst), 0);
+    mock_state.epic_issues.store(true, Ordering::SeqCst);
+    let first = client.fetch_board_snapshot(24, 10).await.unwrap();
+    assert_eq!(
+        first.closed_epic_issues.iter().map(|i| i.number).collect::<Vec<_>>(),
+        [40]
+    );
+    let progress =
+        drover_client::presentation::board::epic_progress(&first.issues, &first.closed_epic_issues, &first.queue);
+    assert_eq!(
+        drover_client::presentation::board::epic_progress_label(&progress, "wave", 1),
+        "1/2 merged"
+    );
+    let again = client.fetch_board_snapshot(24, 10).await.unwrap();
+    assert_eq!(again.closed_epic_issues, first.closed_epic_issues);
+    assert_eq!(mock_state.closed_issue_hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn bound_lane_control_refuses_a_replacement_run() {
+    let (url, mock_state) = mock::start_mock().await;
+    let client = DroverClient::new(ClientConfig::new(&url)).unwrap();
+    let lanes = client.lanes(None).await.unwrap();
+    let run = drover_client::presentation::run::RunBinding::bind(&lanes, "drv-drover-ui-49-impl");
+    *mock_state.lane_role.lock().await = Some("review".into());
+    let refused = client.lane_control_bound(&run, true, Some("ui")).await.unwrap_err();
+    assert!(matches!(refused, ClientError::Local { .. }), "{refused:?}");
+    assert_eq!(mock_state.lane_controls.load(Ordering::SeqCst), 0);
+    *mock_state.lane_role.lock().await = None;
+    *mock_state.lane_since.lock().await = Some(1_700_000_900);
+    let restarted = client.lane_control_bound(&run, true, Some("ui")).await.unwrap_err();
+    assert!(matches!(restarted, ClientError::Local { .. }), "{restarted:?}");
+    assert_eq!(mock_state.lane_controls.load(Ordering::SeqCst), 0);
+    *mock_state.lane_since.lock().await = None;
+    let sent = client.lane_control_bound(&run, true, Some("ui")).await.unwrap();
+    assert_eq!(sent.action, "kill");
+    assert_eq!(mock_state.lane_controls.load(Ordering::SeqCst), 1);
+}
 
 #[tokio::test]
 async fn typed_reads_roundtrip() {
@@ -60,10 +112,14 @@ async fn typed_reads_roundtrip() {
 
     let tail = client.lane_tail("drv-drover-ui-49-impl", Some(40)).await.unwrap();
     assert!(tail.tail.contains("drover-client"));
-    assert_eq!(
-        client.ask_image("ask-1", "mockup.png").await.unwrap(),
-        vec![137, 80, 78, 71]
-    );
+    assert_eq!(snap.asks[0].images, ["mockup.png", "home é.png"]);
+    for name in &snap.asks[0].images {
+        assert_eq!(
+            client.ask_image("ask-1", name).await.unwrap(),
+            vec![137, 80, 78, 71],
+            "{name}"
+        );
+    }
     assert_eq!(client.repo_issues("drover-ui").await.unwrap().len(), 1);
     assert_eq!(client.jobs(Some("drover-ui")).await.unwrap().len(), 1);
     assert_eq!(
@@ -989,12 +1045,7 @@ impl StreamCallbacks for DelayedFirstSink {
     fn on_end(&self, _: Option<ClientError>) {}
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn concurrent_refreshes_deliver_states_in_strict_reduction_order() {
-    let (url, mock_state) = mock::start_mock().await;
-    mock_state.board_tick.store(1, Ordering::SeqCst);
-    let client = DroverClient::new(ClientConfig::new(&url)).unwrap();
-    let state = Arc::new(Mutex::new(BoardState::default()));
+fn delayed_first_sink() -> (Arc<DelayedFirstSink>, Arc<Notify>, std::sync::mpsc::Sender<()>) {
     let first_entered = Arc::new(Notify::new());
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let sink = Arc::new(DelayedFirstSink {
@@ -1003,6 +1054,16 @@ async fn concurrent_refreshes_deliver_states_in_strict_reduction_order() {
         release_first: Mutex::new(Some(release_rx)),
         delivered: Mutex::new(Vec::new()),
     });
+    (sink, first_entered, release_tx)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_refreshes_deliver_states_in_strict_reduction_order() {
+    let (url, mock_state) = mock::start_mock().await;
+    mock_state.board_tick.store(1, Ordering::SeqCst);
+    let client = DroverClient::new(ClientConfig::new(&url)).unwrap();
+    let state = Arc::new(Mutex::new(BoardState::default()));
+    let (sink, first_entered, release_tx) = delayed_first_sink();
 
     let c1 = client.clone();
     let s1 = state.clone();
@@ -1220,4 +1281,226 @@ async fn jobs_endpoint_rejects_object_without_jobs_key_and_preserves_prior_jobs(
         );
         assert!(snap.jobs_error.is_some(), "malformed /jobs object must set jobs_error");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_refreshes_commit_offline_cache_in_delivery_order() {
+    let (url, mock_state) = mock::start_mock().await;
+    mock_state.board_tick.store(1, Ordering::SeqCst);
+    let cache_dir = std::env::temp_dir().join(format!("drover-client-cache-order-{}", std::process::id()));
+    let cache = SnapshotCache::new(cache_dir.join("snapshot.json"));
+    let scope = CacheScope::new(&url, None);
+    let client = DroverClient::new(ClientConfig::new(&url)).unwrap();
+    let state = Arc::new(Mutex::new(BoardState::default()));
+    let (sink, first_entered, release_tx) = delayed_first_sink();
+
+    let (c1, s1, cb1, ca1) = (client.clone(), state.clone(), sink.clone(), cache.clone());
+    let t1 = tokio::spawn(async move {
+        refresh_into_state(&c1, &s1, Some(&ca1), WatchOptions::default(), &*cb1).await;
+    });
+    tokio::time::timeout(Duration::from_secs(15), first_entered.notified())
+        .await
+        .unwrap();
+    assert_eq!(cache.load(&scope).unwrap().map(|s| s.fetched_at), Some(1_700_000_100));
+
+    mock_state.board_tick.store(2, Ordering::SeqCst);
+    let (c2, s2, cb2, ca2) = (client.clone(), state.clone(), sink.clone(), cache.clone());
+    let t2 = tokio::spawn(async move {
+        refresh_into_state(&c2, &s2, Some(&ca2), WatchOptions::default(), &*cb2).await;
+    });
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while state.lock().unwrap().snapshot.fetched_at != 1_700_000_200 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let early_commit = tokio::time::timeout(Duration::from_millis(200), async {
+        while cache.load(&scope).unwrap().map(|s| s.fetched_at) != Some(1_700_000_200) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(
+        early_commit.is_err(),
+        "refresh #2 must not commit its cache snapshot before refresh #1 releases its delivery turn"
+    );
+    assert_eq!(cache.load(&scope).unwrap().map(|s| s.fetched_at), Some(1_700_000_100));
+
+    release_tx.send(()).unwrap();
+    t1.await.unwrap();
+    t2.await.unwrap();
+    assert_eq!(cache.load(&scope).unwrap().map(|s| s.fetched_at), Some(1_700_000_200));
+    assert_eq!(
+        sink.delivered.lock().unwrap().clone(),
+        vec![1_700_000_100, 1_700_000_200]
+    );
+    std::fs::remove_dir_all(&cache_dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn board_refresh_reserves_setup_seq_when_setup_request_is_issued() {
+    let (url, mock_state) = mock::start_mock().await;
+    mock_state.board_tick.store(1, Ordering::SeqCst);
+    let client = DroverClient::new(ClientConfig::new(&url)).unwrap();
+    let state = Arc::new(Mutex::new(BoardState::default()));
+    let setup_clock = Arc::new(SetupClock::default());
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    *mock_state.events_started.lock().await = Some(started_tx);
+    *mock_state.events_release.lock().await = Some(release_rx);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let sink = Arc::new(ChannelSink(tx));
+
+    let (c, s, clock, cb) = (client.clone(), state.clone(), setup_clock.clone(), sink.clone());
+    let refresh = tokio::spawn(async move {
+        let refresh_gen = AtomicU64::new(0);
+        refresh_into_state_with_clocks(&c, &s, None, WatchOptions::default, &refresh_gen, &clock, || true, &*cb).await;
+    });
+    tokio::time::timeout(Duration::from_secs(15), started_rx)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let standalone_seq = setup_clock.begin();
+    {
+        let mut guard = state.lock().unwrap();
+        assert!(setup_clock.try_commit(standalone_seq));
+        guard.snapshot.setup = Some(SetupSnapshot::default());
+    }
+
+    release_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(15), refresh)
+        .await
+        .unwrap()
+        .unwrap();
+    let setup = state.lock().unwrap().snapshot.setup.clone().unwrap();
+    assert_eq!(
+        setup.repos.first().and_then(|r| r.scanned_at),
+        Some(1_700_000_000),
+        "setup issued after an intervening standalone refresh must win over it"
+    );
+}
+
+fn spawn_cached_refresh(
+    client: &DroverClient,
+    state: &Arc<Mutex<BoardState>>,
+    cache: &SnapshotCache,
+    sink: &Arc<DelayedFirstSink>,
+) -> tokio::task::JoinHandle<()> {
+    let (c, s, ca, cb) = (client.clone(), state.clone(), cache.clone(), sink.clone());
+    tokio::spawn(async move {
+        refresh_into_state(&c, &s, Some(&ca), WatchOptions::default(), &*cb).await;
+    })
+}
+
+async fn wait_for_state(state: &Arc<Mutex<BoardState>>, ready: impl Fn(&BoardState) -> bool) {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !ready(&state.lock().unwrap()) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+struct WaitingSecondRefresh {
+    mock_state: Arc<mock::MockState>,
+    cache_dir: std::path::PathBuf,
+    cache: SnapshotCache,
+    scope: CacheScope,
+    client: DroverClient,
+    state: Arc<Mutex<BoardState>>,
+    sink: Arc<DelayedFirstSink>,
+    release_tx: std::sync::mpsc::Sender<()>,
+    refreshes: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl WaitingSecondRefresh {
+    async fn start(tag: &str) -> Self {
+        let (url, mock_state) = mock::start_mock().await;
+        mock_state.board_tick.store(1, Ordering::SeqCst);
+        let cache_dir = std::env::temp_dir().join(format!("drover-client-cache-{tag}-{}", std::process::id()));
+        let cache = SnapshotCache::new(cache_dir.join("snapshot.json"));
+        let scope = CacheScope::new(&url, None);
+        let client = DroverClient::new(ClientConfig::new(&url)).unwrap();
+        let state = Arc::new(Mutex::new(BoardState::default()));
+        let (sink, first_entered, release_tx) = delayed_first_sink();
+        let first = spawn_cached_refresh(&client, &state, &cache, &sink);
+        tokio::time::timeout(Duration::from_secs(15), first_entered.notified())
+            .await
+            .unwrap();
+        mock_state.board_tick.store(2, Ordering::SeqCst);
+        let second = spawn_cached_refresh(&client, &state, &cache, &sink);
+        wait_for_state(&state, |s| s.snapshot.fetched_at == 1_700_000_200).await;
+        Self {
+            mock_state,
+            cache_dir,
+            cache,
+            scope,
+            client,
+            state,
+            sink,
+            release_tx,
+            refreshes: vec![first, second],
+        }
+    }
+
+    async fn release_and_cached_fetched_at(self) -> Option<i64> {
+        self.release_tx.send(()).unwrap();
+        for refresh in self.refreshes {
+            refresh.await.unwrap();
+        }
+        let cached = self.cache.load(&self.scope).unwrap().map(|s| s.fetched_at);
+        std::fs::remove_dir_all(&self.cache_dir).ok();
+        cached
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_later_refresh_keeps_waiting_successful_snapshot_in_offline_cache() {
+    let mut run = WaitingSecondRefresh::start("failed-later").await;
+    run.mock_state.status_failures_remaining.store(1, Ordering::SeqCst);
+    run.refreshes
+        .push(spawn_cached_refresh(&run.client, &run.state, &run.cache, &run.sink));
+    wait_for_state(&run.state, |s| s.last_error.is_some()).await;
+    assert_eq!(
+        run.release_and_cached_fetched_at().await,
+        Some(1_700_000_200),
+        "a failed newer refresh must not stop the latest successful snapshot from reaching the offline cache"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invalidated_refresh_skips_offline_cache_write_after_waiting_its_turn() {
+    let run = WaitingSecondRefresh::start("invalidated").await;
+    run.client.invalidate_refreshes();
+    assert_eq!(
+        run.release_and_cached_fetched_at().await,
+        Some(1_700_000_100),
+        "a refresh invalidated while waiting for its delivery turn must not write the offline cache"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn waiting_live_refresh_keeps_newer_manual_commit_in_offline_cache() {
+    let run = WaitingSecondRefresh::start("manual-commit").await;
+    run.mock_state.board_tick.store(3, Ordering::SeqCst);
+    let seq = run.client.next_refresh_seq();
+    let generation = run.cache.generation();
+    let snapshot = run
+        .client
+        .fetch_board_snapshot(WatchOptions::default().done_hours, WatchOptions::default().events_limit)
+        .await
+        .unwrap();
+    let (applied, next) = commit_refresh_with(&run.client, &run.state, seq, &run.scope, &snapshot, |snap| {
+        run.cache.save_if_generation(generation, &run.scope, snap).unwrap();
+    });
+    assert!(applied);
+    assert_eq!(next.snapshot.fetched_at, 1_700_000_300);
+    assert_eq!(
+        run.release_and_cached_fetched_at().await,
+        Some(1_700_000_300),
+        "an older live refresh waiting for its delivery turn must not overwrite a newer manual commit in the offline cache"
+    );
 }

@@ -1,0 +1,826 @@
+{
+  "fetched_at": 1797847200,
+  "status": {
+    "now": 1797847200,
+    "repos": [
+      {
+        "name": "atlas",
+        "paused": false,
+        "queued": 2,
+        "open_asks": 0,
+        "in_flight": 12,
+        "effective_cap": 4,
+        "web_url": "https://example.org",
+        "external_prs": [
+          {
+            "number": 20,
+            "issue": 7,
+            "title": "Build an activity timeline",
+            "url": "https://example.org/p/20",
+            "head_branch": "issue-7"
+          },
+          {
+            "number": 21,
+            "title": "Preview draft",
+            "head_branch": "issue-8",
+            "issue": 8,
+            "draft": true
+          }
+        ]
+      },
+      {
+        "name": "beta",
+        "open_asks": 1,
+        "paused": true
+      },
+      {
+        "name": "idle"
+      },
+      {
+        "name": "ledger",
+        "paused": false,
+        "external_prs": [
+          {
+            "number": 23,
+            "title": "Add coverage",
+            "head_branch": "topic/new"
+          }
+        ]
+      }
+    ],
+    "heavy": {
+      "active": 1,
+      "max": 4,
+      "holders": [
+        {
+          "repo": "atlas",
+          "issue": 1,
+          "lane": "drv-atlas-1-fix",
+          "role": "fix"
+        }
+      ]
+    },
+    "accounts": [
+      {
+        "provider": "codex",
+        "active": "test",
+        "rotation": [
+          "test",
+          "standby"
+        ],
+        "accounts": [
+          {
+            "name": "test",
+            "state": "ok",
+            "left_pct": 82,
+            "windows": [
+              {
+                "label": "5h",
+                "used_pct": 22,
+                "resets_at": 1797847580
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "provider": "claude",
+        "active": "test",
+        "rotation": [
+          "test",
+          "standby"
+        ],
+        "accounts": [
+          {
+            "name": "test",
+            "state": "ok",
+            "left_pct": 45,
+            "windows": [
+              {
+                "label": "5h",
+                "used_pct": 22,
+                "resets_at": 1797847580
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "provider": "antigravity-acp",
+        "active": "test",
+        "rotation": [
+          "test",
+          "standby"
+        ],
+        "accounts": [
+          {
+            "name": "test",
+            "state": "ok",
+            "left_pct": 10,
+            "windows": [
+              {
+                "label": "5h",
+                "used_pct": 22,
+                "resets_at": 1797847580
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "host": {
+      "name": "Test host",
+      "os": "macOS",
+      "cpu_pct": 16
+    },
+    "backup": {
+      "state": "ok",
+      "last_at": 1797847002
+    },
+    "recent_done": [
+      {
+        "repo": "atlas",
+        "issue": 50,
+        "merged_at": 1797847080,
+        "title": "Align the last refresh",
+        "pr_number": 69,
+        "merge_sha": "123456789abcdef"
+      }
+    ]
+  },
+  "queue": [
+    {
+      "repo": "atlas",
+      "title": "Serialize offline cache writes",
+      "issue": 1,
+      "stage": "fix",
+      "position": 1,
+      "round": 0,
+      "blocked_by": [],
+      "lane": "drv-atlas-1-fix",
+      "pr_number": 14,
+      "pr_draft": false,
+      "head_sha": "abcdef01",
+      "pr_url": "https://example.org/pulls/14",
+      "issue_url": "https://example.org/issues/1",
+      "updated_at": 1797847140,
+      "waiting": "lane working (fix)",
+      "workflow": {
+        "done": [
+          "impl"
+        ],
+        "notes": {
+          "review": "Fix one test"
+        }
+      }
+    },
+    {
+      "repo": "atlas",
+      "title": "Move live output to the shared client",
+      "issue": 2,
+      "stage": "queued",
+      "position": 2,
+      "round": 1,
+      "blocked_by": [
+        1,
+        50
+      ],
+      "lane": null,
+      "pr_number": null,
+      "pr_draft": false,
+      "head_sha": "abcdef01",
+      "pr_url": "https://example.org/pulls/14",
+      "issue_url": "https://example.org/issues/2",
+      "updated_at": 1797847140,
+      "waiting": "blocked by #1",
+      "workflow": {
+        "done": [
+          "impl"
+        ],
+        "notes": {
+          "review": "Fix one test"
+        }
+      }
+    },
+    {
+      "repo": "atlas",
+      "title": "Pin each release to a checked commit",
+      "issue": 3,
+      "stage": "queued",
+      "position": 3,
+      "round": 2,
+      "blocked_by": [
+        2
+      ],
+      "lane": null,
+      "pr_number": null,
+      "pr_draft": false,
+      "head_sha": "abcdef01",
+      "pr_url": "https://example.org/pulls/14",
+      "issue_url": "https://example.org/issues/3",
+      "updated_at": 1797847140,
+      "waiting": "blocked by #2",
+      "workflow": {
+        "done": [
+          "impl"
+        ],
+        "notes": {
+          "review": "Fix one test"
+        }
+      }
+    },
+    {
+      "repo": "atlas",
+      "title": "Improve retry messages",
+      "issue": 4,
+      "stage": "waiting-ask",
+      "position": 4,
+      "round": 0,
+      "blocked_by": [],
+      "lane": null,
+      "pr_number": 18,
+      "pr_draft": true,
+      "head_sha": "abcdef01",
+      "pr_url": "https://example.org/pulls/14",
+      "issue_url": "https://example.org/issues/4",
+      "updated_at": 1797847140,
+      "waiting": "waiting on owner",
+      "workflow": {
+        "done": [
+          "impl"
+        ],
+        "notes": {
+          "review": "Fix one test"
+        }
+      }
+    },
+    {
+      "repo": "atlas",
+      "title": "Follow the selected lane",
+      "issue": 5,
+      "stage": "checking",
+      "position": 5,
+      "round": 1,
+      "blocked_by": [],
+      "lane": null,
+      "pr_number": 19,
+      "pr_draft": false,
+      "head_sha": "abcdef01",
+      "pr_url": "https://example.org/pulls/14",
+      "issue_url": "https://example.org/issues/5",
+      "updated_at": 1797847140,
+      "waiting": "checks running",
+      "workflow": {
+        "done": [
+          "impl"
+        ],
+        "notes": {
+          "review": "Fix one test"
+        }
+      }
+    },
+    {
+      "repo": "atlas",
+      "title": "Treat project paths as text",
+      "issue": 6,
+      "stage": "parked",
+      "position": 6,
+      "round": 2,
+      "blocked_by": [],
+      "lane": null,
+      "pr_number": null,
+      "pr_draft": false,
+      "head_sha": "abcdef01",
+      "pr_url": "https://example.org/pulls/14",
+      "issue_url": "https://example.org/issues/6",
+      "updated_at": 1797847140,
+      "waiting": "parked",
+      "workflow": {
+        "done": [
+          "impl"
+        ],
+        "notes": {
+          "review": "Fix one test"
+        }
+      }
+    }
+  ],
+  "done_hours": 24,
+  "stats": {
+    "queued": 2,
+    "merged_7d": 67,
+    "merged_daily": [
+      8,
+      9,
+      12,
+      8,
+      6,
+      4,
+      20
+    ],
+    "done_today": 20,
+    "busy": 1,
+    "approval": 0,
+    "owner": 1,
+    "needs_you": 1,
+    "rounds_per_issue": 2.4,
+    "in_progress": 2,
+    "in_flight": 12,
+    "in_flight_cap": 4
+  },
+  "recent_done": [
+    {
+      "repo": "atlas",
+      "issue": 50,
+      "merged_at": 1797847080,
+      "title": "Align the last refresh",
+      "pr_number": 69,
+      "merge_sha": "123456789abcdef"
+    }
+  ],
+  "events": [
+    {
+      "seq": 1900,
+      "ts": 1797847200,
+      "kind": "merged",
+      "actor": "fixture",
+      "repo": "atlas",
+      "issue": 50,
+      "data": {
+        "job": "nightly",
+        "pr": 69,
+        "lane": "drv-atlas-1-fix",
+        "title": "Align the last refresh",
+        "summary": "Activity from the build",
+        "verdict": "FAIL tests",
+        "head_sha": "abcdef01",
+        "tail": "ok rust/clippy (1.2s)\nFAIL rust/tests\ncached ui/style\n1 failed: rust/tests · 1 of 3 gates cached · ran 4.2s"
+      }
+    },
+    {
+      "seq": 1899,
+      "ts": 1797847140,
+      "kind": "checks-fail",
+      "actor": "fixture",
+      "repo": "atlas",
+      "issue": 1,
+      "data": {
+        "job": "nightly",
+        "pr": 14,
+        "lane": "drv-atlas-1-fix",
+        "title": "Improve the lane report",
+        "summary": "Activity from the build",
+        "verdict": "FAIL tests",
+        "head_sha": "abcdef01",
+        "tail": "ok rust/clippy (1.2s)\nFAIL rust/tests\ncached ui/style\n1 failed: rust/tests · 1 of 3 gates cached · ran 4.2s"
+      }
+    },
+    {
+      "seq": 1898,
+      "ts": 1797847080,
+      "kind": "pr-opened",
+      "actor": "fixture",
+      "repo": "atlas",
+      "issue": 1,
+      "data": {
+        "job": "nightly",
+        "pr": 14,
+        "lane": "drv-atlas-1-fix",
+        "title": "Improve the lane report",
+        "summary": "Activity from the build",
+        "verdict": "FAIL tests",
+        "head_sha": "abcdef01",
+        "tail": "ok rust/clippy (1.2s)\nFAIL rust/tests\ncached ui/style\n1 failed: rust/tests · 1 of 3 gates cached · ran 4.2s"
+      }
+    },
+    {
+      "seq": 1897,
+      "ts": 1797847020,
+      "kind": "verdict",
+      "actor": "fixture",
+      "repo": "atlas",
+      "issue": 1,
+      "data": {
+        "job": "nightly",
+        "pr": 14,
+        "lane": "drv-atlas-1-fix",
+        "title": "Improve the lane report",
+        "summary": "Activity from the build",
+        "verdict": "FAIL tests",
+        "head_sha": "abcdef01",
+        "tail": "ok rust/clippy (1.2s)\nFAIL rust/tests\ncached ui/style\n1 failed: rust/tests · 1 of 3 gates cached · ran 4.2s"
+      }
+    },
+    {
+      "seq": 1896,
+      "ts": 1797846960,
+      "kind": "ask-opened",
+      "actor": "fixture",
+      "repo": "atlas",
+      "issue": 1,
+      "data": {
+        "job": "nightly",
+        "pr": 14,
+        "lane": "drv-atlas-1-fix",
+        "title": "Improve the lane report",
+        "summary": "Activity from the build",
+        "verdict": "FAIL tests",
+        "head_sha": "abcdef01",
+        "tail": "ok rust/clippy (1.2s)\nFAIL rust/tests\ncached ui/style\n1 failed: rust/tests · 1 of 3 gates cached · ran 4.2s"
+      }
+    },
+    {
+      "seq": 1895,
+      "ts": 1797846900,
+      "kind": "lane-failed",
+      "actor": "fixture",
+      "repo": "atlas",
+      "issue": 1,
+      "data": {
+        "job": "nightly",
+        "pr": 14,
+        "lane": "drv-atlas-1-fix",
+        "title": "Improve the lane report",
+        "summary": "Activity from the build",
+        "verdict": "FAIL tests",
+        "head_sha": "abcdef01",
+        "tail": "ok rust/clippy (1.2s)\nFAIL rust/tests\ncached ui/style\n1 failed: rust/tests · 1 of 3 gates cached · ran 4.2s"
+      }
+    },
+    {
+      "seq": 1894,
+      "ts": 1797846840,
+      "kind": "queue-added",
+      "actor": "fixture",
+      "repo": "atlas",
+      "issue": 1,
+      "data": {
+        "job": "nightly",
+        "pr": 14,
+        "lane": "drv-atlas-1-fix",
+        "title": "Improve the lane report",
+        "summary": "Activity from the build",
+        "verdict": "FAIL tests",
+        "head_sha": "abcdef01",
+        "tail": "ok rust/clippy (1.2s)\nFAIL rust/tests\ncached ui/style\n1 failed: rust/tests · 1 of 3 gates cached · ran 4.2s"
+      }
+    },
+    {
+      "seq": 1893,
+      "ts": 1797846780,
+      "kind": "job-run",
+      "actor": "fixture",
+      "repo": "atlas",
+      "issue": 1,
+      "data": {
+        "job": "nightly",
+        "pr": 14,
+        "lane": "drv-atlas-1-fix",
+        "title": "Improve the lane report",
+        "summary": "Activity from the build",
+        "verdict": "FAIL tests",
+        "head_sha": "abcdef01",
+        "tail": "ok rust/clippy (1.2s)\nFAIL rust/tests\ncached ui/style\n1 failed: rust/tests · 1 of 3 gates cached · ran 4.2s"
+      }
+    },
+    {
+      "seq": 1892,
+      "ts": 1797846720,
+      "kind": "housekeep",
+      "actor": "fixture",
+      "repo": "atlas",
+      "issue": 1,
+      "data": {
+        "job": "nightly",
+        "pr": 14,
+        "lane": "drv-atlas-1-fix",
+        "title": "Improve the lane report",
+        "summary": "Activity from the build",
+        "verdict": "FAIL tests",
+        "head_sha": "abcdef01",
+        "tail": "ok rust/clippy (1.2s)\nFAIL rust/tests\ncached ui/style\n1 failed: rust/tests · 1 of 3 gates cached · ran 4.2s"
+      }
+    },
+    {
+      "seq": 1891,
+      "ts": 1797846660,
+      "kind": "mirror-failed",
+      "actor": "fixture",
+      "repo": "atlas",
+      "issue": 1,
+      "data": {
+        "job": "nightly",
+        "pr": 14,
+        "lane": "drv-atlas-1-fix",
+        "title": "Improve the lane report",
+        "summary": "Activity from the build",
+        "verdict": "FAIL tests",
+        "head_sha": "abcdef01",
+        "tail": "ok rust/clippy (1.2s)\nFAIL rust/tests\ncached ui/style\n1 failed: rust/tests · 1 of 3 gates cached · ran 4.2s"
+      }
+    },
+    {
+      "seq": 1890,
+      "ts": 1797846600,
+      "kind": "needs-decision",
+      "actor": "fixture",
+      "repo": "atlas",
+      "issue": 1,
+      "data": {
+        "job": "nightly",
+        "pr": 14,
+        "lane": "drv-atlas-1-fix",
+        "title": "Improve the lane report",
+        "summary": "Activity from the build",
+        "verdict": "FAIL tests",
+        "head_sha": "abcdef01",
+        "tail": "ok rust/clippy (1.2s)\nFAIL rust/tests\ncached ui/style\n1 failed: rust/tests · 1 of 3 gates cached · ran 4.2s"
+      }
+    },
+    {
+      "seq": 1889,
+      "ts": 1797846540,
+      "kind": "spawned",
+      "actor": "fixture",
+      "repo": "atlas",
+      "issue": 1,
+      "data": {
+        "job": "nightly",
+        "pr": 14,
+        "lane": "drv-atlas-1-fix",
+        "title": "Improve the lane report",
+        "summary": "Activity from the build",
+        "verdict": "FAIL tests",
+        "head_sha": "abcdef01",
+        "tail": "ok rust/clippy (1.2s)\nFAIL rust/tests\ncached ui/style\n1 failed: rust/tests · 1 of 3 gates cached · ran 4.2s"
+      }
+    }
+  ],
+  "lanes": [
+    {
+      "name": "drv-atlas-1-fix",
+      "state": "running",
+      "repo": "atlas",
+      "issue": 1,
+      "role": "fix",
+      "acp": "codex",
+      "account": "test",
+      "model": "gpt-6",
+      "effort": "medium",
+      "rss_bytes": 1825281143,
+      "cpu_pct": 42,
+      "tok_s": 62,
+      "since": 1797846835,
+      "exit": null,
+      "branch": "issue-1",
+      "pr_number": 14
+    },
+    {
+      "name": "drv-beta-2-review",
+      "state": "blocked",
+      "repo": "beta",
+      "issue": 2,
+      "role": "review",
+      "acp": "claude",
+      "account": "test",
+      "model": "opus",
+      "effort": "high",
+      "rss_bytes": 1825281143,
+      "cpu_pct": 42,
+      "tok_s": 62,
+      "since": 1797846835,
+      "exit": null,
+      "branch": "issue-2",
+      "pr_number": 15
+    },
+    {
+      "name": "drv-beta-3-review",
+      "state": "rate-limited",
+      "repo": "beta",
+      "issue": 3,
+      "role": "review",
+      "acp": "antigravity-acp",
+      "account": "test",
+      "model": "gemini",
+      "effort": "high",
+      "rss_bytes": 1825281143,
+      "cpu_pct": 42,
+      "tok_s": 62,
+      "since": 1797846835,
+      "exit": null,
+      "branch": "issue-3",
+      "pr_number": 16
+    },
+    {
+      "name": "drv-beta-4-review",
+      "state": "exited",
+      "repo": "beta",
+      "issue": 4,
+      "role": "review",
+      "acp": "unknown-provider",
+      "account": "test",
+      "model": "custom",
+      "effort": "high",
+      "rss_bytes": 1825281143,
+      "cpu_pct": 42,
+      "tok_s": 62,
+      "since": 1797846835,
+      "exit": 0,
+      "branch": "issue-4",
+      "pr_number": 17
+    }
+  ],
+  "issues": [
+    {
+      "repo": "atlas",
+      "number": 1,
+      "title": "Serialize offline cache writes",
+      "state": "open",
+      "labels": [
+        "epic:board",
+        "ux"
+      ],
+      "body": "# Context\nKeep **all** platforms aligned. See `client.rs`.\n- Do not block on merged work.\n- Validate the timeline.\n\n```rust\nlet n = 2;\n```\n[Details](https://example.org/a)\n<img src=x onerror=\"window.testFail=true\">",
+      "url": "https://example.org/issues/1",
+      "queued": true
+    },
+    {
+      "repo": "atlas",
+      "number": 2,
+      "title": "Move live output to the shared client",
+      "state": "open",
+      "labels": [
+        "epic:delivery",
+        "ux"
+      ],
+      "body": "# Context\nKeep **all** platforms aligned. See `client.rs`.\n- Do not block on merged work.\n- Validate the timeline.\n\n```rust\nlet n = 2;\n```\n[Details](https://example.org/a)\n<img src=x onerror=\"window.testFail=true\">",
+      "url": "https://example.org/issues/2",
+      "queued": true
+    },
+    {
+      "repo": "atlas",
+      "number": 3,
+      "title": "Pin each release to a checked commit",
+      "state": "open",
+      "labels": [
+        "epic:board",
+        "ux"
+      ],
+      "body": "# Context\nKeep **all** platforms aligned. See `client.rs`.\n- Do not block on merged work.\n- Validate the timeline.\n\n```rust\nlet n = 2;\n```\n[Details](https://example.org/a)\n<img src=x onerror=\"window.testFail=true\">",
+      "url": "https://example.org/issues/3",
+      "queued": true
+    },
+    {
+      "repo": "atlas",
+      "number": 4,
+      "title": "Improve retry messages",
+      "state": "open",
+      "labels": [
+        "epic:delivery",
+        "ux"
+      ],
+      "body": "# Context\nKeep **all** platforms aligned. See `client.rs`.\n- Do not block on merged work.\n- Validate the timeline.\n\n```rust\nlet n = 2;\n```\n[Details](https://example.org/a)\n<img src=x onerror=\"window.testFail=true\">",
+      "url": "https://example.org/issues/4",
+      "queued": true
+    },
+    {
+      "repo": "atlas",
+      "number": 5,
+      "title": "Follow the selected lane",
+      "state": "open",
+      "labels": [
+        "epic:board",
+        "ux"
+      ],
+      "body": "# Context\nKeep **all** platforms aligned. See `client.rs`.\n- Do not block on merged work.\n- Validate the timeline.\n\n```rust\nlet n = 2;\n```\n[Details](https://example.org/a)\n<img src=x onerror=\"window.testFail=true\">",
+      "url": "https://example.org/issues/5",
+      "queued": true
+    },
+    {
+      "repo": "atlas",
+      "number": 6,
+      "title": "Treat project paths as text",
+      "state": "open",
+      "labels": [
+        "epic:delivery",
+        "ux"
+      ],
+      "body": "# Context\nKeep **all** platforms aligned. See `client.rs`.\n- Do not block on merged work.\n- Validate the timeline.\n\n```rust\nlet n = 2;\n```\n[Details](https://example.org/a)\n<img src=x onerror=\"window.testFail=true\">",
+      "url": "https://example.org/issues/6",
+      "queued": true
+    },
+    {
+      "repo": "atlas",
+      "number": 7,
+      "title": "Show the pull request timeline",
+      "state": "open",
+      "labels": [
+        "epic:board",
+        "ux"
+      ],
+      "body": "# Context\nKeep **all** platforms aligned. See `client.rs`.\n- Do not block on merged work.\n- Validate the timeline.\n\n```rust\nlet n = 2;\n```\n[Details](https://example.org/a)\n<img src=x onerror=\"window.testFail=true\">",
+      "url": "https://example.org/issues/7",
+      "queued": false
+    },
+    {
+      "repo": "atlas",
+      "number": 8,
+      "title": "A small follow-up",
+      "state": "open",
+      "labels": [
+        "epic:delivery",
+        "ux"
+      ],
+      "body": "# Context\nKeep **all** platforms aligned. See `client.rs`.\n- Do not block on merged work.\n- Validate the timeline.\n\n```rust\nlet n = 2;\n```\n[Details](https://example.org/a)\n<img src=x onerror=\"window.testFail=true\">",
+      "url": "https://example.org/issues/8",
+      "queued": false
+    }
+  ],
+  "asks": [
+    {
+      "id": "q51",
+      "repo": "beta",
+      "issue": 2,
+      "kind": "question",
+      "status": "open",
+      "question": "Which milestone should ship first?",
+      "options": [
+        "Search",
+        "Backlog"
+      ],
+      "images": [
+        "one.png",
+        "two.png"
+      ],
+      "created_at": 1797847170
+    }
+  ],
+  "setup": {
+    "repos": [
+      {
+        "repo": "atlas",
+        "scanned_at": 1797847164,
+        "gaps": [
+          {
+            "id": "ui",
+            "gap": "Missing test tool",
+            "fix": "install from toolchain",
+            "scope": "repo",
+            "required": true,
+            "status": "missing",
+            "feature": "UI tests"
+          }
+        ]
+      }
+    ]
+  },
+  "jobs": [
+    {
+      "repo": "atlas",
+      "job": "nightly",
+      "kind": "built-in",
+      "builtin": true,
+      "enabled": true,
+      "status": "failed",
+      "last_run_at": 1797846700,
+      "next_run_at": 1797847250,
+      "interval_secs": 86400,
+      "summary": "One test failed",
+      "error": "Fix the test snapshot",
+      "metrics": [
+        {
+          "name": "runtime",
+          "value": 85,
+          "prev_value": 62,
+          "unit": "s",
+          "better": "lower",
+          "slipped": true,
+          "history": [
+            10,
+            28,
+            47,
+            36,
+            62,
+            85
+          ]
+        }
+      ],
+      "last_tail": "[tool] cargo test (failed)\nerror: assertion failed",
+      "open_issue": {
+        "number": 1,
+        "title": "Serialize offline cache writes",
+        "url": "https://example.org/issues/1"
+      }
+    },
+    {
+      "repo": "beta",
+      "job": "shrink",
+      "kind": "ratchet",
+      "ratchet": true,
+      "repo_paused": true,
+      "status": "skipped",
+      "skip_reason": "Paused",
+      "interval_secs": 608400
+    }
+  ]
+}

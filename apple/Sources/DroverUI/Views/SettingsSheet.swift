@@ -36,8 +36,8 @@ internal struct SettingsSheet: View {
         let notif = model.notifications
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("DEVICE ALERTS")
-                    .mono(11, .bold)
+                Text("Device alerts")
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(look.palette.mute)
                 Spacer()
                 TagBadge(
@@ -190,8 +190,8 @@ internal struct SettingsSheet: View {
     private var connectionCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("SERVER & CACHE")
-                    .mono(11, .bold)
+                Text("Server & cache")
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(look.palette.mute)
                 Spacer()
                 ConnectionBadge(
@@ -250,8 +250,8 @@ internal struct SettingsSheet: View {
 
     private var appearanceCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("APPEARANCE")
-                .mono(11, .bold)
+            Text("Appearance")
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(look.palette.mute)
 
             Picker("Appearance", selection: Binding(
@@ -277,6 +277,7 @@ internal struct ServerSetupSheet: View {
     let model: BoardModel
 
     @State private var urlText: String
+    @State private var initialURL: String
     @State private var tokenText = ""
     @State private var connecting = false
     @State private var connectTask: Task<Void, Never>?
@@ -285,7 +286,9 @@ internal struct ServerSetupSheet: View {
 
     internal init(model: BoardModel) {
         self.model = model
-        _urlText = State(initialValue: model.isDemoMode ? "" : (model.serverURL ?? "http://127.0.0.1:7780"))
+        let url = model.isDemoMode ? "" : (model.serverURL ?? "http://127.0.0.1:7780")
+        _urlText = State(initialValue: url)
+        _initialURL = State(initialValue: url)
     }
 
     internal var body: some View {
@@ -293,17 +296,17 @@ internal struct ServerSetupSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Connect to Drover")
+                        Text("Connect to server")
                             .ui(22, .bold, look)
                             .foregroundStyle(look.palette.foreground)
-                        Text("Enter your Drover server URL (LAN or HTTPS Tailscale). Bearer tokens are stored in Apple Keychain.")
+                        Text("Enter a local or Tailscale HTTPS URL. Bearer tokens are stored in Apple Keychain.")
                             .ui(13, .regular, look)
                             .foregroundStyle(look.palette.mute)
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("SERVER URL")
-                            .mono(11, .bold)
+                        Text("Server URL")
+                            .font(.footnote.weight(.semibold))
                             .foregroundStyle(look.palette.mute)
                         TextField("https://drover.example.ts.net", text: $urlText)
                             .textFieldStyle(.plain)
@@ -316,8 +319,8 @@ internal struct ServerSetupSheet: View {
                             .padding(12)
                             .panelCard(look, radius: 10)
 
-                        Text("BEARER TOKEN (OPTIONAL)")
-                            .mono(11, .bold)
+                        Text("Bearer token (optional)")
+                            .font(.footnote.weight(.semibold))
                             .foregroundStyle(look.palette.mute)
                             .padding(.top, 4)
                         SecureField("Leave blank for open local/Tailscale serve", text: $tokenText)
@@ -326,6 +329,7 @@ internal struct ServerSetupSheet: View {
                             .padding(12)
                             .panelCard(look, radius: 10)
                     }
+                    .disabled(connecting)
 
                     if let errorMessage {
                         Text(errorMessage)
@@ -366,20 +370,13 @@ internal struct ServerSetupSheet: View {
                 .padding(20)
             }
             .background(Backdrop())
-            .navigationTitle("Drover Server")
+            .navigationTitle("Connection")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif
-            .toolbar {
-                if model.service != nil {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") {
-                            cancelConnect()
-                            dismiss()
-                        }
-                    }
-                }
-            }
+            .modifier(SheetEdits(dirty: urlText != initialURL || !tokenText.isEmpty,
+                                 pending: connecting, required: model.service == nil,
+                                 cancelPending: cancelConnect))
             .onDisappear {
                 if model.hasPendingConnect || (connecting && connectStartGeneration == model.generation) {
                     cancelConnect()

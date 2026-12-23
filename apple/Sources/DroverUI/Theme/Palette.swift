@@ -78,11 +78,11 @@ public enum SchemeID: String, Sendable, CaseIterable, Identifiable, Codable {
     public var palette: Palette {
         switch self {
         case .cleanDark:
-            .make(bg: 0x161616, card: 0x1f1f1f, edge: 0x3a3a3a, line: 0x2a2a2a, fg: 0xececec, mute: 0xa3a3a3,
-                  lead: 0xececec, link: 0x8ab4f8, g: 0x769672, a: 0xc5a370, r: 0xbb776e, p: 0xa295bb, c: 0x6da1a5, dark: true)
+            .make(bg: 0x191b1e, card: 0x22262b, edge: 0x474d55, line: 0x363a40, fg: 0xf1f2f3, mute: 0xa6afb8,
+                  lead: 0xf1f2f3, link: 0x8bbcff, g: 0x86d0a2, a: 0xebbd7d, r: 0xfb998e, p: 0xbbaafa, c: 0x76c6c8, dark: true)
         case .cleanLight:
-            .make(bg: 0xf6f6f6, card: 0xffffff, edge: 0xd0d0d0, line: 0xe4e4e4, fg: 0x1c1c1c, mute: 0x5e5e5e,
-                  lead: 0x1c1c1c, link: 0x1d4ed8, g: 0x547850, a: 0x927236, r: 0xa75953, p: 0x74678e, c: 0x3c797d, dark: false)
+            .make(bg: 0xfdfdfe, card: 0xf2f4f7, edge: 0xcad3dd, line: 0xdce2e7, fg: 0x1c222b, mute: 0x55616d,
+                  lead: 0x1c222b, link: 0x205db1, g: 0x186a41, a: 0x8c5209, r: 0xb4352f, p: 0x694bae, c: 0x00696d, dark: false)
         }
     }
 

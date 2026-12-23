@@ -1,7 +1,7 @@
 // Thin Apple SwiftUI application entry point for iPhone, iPad, and macOS over `DroverUI` + `DroverFFI`.
 //
 // Server discovery order: `DROVER_SERVER` / `DROVER_TOKEN` env vars -> Keychain -> first-run setup sheet.
-// Launch flags: `-fixtures`, `-tab <queue|events|lanes|ops>`, `-look <modern|terminal|scene>`,
+// Launch flags: `-fixtures`, `-tab <queue|events|lanes|jobs>`,
 // `-scheme <id>`, `-limits`, `-setup`, `-settings`.
 import DroverUI
 import SwiftUI

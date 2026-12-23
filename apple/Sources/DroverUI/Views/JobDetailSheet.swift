@@ -7,6 +7,9 @@ internal struct JobDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
     let job: FfiJobRecord
     let model: BoardModel
+    @State private var lane: FfiLaneInfo?
+    @State private var issue: FfiQueueEntry?
+    private var submitting: Bool { model.runningJobKeys.contains(job.id) }
 
     private var nowSecs: Int64 {
         model.snapshot.fetchedAt > 0 ? model.snapshot.fetchedAt : Int64(Date().timeIntervalSince1970)
@@ -46,8 +49,8 @@ internal struct JobDetailSheet: View {
 
                     if let skip = job.skipReason, !skip.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("SKIP REASON")
-                                .mono(11, .bold)
+                            Text("Skip reason")
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(look.palette.mute)
                             Text(skip)
                                 .mono(12)
@@ -64,23 +67,18 @@ internal struct JobDetailSheet: View {
 
                     if let summary = job.lastSummary, !summary.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("LAST SUMMARY")
-                                .mono(11, .bold)
+                            Text("Last summary")
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(look.palette.mute)
-                            Text(summary)
-                                .ui(13, .regular, look)
-                                .foregroundStyle(look.palette.foreground)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(12)
-                                .panelCard(look, radius: 12)
+                            ActivityText(summary)
                         }
                     }
 
                     if let tail = outputTail {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text("LAST OUTPUT TAIL")
-                                    .mono(11, .bold)
+                                Text("Recent output")
+                                    .font(.footnote.weight(.semibold))
                                     .foregroundStyle(look.palette.mute)
                                 Spacer()
                                 Button("Copy") {
@@ -110,13 +108,16 @@ internal struct JobDetailSheet: View {
                 .padding(16)
             }
             .background(Backdrop())
+            .boardSheet(item: $lane, model: model) { LaneDetailSheet(lane: $0, model: model) }
+            .boardSheet(item: $issue, model: model) { IssueDetailSheet(entry: $0, model: model) }
+            .interactiveDismissDisabled(submitting)
             .navigationTitle("\(job.repo) · \(job.job)")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done") { dismiss() }.disabled(submitting)
                 }
             }
         }
@@ -170,7 +171,7 @@ internal struct JobDetailSheet: View {
             } label: {
                 HStack(spacing: 6) {
                     if effective.isRunning {
-                        ProgressView().controlSize(.small)
+                        WorkSignal(model: model, moving: model.runningJob(effective.activeLane, paused: job.repoPaused))
                     } else {
                         Image(systemName: "play.fill")
                             .font(.system(size: 11, weight: .bold))
@@ -188,11 +189,10 @@ internal struct JobDetailSheet: View {
 
             if let laneName = effective.activeLane {
                 Button {
-                    dismiss()
-                    model.jumpToLane(named: laneName)
+                    lane = model.snapshot.lanes.first { $0.name == laneName }
                 } label: {
                     Label("Lane Log", systemImage: "terminal")
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(look.palette.cyan)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
@@ -202,28 +202,23 @@ internal struct JobDetailSheet: View {
             }
 
             if let openIssue = job.openIssue {
-                Button {
-                    dismiss()
-                    model.openJobIssue(openIssue, repo: job.repo)
-                } label: {
-                    Label("Issue #\(openIssue.number)", systemImage: "number")
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(look.palette.link)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .panelCard(look, radius: 10)
+                if let entry = model.snapshot.queue.first(where: { $0.repo == job.repo && $0.issue == openIssue.number }) {
+                    Button("Issue #\(openIssue.number)", systemImage: "number") { issue = entry }
+                        .font(.footnote.weight(.semibold)).foregroundStyle(look.palette.link)
+                } else if let url = model.forgeLink(.issue, repo: job.repo, number: openIssue.number, url: openIssue.url) {
+                    Link("Issue #\(openIssue.number)", destination: url).foregroundStyle(look.palette.link)
+                } else {
+                    Text("#\(openIssue.number) \(openIssue.title)").font(.footnote)
                 }
-                .buttonStyle(.plain)
             }
-
             Spacer()
         }
     }
 
     private var metricsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("RATCHET METRICS (\(job.metrics.count))")
-                .mono(11, .bold)
+            Text("Ratchet metrics (\(job.metrics.count))")
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(look.palette.mute)
 
             ForEach(job.metrics) { metric in
@@ -257,8 +252,8 @@ internal struct JobDetailSheet: View {
 
     private var recentRunsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("RECENT RUNS (\(recentEvents.count))")
-                .mono(11, .bold)
+            Text("Recent runs (\(recentEvents.count))")
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(look.palette.mute)
 
             ForEach(recentEvents) { ev in

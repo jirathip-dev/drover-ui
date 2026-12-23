@@ -1,4 +1,8 @@
-use drover_client::EventRecord;
+use drover_client::{
+    EventRecord,
+    icons::Icon,
+    presentation::board::{event_pr_number, event_sha},
+};
 use gpui::prelude::*;
 use gpui::{Context, Div, div, px};
 
@@ -8,15 +12,22 @@ use crate::model::theme::Palette;
 
 use super::DroverApp;
 use super::style::{
-    between, bracket_btn, chip, col, empty_line, fg, fg_bold, list_row, muted, pill, row, section_heading, tone_hsla,
-    wrap_row,
+    between, bracket_btn, chip, col, empty_line, fg_bold, glyph, list_row, muted, pill, row, section_heading,
+    tone_hsla, toned, wrap_row,
 };
 
 pub(crate) fn render_events_tab(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let now = now_unix_secs();
     col(8.0)
         .child(render_events_header(app, palette, cx))
+        .child(super::queue::repo_filters(app, palette, cx))
         .child(render_events_filters(app, palette, cx))
+        .child(super::queue::render_search(
+            app,
+            "Search events, actors or output…",
+            palette,
+            cx,
+        ))
         .child(render_events_list(app, now, palette, cx))
         .child(render_load_older(app, palette, cx))
 }
@@ -59,9 +70,23 @@ fn render_events_filters(app: &DroverApp, palette: &Palette, cx: &mut Context<Dr
 
 fn render_events_list(app: &DroverApp, now: i64, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let all_repo_events = app.ui.events_for_active_repo();
+    let needle = app.ui.search.trim().to_lowercase();
     let filtered: Vec<&EventRecord> = all_repo_events
         .iter()
         .filter(|ev| event_matches_filter(ev, app.ui.event_filter))
+        .filter(|ev| {
+            needle.is_empty()
+                || format!(
+                    "{} #{} {} {} {}",
+                    ev.repo,
+                    ev.issue.unwrap_or_default(),
+                    ev.kind,
+                    ev.actor,
+                    ev.data
+                )
+                .to_lowercase()
+                .contains(&needle)
+        })
         .collect();
     if filtered.is_empty() {
         return div().child(empty_line("no events match filter", palette));
@@ -80,28 +105,47 @@ fn render_events_list(app: &DroverApp, now: i64, palette: &Palette, cx: &mut Con
 }
 
 fn render_event_row(ev: &EventRecord, now: i64, palette: &Palette, cx: &mut Context<DroverApp>) -> gpui::Stateful<Div> {
-    let (title, detail, tone) = event_summary(ev);
+    let (_, detail, tone) = event_summary(ev);
     let age = fmt_age(ev.ts, now);
+    let target = ev.issue.map_or_else(|| ev.repo.clone(), |n| format!("{}#{n}", ev.repo));
+    let kind = ev.kind.replace('-', " ");
+    let headline = row(8.0)
+        .w_full()
+        .child(
+            fg_bold(
+                if detail.is_empty() {
+                    kind.clone()
+                } else {
+                    detail.clone()
+                },
+                14.0,
+                palette,
+            )
+            .flex_1()
+            .min_w(px(0.0)),
+        )
+        .when(!detail.is_empty(), |r| r.child(pill(kind, tone_hsla(palette, tone))))
+        .child(muted(age, 12.0, palette));
+    let info = wrap_row(9.0)
+        .child(toned(target, 12.0, Tone::Accent, palette))
+        .when_some(event_pr_number(ev), |r, n| {
+            r.child(
+                row(4.0)
+                    .child(glyph(Icon::Pull, tone_hsla(palette, Tone::Accent), 14.0))
+                    .child(toned(format!("PR #{n}"), 12.0, Tone::Accent, palette)),
+            )
+        })
+        .when(!ev.actor.is_empty(), |r| {
+            r.child(muted(format!("by {}", ev.actor), 12.0, palette))
+        })
+        .when_some(event_sha(ev), |r, sha| {
+            r.child(muted(sha.chars().take(7).collect::<String>(), 12.0, palette).font_family("Menlo"))
+        })
+        .child(muted(format!("#{}", ev.seq), 11.0, palette));
     let click_ev = ev.clone();
     list_row(format!("ev-row-{}", ev.seq), palette)
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.open_event_sheet(click_ev.clone(), cx);
-        }))
-        .child(
-            col(2.0)
-                .flex_1()
-                .child(
-                    row(6.0)
-                        .child(pill(ev.kind.clone(), tone_hsla(palette, tone)))
-                        .child(fg(title, 12.0, palette)),
-                )
-                .when(!detail.is_empty(), |c| c.child(muted(detail, 11.0, palette))),
-        )
-        .child(
-            row(6.0)
-                .child(muted(format!("#{}", ev.seq), 10.0, palette))
-                .when(!age.is_empty(), |r| r.child(muted(age, 11.0, palette))),
-        )
+        .on_click(cx.listener(move |this, _, _, cx| this.open_event_sheet(click_ev.clone(), cx)))
+        .child(col(5.0).w_full().child(headline).child(info))
 }
 
 fn render_load_older(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {

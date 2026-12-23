@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gpui::prelude::*;
 use gpui::{Context, Div, Image, ImageFormat, div, img, px};
 
-use crate::model::controller::{ActiveSheet, LightboxState, SettingsSheetState};
+use crate::model::controller::{ActiveSheet, LightboxState, SettingsSheetState, ToastPlace};
 use crate::model::fmt::ops::{SetupFilter, normalize_setup};
 use crate::model::fmt::{Tone, fmt_age, now_unix_secs};
 use crate::model::theme::{Palette, SchemeId};
@@ -18,8 +18,10 @@ use super::style::{
     between, bold, bracket_btn, btn, card, chip, col, empty_line, fg, fg_bold, hsla, muted, pill, row, section_heading,
     tone_hsla, toned, wrap_row,
 };
+use super::style::{glyph, list_row};
+use drover_client::icons::Icon;
 
-fn scrim_overlay(palette: &Palette) -> Div {
+fn scrim_overlay(id: &'static str, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     div()
         .absolute()
         .inset_0()
@@ -29,30 +31,90 @@ fn scrim_overlay(palette: &Palette) -> Div {
         .items_center()
         .justify_center()
         .p(px(24.0))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .id(id)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.ui.dismiss();
+                    cx.notify();
+                })),
+        )
 }
 
-pub(crate) fn render_active_sheet(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Option<Div> {
-    let sheet = app.ui.sheet.as_ref()?;
-    let title = sheet_title(sheet);
-    let body = match sheet {
+pub(super) fn render_discard(palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
+    scrim_overlay("discard-outside", palette, cx).child(
+        col(14.)
+            .w(px(340.))
+            .max_w_full()
+            .occlude()
+            .p(px(18.))
+            .rounded(px(12.))
+            .bg(hsla(palette.bg))
+            .child(fg_bold("Discard unsaved changes?", 15., palette))
+            .child(
+                between(8.)
+                    .child(
+                        btn("keep-editing", "Keep editing", palette, Some(Tone::Accent)).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.ui.confirm_discard = false;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        btn("discard", "Discard", palette, Some(Tone::Bad)).on_click(cx.listener(|this, _, _, cx| {
+                            if !this.ui.submitted() {
+                                this.ui.close_sheet();
+                            }
+                            cx.notify();
+                        })),
+                    ),
+            ),
+    )
+}
+
+fn sheet_body(app: &DroverApp, sheet: &ActiveSheet, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
+    match sheet {
         ActiveSheet::Issue(st) => issue::render_issue_sheet(app, st, palette, cx),
         ActiveSheet::NewIssue(st) => issue::render_new_issue_sheet(app, st, palette, cx),
         ActiveSheet::Backlog(st) => issue::render_backlog_sheet(app, st, palette, cx),
         ActiveSheet::Fleets => render_fleets_sheet(app, palette, cx),
-        ActiveSheet::Limits { signed_out_expanded } => {
-            inspect::render_limits_sheet(app, signed_out_expanded, palette, cx)
-        }
+        ActiveSheet::View => super::queue::render_view_sheet(app, palette, cx),
+        ActiveSheet::Jobs => super::jobs::render_jobs_sheet(app, palette, cx),
+        ActiveSheet::Requests => super::shell::render_asks_banner(app, palette, cx)
+            .unwrap_or_else(|| div().child(empty_line("No open requests", palette))),
+        ActiveSheet::Limits { signed_out_expanded } => col(12.)
+            .child(super::queue::render_stats_grid(app, now_unix_secs(), palette, cx))
+            .child(
+                super::style::host_strip_summary(app.ui.board.snapshot.status.as_ref())
+                    .into_iter()
+                    .fold(wrap_row(10.), |r, (label, tone)| {
+                        r.child(toned(label, 12., tone, palette))
+                    }),
+            )
+            .child(inspect::render_limits_sheet(app, signed_out_expanded, palette, cx)),
         ActiveSheet::Setup { filter, busy } => render_setup_sheet(app, *filter, *busy, palette, cx),
         ActiveSheet::Event(st) => inspect::render_event_sheet(st, palette, cx),
         ActiveSheet::LaneTail(st) => inspect::render_lane_tail_sheet(app, st, palette, cx),
         ActiveSheet::JobDetail { repo, job } => inspect::render_job_detail_sheet(app, repo, job, palette, cx),
         ActiveSheet::Settings(st) => render_settings_sheet(app, st, palette, cx),
-    };
+    }
+}
 
+pub(crate) fn render_active_sheet(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Option<Div> {
+    let sheet = app.ui.sheet.as_ref()?;
+    let title = sheet_title(sheet);
+    let log = matches!(sheet, ActiveSheet::LaneTail(_));
+    let body = sheet_body(app, sheet, palette, cx);
     Some(
-        scrim_overlay(palette).child(
+        scrim_overlay("sheet-outside", palette, cx).child(
             div()
-                .w(px(760.0))
+                .occlude()
+                .w(px(if matches!(sheet, ActiveSheet::View) { 460. } else { 760. }))
+                .when(log, |s| s.h(px(730.)))
                 .max_w_full()
                 .max_h_full()
                 .rounded(px(8.0))
@@ -62,13 +124,24 @@ pub(crate) fn render_active_sheet(app: &DroverApp, palette: &Palette, cx: &mut C
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .child(render_sheet_header(&title, palette, cx))
+                .child(render_sheet_header(
+                    sheet,
+                    &title,
+                    !app.ui.sheet_parents.is_empty(),
+                    palette,
+                    cx,
+                ))
+                .when_some(
+                    super::shell::render_toast(app, ToastPlace::Sheet, palette, cx),
+                    ParentElement::child,
+                )
                 .child(
                     div()
-                        .id("sheet-scroll")
+                        .id(("sheet-scroll", app.ui.sheet_id))
                         .flex_1()
-                        .overflow_y_scroll()
-                        .p(px(14.0))
+                        .min_h(px(0.))
+                        .when(!log, gpui::StatefulInteractiveElement::overflow_y_scroll)
+                        .p(px(drover_client::presentation::fleet::SHEET_SPACE))
                         .child(body),
                 ),
         ),
@@ -78,19 +151,28 @@ pub(crate) fn render_active_sheet(app: &DroverApp, palette: &Palette, cx: &mut C
 fn sheet_title(sheet: &ActiveSheet) -> String {
     match sheet {
         ActiveSheet::Issue(s) => format!("{}#{}", s.repo, s.number),
-        ActiveSheet::NewIssue(_) => "new issue".to_owned(),
-        ActiveSheet::Backlog(b) => format!("backlog · {}", b.repo),
-        ActiveSheet::Fleets => "fleets".to_owned(),
-        ActiveSheet::Limits { .. } => "limits & usage".to_owned(),
-        ActiveSheet::Setup { .. } => "setup · readiness gaps".to_owned(),
-        ActiveSheet::Event(e) => format!("event #{} · {}", e.event.seq, e.event.kind),
-        ActiveSheet::LaneTail(l) => format!("lane · {}", l.name),
-        ActiveSheet::JobDetail { repo, job } => format!("job · {repo}/{job}"),
-        ActiveSheet::Settings(_) => "settings".to_owned(),
+        ActiveSheet::NewIssue(_) => "New issue".to_owned(),
+        ActiveSheet::Backlog(b) => format!("Backlog · {}", b.repo),
+        ActiveSheet::Fleets => "Repositories".to_owned(),
+        ActiveSheet::View => "View options".to_owned(),
+        ActiveSheet::Requests => "Needs you".to_owned(),
+        ActiveSheet::Jobs => "Jobs".to_owned(),
+        ActiveSheet::Limits { .. } => "Fleet status".to_owned(),
+        ActiveSheet::Setup { .. } => "Setup · readiness gaps".to_owned(),
+        ActiveSheet::Event(e) => format!("Event #{} · {}", e.event.seq, e.event.kind),
+        ActiveSheet::LaneTail(_) => "Lane".to_owned(),
+        ActiveSheet::JobDetail { repo, job } => format!("Job · {repo}/{job}"),
+        ActiveSheet::Settings(_) => "Settings".to_owned(),
     }
 }
 
-fn render_sheet_header(title: &str, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
+fn render_sheet_header(
+    sheet: &ActiveSheet,
+    title: &str,
+    nested: bool,
+    palette: &Palette,
+    cx: &mut Context<DroverApp>,
+) -> Div {
     between(8.0)
         .w_full()
         .px(px(14.0))
@@ -98,58 +180,138 @@ fn render_sheet_header(title: &str, palette: &Palette, cx: &mut Context<DroverAp
         .bg(hsla(palette.card))
         .border_b_1()
         .border_color(hsla(palette.line))
-        .child(fg_bold(title.to_owned(), 13.0, palette))
         .child(
-            btn("sheet-close", "close (esc)", palette, Some(Tone::Muted)).on_click(cx.listener(|this, _, _, cx| {
-                this.ui.close_sheet();
+            row(8.)
+                .child(glyph(
+                    match sheet {
+                        ActiveSheet::Issue(_) | ActiveSheet::NewIssue(_) => Icon::Queue,
+                        ActiveSheet::Backlog(_) => Icon::Inbox,
+                        ActiveSheet::Fleets => Icon::Repo,
+                        ActiveSheet::Setup { .. } | ActiveSheet::Limits { .. } => Icon::Setup,
+                        ActiveSheet::Event(_) => Icon::Events,
+                        ActiveSheet::LaneTail(_) => Icon::Lanes,
+                        ActiveSheet::Jobs | ActiveSheet::JobDetail { .. } => Icon::Jobs,
+                        ActiveSheet::View => Icon::Ops,
+                        ActiveSheet::Requests => Icon::Alert,
+                        ActiveSheet::Settings(_) => Icon::Settings,
+                    },
+                    hsla(palette.mute),
+                    16.,
+                ))
+                .child(fg_bold(title.to_owned(), 15.0, palette)),
+        )
+        .child(
+            btn(
+                "sheet-close",
+                if nested { "‹ Back" } else { "Close  ⎋" },
+                palette,
+                Some(Tone::Muted),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.ui.dismiss();
                 cx.notify();
             })),
         )
 }
 
+pub(super) fn sheet_search(
+    app: &DroverApp,
+    placeholder: &'static str,
+    palette: &Palette,
+    cx: &mut Context<DroverApp>,
+) -> gpui::Stateful<Div> {
+    text_field_box(
+        "sheet-search",
+        &app.ui.sheet_search,
+        placeholder,
+        app.ui.active_input == Some(InputTarget::SheetSearch),
+        false,
+        false,
+        palette,
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+        this.ui.active_input = Some(InputTarget::SheetSearch);
+        cx.notify();
+    }))
+}
+
 fn render_fleets_sheet(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let repos = app.ui.known_repos();
-    if repos.is_empty() {
-        return div().child(empty_line("no repositories configured on this server", palette));
-    }
-    repos.iter().fold(col(8.0), |c, r| {
-        let (name, paused) = (r.name.clone(), r.paused);
-        let meta = format!(
-            "{} · {} · in flight {} · queued {}",
-            r.provider, r.integration, r.in_flight, r.queued
-        );
-        let (lbl, tone) = if paused {
-            ("resume", Tone::Ok)
+    let query = app.ui.sheet_search.trim().to_lowercase();
+    let mut stack = col(4.).child(sheet_search(app, "Find repository", palette, cx)).child(
+        btn("clear-repo", "All repos", palette, Some(Tone::Accent)).on_click(cx.listener(|this, _, _, cx| {
+            this.ui.clear_repo_filter();
+            this.ui.close_sheet();
+            cx.notify();
+        })),
+    );
+    let group = |r: &drover_client::RepoStatus| {
+        if r.paused {
+            "Paused"
+        } else if super::queue::has_work(app, r) {
+            "Active"
         } else {
-            ("pause", Tone::Warn)
-        };
-        c.child(
-            card(palette, None)
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
+            "Idle"
+        }
+    };
+    for label in ["Active", "Idle", "Paused"] {
+        let mut repos = app
+            .ui
+            .known_repos()
+            .iter()
+            .filter(|r| group(r) == label && r.name.to_lowercase().contains(&query))
+            .peekable();
+        if repos.peek().is_some() {
+            stack = stack.child(section_heading(label, Tone::Muted, palette));
+        }
+        for repo in repos {
+            stack = stack.child(repo_choice(repo, palette, cx));
+        }
+    }
+    stack
+}
+
+fn repo_choice(r: &drover_client::RepoStatus, palette: &Palette, cx: &mut Context<DroverApp>) -> gpui::Stateful<Div> {
+    let (name, paused) = (r.name.clone(), r.paused);
+    let select = name.clone();
+    let counts = format!("{} in progress · {} queued", r.in_flight, r.queued);
+    let meta = [r.provider.as_str(), r.integration.as_str(), counts.as_str()]
+        .into_iter()
+        .filter(|value| !value.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let (lbl, tone) = if paused {
+        ("Resume", Tone::Ok)
+    } else {
+        ("Pause", Tone::Warn)
+    };
+    list_row(format!("repo-item-{name}"), palette)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.ui.set_repo_filter(&select);
+            this.ui.close_sheet();
+            cx.notify();
+        }))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            col(3.0)
                 .child(
-                    col(3.0)
-                        .child(
-                            row(6.0)
-                                .child(fg_bold(r.name.clone(), 13.0, palette))
-                                .when(paused, |rw| rw.child(pill("paused", hsla(palette.warn)))),
-                        )
-                        .child(muted(meta, 11.0, palette)),
+                    row(6.0)
+                        .child(fg_bold(r.name.clone(), 13.0, palette))
+                        .when(paused, |rw| rw.child(pill("paused", hsla(palette.warn)))),
                 )
-                .child(
-                    btn(format!("flt-pause-{name}"), lbl, palette, Some(tone)).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            let actor = this.ui.effective_actor().to_owned();
-                            this.backend.set_repo_paused(name.clone(), !paused, actor);
-                            cx.notify();
-                        },
-                    )),
-                ),
+                .child(muted(meta, 11.0, palette)),
         )
-    })
+        .child(
+            btn(format!("flt-pause-{name}"), lbl, palette, Some(tone)).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let actor = this.ui.effective_actor().to_owned();
+                this.backend.set_repo_paused(name.clone(), !paused, actor);
+                cx.notify();
+            })),
+        )
 }
 
 fn render_setup_sheet(
@@ -405,7 +567,7 @@ fn render_settings_quick_links(app: &DroverApp, palette: &Palette, cx: &mut Cont
     let setup = normalize_setup(app.ui.board.snapshot.setup.as_ref(), &app.ui.board.snapshot.issues);
     wrap_row(8.0)
         .child(
-            btn("set-open-limits", "limits & usage →", palette, Some(Tone::Cyan)).on_click(cx.listener(
+            btn("set-open-limits", "Limits & usage →", palette, Some(Tone::Cyan)).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.ui.open_sheet(ActiveSheet::Limits {
                         signed_out_expanded: HashSet::new(),
@@ -568,9 +730,12 @@ pub(crate) fn render_lightbox(lb: &LightboxState, palette: &Palette, cx: &mut Co
     let count_lbl = format!("{} ({}/{})", name, lb.index + 1, lb.images.len().max(1));
     let single = lb.images.len() <= 1;
 
-    scrim_overlay(palette).child(
+    scrim_overlay("lightbox-outside", palette, cx).child(
         card(palette, Some(Tone::Cyan))
-            .max_w(px(780.0))
+            .occlude()
+            .w(px(760.0))
+            .max_w_full()
+            .max_h_full()
             .flex()
             .flex_col()
             .gap(px(10.0))
@@ -616,7 +781,12 @@ fn render_lightbox_body(lb: &LightboxState, name: &str, palette: &Palette) -> gp
         toned(err.clone(), 12.0, Tone::Bad, palette).into_any_element()
     } else if let Some(bytes) = lb.loaded.get(name) {
         let image = Arc::new(Image::from_bytes(detect_image_format(bytes, name), bytes.clone()));
-        img(image).max_w(px(720.0)).max_h(px(480.0)).into_any_element()
+        img(image)
+            .w_full()
+            .h(px(420.0))
+            .max_h_full()
+            .object_fit(gpui::ObjectFit::Contain)
+            .into_any_element()
     } else {
         empty_line("no image bytes loaded", palette)
     }

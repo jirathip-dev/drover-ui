@@ -23,6 +23,30 @@ macro_rules! ffi_unit_enum {
     };
 }
 
+ffi_unit_enum! { FfiTone from drover_client::presentation::Tone { Ok, Warn, Bad, Accent, Purple, Cyan, Muted } }
+ffi_unit_enum! { FfiStroke from drover_client::presentation::rails::Stroke { Through, Up, Down, Fork } }
+ffi_unit_enum! { FfiWorkflowStateKind from drover_client::presentation::board::StepState { Done,Active,Fail,Todo } }
+ffi_unit_enum! { FfiIcon from drover_client::icons::Icon { Pull,
+Branch,
+Queue,
+Events,
+Lanes,
+Ops,
+Alert,
+Check,
+Claude,
+Codex,
+Gemini,
+Provider,
+Refresh,
+Setup,
+Settings,
+Copy,
+Graph,
+Repo,
+Search, Fix, Review, Merge, Inbox, Jobs, Code, } }
+ffi_unit_enum! { FfiRhythm from drover_client::presentation::work::Rhythm { Wave, Steps, Breathe } }
+
 macro_rules! ffi_field {
     ($v:ident, $f:ident,) => {
         $v.$f
@@ -128,6 +152,49 @@ ffi_unit_enum! {
 
 ffi_record! {
     FfiHealth from HealthResponse { ok: bool, version: String, sha: String }
+}
+
+ffi_record! {
+    FfiPhase from drover_client::presentation::work::Phase {
+        icon: FfiIcon => into, tone: FfiTone => into, rhythm: FfiRhythm => into, cycle_ms: u64
+    }
+}
+
+ffi_record! {
+    FfiQueueStatus from drover_client::presentation::work::QueueStatus {
+        label: String, phase: FfiPhase => into, moving: bool, reason: Option<String>, reason_tone: FfiTone => into,
+        started: Option<i64>
+    }
+}
+
+ffi_record! {
+    FfiCheckGate from drover_client::presentation::gates::Gate {
+        name: String, status: String, time: String, tone: FfiTone => into
+    }
+}
+
+ffi_record! {
+    FfiChecks from drover_client::presentation::work::Checks {
+        heading: String, tone: FfiTone => into, tail: String, summary:String, gates: Vec<FfiCheckGate> => vec
+    }
+}
+
+ffi_record! {
+    FfiVerdict from drover_client::presentation::board::VerdictEntry {
+        kind: String, verdict: String, body: String, tone: FfiTone => into, ts: i64
+    }
+}
+
+ffi_record! {
+    FfiTrack from drover_client::presentation::rails::Track {
+        x: u16, stroke: FfiStroke => into, tone: FfiTone => into, dim: bool
+    }
+}
+
+ffi_record! {
+    FfiRailRow from |v: drover_client::presentation::rails::RailRow| pre { let node = v.has_node(); } {
+        width: u16, tracks: Vec<FfiTrack> => vec, blocked: bool, focused: bool, node: bool = node
+    }
 }
 
 ffi_record! {
@@ -343,12 +410,13 @@ ffi_record! {
 
 ffi_record! {
     @float
-    FfiBoardSnapshot from BoardSnapshot {
+    FfiBoardSnapshot from |v: BoardSnapshot| pre { let presentation = Some(crate::presentation::FfiPresentation::from(&v)); } {
         fetched_at: i64, status: Option<FfiStatusSnapshot> => opt, stats: Option<FfiDashboardStats> => opt,
         queue: Vec<FfiQueueEntry> => vec, recent_done: Vec<FfiRecentDone> => vec, done_hours: u64,
         lanes: Vec<FfiLaneInfo> => vec, asks: Vec<FfiAskRecord> => vec, events: Vec<FfiEventRecord> => vec,
         issues: Vec<FfiFleetIssue> => vec, setup: Option<FfiSetupSnapshot> => opt,
         jobs: Option<Vec<FfiJobRecord>> => opt_vec,
+        #[uniffi(default = None)] presentation: Option<crate::presentation::FfiPresentation> = presentation,
     }
 }
 

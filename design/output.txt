@@ -1,0 +1,20 @@
+> Roll out the new filter
+> Preserve queued work.
+# Activity
+Received a **new** review. See `main.rs`.
+- Read the current snapshot
+[tool] cargo check --locked --workspace --all-targets --message-format short --config "net.offline=true" (completed)
+[tool] cargo test (failed)
+error: assertion failed
+```rust
+fn visible(count: usize) -> bool {
+    let label = "ไทย";
+    count > 0 // fresh
+}
+```
+```diff
+@@ -2 +2 @@
+-let old = false;
++let live = true;
+```
+Ready to retry.

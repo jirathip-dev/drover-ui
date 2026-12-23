@@ -3,7 +3,7 @@ import DroverFFI
 import Foundation
 import SwiftUI
 
-/// Lightweight toast notification displayed above the board.
+/// Lightweight toast notification displayed above the board and inside every open sheet.
 public struct ToastNotice: Equatable, Sendable {
     public let text: String
     public let tone: Tone
@@ -97,6 +97,7 @@ public enum SetupReadiness: Equatable, Sendable {
 @MainActor
 @Observable
 public final class BoardModel {
+    private(set) var lastSnapshotReceipt = Date.distantPast
     public private(set) var boardState: FfiBoardState = .empty
     public private(set) var service: (any BoardService)?
     public private(set) var isDemoMode: Bool = false
@@ -123,6 +124,9 @@ public final class BoardModel {
     public var selectedJob: FfiJobRecord?
     public var selectedAskImage: AskImageSelection?
     public private(set) var runningJobKeys: Set<String> = []
+    public var showJobs = false
+    public var showRequests = false
+    var replyDrafts: [String: String] = [:]
     public var showBacklog: Bool = false
     public var showNewIssue: Bool = false
     public var showLimits: Bool = false
@@ -183,6 +187,7 @@ public final class BoardModel {
     private var eventHistoryEpoch: UInt64 = 0
     private var olderEventsRequestToken: UInt64 = 0
     private var inFlightOlderEvents: InFlightOlderEventsRequest?
+    private var snoozedUntil: [String: Date] = [:]
     private var askImageCache: [String: Data] = [:]
     private let maxRetainedEvents: Int
     private let maxPagedEvents: Int
@@ -245,7 +250,7 @@ public final class BoardModel {
         actorName: String = "ios"
     ) -> BoardModel {
         let rawTab = flagValue("-tab", in: arguments)
-        let initialTab = (rawTab == "jobs" ? .ops : rawTab.flatMap(BoardTab.init(rawValue:))) ?? .queue
+        let initialTab = rawTab.flatMap(BoardTab.init(rawValue:)) ?? .queue
         let schemeOverride = flagValue("-scheme", in: arguments).map(SchemeID.migrated)
 
         let model: BoardModel
@@ -312,6 +317,7 @@ public final class BoardModel {
         }
 
         if let schemeOverride { model.preferences.followSystem = false; model.preferences.scheme = schemeOverride }
+        if rawTab == "jobs" || rawTab == "ops" { model.showJobs = true }
         if arguments.contains("-limits") { model.showLimits = true }
         if arguments.contains("-setup") { model.showSetup = true }
         if arguments.contains("-settings") { model.showSettings = true }
@@ -336,8 +342,20 @@ public final class BoardModel {
     }
 
     public var openAsks: [FfiAskRecord] {
-        let all = snapshot.asks.filter { $0.status == "open" }
-        return all
+        snapshot.asks.filter { $0.status == "open" }
+    }
+
+    func snooze(_ ask: FfiAskRecord, at date: Date = .now) {
+        snoozedUntil = snoozedUntil.filter { $0.value > date }
+        snoozedUntil[ask.id] = date.addingTimeInterval(15 * 60)
+    }
+
+    func snoozed(_ ask: FfiAskRecord, at date: Date) -> Bool {
+        (snoozedUntil[ask.id] ?? .distantPast) > date
+    }
+
+    func showAllRequests() {
+        snoozedUntil.removeAll()
     }
 
     public var allOpenAsksCount: Int {
@@ -362,13 +380,14 @@ public final class BoardModel {
         snapshot.queue.filter { entry in
             if let repo = selectedRepo, entry.repo != repo { return false }
             guard !searchText.isEmpty else { return true }
-            let q = searchText.lowercased()
-            return entry.repo.lowercased().contains(q)
-                || "#\(entry.issue)".contains(q)
-                || (entry.title?.lowercased().contains(q) ?? false)
-                || entry.stage.label.contains(q)
-                || (entry.lane?.lowercased().contains(q) ?? false)
+            let q = searchText.trimmingCharacters(in: .whitespaces).lowercased()
+            let row = snapshot.presentation?.entries.first { $0.repo == entry.repo && $0.issue == entry.issue }
+            return row?.search.contains(q) ?? false
         }
+    }
+
+    public func epicProgressLabel(_ slug: String, visible: Int) -> String {
+        snapshot.presentation?.epics.first { $0.slug == slug }?.label ?? "0/\(visible) merged"
     }
 
     public var filteredRecentDone: [FfiRecentDone] {
@@ -412,7 +431,13 @@ public final class BoardModel {
                 if let repo = selectedRepo, lane.repo != repo { return false }
                 guard !searchText.isEmpty else { return true }
                 let q = searchText.lowercased()
-                return lane.name.lowercased().contains(q)
+                let row = presentation(for: lane)
+                if row?.title.localizedCaseInsensitiveContains(q) == true
+                    || row?.reference.localizedCaseInsensitiveContains(q) == true
+                    || row?.details.contains(where: { $0.label.localizedCaseInsensitiveContains(q) }) == true {
+                    return true
+                }
+                return lane.state.localizedCaseInsensitiveContains(q) || lane.name.lowercased().contains(q)
                     || (lane.repo?.lowercased().contains(q) ?? false)
                     || (lane.role?.lowercased().contains(q) ?? false)
                     || (lane.model?.lowercased().contains(q) ?? false)
@@ -476,11 +501,12 @@ public final class BoardModel {
         }.count
     }
 
-    public func groupedJobs(now nowSecs: Int64? = nil) -> (active: [JobRepoGroup], paused: [JobRepoGroup]) {
+    public func groupedJobs(now nowSecs: Int64? = nil, matching search: String = "") -> (active: [JobRepoGroup], paused: [JobRepoGroup]) {
         guard let jobs = snapshot.jobs else { return ([], []) }
         let refNow = nowSecs ?? (snapshot.fetchedAt > 0 ? snapshot.fetchedAt : Int64(Date().timeIntervalSince1970))
         return JobFormatting.groupByRepo(
-            jobs: jobs,
+            jobs: jobs.filter { search.isEmpty || $0.job.localizedCaseInsensitiveContains(search)
+                || $0.repo.localizedCaseInsensitiveContains(search) },
             repos: repos,
             lanes: snapshot.lanes,
             runningKeys: runningJobKeys,
@@ -510,6 +536,9 @@ public final class BoardModel {
     private func applyBoardState(_ next: FfiBoardState) -> Bool {
         guard next.revision >= appliedStateRevision else { return false }
         appliedStateRevision = next.revision
+        if next.snapshot.fetchedAt != snapshot.fetchedAt, !next.stale, next.snapshot.fetchedAt > 0 {
+            lastSnapshotReceipt = .now
+        }
         boardState = next
         mergeLiveEvents(next.snapshot.events)
         if let openJob = selectedJob,
@@ -1050,6 +1079,7 @@ public final class BoardModel {
     }
 
     private func resetConnectionScopedUIState() {
+        showAllRequests()
         selectedRepo = nil
         selectedEventKind = nil
         searchText = ""
@@ -1058,6 +1088,9 @@ public final class BoardModel {
         selectedEvent = nil
         selectedJob = nil
         selectedAskImage = nil
+        showJobs = false
+        showRequests = false
+        replyDrafts.removeAll()
         showBacklog = false
         showNewIssue = false
         showLimits = false
@@ -1074,6 +1107,7 @@ public final class BoardModel {
             _ = try await captured.answerAsk(id: ask.id, choice: trimmed, actor: self.actorName)
             guard self.isCurrentConnection(captured, generation: gen) else { return }
             self.applyBoardState(captured.currentState())
+            self.replyDrafts.removeValue(forKey: ask.id)
             self.showToast("Answered: \(trimmed)", tone: .good)
             await self.refresh()
         }
@@ -1177,6 +1211,19 @@ public final class BoardModel {
         }
     }
 
+    func markReady(_ row: FfiPullRow) async {
+        guard let captured = service, snapshot.presentation?.pulls.contains(where: {
+            $0.repo == row.repo && $0.number == row.number && $0.draft
+        }) == true else { return }
+        let gen = generation
+        await performBusy("ready:\(row.repo)#\(row.number)", generation: gen) {
+            try await captured.markPrReady(repo: row.repo, number: row.number)
+            guard self.isCurrentConnection(captured, generation: gen) else { return }
+            self.showToast("Ready for review", tone: .good)
+            await self.refresh()
+        }
+    }
+
     public func enqueueIssue(repo: String, issue: UInt64, spike: Bool = false, timeboxSecs: UInt64? = nil, fromPr: UInt64? = nil) async {
         guard let captured = service else { return }
         let gen = generation
@@ -1242,11 +1289,12 @@ public final class BoardModel {
         }
     }
 
-    public func stopLane(_ lane: FfiLaneInfo) async {
+    public func stopLane(_ lane: FfiLaneInfo, run: FfiRunBinding? = nil) async {
         guard let captured = service else { return }
         let gen = generation
+        let bound = run ?? runBindLane(lane: lane)
         await performBusy("lane-stop:\(lane.name)", generation: gen) {
-            let result = try await captured.laneStop(name: lane.name, actor: self.actorName)
+            let result = try await captured.laneControlBound(run: bound, kill: false, actor: self.actorName)
             guard self.isCurrentConnection(captured, generation: gen) else { return }
             if result.ok {
                 self.showToast("Stop sent to \(lane.name)", tone: .warn)
@@ -1257,11 +1305,12 @@ public final class BoardModel {
         }
     }
 
-    public func killLane(_ lane: FfiLaneInfo) async {
+    public func killLane(_ lane: FfiLaneInfo, run: FfiRunBinding? = nil) async {
         guard let captured = service else { return }
         let gen = generation
+        let bound = run ?? runBindLane(lane: lane)
         await performBusy("lane-kill:\(lane.name)", generation: gen) {
-            let result = try await captured.laneKill(name: lane.name, actor: self.actorName)
+            let result = try await captured.laneControlBound(run: bound, kill: true, actor: self.actorName)
             guard self.isCurrentConnection(captured, generation: gen) else { return }
             if result.ok {
                 self.showToast("Killed \(lane.name)", tone: .warn)
@@ -1411,20 +1460,6 @@ public final class BoardModel {
         } catch {
             guard generation == gen else { return }
             showToast("Run \(job.job) failed: \(error.localizedDescription)", tone: .bad)
-        }
-    }
-
-    public func openJobIssue(_ issue: FfiJobOpenIssue, repo: String) {
-        if let queued = snapshot.queue.first(where: { $0.repo == repo && $0.issue == issue.number }) {
-            selectedJob = nil
-            selectedTab = .queue
-            selectedQueueItem = queued
-        } else {
-            selectedJob = nil
-            selectedRepo = repo
-            searchText = "#\(issue.number)"
-            selectedTab = .queue
-            showToast("Filtered Queue for \(repo)#\(issue.number)", tone: .neutral)
         }
     }
 

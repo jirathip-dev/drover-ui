@@ -1,25 +1,54 @@
 # Client parity
 
-Run node scripts/check-ui.mjs and node --test scripts/ui.test.mjs from the root.
-The local UI gate covers web, GPUI, Apple and shared client changes. It checks
-summary labels and filter order in source. Cargo and Node run the same
-scripts/event-cases.json against the Rust and JavaScript implementations.
-Swift uses Rust through UniFFI. Keep those cases when moving web to Leptos.
+Drover web, GPUI and the Apple apps use the same typed snapshot. Change user-visible rules in
+`crates/drover-client/src/presentation` before editing a renderer. The web client reads Rust
+directly. The Apple app reads the same rows, dependency edges, PRs and parsed activity through
+`drover-ffi`. Use `design/board.json` and `design/output.txt` for reviews. These files contain
+only synthetic identifiers.
 
-For each release candidate capture Queue, Events and Lanes on all three clients.
-Use one fixture or record the server timestamp. Attach captures to the private
-review only. Never commit live fleet data.
+## Checks for each change
 
-- Queue shows live lanes, needs you, queued and rolling 24-hour merges. Check
-  paused and idle repos, an owner ask outside the selected repo and a held PR.
-- Toggle epics and follow a blocked issue to its prerequisites. Web draws
-  edges. Desktop and phone list the issue numbers. Check the empty state too.
-- Check a failed verdict under Important and Checks, then search for its raw
-  event kind on iOS. Ensure pagination still reveals earlier matching items.
-- Check System, Light and Dark and confirm the toolbar has one Live surface.
-- An untracked PR with a known open issue can be linked after confirmation.
-  A blocked or active issue must stay under its current queue owner.
+1. Run `node scripts/design.mjs --write` after changing `design/ui.json`. It synchronizes the
+   CSS, GPUI and Apple light and dark colours. System follows the device by default.
+2. Rebuild the checked-in release with `scripts/build-web.sh` after a client or web change.
+3. Run `node scripts/check-ui.mjs` and `node --test scripts/ui.test.mjs`. The adapter checks
+   cover shared entry points, syntax roles, spacing, motion and header branding. Negative tests
+   deliberately disconnect an adapter. Contrast is checked on all three background colours.
+4. Run `cargo nextest run --locked --workspace` and `./.gatekeeper/run check`.
+   The UI gate runs the shared client parity cases, Node tests and the WASM lint. It also checks
+   the bundle fingerprint. Rebuild Apple bindings via `scripts/build-apple-ffi.sh` and run
+   `(cd apple && swift test)` when the Apple or Rust interface changes.
+5. Run the built application with a local Playwright installation. Set `PLAYWRIGHT_CORE` to
+   the installed package path if needed and set `CAPTURES` to a private directory for screenshots.
+   Run `node scripts/browser.mjs chromium 1280`, `node scripts/browser.mjs chromium 320` and
+   `node scripts/browser.mjs webkit 390`. The browser driver intercepts the API and the event
+   stream. Never direct these mutation tests at a live server.
 
-Record the tested commit, platform, fixture and deliberate exceptions. Add a
-shared case for every discrepancy found. The source check cannot verify
-rendering, interaction, stale data or midnight boundaries.
+## Layout review
+
+Save private Light and Dark captures for each renderer at the commit being reviewed. Include
+the fixture, viewport, native OS, and any missing evidence. Shared cases verify behavior and
+token use. The captures need visual review for layout, clipping, text, and tap targets.
+
+- Verify compact top navigation on wide windows, phone bottom tabs, one Live indicator,
+  and a readable title for the selected view. Keep native iOS glass. Check Reduce Motion.
+- Check totals under Live, rolling merge windows, searchable active, idle and paused repos, global asks
+  outside the current filter, PR holds, graph focus and epic grouping separately. Historical
+  prerequisites must not be shown as active blockers. Check both untracked and draft PRs.
+- Check automatic single-repo Graph, manual overrides, filtering and rails through section headers.
+  Check dense graphs where a rail would cross another. Overflow endpoints remain selectable.
+  Check two-line Queue rows and short blocker lists. Verify per-phase motion on fresh work in Queue
+  and Lanes and static icons for backlog and merged items.
+- Check the issue sheet, blockers, diff, backlog, Spike, create, ask, image and confirmation states.
+  Confirm that outside click, Escape and native swipe affect just the top layer. Protect edits and
+  in-flight requests. Check that returning restores the previous filter and selection.
+  Linking an existing PR requires confirmation and must not take an issue from an active lane.
+- Check event groups, search, paging, detail, raw payload, PR diff, failed and empty states.
+- Compare references, phase, age and PR on Lanes, and provider, account, model, effort, CPU, memory and throughput in detail.
+  Check activity, raw text, copy, line count, manual refresh, graceful stop and kill confirmation.
+  Scroll back in a busy transcript and verify that a pending refresh preserves the reading position.
+  Only fresh running work and actual checks can move.
+- Check Jobs from Queue, the selected repo first, scope of fleet actions, job details and return.
+  Check setup, limits, settings, server connection, stale and error recovery.
+  Apple uses its own server and notification controls. Browser push and install behavior depend
+  on browser support. Keep login material and real fleet contents out of captures and commits.

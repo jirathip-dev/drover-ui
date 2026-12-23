@@ -1,52 +1,24 @@
 # Architecture
 
-drover-ui is a static web board. It has no build step, no dependencies and no server of its own:
-`drover serve --ui-dir <dir>/dist` hands the files out next to drover's API, and the browser runs them as shipped.
+The Rust workspace shares HTTP requests, the event stream, reducers and presentation rules across Leptos,
+GPUI and SwiftUI. The browser fetches same-origin data from `/api/v1/`. The stream at `/api/v1/stream`
+triggers a snapshot refresh. On failures the last snapshot stays visible with a retry action. Writes are
+explicit, and old requests cannot silently replace the active sheet.
 
-```
-browser ──GET /, /app.js, /schemes/…──▶ drover serve --ui-dir dist/   (static files from this repo)
-        ──GET/POST /api/v1/*──────▶ drover API                    (status, queue, lanes, events, asks, …)
-        ◀─SSE /api/v1/stream────── drover                         ("update" ⇒ the board refetches)
-```
+## Browser
 
-## Files
+- `crates/drover-web` mounts a Leptos CSR app in `dist/index.html`. Tab filters, appearance and notification
+  preferences stay in the browser. The client treats API data as text and restricts navigation links.
+- `scripts/build-web.sh` compiles for `wasm32-unknown-unknown`, generates `dist/drover_web.js` with
+  wasm-bindgen, optimizes `dist/drover_web_bg.wasm` with Binaryen, then fingerprints the inputs and artifacts.
+  See [Contributing](../CONTRIBUTING.md) for the toolchain. Drover serves `dist/` directly.
+- `dist/board.css` is the stylesheet. Its generated block and native colors come from `design/ui.json`.
+  Keep browser tabs compact on wide layouts and reachable from the bottom on phones.
+- `dist/manifest.webmanifest` and PNG icons support [installation](pwa.md). Drover provides the service worker.
+- `scripts/check-ui.mjs` checks asset integrity, module syntax, forbidden rendering paths and token parity.
+  The [parity checklist](parity.md) covers behavior and screenshots.
 
-| Path | What it is |
-|---|---|
-| `dist/index.html` | The page shell: header, tabs, sheet, the default colour scheme inline. |
-| `dist/app.js` | The board: state, rendering, sheets, shortcuts, API calls. |
-| `dist/build.js` | Spots a newer served build and reloads the page ([releases.md](releases.md)). |
-| `dist/push.js` | Opt-in Web Push alerts ([pwa.md](pwa.md)). |
-| `dist/board.css` | The board's stylesheet. |
-| `dist/schemes/*.json` | Colour schemes: CSS custom properties applied to `:root`. |
-| `dist/manifest.webmanifest`, `dist/icon-*.png` | The PWA manifest and app icons. |
-| `web/src/` | The source copies of the four modules; each must be byte-identical to its `dist/` copy. |
-| `scripts/` | `check-ui.mjs` (syntax, sync, hygiene, assets) and `ui.test.mjs` (unit tests). |
-
-## Zero-build ES modules
-
-`index.html` loads `app.js` as `<script type="module">`, and `app.js` imports `build.js` and `push.js`
-by absolute path with a `?v=N` query to bust caches when a module changes. There is no bundler, transpiler or
-package manifest: what is reviewed is what runs. Logic that tests need (`build.js`, `push.js`, the pure helpers in
-`app.js`) takes its effects as arguments, so `node --test` drives it without a browser.
-
-## Data flow
-
-- On load and on each `update` event from `/api/v1/stream`, the board fetches what the open tab needs
-  (`/api/v1/status`, `/queue`, `/lanes`, `/events`, `/issues`, `/stats`) and re-renders.
-- Actions go back as `POST`s: answer an ask, pause or resume, move an issue to the top of a repo's queue, set
-  blockers.
-- Preferences (tab, scheme, grouping) live in `localStorage` under `drover.*` keys.
-
-## Guards
-
-`scripts/check-ui.mjs` fails on: a syntax error; `dist/` and `web/src/` copies that differ; `eval`, `new Function`
-or inline `on*=` handlers; an invalid colour scheme. Every API string rendered into HTML goes through
-`esc(...)`.
-
-## Native client workspace
-
-Alongside `web/` and `dist/`, a Cargo workspace provides the shared native client core:
+## Native clients
 
 | Path | What it is |
 |---|---|
@@ -54,6 +26,6 @@ Alongside `web/` and `dist/`, a Cargo workspace provides the shared native clien
 | `crates/drover-ffi` | Thin UniFFI `0.33.0` bridge exposing typed `DroverFfiClient` state, write actions, `SseDecoder`, and async `BoardListener` callbacks to Swift 6. |
 | `scripts/build-apple-ffi.sh` | Builds `DroverFFIRust.xcframework` and generates `drover_ffi.swift` bindings via `uniffi-bindgen`. |
 | `apple/DroverFFI` | Swift 6 package wrapping `DroverFFIRust.xcframework` and `drover_ffi.swift` with Swift Testing smoke tests. |
-| `apple/Sources/DroverUI` | Thin `@Observable` SwiftUI (Liquid Glass) iPhone, iPad, and macOS views over `DroverFFI` covering the board tabs and sheets (Queue + `done 24h`, Events + inline PR diffs, Lanes + live logs, Ops + scheduled/ratchet job rows, metrics, run times, individual job execution, and Setup gaps, instant Ask cards, Limits & usage `5h`/`7d` meters, System, Light and Dark, Keychain credentials, and `UserNotifications`). |
+| `apple/Sources/DroverUI` | Thin `@Observable` SwiftUI (Liquid Glass) iPhone, iPad, and macOS views over `DroverFFI` covering the board tabs and sheets (Queue + `done 24h`, Events + inline PR diffs, Lanes + live logs, Queue’s Jobs sheet with scheduled/ratchet job rows, metrics, run times, individual job execution, and Setup gaps, instant Ask cards, Limits & usage `5h`/`7d` meters, System, Light and Dark, Keychain credentials, and `UserNotifications`). |
 | `apple/App/Drover.xcodeproj` | Universal iPhone, iPad, and macOS app target plus `scripts/testflight.sh` and `.github/workflows/testflight.yml`. |
 

@@ -1,18 +1,22 @@
-use drover_client::QueueEntry;
+use super::super::activity::{copy, rich_text};
+use drover_client::{
+    QueueEntry,
+    icons::Icon,
+    presentation::{board::VerdictEntry, fleet, work},
+};
 use gpui::prelude::*;
 use gpui::{Context, Div, div, px};
 
-use crate::model::config::Tab;
-use crate::model::controller::{ActiveSheet, BacklogSheetState, IssueSheetState, NewIssueState, QueueFilter};
+use crate::model::controller::{ActiveSheet, BacklogSheetState, IssueSheetState, NewIssueState};
 use crate::model::fmt::board::{StepState, filter_backlog_issues, issue_verdicts, workflow_steps};
-use crate::model::fmt::{Tone, fmt_age, now_unix_secs, parse_blockers};
+use crate::model::fmt::{Tone, fmt_age, now_unix_secs};
 use crate::model::theme::Palette;
 
 use super::super::DroverApp;
 use super::super::input::{FieldState, InputTarget, text_field_box, text_field_box_with_state};
 use super::super::style::{
-    between, bracket_btn, btn, card, chip, col, empty_line, fg, fg_bold, hsla, list_row, muted, pill, row,
-    section_heading, tone_hsla, toned, wrap_row,
+    between, bracket_btn, btn, card, chip, col, empty_line, fg, fg_bold, glyph, headline, hsla, list_row, muted, pill,
+    row, section_heading, tone_hsla, toned, wrap_row,
 };
 
 pub(crate) fn render_issue_sheet(
@@ -22,29 +26,213 @@ pub(crate) fn render_issue_sheet(
     cx: &mut Context<DroverApp>,
 ) -> Div {
     let q = app.ui.find_queue_entry(&sheet.repo, sheet.number);
-    let now = now_unix_secs();
-    col(10.0)
-        .child(render_issue_meta(sheet, q, now, palette))
-        .when_some(q, |c, entry| c.child(render_workflow_bar(entry, palette)))
-        .child(render_issue_actions(app, sheet, q, palette, cx))
-        .when_some(render_issue_checks(app, sheet, q, palette), Div::child)
-        .child(render_issue_verdicts_section(app, sheet, q, now, palette))
-        .when_some(sheet.extra_events_error.as_ref(), |c, err| {
-            let (tone, msg) = if sheet.extra_events.is_empty() {
-                (Tone::Bad, format!("failed to load issue events: {err}"))
-            } else {
-                (Tone::Warn, err.clone())
-            };
-            c.child(toned(msg, 11.0, tone, palette))
-        })
+    let snap = &app.ui.board.snapshot;
+    let events = snap.events.iter().chain(&sheet.extra_events);
+    let verdicts = issue_verdicts(q, events.clone(), &sheet.repo, sheet.number);
+    let failed = verdicts.first().filter(|v| v.tone == Tone::Bad);
+    let history = verdicts.iter().skip(usize::from(failed.is_some()));
+    let mut content = col(12.)
+        .child(render_issue_meta(sheet, q, now_unix_secs(), palette))
+        .when_some(q, |c, entry| attention(c, app, entry, palette, cx))
+        .when_some(failed, |c, v| c.child(render_verdict("latest", v, palette, cx)))
         .when(!sheet.body.trim().is_empty(), |c| {
-            c.child(section_heading("description", Tone::Muted, palette)).child(
-                card(palette, None)
-                    .text_size(px(12.0))
-                    .text_color(hsla(palette.fg))
-                    .child(sheet.body.clone()),
-            )
+            c.child(section_heading("Description", Tone::Muted, palette))
+                .child(rich_text("description", &sheet.body, palette, cx))
         })
+        .child(disclosure("Queue actions", sheet, palette, cx))
+        .when(sheet.sections.contains("Queue actions"), |c| {
+            c.child(render_issue_actions(app, sheet, q, palette, cx))
+        })
+        .child(disclosure("Technical details", sheet, palette, cx));
+    if sheet.sections.contains("Technical details") {
+        let checks = work::checks(q, events, &sheet.repo, sheet.number);
+        content = content.child(technical(sheet, q, checks, palette, cx));
+    }
+    if history.len() > 0 {
+        content = content.child(disclosure("Review history", sheet, palette, cx));
+        if sheet.sections.contains("Review history") {
+            for (idx, v) in history.enumerate() {
+                content = content.child(render_verdict(&idx.to_string(), v, palette, cx));
+            }
+        }
+    }
+    content.when_some(sheet.extra_events_error.as_ref(), |c, err| {
+        c.child(toned(
+            format!("Could not refresh issue history · {err}"),
+            12.,
+            Tone::Warn,
+            palette,
+        ))
+    })
+}
+
+fn disclosure(
+    label: &'static str,
+    sheet: &IssueSheetState,
+    p: &Palette,
+    cx: &Context<DroverApp>,
+) -> gpui::Stateful<Div> {
+    let arrow = if sheet.sections.contains(label) { "▾" } else { "▸" };
+    fg_bold(format!("{arrow}  {label}"), 13., p)
+        .id(label)
+        .py(px(7.))
+        .border_t_1()
+        .border_color(hsla(p.line))
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(ActiveSheet::Issue(view)) = &mut this.ui.sheet {
+                if !view.sections.remove(label) {
+                    view.sections.insert(label);
+                }
+                this.ui.clear_input();
+                cx.notify();
+            }
+        }))
+}
+
+fn attention(content: Div, app: &DroverApp, q: &QueueEntry, p: &Palette, cx: &mut Context<DroverApp>) -> Div {
+    let snap = &app.ui.board.snapshot;
+    let fresh = app.fresh();
+    let running = fleet::active_check(snap, q, fresh);
+    let status = work::queue_status(snap, q, running, fresh);
+    let mut content = super::super::queue::conditions(content, app, q, p);
+    if running && status.moving {
+        let age = status
+            .started
+            .map_or_default(|ts| format!(" · {}", fmt_age(ts, now_unix_secs())));
+        content = content.child(toned(format!("Checks running{age}"), 13., Tone::Cyan, p));
+    }
+    for ask in snap
+        .asks
+        .iter()
+        .filter(|a| a.is_open() && a.repo == q.repo && a.issue == Some(q.issue))
+    {
+        content = content
+            .child(rich_text(format!("ask-{}", ask.id), &ask.question, p, cx))
+            .child(
+                btn(format!("respond-{}", ask.id), "Needs you →", p, Some(Tone::Warn)).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.ui.open_sheet(ActiveSheet::Requests);
+                        cx.notify();
+                    },
+                )),
+            );
+    }
+    content
+}
+
+fn technical(
+    sheet: &IssueSheetState,
+    q: Option<&QueueEntry>,
+    checks: Option<work::Checks>,
+    p: &Palette,
+    cx: &mut Context<DroverApp>,
+) -> Div {
+    let mut body = col(8.).when(!sheet.labels.is_empty(), |r| {
+        r.child(muted(sheet.labels.join(" · "), 12., p))
+    });
+    if let Some(entry) = q {
+        body = body
+            .child(render_workflow_bar(entry, p))
+            .child(muted(
+                format!(
+                    "Round {}  {}",
+                    entry.round,
+                    entry.head_sha.as_deref().unwrap_or_default()
+                ),
+                12.,
+                p,
+            ))
+            .when_some(entry.lane.clone(), |r, name| r.child(muted(name, 12., p)));
+        if let Some(v) = &entry.workflow.verify {
+            body = body.child(if v.pass {
+                toned("Verify · Passed", 12., Tone::Ok, p)
+            } else {
+                toned("Verify · Failed", 12., Tone::Bad, p)
+            });
+        }
+        if let Some(conf) = &entry.workflow.update_conflict {
+            body = body.child(toned(
+                format!("Update conflict · {}", conf.files.join(", ")),
+                12.,
+                Tone::Bad,
+                p,
+            ));
+        }
+        for (key, note) in &entry.workflow.notes {
+            body = body
+                .child(fg_bold(key.clone(), 13., p))
+                .child(rich_text(format!("note-{key}"), note, p, cx));
+        }
+    }
+    if let Some(report) = checks {
+        body = body.child(check_results(sheet, report, p, cx));
+    }
+    body.when_some(q.and_then(|entry| entry.pr_number), |r, n| {
+        r.child(render_issue_diff(sheet, n, p, cx))
+    })
+}
+
+fn check_results(sheet: &IssueSheetState, report: work::Checks, p: &Palette, cx: &mut Context<DroverApp>) -> Div {
+    let mut body = col(8.);
+    body = body
+        .child(toned(report.heading, 13., report.tone, p))
+        .child(muted(report.summary, 12., p));
+    for gate in report.gates {
+        body = body.child(between(8.).child(fg(gate.name, 12., p)).child(toned(
+            format!("{} {}", gate.status, gate.time),
+            12.,
+            gate.tone,
+            p,
+        )));
+    }
+    if !report.tail.is_empty() {
+        body = body.child(disclosure("Check output", sheet, p, cx));
+        if sheet.sections.contains("Check output") {
+            body = body
+                .child(copy("copy-checks".into(), report.tail.clone(), p, cx))
+                .child(fg(report.tail, 12., p).font_family("Menlo"));
+        }
+    }
+    body
+}
+
+fn render_issue_diff(sheet: &IssueSheetState, n: u64, p: &Palette, cx: &mut Context<DroverApp>) -> Div {
+    let diff = sheet.diff.as_ref().filter(|d| d.number == n);
+    let label = if diff.is_some() { "Hide diff" } else { "View diff" };
+    let header = between(6.)
+        .child(
+            row(5.)
+                .child(super::super::style::glyph(
+                    drover_client::icons::Icon::Pull,
+                    hsla(p.link),
+                    14.,
+                ))
+                .child(toned(format!("PR #{n}"), 13., Tone::Accent, p)),
+        )
+        .child(
+            btn("issue-diff", label, p, Some(Tone::Accent)).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(id) = this.ui.current_sheet_id()
+                    && let Some(ActiveSheet::Issue(current)) = &mut this.ui.sheet
+                {
+                    if current.diff.as_ref().is_some_and(|d| d.number == n) {
+                        current.diff = None;
+                    } else {
+                        current.diff = Some(crate::model::controller::IssueDiff {
+                            number: n,
+                            response: None,
+                        });
+                        this.backend.load_issue_diff(id, current.repo.clone(), n);
+                    }
+                    cx.notify();
+                }
+            })),
+        );
+    col(6.).child(header).when_some(diff, |r, d| match d.response.as_ref() {
+        None => r.child(muted("Loading diff…", 12., p)),
+        Some(Err(message)) => r.child(toned(message.clone(), 12., Tone::Bad, p)),
+        Some(Ok(raw)) => r.child(super::super::activity::diff(raw, p, cx)),
+    })
 }
 
 fn render_issue_meta(sheet: &IssueSheetState, q: Option<&QueueEntry>, now: i64, palette: &Palette) -> Div {
@@ -53,15 +241,20 @@ fn render_issue_meta(sheet: &IssueSheetState, q: Option<&QueueEntry>, now: i64, 
         .when(sheet.paused, |r| r.child(pill("repo paused", hsla(palette.warn))));
     if let Some(entry) = q {
         badges = badges
-            .child(pill(entry.stage.as_str(), hsla(palette.ok)))
-            .when(entry.stage == drover_client::IssueStage::Parked, |r| {
-                r.child(pill("parked", hsla(palette.warn)))
-            })
+            .child(pill(
+                entry.stage.as_str(),
+                super::super::style::tone_hsla(palette, work::phase(entry.stage.as_str()).tone),
+            ))
             .when_some(entry.pr_number, |r, pr| {
-                r.child(pill(format!("PR #{pr}"), hsla(palette.cyan)))
-            })
-            .when_some(entry.lane.as_deref(), |r, lane| {
-                r.child(pill(lane.to_owned(), hsla(palette.purple)))
+                r.child(
+                    row(4.)
+                        .child(super::super::style::glyph(
+                            drover_client::icons::Icon::Pull,
+                            hsla(palette.link),
+                            14.,
+                        ))
+                        .child(pill(format!("PR #{pr}"), hsla(palette.link))),
+                )
             });
     }
     if let Some(sha) = sheet.merge_sha.as_deref() {
@@ -71,12 +264,8 @@ fn render_issue_meta(sheet: &IssueSheetState, q: Option<&QueueEntry>, now: i64, 
     if let Some(age) = sheet.merged_at.map(|ts| fmt_age(ts, now)).filter(|a| !a.is_empty()) {
         badges = badges.child(muted(format!("{age} ago"), 11.0, palette));
     }
-    badges = sheet
-        .labels
-        .iter()
-        .fold(badges, |r, lbl| r.child(pill(lbl.clone(), hsla(palette.mute))));
     col(6.0)
-        .child(fg_bold(sheet.title.clone(), 14.0, palette))
+        .child(fg_bold(sheet.title.clone(), 17.0, palette))
         .child(badges)
 }
 
@@ -104,7 +293,7 @@ fn render_issue_actions(
     let mut r = wrap_row(6.0);
 
     if let Some(entry) = q {
-        let busy = app.ui.is_issue_action_busy(&entry.repo, entry.issue);
+        let busy = app.ui.has_edits() || app.ui.is_issue_action_busy(&entry.repo, entry.issue);
         let is_first = app.ui.board.repo_queue_order(&entry.repo).first() == Some(&entry.issue);
         if actions.can_queue_act {
             r = append_active_queue_buttons(r, entry, is_first, sheet.blockers_open, busy, palette, cx);
@@ -123,10 +312,7 @@ fn render_issue_actions(
     let r_filt = repo.clone();
     r = r.child(
         btn("iss-filter-repo", format!("filter {repo}"), palette, None).on_click(cx.listener(move |this, _, _, cx| {
-            this.ui.set_repo_filter(&r_filt);
-            this.ui.queue_filter = QueueFilter::All;
-            this.ui.select_tab(Tab::Queue);
-            this.ui.close_sheet();
+            this.ui.show_repo_queue(&r_filt);
             this.persist_prefs();
             cx.notify();
         })),
@@ -293,7 +479,6 @@ fn render_blockers_editor(
 ) -> Div {
     let focused = app.ui.active_input == Some(InputTarget::IssueBlockers);
     let busy = app.ui.is_issue_action_busy(&sheet.repo, sheet.number);
-    let (repo, num, raw) = (sheet.repo.clone(), sheet.number, sheet.blockers_input.clone());
 
     row(6.0)
         .child(
@@ -317,113 +502,28 @@ fn render_blockers_editor(
         .child(
             bracket_btn("iss-blockers-set", "set", palette, false, Some(Tone::Ok), busy).on_click(cx.listener(
                 move |this, _, _, cx| {
-                    let allowed = matches!(
-                        &this.ui.sheet,
-                        Some(ActiveSheet::Issue(s))
-                            if s.repo == repo && s.number == num && this.ui.issue_sheet_actions(s).can_queue_act
-                    );
-                    if allowed && !busy && this.ui.begin_issue_action(&repo, num) {
-                        let nums = parse_blockers(&raw, num);
-                        let actor = this.ui.effective_actor().to_owned();
-                        let sheet_id = this.ui.current_sheet_id();
-                        this.backend
-                            .queue_set_blockers(repo.clone(), num, nums, actor, sheet_id);
-                        cx.notify();
+                    if !busy {
+                        this.submit_active_input(&InputTarget::IssueBlockers, cx);
                     }
                 },
             )),
         )
 }
 
-fn render_issue_checks(
-    app: &DroverApp,
-    sheet: &IssueSheetState,
-    q: Option<&QueueEntry>,
-    palette: &Palette,
-) -> Option<Div> {
-    let mut pills = Vec::new();
-    if let Some(entry) = q {
-        if let Some(v) = &entry.workflow.verify {
-            let (tone, label) = if v.pass {
-                (Tone::Ok, "verify: pass")
-            } else {
-                (Tone::Bad, "verify: fail")
-            };
-            pills.push(pill(label, tone_hsla(palette, tone)));
-        }
-        if let Some(conf) = &entry.workflow.update_conflict {
-            pills.push(pill(
-                format!("conflict ({} files)", conf.files.len()),
-                hsla(palette.bad),
-            ));
-        }
-    }
-    let mut seen_seqs = std::collections::HashSet::new();
-    for ev in app
-        .ui
-        .board
-        .snapshot
-        .events
-        .iter()
-        .chain(sheet.extra_events.iter())
-        .filter(|e| e.repo == sheet.repo && e.issue == Some(sheet.number))
-        .filter(|e| e.kind.starts_with("check") || e.kind.starts_with("gate"))
-        .filter(|e| seen_seqs.insert(e.seq))
-        .take(6)
-    {
-        let tone = if ev.kind.contains("pass") {
-            Tone::Ok
-        } else if ev.kind.contains("fail") {
-            Tone::Bad
-        } else {
-            Tone::Warn
-        };
-        pills.push(pill(ev.kind.clone(), tone_hsla(palette, tone)));
-    }
-    if pills.is_empty() {
-        return None;
-    }
-    Some(
-        col(4.0)
-            .child(section_heading("checks & gates", Tone::Cyan, palette))
-            .child(pills.into_iter().fold(wrap_row(6.0), Div::child)),
-    )
-}
-
-fn render_issue_verdicts_section(
-    app: &DroverApp,
-    sheet: &IssueSheetState,
-    q: Option<&QueueEntry>,
-    now: i64,
-    palette: &Palette,
-) -> Div {
-    let verdicts = issue_verdicts(
-        q,
-        app.ui.board.snapshot.events.iter().chain(sheet.extra_events.iter()),
-        &sheet.repo,
-        sheet.number,
-    );
-    if verdicts.is_empty() {
-        return div();
-    }
-    verdicts.iter().take(6).fold(
-        col(6.0).child(section_heading("verdicts", Tone::Purple, palette)),
-        |c, v| {
-            let age = fmt_age(v.ts, now);
-            c.child(
-                card(palette, Some(v.tone))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        between(8.0)
-                            .child(pill(format!("{} · {}", v.kind, v.verdict), tone_hsla(palette, v.tone)))
-                            .when(!age.is_empty(), |r| r.child(muted(age, 11.0, palette))),
-                    )
-                    .when(!v.body.is_empty(), |b| b.child(fg(v.body.clone(), 12.0, palette))),
-            )
-        },
-    )
+fn render_verdict(id: &str, v: &VerdictEntry, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
+    let age = fmt_age(v.ts, now_unix_secs());
+    card(palette, Some(v.tone))
+        .flex()
+        .flex_col()
+        .gap(px(7.))
+        .child(
+            between(8.)
+                .child(pill(format!("{} · {}", v.kind, v.verdict), tone_hsla(palette, v.tone)))
+                .when(!age.is_empty(), |r| r.child(muted(age, 11., palette))),
+        )
+        .when(!v.body.is_empty(), |b| {
+            b.child(rich_text(format!("verdict-{id}"), &v.body, palette, cx))
+        })
 }
 
 pub(crate) fn render_new_issue_sheet(
@@ -599,8 +699,17 @@ pub(crate) fn render_backlog_sheet(
         })),
     );
 
+    let stack =
+        stack.child(row(8.).child(
+            chip("bl-spike", "Spike · 30 min", palette, state.spike).on_click(cx.listener(|this, _, _, cx| {
+                if let Some(ActiveSheet::Backlog(current)) = &mut this.ui.sheet {
+                    current.spike = !current.spike;
+                    cx.notify();
+                }
+            })),
+        ));
     if state.loading {
-        return stack.child(empty_line("loading backlog…", palette));
+        return stack.child(empty_line("Loading backlog…", palette));
     }
     if let Some(err) = &state.error {
         return stack.child(toned(err.clone(), 12.0, Tone::Bad, palette));
@@ -609,35 +718,31 @@ pub(crate) fn render_backlog_sheet(
     if filtered.is_empty() {
         return stack.child(empty_line("no unqueued open issues in this repo", palette));
     }
-    filtered.into_iter().fold(stack, |c, issue| {
-        c.child(render_backlog_row(
-            &state.repo,
-            issue,
-            state.enqueuing.contains(&issue.number),
-            state.queued_now.contains(&issue.number),
-            palette,
-            cx,
-        ))
-    })
+    filtered
+        .into_iter()
+        .fold(stack, |c, issue| c.child(render_backlog_row(state, issue, palette, cx)))
 }
 
 fn render_backlog_row(
-    repo_name: &str,
+    state: &BacklogSheetState,
     issue: &drover_client::HostIssue,
-    enqueuing: bool,
-    queued: bool,
     palette: &Palette,
     cx: &mut Context<DroverApp>,
 ) -> gpui::Stateful<Div> {
-    let (repo, repo_enq, num) = (repo_name.to_owned(), repo_name.to_owned(), issue.number);
+    let (repo, repo_enq, num) = (state.repo.clone(), state.repo.clone(), issue.number);
+    let enqueuing = state.enqueuing.contains(&num);
+    let queued = state.queued_now.contains(&num);
+    let spike = state.spike;
     let click_issue = issue.clone();
     let disabled = enqueuing || queued;
     let label = if enqueuing {
         "queuing…"
     } else if queued {
-        "queued"
+        "Queued"
+    } else if spike {
+        "Queue spike"
     } else {
-        "enqueue"
+        "Queue"
     };
     list_row(format!("bl-{repo}-{num}"), palette)
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -648,8 +753,9 @@ fn render_backlog_row(
         .child(
             row(8.0)
                 .flex_1()
-                .child(muted(format!("#{num}"), 12.0, palette))
-                .child(fg(issue.title.clone(), 12.0, palette)),
+                .min_w(px(0.))
+                .child(glyph(Icon::Inbox, hsla(palette.mute), 16.))
+                .child(headline(&format!("{}#{num}", state.repo), &issue.title, false, palette)),
         )
         .child(
             bracket_btn(format!("bl-enq-{num}"), label, palette, false, Some(Tone::Ok), disabled).on_click(
@@ -657,7 +763,10 @@ fn render_backlog_row(
                     cx.stop_propagation();
                     if !disabled && this.ui.begin_backlog_enqueue(&repo_enq, num) {
                         let actor = this.ui.effective_actor().to_owned();
-                        this.backend.queue_add(repo_enq.clone(), num, actor, None);
+                        this.backend.enqueue(
+                            drover_client::QueueAddRequest::backlog(repo_enq.clone(), num, actor, spike),
+                            None,
+                        );
                         cx.notify();
                     }
                 }),

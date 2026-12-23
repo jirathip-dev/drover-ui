@@ -49,6 +49,7 @@ impl ClientError {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl From<reqwest::Error> for ClientError {
     fn from(err: reqwest::Error) -> Self {
         if err.is_builder() {
@@ -71,6 +72,7 @@ impl From<serde_json::Error> for ClientError {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn is_offline_error(err: &(dyn std::error::Error + 'static)) -> bool {
     let mut current = Some(err);
     while let Some(source) = current {

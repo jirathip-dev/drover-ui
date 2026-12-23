@@ -12,15 +12,35 @@ use crate::model::theme::Palette;
 
 use super::DroverApp;
 use super::style::{
-    bracket_btn, btn, chip, col, disclosure_heading, empty_line, fg_bold, hsla, list_row, muted, pill, section_heading,
+    bracket_btn, btn, col, disclosure_heading, empty_line, fg_bold, hsla, list_row, muted, pill, section_heading,
     tone_hsla, toned, wrap_row,
 };
 
-pub(crate) fn render_jobs_tab(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
+pub(crate) fn render_jobs_sheet(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
+    let expanded = app.ui.fleet_actions_open;
+    col(10.)
+        .child(super::sheets::sheet_search(
+            app,
+            "Filter jobs or repositories",
+            palette,
+            cx,
+        ))
+        .child(job_list(app, palette, cx))
+        .child(
+            disclosure_heading("fleet-actions", "Fleet actions", expanded, Tone::Muted, palette).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.ui.fleet_actions_open = !this.ui.fleet_actions_open;
+                    this.ui.confirm_op = None;
+                    cx.notify();
+                },
+            )),
+        )
+        .when(expanded, |r| r.child(render_fleet_ops_bar(app, palette, cx)))
+}
+
+fn job_list(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let now = now_unix_secs();
-    let mut body = col(8.0)
-        .child(fg_bold("jobs & fleet ops", 14.0, palette))
-        .child(render_fleet_ops_bar(app, palette, cx));
+    let mut body = col(8.0);
 
     let Some(jobs) = app.ui.board.snapshot.jobs.as_deref() else {
         let msg = app.ui.board.snapshot.jobs_error.as_deref().map_or_else(
@@ -40,18 +60,28 @@ pub(crate) fn render_jobs_tab(app: &DroverApp, palette: &Palette, cx: &mut Conte
     if jobs.is_empty() {
         return body.child(empty_line("no scheduled jobs configured", palette));
     }
-    let (active_groups, paused_groups) = group_jobs_by_repo(
+    let (mut active_groups, mut paused_groups) = group_jobs_by_repo(
         jobs,
         app.ui.known_repos(),
         &app.ui.board.snapshot.lanes,
         &app.ui.job_running,
         now,
     );
-    body = body.child(render_job_repo_chips(app, &active_groups, palette, cx));
-    for group in active_groups
-        .iter()
-        .filter(|g| app.ui.repo_filter.is_empty() || g.repo == app.ui.repo_filter)
-    {
+    let query = app.ui.sheet_search.trim().to_lowercase();
+    for groups in [&mut active_groups, &mut paused_groups] {
+        groups.retain_mut(|group| {
+            group.jobs.retain(|job| {
+                [&group.repo, &job.job, &job.kind, &job.status]
+                    .iter()
+                    .any(|s| s.to_lowercase().contains(&query))
+            });
+            !group.jobs.is_empty()
+        });
+        if let Some(i) = groups.iter().position(|g| g.repo == app.ui.repo_filter) {
+            body = body.child(render_repo_job_group(app, &groups.remove(i), now, palette, cx));
+        }
+    }
+    for group in &active_groups {
         body = body.child(render_repo_job_group(app, group, now, palette, cx));
     }
     if !paused_groups.is_empty() {
@@ -61,61 +91,48 @@ pub(crate) fn render_jobs_tab(app: &DroverApp, palette: &Palette, cx: &mut Conte
 }
 
 fn render_fleet_ops_bar(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    const OPS: [(&str, &str); 4] = [
-        ("housekeep", "housekeep"),
-        ("mirror", "mirror"),
-        ("watch", "watch"),
-        ("run-due", "run due"),
+    const OPS: [(&str, &str); 5] = [
+        ("drive", "Drive"),
+        ("housekeep", "Housekeep"),
+        ("mirror", "Mirror sync"),
+        ("watch", "Mirror watch"),
+        ("run-due", "Run due jobs"),
     ];
     OPS.into_iter().fold(wrap_row(6.0), |r, (op_id, label)| {
-        let busy = app.ui.ops_busy.contains(op_id);
-        let btn_label = if busy { format!("{label}…") } else { label.to_owned() };
-        r.child(
-            bracket_btn(format!("op-{op_id}"), btn_label, palette, false, Some(Tone::Cyan), busy).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    if this.ui.ops_busy.insert(op_id.to_owned()) {
-                        this.backend.run_fleet_op(op_id.to_owned(), label.to_owned());
-                        cx.notify();
-                    }
-                }),
-            ),
-        )
-    })
-}
-
-fn render_job_repo_chips(
-    app: &DroverApp,
-    groups: &[RepoJobGroup<'_>],
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> Div {
-    let mut r = wrap_row(6.0).child(
-        chip("jrepo-all", "all repos", palette, app.ui.repo_filter.is_empty()).on_click(cx.listener(
-            |this, _, _, cx| {
-                this.ui.clear_repo_filter();
-                cx.notify();
-            },
-        )),
-    );
-    for g in groups {
-        let label = if g.running > 0 {
-            format!("{} {}▶", g.repo, g.running)
-        } else if g.due > 0 {
-            format!("{} {} due", g.repo, g.due)
+        let busy = app.ui.ops_busy.contains(op_id) || (op_id == "drive" && app.ui.drive_busy);
+        let confirm = app.ui.confirm_op == Some(op_id);
+        let scope = (!app.ui.repo_filter.is_empty() && op_id != "housekeep").then(|| app.ui.repo_filter.clone());
+        let text = if confirm {
+            format!("Confirm {label} · {}", scope.as_deref().unwrap_or("all repos"))
+        } else if busy {
+            format!("{label}…")
         } else {
-            g.repo.clone()
+            label.to_owned()
         };
-        let repo = g.repo.clone();
-        r = r.child(
-            chip(format!("jrepo-{repo}"), label, palette, app.ui.repo_filter == g.repo).on_click(cx.listener(
+        r.child(
+            bracket_btn(format!("op-{op_id}"), text, palette, confirm, Some(Tone::Accent), busy).on_click(cx.listener(
                 move |this, _, _, cx| {
-                    this.ui.toggle_repo_filter(&repo);
+                    if busy {
+                        return;
+                    }
+                    if confirm {
+                        this.ui.confirm_op = None;
+                        if op_id == "drive" {
+                            if this.ui.begin_drive() {
+                                this.backend.drive(scope.clone());
+                            }
+                        } else if this.ui.ops_busy.insert(op_id.to_owned()) {
+                            this.backend
+                                .run_fleet_op(op_id.to_owned(), label.to_owned(), scope.clone());
+                        }
+                    } else {
+                        this.ui.confirm_op = Some(op_id);
+                    }
                     cx.notify();
                 },
             )),
-        );
-    }
-    r
+        )
+    })
 }
 
 fn render_repo_job_group(
@@ -184,7 +201,21 @@ fn render_job_row(
             });
             cx.notify();
         }))
-        .child(render_job_row_info(job, &eff, &timing, palette, cx))
+        .child(render_job_row_info(
+            job,
+            &eff,
+            &timing,
+            app.fresh()
+                && !job.repo_paused
+                && eff.is_running
+                && drover_client::presentation::fleet::job_moving(
+                    &app.ui.board.snapshot,
+                    eff.active_lane.as_deref(),
+                    true,
+                ),
+            palette,
+            cx,
+        ))
         .child({
             let is_running = eff.is_running;
             bracket_btn(
@@ -209,12 +240,18 @@ fn render_job_row_info(
     job: &JobInfo,
     eff: &EffectiveJobStatus,
     timing: &JobTiming,
+    moving: bool,
     palette: &Palette,
     cx: &mut Context<DroverApp>,
 ) -> Div {
     let cadence = fmt_cadence(job.interval_secs);
     let mut top = wrap_row(6.0)
-        .child(toned("●", 12.0, eff.tone, palette))
+        .child(super::style::signal(
+            &format!("job-{}-{}", job.repo, job.job),
+            tone_hsla(palette, eff.tone),
+            moving,
+            cx,
+        ))
         .child(fg_bold(job.job.clone(), 12.0, palette))
         .child(pill(eff.status.to_owned(), tone_hsla(palette, eff.tone)))
         .when_some(job_tone_tag(job), |r, (lbl, t)| {

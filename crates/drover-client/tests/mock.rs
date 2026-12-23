@@ -44,6 +44,13 @@ pub struct MockState {
     pub events_hit_notify: tokio::sync::Notify,
     pub events_started: Mutex<Option<tokio::sync::oneshot::Sender<usize>>>,
     pub events_release: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    pub lane_role: Mutex<Option<String>>,
+    pub lane_since: Mutex<Option<i64>>,
+    pub lane_controls: AtomicUsize,
+    pub epic_issues: AtomicBool,
+    pub closed_issue_hits: AtomicUsize,
+    pub closed_issues_fail: AtomicBool,
+    pub event_kinds: Mutex<Vec<Option<String>>>,
 }
 
 pub async fn start_mock() -> (String, Arc<MockState>) {
@@ -75,6 +82,7 @@ pub async fn start_mock() -> (String, Arc<MockState>) {
         .route("/api/v1/jobs", get(jobs))
         .route("/api/v1/jobs/{repo}/{job}/run", post(job_run))
         .route("/api/v1/stream", get(sse_stream))
+        .merge(auxiliary_routes())
         .with_state(state.clone());
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -83,6 +91,25 @@ pub async fn start_mock() -> (String, Arc<MockState>) {
         axum::serve(listener, app).await.ok();
     });
     (format!("http://{addr}"), state)
+}
+
+fn auxiliary_routes() -> Router<Arc<MockState>> {
+    let op = |name: &'static str| post(move || async move { Json(json!({ "op": name })) });
+    Router::new()
+        .route("/api/v1/repos/{repo}/pulls/{number}/ready", post(pr_ready))
+        .route(
+            "/api/v1/push/vapid-key",
+            get(|| async { Json(json!({ "key": "vapid-pub" })) }),
+        )
+        .route(
+            "/api/v1/push/subscribe",
+            post(|| async { Json(json!({ "subscribed": true })) })
+                .delete(|| async { Json(json!({ "subscribed": false })) }),
+        )
+        .route("/api/v1/ops/housekeep", op("housekeep"))
+        .route("/api/v1/ops/mirror-sync", op("mirror-sync"))
+        .route("/api/v1/ops/mirror-watch", op("mirror-watch"))
+        .route("/api/v1/ops/jobs-run", op("jobs-run"))
 }
 
 async fn health(State(st): State<Arc<MockState>>, headers: HeaderMap) -> Json<Value> {
@@ -179,10 +206,12 @@ async fn ok_handler() -> Json<Value> {
     Json(json!({ "ok": true }))
 }
 
-async fn lanes() -> Json<Value> {
+async fn lanes(State(st): State<Arc<MockState>>) -> Json<Value> {
+    let role = st.lane_role.lock().await.clone().unwrap_or_else(|| "impl".to_owned());
+    let since = st.lane_since.lock().await.unwrap_or(1_700_000_000);
     Json(json!([{
-        "name": "drv-drover-ui-49-impl", "repo": "drover-ui", "issue": 49, "role": "impl",
-        "state": "working", "cwd": "/tmp/wt", "tok_s": 55, "cpu_pct": 42
+        "name": "drv-drover-ui-49-impl", "repo": "drover-ui", "issue": 49, "role": role,
+        "state": "working", "cwd": "/tmp/wt", "tok_s": 55, "cpu_pct": 42, "since": since
     }]))
 }
 
@@ -190,18 +219,21 @@ async fn lane_tail(Path(name): Path<String>) -> Json<Value> {
     Json(json!({ "name": name, "tail": "compiling drover-client\n" }))
 }
 
-async fn lane_stop(Path(name): Path<String>) -> Json<Value> {
+async fn lane_stop(State(st): State<Arc<MockState>>, Path(name): Path<String>) -> Json<Value> {
+    st.lane_controls.fetch_add(1, Ordering::SeqCst);
     Json(json!({ "ok": true, "name": name, "action": "stop" }))
 }
 
-async fn lane_kill(Path(name): Path<String>) -> Json<Value> {
+async fn lane_kill(State(st): State<Arc<MockState>>, Path(name): Path<String>) -> Json<Value> {
+    st.lane_controls.fetch_add(1, Ordering::SeqCst);
     Json(json!({ "ok": true, "name": name, "action": "kill" }))
 }
 
 async fn asks() -> Json<Value> {
     Json(json!([{
         "id": "ask-1", "repo": "drover-ui", "issue": 49, "kind": "owner",
-        "question": "Ship Wave 1?", "options": ["Yes", "Hold"], "status": "open", "created_at": 1_700_000_000
+        "question": "Ship Wave 1?", "options": ["Yes", "Hold"], "status": "open", "created_at": 1_700_000_000,
+        "images": ["/work/docs/design/mockup.png", "/work/../.env", "/work/docs/home é.png"]
     }]))
 }
 
@@ -217,16 +249,25 @@ async fn ask_answer(Path(id): Path<String>, Json(body): Json<Value>) -> Result<J
     })))
 }
 
-async fn ask_image() -> impl IntoResponse {
+async fn ask_image(Path((_, name)): Path<(String, String)>) -> impl IntoResponse {
+    if !["mockup.png", "home é.png"].contains(&name.as_str()) {
+        return (StatusCode::NOT_FOUND, [("content-type", "image/png")], Vec::new());
+    }
     (StatusCode::OK, [("content-type", "image/png")], vec![137u8, 80, 78, 71])
+}
+
+async fn pr_ready(Path((repo, number)): Path<(String, u64)>) -> Json<Value> {
+    Json(json!({ "ok": true, "repo": repo, "number": number }))
 }
 
 #[derive(Deserialize)]
 struct EventsQ {
     limit: Option<usize>,
+    kind: Option<String>,
 }
 
 async fn events(State(st): State<Arc<MockState>>, Query(q): Query<EventsQ>) -> Json<Value> {
+    st.event_kinds.lock().await.push(q.kind.clone());
     st.events_hits.fetch_add(1, Ordering::SeqCst);
     st.events_hit_notify.notify_waiters();
     if let Some(tx) = st.events_started.lock().await.take()
@@ -243,10 +284,38 @@ async fn events(State(st): State<Arc<MockState>>, Query(q): Query<EventsQ>) -> J
     }]))
 }
 
-async fn issues() -> Json<Value> {
-    Json(json!([{
-        "repo": "drover-ui", "paused": false, "number": 49, "title": "Wave 1", "state": "open", "queued": true
-    }]))
+#[derive(Deserialize)]
+struct IssuesQ {
+    open: Option<bool>,
+}
+
+async fn issues(State(st): State<Arc<MockState>>, Query(q): Query<IssuesQ>) -> impl IntoResponse {
+    let labels = if st.epic_issues.load(Ordering::SeqCst) {
+        json!(["epic:wave"])
+    } else {
+        json!([])
+    };
+    let open = json!({
+        "repo": "drover-ui", "paused": false, "number": 49, "title": "Wave 1", "state": "open", "queued": true,
+        "labels": labels
+    });
+    if q.open == Some(false) {
+        st.closed_issue_hits.fetch_add(1, Ordering::SeqCst);
+        if st.closed_issues_fail.load(Ordering::SeqCst) {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "issues offline" })),
+            )
+                .into_response();
+        }
+        return Json(json!([
+            open,
+            {"repo": "drover-ui", "number": 40, "title": "Wave 0", "state": "closed", "labels": ["epic:wave"]},
+            {"repo": "drover-ui", "number": 41, "title": "Other", "state": "closed", "labels": []}
+        ]))
+        .into_response();
+    }
+    Json(json!([open])).into_response()
 }
 
 async fn repo_pause(Path(repo): Path<String>, Json(body): Json<Value>) -> Json<Value> {

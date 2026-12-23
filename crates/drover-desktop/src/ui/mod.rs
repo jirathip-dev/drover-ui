@@ -1,8 +1,10 @@
+mod activity;
 mod events;
 mod input;
 mod jobs;
 mod lanes;
 mod queue;
+mod queue_links;
 mod sheets;
 mod shell;
 mod style;
@@ -21,7 +23,7 @@ use std::time::Duration;
 
 use crate::model::backend::{BackendEvent, DesktopBackend, SessionEvent};
 use crate::model::config::{LaunchConfig, Tab, save_prefs_if_allowed};
-use crate::model::controller::{ActiveSheet, BacklogSheetState, EventSheetState, LaneTailState, UiState};
+use crate::model::controller::{ActiveSheet, BacklogSheetState, EventSheetState, UiState};
 use crate::model::fmt::board::event_pr_number;
 use crate::model::fmt::{Tone, now_unix_secs, parse_blockers};
 use crate::model::keys::{KeyAction, KeyContext, KeyInput, map_key};
@@ -49,7 +51,7 @@ pub(crate) fn launch(config: LaunchConfig) -> Result<(), String> {
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some("drover".into()),
+                title: Some("Drover".into()),
                 ..TitlebarOptions::default()
             }),
             ..WindowOptions::default()
@@ -81,6 +83,9 @@ pub(crate) struct DroverApp {
     pub(crate) prefs_can_persist: bool,
     focus_handle: FocusHandle,
     snooze_timer: Option<Task<()>>,
+    last_snapshot: Option<std::time::Instant>,
+    stale_timer: Option<Task<()>>,
+    activity: activity::Activity,
 }
 
 impl DroverApp {
@@ -94,6 +99,13 @@ impl DroverApp {
     ) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
+        sync_motion(cx);
+        cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                sync_motion(cx);
+            }
+        })
+        .detach();
         if let Some(mut rx) = backend.take_event_receiver() {
             cx.spawn(async move |weak, cx| {
                 while let Some(ev) = rx.recv().await {
@@ -135,6 +147,9 @@ impl DroverApp {
             prefs_can_persist,
             focus_handle,
             snooze_timer: None,
+            last_snapshot: None,
+            stale_timer: None,
+            activity: activity::Activity::default(),
         };
         if let Some(bundle) = app_bundle.as_deref() {
             drop(acknowledge_startup_if_pending(bundle));
@@ -244,14 +259,9 @@ impl DroverApp {
     }
 
     pub(crate) fn open_lane_tail(&mut self, name: String, cx: &mut Context<Self>) {
-        let sheet_id = self.ui.open_sheet(ActiveSheet::LaneTail(LaneTailState {
-            name: name.clone(),
-            loading: true,
-            tail: None,
-            error: None,
-            kill_confirm: false,
-        }));
-        self.backend.load_lane_tail(sheet_id, name);
+        let sheet_id = self.ui.open_lane_tail(name.clone());
+        self.watch_tail(sheet_id, cx);
+        self.backend.load_lane_tail(sheet_id, name, 140);
         cx.notify();
     }
 
@@ -267,6 +277,7 @@ impl DroverApp {
 
     pub(crate) fn select_backlog_repo(&mut self, repo: String, cx: &mut Context<Self>) {
         let sheet_id = self.ui.open_sheet(ActiveSheet::Backlog(BacklogSheetState {
+            spike: false,
             repo: repo.clone(),
             search: String::new(),
             loading: true,
@@ -351,6 +362,22 @@ impl DroverApp {
         cx.notify();
     }
 
+    fn fresh(&self) -> bool {
+        let b = &self.ui.board;
+        b.connection == drover_client::ConnectionState::Live
+            && !b.stale
+            && b.last_error.is_none()
+            && self.last_snapshot.is_some_and(|t| t.elapsed() < snapshot_lifetime())
+    }
+
+    fn received_snapshot(&mut self, cx: &mut Context<Self>) {
+        self.last_snapshot = Some(std::time::Instant::now());
+        self.stale_timer = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(snapshot_lifetime()).await;
+            drop(weak.update(cx, |_, cx| cx.notify()));
+        }));
+    }
+
     fn on_backend_event(&mut self, msg: SessionEvent, cx: &mut Context<Self>) {
         match msg.event {
             BackendEvent::UpdateStateChanged(state) => {
@@ -368,7 +395,15 @@ impl DroverApp {
                     return;
                 }
                 match event {
-                    BackendEvent::BoardUpdated(state) => self.ui.apply_board_update(*state),
+                    BackendEvent::BoardUpdated(state) => {
+                        if !state.stale
+                            && state.snapshot.fetched_at > 0
+                            && state.snapshot.fetched_at != self.ui.board.snapshot.fetched_at
+                        {
+                            self.received_snapshot(cx);
+                        }
+                        self.ui.apply_board_update(*state);
+                    }
                     BackendEvent::RefreshDone => self.ui.loading = false,
                     BackendEvent::OlderEventsLoaded(resp) => self.ui.apply_older_events_response(resp),
                     BackendEvent::SetupRefreshed {
@@ -392,8 +427,21 @@ impl DroverApp {
         cx.notify();
     }
 
+    fn finish_ready(&mut self, repo: &str, number: u64, result: Result<(), String>) {
+        self.ui.ready_pending.remove(&(repo.to_owned(), number));
+        match result {
+            Ok(()) => self
+                .ui
+                .show_toast(format!("{repo} PR #{number} ready for review"), Tone::Ok),
+            Err(reason) => self.ui.show_toast(reason, Tone::Bad),
+        }
+    }
+
     fn handle_action_or_sheet_event(&mut self, event: BackendEvent) {
         match event {
+            BackendEvent::ReadyFinished { repo, number, result } => {
+                self.finish_ready(&repo, number, result);
+            }
             BackendEvent::AskAnswerFinished { ask_id, result } => {
                 self.ui.finish_ask_answer(&ask_id, result);
             }
@@ -453,13 +501,20 @@ impl DroverApp {
     fn handle_sheet_or_lightbox_event(&mut self, event: BackendEvent) {
         match event {
             BackendEvent::LaneTailLoaded { sheet_id, name, result } => {
-                self.ui.handle_lane_tail_loaded(sheet_id, &name, result);
+                self.receive_tail(sheet_id, &name, result);
             }
             BackendEvent::BacklogLoaded { sheet_id, repo, result } => {
                 self.ui.handle_backlog_loaded(sheet_id, &repo, result);
             }
             BackendEvent::EventPrLoaded { sheet_id, seq, result } => {
                 self.ui.handle_event_pr_loaded(sheet_id, seq, result);
+            }
+            BackendEvent::IssueDiffLoaded {
+                sheet_id,
+                number,
+                result,
+            } => {
+                self.ui.handle_issue_diff_loaded(sheet_id, number, result);
             }
             BackendEvent::EventDiffLoaded { sheet_id, seq, result } => {
                 self.ui.handle_event_diff_loaded(sheet_id, seq, result);
@@ -491,12 +546,12 @@ impl DroverApp {
         self.ui.prune_stale_input();
         let key = event.keystroke.key.as_str();
         let mods = &event.keystroke.modifiers;
-        if let Some(target) = self.ui.active_input.clone() {
-            if key.eq_ignore_ascii_case("escape") {
-                self.ui.clear_input();
-                cx.notify();
-                return;
-            }
+        if self.ui.confirm_discard && !key.eq_ignore_ascii_case("escape") {
+            return;
+        }
+        if let Some(target) = self.ui.active_input.clone()
+            && !key.eq_ignore_ascii_case("escape")
+        {
             if key.eq_ignore_ascii_case("enter") && !target.is_multiline() {
                 self.submit_active_input(&target, cx);
                 return;
@@ -528,7 +583,7 @@ impl DroverApp {
             meta: mods.platform,
         };
         let ctx = KeyContext {
-            typing: false,
+            typing: self.ui.active_input.is_some(),
             lightbox_open: self.ui.lightbox.is_some(),
             sheet_open: self.ui.sheet.is_some(),
         };
@@ -547,7 +602,17 @@ impl DroverApp {
                     let repo = s.repo.clone();
                     let num = s.number;
                     let nums = parse_blockers(&s.blockers_input, num);
-                    if self.ui.begin_issue_action(&repo, num) {
+                    let changed = self
+                        .ui
+                        .find_queue_entry(&repo, num)
+                        .is_none_or(|q| q.blocked_by != parse_blockers(&s.original_blockers, num));
+                    if changed {
+                        self.ui
+                            .show_toast("Dependencies changed. Reopen the issue to edit them.", Tone::Warn);
+                    } else if nums.is_empty() && !s.blockers_input.trim().is_empty() {
+                        self.ui
+                            .show_toast("Enter valid issue numbers or clear the field", Tone::Warn);
+                    } else if self.ui.begin_issue_action(&repo, num) {
                         let actor = self.ui.effective_actor().to_owned();
                         let sheet_id = self.ui.current_sheet_id();
                         self.backend.queue_set_blockers(repo, num, nums, actor, sheet_id);
@@ -562,7 +627,7 @@ impl DroverApp {
             InputTarget::SettingsUrl | InputTarget::SettingsToken | InputTarget::SettingsActor => {
                 self.submit_settings(cx);
             }
-            InputTarget::Search | InputTarget::BacklogSearch | InputTarget::NewIssueBody => {
+            InputTarget::Search | InputTarget::SheetSearch | InputTarget::BacklogSearch | InputTarget::NewIssueBody => {
                 self.ui.clear_input();
                 cx.notify();
             }
@@ -595,6 +660,7 @@ impl DroverApp {
     fn input_buffer_mut(&mut self, target: &InputTarget) -> Option<&mut String> {
         match target {
             InputTarget::Search => Some(&mut self.ui.search),
+            InputTarget::SheetSearch => Some(&mut self.ui.sheet_search),
             InputTarget::BacklogSearch => match &mut self.ui.sheet {
                 Some(ActiveSheet::Backlog(b)) => Some(&mut b.search),
                 _ => None,
@@ -657,8 +723,12 @@ impl DroverApp {
                 self.backend.refresh();
             }
             KeyAction::BlurInput => self.ui.clear_input(),
-            KeyAction::CloseSheet => self.ui.close_sheet(),
-            KeyAction::CloseLightbox => self.ui.lightbox = None,
+            KeyAction::CloseSheet | KeyAction::CloseLightbox => self.ui.dismiss(),
+            KeyAction::OpenJobs => {
+                self.ui.select_tab(Tab::Queue);
+                self.ui.open_sheet(ActiveSheet::Jobs);
+                self.persist_prefs();
+            }
             KeyAction::LightboxPrev => {
                 self.step_lightbox(-1, cx);
                 return;
@@ -675,6 +745,7 @@ impl DroverApp {
 impl Render for DroverApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::model::theme::SchemeId;
+        self.reclaim_tail();
         let palette = if self.ui.prefs.scheme == SchemeId::System
             && matches!(
                 window.appearance(),
@@ -685,10 +756,9 @@ impl Render for DroverApp {
             self.ui.palette()
         };
         let main_body = match self.ui.prefs.tab {
-            Tab::Queue => queue::render_queue_tab(self, &palette, cx),
+            Tab::Queue => queue::render_queue_tab(self, &palette, window.viewport_size().width <= px(560.), cx),
             Tab::Events => events::render_events_tab(self, &palette, cx),
             Tab::Lanes => lanes::render_lanes_tab(self, &palette, cx),
-            Tab::Jobs => jobs::render_jobs_tab(self, &palette, cx),
         };
 
         let mut root = div()
@@ -702,7 +772,6 @@ impl Render for DroverApp {
             .flex()
             .flex_col()
             .child(shell::render_header(self, &palette, cx))
-            .child(shell::render_nav(self, &palette, cx))
             .child(shell::render_banners(self, &palette, cx))
             .child(
                 div()
@@ -715,16 +784,42 @@ impl Render for DroverApp {
                     .py(px(12.0))
                     .flex()
                     .flex_col()
-                    .when_some(shell::render_asks_banner(self, &palette, cx), ParentElement::child)
                     .child(main_body.flex_shrink_0()),
             );
 
         if let Some(sheet) = sheets::render_active_sheet(self, &palette, cx) {
             root = root.child(sheet);
         }
+        if self.ui.confirm_discard {
+            root = root.child(sheets::render_discard(&palette, cx));
+        }
         if let Some(lb) = &self.ui.lightbox {
             root = root.child(sheets::render_lightbox(lb, &palette, cx));
         }
         root
     }
+}
+
+fn snapshot_lifetime() -> Duration {
+    Duration::from_secs(u64::try_from(drover_client::presentation::fleet::STALE_SECONDS).unwrap_or_default())
+}
+fn sync_motion(cx: &mut Context<DroverApp>) {
+    let read = cx.background_executor().spawn(async {
+        std::process::Command::new("/usr/bin/defaults")
+            .args(["read", "com.apple.universalaccess", "reduceMotion"])
+            .output()
+            .is_ok_and(|out| {
+                out.status.success() && matches!(String::from_utf8_lossy(&out.stdout).trim(), "1" | "true" | "YES")
+            })
+    });
+    cx.spawn(async move |weak, cx| {
+        let reduce = read.await;
+        drop(weak.update(cx, |_, cx| {
+            if cx.reduce_motion() != reduce {
+                cx.set_reduce_motion(reduce);
+                cx.notify();
+            }
+        }));
+    })
+    .detach();
 }

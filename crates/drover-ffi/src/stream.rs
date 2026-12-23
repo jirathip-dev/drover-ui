@@ -67,3 +67,44 @@ impl Subscription {
         Ok(Arc::new(Self { task: abort, gate }))
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "unit tests fail loudly on unexpected errors")]
+mod tests {
+    use std::time::Duration;
+
+    use drover_client::ClientConfig;
+
+    use super::*;
+
+    struct Silent;
+
+    impl BoardListener for Silent {
+        fn on_state(&self, _: FfiBoardState) {}
+        fn on_connection(&self, _: FfiConnectionState) {}
+        fn on_event(&self, _: FfiStreamEvent) {}
+        fn on_end(&self, _: Option<FfiError>) {}
+    }
+
+    #[tokio::test]
+    async fn dropping_a_live_subscription_stops_its_stream_task() {
+        let mut config = ClientConfig::new("http://127.0.0.1:9");
+        config.retry_ms = 60_000;
+        let client = DroverClient::new(config).unwrap();
+        let options = WatchOptions {
+            done_hours: 24,
+            events_limit: 10,
+        };
+        let sub = Subscription::start(client, Arc::default(), None, options, Arc::new(Silent)).unwrap();
+        assert!(!sub.is_finished());
+        let task = sub.task.clone();
+        drop(sub);
+        let stopped = tokio::time::timeout(Duration::from_secs(5), async {
+            while !task.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(stopped.is_ok());
+    }
+}

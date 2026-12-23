@@ -47,14 +47,15 @@ internal struct EventDetailSheet: View {
                             if let verdict = parsed.verdict {
                                 TagBadge(text: verdict, tone: parsed.verdictTone, filled: true)
                             }
-                            Text(summary)
+                            ActivityText(summary)
                                 .ui(14, .regular, look)
                                 .foregroundStyle(look.palette.foreground)
                                 .textSelection(.enabled)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .panelCard(look, radius: 12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, Metrics.row)
+                        .overlay(alignment: .bottom) { RowRule() }
                     } else if let verdict = parsed.verdict {
                         TagBadge(text: verdict, tone: parsed.verdictTone, filled: true)
                     }
@@ -62,14 +63,14 @@ internal struct EventDetailSheet: View {
                     if let answer = parsed.answer {
                         VStack(alignment: .leading, spacing: 6) {
                             if let question = parsed.question {
-                                Text(question)
+                                ActivityText(question)
                                     .ui(13, .medium, look)
                                     .foregroundStyle(look.palette.mute)
                             }
                             HStack(spacing: 6) {
                                 Image(systemName: "checkmark.circle.fill")
                                     .foregroundStyle(look.palette.green)
-                                Text(answer)
+                                ActivityText(answer)
                                     .ui(14, .semibold, look)
                                     .foregroundStyle(look.palette.foreground)
                             }
@@ -85,8 +86,8 @@ internal struct EventDetailSheet: View {
 
                     if !parsed.gates.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("GATES")
-                                .mono(11, .bold)
+                            Text("Gates")
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(look.palette.mute)
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 6)], alignment: .leading, spacing: 6) {
                                 ForEach(parsed.gates) { gate in
@@ -94,14 +95,15 @@ internal struct EventDetailSheet: View {
                                 }
                             }
                         }
-                        .padding(12)
-                        .panelCard(look, radius: 12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, Metrics.row)
+                        .overlay(alignment: .bottom) { RowRule() }
                     }
 
                     if !parsed.facts.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("DETAILS")
-                                .mono(11, .bold)
+                            Text("Details")
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(look.palette.mute)
                             ForEach(parsed.facts) { fact in
                                 HStack(alignment: .top, spacing: 10) {
@@ -117,8 +119,9 @@ internal struct EventDetailSheet: View {
                                 }
                             }
                         }
-                        .padding(12)
-                        .panelCard(look, radius: 12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, Metrics.row)
+                        .overlay(alignment: .bottom) { RowRule() }
                     }
 
                     if let prNum = parsed.prNumber {
@@ -135,10 +138,11 @@ internal struct EventDetailSheet: View {
                         }
                         .background(look.palette.background, in: RoundedRectangle(cornerRadius: look.radius(8)))
                     }
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(look.palette.mute)
-                    .padding(12)
-                    .panelCard(look, radius: 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, Metrics.row)
+                    .overlay(alignment: .bottom) { RowRule() }
                 }
                 .padding(16)
             }
@@ -159,21 +163,23 @@ internal struct EventDetailSheet: View {
     private var metaHeader: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                TagBadge(text: event.kind, tone: .accent, filled: true)
+                Text(event.kind.replacingOccurrences(of: "-", with: " ")).font(.subheadline.weight(.medium))
+                    .foregroundStyle(eventTone(kind: event.kind).color(look.palette))
                 Text(event.issue.map { "\(event.repo)#\($0)" } ?? event.repo)
-                    .mono(13, .bold)
-                    .foregroundStyle(look.palette.foreground)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(look.palette.link)
                 Spacer()
                 Text(Formatting.relativeAge(from: event.ts, now: model.referenceNow))
                     .mono(11)
                     .foregroundStyle(look.palette.mute)
             }
-            Text("actor: \(event.actor)")
+            Label(event.actor, systemImage: "person")
                 .mono(11)
                 .foregroundStyle(look.palette.mute)
         }
-        .padding(12)
-        .panelCard(look, radius: 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, Metrics.row)
+        .overlay(alignment: .bottom) { RowRule() }
     }
 
     private var actionBar: some View {
@@ -209,7 +215,7 @@ internal struct EventDetailSheet: View {
                     .buttonStyle(.plain)
                 }
 
-                if let prUrl = prInfo?.url, let url = URL(string: prUrl) {
+                if let prInfo, let url = model.forgeLink(.pull, repo: event.repo, number: prInfo.number, url: prInfo.url) {
                     Link(destination: url) {
                         Label("Open PR", systemImage: "arrow.up.right.square")
                             .mono(11, .semibold)
@@ -226,9 +232,9 @@ internal struct EventDetailSheet: View {
     private func prSection(prNum: UInt64) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("PR #\(prNum)")
-                    .mono(12, .bold)
-                    .foregroundStyle(look.palette.foreground)
+                Label("PR #\(prNum)", systemImage: FfiIcon.pull.symbol)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(look.palette.link)
                 if let prInfo {
                     TagBadge(text: prInfo.state, tone: prInfo.state == "open" ? .good : .neutral)
                 }
@@ -255,6 +261,10 @@ internal struct EventDetailSheet: View {
                     .foregroundStyle(look.palette.mute)
             }
 
+            if let body = prInfo?.body, !body.isEmpty {
+                DisclosureGroup("PR description") { ActivityText(body) }
+            }
+
             if showDiff {
                 if loadingDiff {
                     ProgressView("Loading PR diff…").mono(12)
@@ -265,8 +275,9 @@ internal struct EventDetailSheet: View {
                 }
             }
         }
-        .padding(12)
-        .panelCard(look, radius: 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, Metrics.row)
+        .overlay(alignment: .bottom) { RowRule() }
     }
 
     private func loadPrMetadataIfNeeded() async {

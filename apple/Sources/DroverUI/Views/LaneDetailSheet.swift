@@ -1,216 +1,208 @@
-// Live Lane Detail & Log Tail sheet with auto-refresh, line count selector, and Stop/Kill controls.
 import DroverFFI
 import SwiftUI
 
-internal struct LaneDetailSheet: View {
+struct LaneDetailSheet: View {
     @Environment(\.look) private var look
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
     let lane: FfiLaneInfo
     let model: BoardModel
 
+    private var busy: Bool {
+        model.busyIDs.contains("lane-stop:\(lane.name)") || model.busyIDs.contains("lane-kill:\(lane.name)")
+    }
     @State private var tailText = ""
+    @State private var blocks: [FfiActivityBlock] = []
     @State private var lineCount: UInt32 = 140
     @State private var loading = false
     @State private var errorText: String?
     @State private var autoFollow = true
     @State private var confirmKill = false
+    @State private var raw = false
+    @State private var userScrolling = false
+    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var generation = 0
+    @State private var reload = 0
+    @State private var run: FfiRunBinding
 
-    private var liveLane: FfiLaneInfo {
-        model.snapshot.lanes.first(where: { $0.name == lane.name }) ?? lane
+    init(lane: FfiLaneInfo, model: BoardModel) {
+        self.lane = lane
+        self.model = model
+        _run = State(initialValue: runBindLane(lane: lane))
     }
 
-    internal var body: some View {
+    private var current: FfiLaneInfo? { runCurrent(run: run, lanes: model.snapshot.lanes) }
+    private var live: Bool { current.map { $0.isLive && $0.exit == nil } == true }
+    private var fetchingKey: String { "\(lineCount)-\(autoFollow)-\(live)-\(phase)-\(reload)" }
+    private var palette: Palette { look.palette }
+
+    var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                telemetryHeader
-                    .padding(14)
-
-                Divider().overlay(look.palette.line)
-
-                logControlsBar
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-
-                logBody
+                header
+                Divider()
+                controls
+                Divider()
+                if let errorText {
+                    Label(errorText, systemImage: "exclamationmark.circle")
+                        .font(.footnote).foregroundStyle(palette.red)
+                        .padding(.horizontal, Metrics.sheet).padding(.vertical, 6)
+                }
+                log
+                if live { actions }
             }
             .background(Backdrop())
-            .navigationTitle(liveLane.name)
+            .onChange(of: model.snapshot.lanes, initial: true) { _, lanes in run = runObserve(run: run, lanes: lanes) }
+            .navigationTitle("Lane")
+            .interactiveDismissDisabled(busy)
             #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done") { dismiss() }.disabled(busy)
                 }
             }
-            .alert("Kill \(liveLane.name)?", isPresented: $confirmKill) {
+            .alert("Kill \(lane.name)?", isPresented: $confirmKill) {
                 Button("Cancel", role: .cancel) {}
-                Button("Kill Lane", role: .destructive) {
-                    Task {
-                        await model.killLane(liveLane)
-                        await fetchTail()
-                    }
+                Button("Kill lane", role: .destructive) {
+                    guard let current, live, !reviewChange() else { return }
+                    Task { await model.killLane(current, run: run); reload += 1 }
                 }
             } message: {
                 Text("This immediately terminates the agent process without waiting for a clean checkpoint.")
             }
-            .task(id: "\(lineCount)-\(autoFollow)") {
+            .task(id: fetchingKey) {
+                guard phase == .active, current != nil else { return }
+                if !autoFollow && !tailText.isEmpty { return }
                 await fetchTail()
-                guard autoFollow && liveLane.isLive else { return }
-                while !Task.isCancelled && autoFollow && liveLane.isLive {
-                    try? await Task.sleep(for: .seconds(3))
-                    if !Task.isCancelled { await fetchTail() }
+                while !Task.isCancelled && autoFollow && live {
+                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                    await fetchTail()
                 }
             }
         }
     }
 
-    private var telemetryHeader: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private var header: some View {
+        VStack(alignment: .leading, spacing: Metrics.inline) {
+            LaneHeading(lane: current ?? lane, model: model, expanded: true)
+            let info = current ?? lane
+            ScrollView(.horizontal) {
+                HStack(spacing: Metrics.inline) {
+                    if let branch = info.branch, !branch.isEmpty {
+                        Label(branch, systemImage: "arrow.triangle.branch")
+                    }
+                    Text(verbatim: info.name)
+                    if !info.cwd.isEmpty { Text(verbatim: info.cwd) }
+                }
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(palette.mute).textSelection(.enabled)
+            }.scrollIndicators(.hidden)
+            if current == nil {
+                Text(runReplaced(run: run, lanes: model.snapshot.lanes) ? "Replaced by a newer run."
+                     : "This lane is no longer in the current snapshot.").font(.footnote)
+            }
+        }.padding(.horizontal, Metrics.sheet).padding(.vertical, Metrics.row)
+    }
+
+    private var controls: some View {
+        VStack(spacing: 2) {
+            Picker("Output", selection: $raw) {
+                Text("Activity").tag(false)
+                Text("Raw").tag(true)
+            }.pickerStyle(.segmented)
             HStack(spacing: 6) {
-                TagBadge(text: liveLane.state, tone: liveLane.isLive ? .good : .neutral, filled: liveLane.isLive)
-                if let role = liveLane.role { TagBadge(text: role, tone: .purple) }
-                if let modelName = liveLane.model { TagBadge(text: modelName, tone: .cyan) }
-                if let account = liveLane.account { TagBadge(text: account, tone: .neutral) }
-                Spacer()
-            }
-
-            HStack(spacing: 12) {
-                if let branch = liveLane.branch {
-                    Label(branch, systemImage: "arrow.triangle.branch")
-                        .mono(11)
-                        .foregroundStyle(look.palette.mute)
-                        .lineLimit(1)
-                }
-                if let tok = liveLane.tokS {
-                    Text("\(tok) tok/s").mono(11, .bold).foregroundStyle(look.palette.green)
-                }
-                if let rss = liveLane.rssBytes {
-                    Text(Formatting.formatBytes(rss)).mono(11).foregroundStyle(look.palette.mute)
-                }
-                if let cpu = liveLane.cpuPct {
-                    Text("\(cpu)% CPU").mono(11).foregroundStyle(look.palette.mute)
+                Menu("\(lineCount) lines") {
+                    ForEach([140, 300, 500], id: \.self) { count in
+                        Button("\(count) lines") { lineCount = UInt32(count); autoFollow = true }
+                    }
                 }
                 Spacer()
-            }
-
-            if liveLane.isLive {
-                HStack(spacing: 8) {
-                    Button {
-                        Task {
-                            await model.stopLane(liveLane)
-                            await fetchTail()
-                        }
-                    } label: {
-                        Label("Stop Gracefully", systemImage: "stop.circle")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(look.palette.amber)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(look.palette.amber.opacity(0.14), in: RoundedRectangle(cornerRadius: look.radius(8)))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button { confirmKill = true } label: {
-                        Label("Kill", systemImage: "xmark.octagon")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(look.palette.red)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(look.palette.red.opacity(0.14), in: RoundedRectangle(cornerRadius: look.radius(8)))
-                    }
-                    .buttonStyle(.plain)
+                Button(autoFollow ? "Following" : "Latest", systemImage: autoFollow ? "pause" : "arrow.down") {
+                    autoFollow.toggle()
+                    if autoFollow { position.scrollTo(edge: .bottom) }
                 }
+                Button("Copy raw output", systemImage: "doc.on.doc") {
+                    Clipboard.copy(tailText)
+                    model.showToast("Copied lane output", tone: .good)
+                }.labelStyle(.iconOnly).disabled(tailText.isEmpty).frame(minWidth: 40)
+                Button("Refresh output", systemImage: "arrow.clockwise") {
+                    if autoFollow { reload += 1 } else { Task { await fetchTail() } }
+                }.labelStyle(.iconOnly).disabled(loading || current == nil).frame(minWidth: 40)
             }
-        }
-        .panelCard(look, radius: 12)
-        .padding(0)
+            .font(.subheadline).tint(palette.link).frame(minHeight: 44)
+        }.padding(.horizontal, Metrics.sheet).padding(.top, Metrics.inline)
     }
 
-    private var logControlsBar: some View {
-        HStack(spacing: 10) {
-            Picker("Lines", selection: $lineCount) {
-                Text("140").tag(UInt32(140))
-                Text("300").tag(UInt32(300))
-                Text("500").tag(UInt32(500))
-            }
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 180)
-
-            Toggle("Auto", isOn: $autoFollow)
-                .toggleStyle(.button)
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .tint(look.palette.green)
-
-            Spacer()
-
-            Button {
-                Clipboard.copy(tailText)
-                model.showToast("Copied lane logs", tone: .good)
-            } label: {
-                Image(systemName: "doc.on.doc")
-                    .font(.system(size: 13))
-                    .foregroundStyle(look.palette.link)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Copy lane logs")
-
-            Button { Task { await fetchTail() } } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 13))
-                    .foregroundStyle(look.palette.foreground)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Refresh lane logs")
-        }
-    }
-
-    @ViewBuilder
-    private var logBody: some View {
-        if let errorText {
-            VStack(spacing: 8) {
-                Text(errorText).ui(13, .regular, look).foregroundStyle(look.palette.red)
-                Button("Retry") { Task { await fetchTail() } }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding()
-        } else if loading && tailText.isEmpty {
-            ProgressView("Loading log tail…")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            ScrollView([.horizontal, .vertical]) {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    let lines = tailText.split(separator: "\n", omittingEmptySubsequences: false)
-                    ForEach(Array(lines.enumerated()), id: \.offset) { _, sub in
-                        let line = String(sub)
-                        Text(line.isEmpty ? " " : line)
-                            .mono(11, line.hasPrefix("> ") || line.hasPrefix("==>") ? .semibold : .regular)
-                            .foregroundStyle(logLineColor(line))
-                            .textSelection(.enabled)
+    private var log: some View {
+        ScrollView {
+            Group {
+                if tailText.isEmpty {
+                    if loading { ProgressView("Loading output…") }
+                    else { Text("No output yet").foregroundStyle(palette.mute) }
+                } else if raw {
+                    ScrollView(.horizontal) {
+                        Text(verbatim: tailText)
+                            .font(.system(.footnote, design: .monospaced))
+                            .fixedSize().textSelection(.enabled)
                     }
-                }
-                .padding(12)
+                } else { ActivityText(blocks: blocks) }
             }
-            .background(look.palette.card)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Metrics.sheet).padding(.vertical, Metrics.row)
         }
+        .scrollPosition($position)
+        .onScrollPhaseChange { _, next in userScrolling = next == .interacting || next == .decelerating }
+        .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) { before, after in
+            if autoFollow && userScrolling && after < before - 0.5 { autoFollow = false }
+        }
+        .onChange(of: tailText) { if autoFollow { position.scrollTo(edge: .bottom) } }
+        .onChange(of: raw) { if autoFollow { position.scrollTo(edge: .bottom) } }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func logLineColor(_ line: String) -> Color {
-        if line.contains("FAIL") || line.lowercased().contains("error:") { return look.palette.red }
-        if line.contains("PASS") { return look.palette.green }
-        if line.hasPrefix("> ") || line.hasPrefix("==>") { return look.palette.cyan }
-        return look.palette.foreground.opacity(0.92)
+    private func reviewChange() -> Bool {
+        guard let notice = runUnconfirmedNotice(run: run) else { return false }
+        run = runAcknowledge(run: run)
+        model.showToast(notice, tone: .warn)
+        reload += 1
+        return true
+    }
+
+    private var actions: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack {
+                Button("Stop gracefully", systemImage: "stop.circle") {
+                    guard let current, live, !reviewChange() else { return }
+                    Task { await model.stopLane(current, run: run); reload += 1 }
+                }.tint(palette.amber)
+                Spacer()
+                Button("Kill…", systemImage: "xmark.octagon", role: .destructive) { if !reviewChange() { confirmKill = true } }
+                    .tint(palette.red)
+            }.disabled(!model.fresh(at: .now)).font(.subheadline).frame(minHeight: 48).padding(.horizontal, Metrics.sheet)
+        }
     }
 
     private func fetchTail() async {
+        generation += 1
+        let request = generation
         loading = true
-        defer { loading = false }
+        defer { if generation == request { loading = false } }
         do {
-            let res = try await model.fetchLaneTail(name: liveLane.name, lines: lineCount)
-            tailText = res.tail
+            let res = try await model.fetchLaneTail(name: lane.name, lines: lineCount)
+            guard generation == request, !Task.isCancelled, current != nil else { return }
+            if res.tail != tailText {
+                let value = res.tail
+                let parsed = await Task.detached { activityBlocks(raw: value, lane: true, diff: false) }.value
+                guard generation == request, !Task.isCancelled else { return }
+                tailText = value
+                blocks = parsed
+            }
             errorText = nil
         } catch {
-            errorText = error.localizedDescription
+            if generation == request && !Task.isCancelled { errorText = error.localizedDescription }
         }
     }
 }

@@ -1,11 +1,10 @@
-# Logo
+# Drover identity
 
-`assets/logo/drover.svg` is the drover horse: a palomino head and neck with a cream mane and blaze on a dark navy
-tile, the same horse as the PWA icons (`dist/icon-180.png`, `icon-192.png`, `icon-512.png`). The SVG is a 512×512
-tile with rounded corners, drawn with flat fills only, so it stays crisp from a 16 px favicon to a README heading.
+The light launcher uses the Whisper Cut horse in `assets/logo/drover.svg`.
+The dark variant is `assets/logo/drover-dark.svg`. Small browser favicons use
+the simplified silhouette. Keep the independently rendered light and dark
+favicons and the home-screen PNGs in `dist/`.
 
-The README embeds it as:
-
-```html
-<img src="assets/logo/drover.svg" width="48" height="48" alt="">
-```
+Use the mark for the launcher, window identity and documentation. The in-app
+header starts with the current view or navigation. Functional icons use the
+current foreground or semantic colour and have an accessible name when alone.

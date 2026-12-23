@@ -9,31 +9,14 @@ internal struct EventsView: View {
     internal var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
-                AskStripView(model: model)
-
-                if !model.repos.isEmpty {
-                    RepoPillBar(model: model)
-                }
-
                 if !model.eventKinds.isEmpty {
                     kindChips
                 }
 
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 13))
-                        .foregroundStyle(look.palette.mute)
-                    TextField("Search events", text: Binding(
-                        get: { model.searchText },
-                        set: { model.searchText = $0 }
-                    ))
-                    .textFieldStyle(.plain)
-                    .ui(14, .regular, look)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .panelCard(look, radius: 10)
-                .padding(.horizontal, 16)
+                HStack(spacing: Metrics.inline) {
+                    RepoPicker(model: model)
+                    BoardSearch(model: model, prompt: "Search events")
+                }.padding(.horizontal, Metrics.sheet)
 
                 let events = model.filteredEvents
                 if events.isEmpty {
@@ -111,61 +94,35 @@ internal struct EventRowCard: View {
 
     private var parsed: ParsedEventData { ParsedEventData.parse(event.dataJson) }
 
-    private var kindTone: Tone {
-        let k = event.kind.lowercased()
-        if k == "merged" || k.contains("pass") { return .good }
-        if k.contains("fail") || k.contains("error") || k.contains("kill") { return .bad }
-        if k.contains("ask") || k.contains("warn") || k.contains("limit") { return .warn }
-        if k.contains("review") { return .purple }
-        return .cyan
-    }
-
     internal var body: some View {
+        let info = parsed
+        let title = info.error ?? info.summary ?? info.answer ?? info.question ?? event.kind
+        let kind = event.kind.replacingOccurrences(of: "-", with: " ")
+        let color = eventTone(kind: event.kind).color(look.palette)
         Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    TagBadge(text: event.kind.replacingOccurrences(of: "-", with: " ").capitalized, tone: kindTone)
-                    Text(event.issue.map { "\(event.repo)#\($0)" } ?? event.repo)
-                        .mono(12, .semibold)
-                        .foregroundStyle(look.palette.foreground)
-                    if let verdict = parsed.verdict {
-                        TagBadge(text: verdict, tone: parsed.verdictTone)
+            VStack(alignment: .leading, spacing: 5) {
+                RowTitle(title: title == event.kind ? kind : title, state: title == event.kind ? "" : kind,
+                         tone: color, age: Formatting.relativeAge(from: event.ts, now: nowSecs))
+                FieldLine {
+                    if !event.repo.isEmpty {
+                        Text(event.issue.map { "\(event.repo)#\($0)" } ?? event.repo).foregroundStyle(look.palette.link)
                     }
-                    Spacer()
-                    Text(Formatting.relativeAge(from: event.ts, now: nowSecs))
-                        .mono(11)
-                        .foregroundStyle(look.palette.mute)
-                }
-
-                if let line = parsed.error ?? parsed.summary ?? parsed.answer {
-                    Text(line)
-                        .ui(13, .regular, look)
-                        .foregroundStyle(parsed.error != nil ? look.palette.red : look.palette.foreground.opacity(0.9))
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                }
-
-                HStack(spacing: 8) {
-                    Text("by \(event.actor)")
-                        .mono(11)
-                        .foregroundStyle(look.palette.mute)
-                    if let pr = parsed.prNumber {
-                        Text("PR #\(pr)")
-                            .mono(11, .semibold)
-                            .foregroundStyle(look.palette.link)
+                    if let pr = info.prNumber {
+                        Label("PR #\(pr)", systemImage: FfiIcon.pull.symbol).foregroundStyle(look.palette.link)
                     }
-                    if let sha = parsed.sha {
-                        Text(Formatting.shortSha(sha))
-                            .mono(11)
-                            .foregroundStyle(look.palette.mute)
+                    if let verdict = info.verdict {
+                        Text(verdict).foregroundStyle(info.verdictTone.color(in: look.palette))
                     }
-                    Spacer()
+                    if !event.actor.isEmpty { Text("by \(event.actor)") }
+                    if let sha = info.sha { Text(Formatting.shortSha(sha)).font(.system(.caption, design: .monospaced)) }
                 }
+                .font(.footnote).foregroundStyle(look.palette.mute)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .panelCard(look, radius: 12)
-        }
-        .buttonStyle(.plain)
+            .multilineTextAlignment(.leading)
+            .padding(.vertical, 6).padding(.bottom, 6)
+            .overlay(alignment: .bottom) { RowRule() }
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 }

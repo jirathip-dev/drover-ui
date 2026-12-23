@@ -14,6 +14,7 @@ allow = [
     "Zlib",
 ]
 exceptions = [
+    { allow = ["CC0-1.0"], crate = "base16" },
     { allow = ["MPL-2.0"], crate = "cbindgen" },
     { allow = ["MPL-2.0"], crate = "dwrote" },
     { allow = ["MPL-2.0"], crate = "option-ext" },
@@ -33,6 +34,11 @@ multiple-versions = "deny"
 wildcards = "deny"
 allow-wildcard-paths = true
 skip = [
+    { crate = "base64@0.22.1", reason = "leptos_server/server_fn 0.8 pull base64 0.22 while reqwest/hyper-util/usvg pull 0.23" },
+    { crate = "convert_case@0.6.0", reason = "config 0.15 inside leptos_config pulls convert_case 0.6 while gpui pulls 0.10 and leptos_macro pulls 0.11" },
+    { crate = "convert_case@0.10.0", reason = "derive_more inside gpui pulls convert_case 0.10 while leptos_macro pulls 0.11" },
+    { crate = "thiserror@1.0.69", reason = "gloo-net 0.6 inside leptos server_fn pulls thiserror 1 while workspace/gpui/leptos pull thiserror 2" },
+    { crate = "thiserror-impl@1.0.69", reason = "paired with thiserror 1.0.69 via gloo-net" },
     { crate = "foreign-types@0.3.2", reason = "core-text / security-framework pull foreign-types 0.3 while gpui_platform_macos pulls 0.5" },
     { crate = "foreign-types-shared@0.1.1", reason = "paired with foreign-types 0.3" },
     { crate = "getrandom@0.3.4", reason = "rand 0.9 inside gpui pulls getrandom 0.3 while uuid/tempfile pull 0.4" },

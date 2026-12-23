@@ -1,12 +1,18 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex, PoisonError};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::watch;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::cache::CacheScope;
 use crate::error::ClientError;
 use crate::models::{
@@ -16,6 +22,7 @@ use crate::models::{
     QueueEntry, QueueParkRequest, QueueParkResult, QueueRemoveResult, QueueReorderRequest, QueueResponse, QueueWire,
     RepoPauseRequest, RepoStatus, SetupSnapshot, StatusSnapshot,
 };
+use crate::presentation::run::RunBinding;
 use crate::state::BoardSnapshot;
 
 const API_PREFIX: &str = "/api/v1";
@@ -35,6 +42,7 @@ const MAX_ERROR_TEXT: usize = 512;
 
 /// Configuration for [`DroverClient`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(not(target_arch = "wasm32"))]
 pub struct ClientConfig {
     /// Base URL of the Drover server (e.g. `http://127.0.0.1:7780` or `https://drover.example.ts.net`).
     pub base_url: String,
@@ -46,6 +54,7 @@ pub struct ClientConfig {
     pub timeout_secs: u64,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ClientConfig {
     /// Creates a configuration targeting `base_url` with sensible defaults.
     #[must_use]
@@ -59,6 +68,7 @@ impl ClientConfig {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 struct AuthState {
     token: Option<String>,
@@ -66,6 +76,7 @@ struct AuthState {
 }
 
 /// Async typed client for one Drover server.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub struct DroverClient {
     http: reqwest::Client,
@@ -73,11 +84,14 @@ pub struct DroverClient {
     auth: Arc<Mutex<AuthState>>,
     auth_tx: Arc<watch::Sender<u64>>,
     refresh_seq: Arc<AtomicU64>,
+    committed_refresh: Arc<AtomicU64>,
     retry_delay: Duration,
     timeout: Duration,
     max_body: usize,
+    closed_epics: ClosedEpics,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl DroverClient {
     /// Validates `config` and builds a reusable [`DroverClient`].
     pub fn new(config: ClientConfig) -> Result<Self, ClientError> {
@@ -99,9 +113,11 @@ impl DroverClient {
             })),
             auth_tx: Arc::new(auth_tx),
             refresh_seq: Arc::new(AtomicU64::new(0)),
+            committed_refresh: Arc::new(AtomicU64::new(0)),
             retry_delay: Duration::from_millis(config.retry_ms.max(MIN_RETRY_MS)),
             timeout,
             max_body: MAX_BODY,
+            closed_epics: ClosedEpics::default(),
         })
     }
 
@@ -153,7 +169,19 @@ impl DroverClient {
 
     /// Invalidates any in-flight board refreshes started before this call.
     pub fn invalidate_refreshes(&self) {
-        self.refresh_seq.fetch_add(1, Ordering::SeqCst);
+        let barrier = self.refresh_seq.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+        self.committed_refresh.fetch_max(barrier, Ordering::SeqCst);
+    }
+
+    /// Records `seq` as the newest refresh whose snapshot reached in-memory state; call under the state mutex right after reducing it.
+    pub fn mark_refresh_committed(&self, seq: u64) {
+        self.committed_refresh.fetch_max(seq, Ordering::SeqCst);
+    }
+
+    /// Returns `true` if `seq` is the newest refresh committed to memory, no invalidation followed it, and the credential/server `scope` is unchanged.
+    #[must_use]
+    pub fn is_latest_committed_refresh(&self, seq: u64, scope: &CacheScope) -> bool {
+        self.committed_refresh.load(Ordering::SeqCst) == seq && self.cache_scope() == *scope
     }
 
     /// Returns `true` if `seq` is still the latest refresh sequence and the credential/server `scope` is unchanged.
@@ -176,7 +204,7 @@ impl DroverClient {
         self
     }
 
-    pub(crate) fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+    pub(crate) fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
         let mut req = self
             .http
             .request(method, format!("{}{API_PREFIX}{path}", self.base_url));
@@ -185,7 +213,19 @@ impl DroverClient {
         }
         req
     }
+}
 
+#[cfg(target_arch = "wasm32")]
+#[path = "http_wasm.rs"]
+mod browser;
+#[cfg(target_arch = "wasm32")]
+use browser::Method;
+#[cfg(target_arch = "wasm32")]
+pub use browser::{DroverClient, LiveStream};
+#[cfg(not(target_arch = "wasm32"))]
+use reqwest::Method;
+
+impl DroverClient {
     /// `GET /api/v1/health`.
     pub async fn health(&self) -> Result<HealthResponse, ClientError> {
         self.get_json("/health", &[]).await
@@ -245,15 +285,10 @@ impl DroverClient {
 
     /// `GET /api/v1/asks/{id}/images/{name}` returning raw image bytes.
     pub async fn ask_image(&self, id: &str, name: &str) -> Result<Vec<u8>, ClientError> {
-        let id_seg = safe_segment(id, "/asks")?;
-        let name_seg = safe_segment(name, "/asks/images")?;
-        self.send_bytes(
-            reqwest::Method::GET,
-            &format!("/asks/{id_seg}/images/{name_seg}"),
-            &[],
-            None,
-        )
-        .await
+        let path = ask_image_path(id, name).ok_or_else(|| ClientError::BadUrl {
+            url: format!("/asks/{id}/images/{name}"),
+        })?;
+        self.send_bytes(Method::GET, &path, &[], None).await
     }
 
     /// `GET /api/v1/events`.
@@ -301,6 +336,28 @@ impl DroverClient {
         self.get_json(&format!("/repos/{seg}/prs/{number}/diff"), &[]).await
     }
 
+    /// Mark an untracked pull request ready for review.
+    pub async fn mark_pr_ready(&self, repo: &str, number: u64) -> Result<Value, ClientError> {
+        let repo = safe_segment(repo, "/repos")?;
+        self.post_json(
+            &format!("/repos/{repo}/pulls/{number}/ready"),
+            &serde_json::json!({"actor":"ui"}),
+        )
+        .await
+    }
+
+    /// Fetch the browser push public key and delivery status.
+    pub async fn push_key(&self) -> Result<Value, ClientError> {
+        self.get_json("/push/vapid-key", &[]).await
+    }
+
+    /// Save or remove the browser's current push subscription.
+    pub async fn push_subscription(&self, payload: &Value, remove: bool) -> Result<Value, ClientError> {
+        let method = if remove { Method::DELETE } else { Method::POST };
+        self.send_json(method, "/push/subscribe", &[], Some(serde_json::to_vec(payload)?))
+            .await
+    }
+
     /// `GET /api/v1/setup`.
     pub async fn setup(&self, repo: Option<&str>) -> Result<SetupSnapshot, ClientError> {
         self.get_repo_json("/setup", repo).await
@@ -329,6 +386,18 @@ impl DroverClient {
         done_hours: u64,
         events_limit: usize,
     ) -> Result<BoardSnapshot, ClientError> {
+        self.fetch_board_snapshot_reserving_setup(done_hours, events_limit, || ())
+            .await
+            .map(|(snapshot, ())| snapshot)
+    }
+
+    /// Fetches a full [`BoardSnapshot`] like [`Self::fetch_board_snapshot`], calling `reserve_setup` only after the core endpoints succeed and right before `/setup` is issued, and returns its token alongside the snapshot.
+    pub async fn fetch_board_snapshot_reserving_setup<R>(
+        &self,
+        done_hours: u64,
+        events_limit: usize,
+        reserve_setup: impl FnOnce() -> R,
+    ) -> Result<(BoardSnapshot, R), ClientError> {
         let events_query = EventsQuery {
             limit: Some(events_limit),
             ..EventsQuery::default()
@@ -342,6 +411,8 @@ impl DroverClient {
             self.events(&events_query),
             self.issues(None, true),
         )?;
+        let closed_epic_issues = self.closed_epic_issues(&issues, status.now).await;
+        let setup_token = reserve_setup();
         let (setup_res, jobs_res) = tokio::join!(self.setup(None), self.jobs(None));
         let (setup, setup_error) = soft_optional_endpoint(setup_res);
         let (jobs, jobs_error) = soft_optional_endpoint(jobs_res);
@@ -350,7 +421,7 @@ impl DroverClient {
         } else {
             queue_res.recent_done
         };
-        Ok(BoardSnapshot {
+        let snapshot = BoardSnapshot {
             fetched_at: status.now,
             status: Some(status),
             stats: Some(dashboard_stats),
@@ -361,11 +432,36 @@ impl DroverClient {
             asks,
             events,
             issues,
+            closed_epic_issues,
             setup,
             setup_error,
             jobs,
             jobs_error,
-        })
+        };
+        Ok((snapshot, setup_token))
+    }
+
+    async fn closed_epic_issues(&self, open: &[FleetIssue], now: i64) -> Vec<FleetIssue> {
+        if !open.iter().any(|i| crate::presentation::epic_of(&i.labels).is_some()) {
+            self.closed_epics.store(None);
+            return Vec::new();
+        }
+        if let Some(cached) = self.closed_epics.fresh(now) {
+            return cached;
+        }
+        match self.issues(None, false).await {
+            Ok(all) => {
+                let closed = all
+                    .into_iter()
+                    .filter(|i| {
+                        i.state.eq_ignore_ascii_case("closed") && crate::presentation::epic_of(&i.labels).is_some()
+                    })
+                    .collect::<Vec<_>>();
+                self.closed_epics.store(Some((now, closed.clone())));
+                closed
+            }
+            Err(_) => self.closed_epics.last(),
+        }
     }
 
     /// `POST /api/v1/asks/{id}/answer`.
@@ -391,7 +487,7 @@ impl DroverClient {
     /// `DELETE /api/v1/queue/{repo}/{issue}`.
     pub async fn queue_remove(&self, repo: &str, issue: u64) -> Result<QueueRemoveResult, ClientError> {
         let seg = safe_segment(repo, "/queue")?;
-        self.send_json(reqwest::Method::DELETE, &format!("/queue/{seg}/{issue}"), &[], None)
+        self.send_json(Method::DELETE, &format!("/queue/{seg}/{issue}"), &[], None)
             .await
     }
 
@@ -459,6 +555,26 @@ impl DroverClient {
             },
         )
         .await
+    }
+
+    /// Re-reads `/api/v1/lanes` and sends stop or kill only while the bound run still owns the lane name.
+    pub async fn lane_control_bound(
+        &self,
+        run: &RunBinding,
+        kill: bool,
+        actor: Option<&str>,
+    ) -> Result<LaneActionResult, ClientError> {
+        let lanes = self.lanes(None).await?;
+        if !run.controllable_as_seen(&lanes) {
+            return Err(ClientError::Local {
+                message: format!("{} changed since you opened it; check the lane and try again", run.name),
+            });
+        }
+        if kill {
+            self.lane_kill(&run.name, actor).await
+        } else {
+            self.lane_stop(&run.name, actor).await
+        }
     }
 
     /// `POST /api/v1/repos/{repo}/pause`.
@@ -536,9 +652,10 @@ impl DroverClient {
         self.get_json(path, &q).await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn send_bytes(
         &self,
-        method: reqwest::Method,
+        method: Method,
         path: &str,
         query: &[(&str, &str)],
         body: Option<Vec<u8>>,
@@ -563,7 +680,7 @@ impl DroverClient {
 
     async fn send_json<T: DeserializeOwned>(
         &self,
-        method: reqwest::Method,
+        method: Method,
         path: &str,
         query: &[(&str, &str)],
         body: Option<Vec<u8>>,
@@ -573,7 +690,7 @@ impl DroverClient {
     }
 
     async fn get_json<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T, ClientError> {
-        self.send_json(reqwest::Method::GET, path, query, None).await
+        self.send_json(Method::GET, path, query, None).await
     }
 
     async fn post_json<B: Serialize + ?Sized, T: DeserializeOwned>(
@@ -584,7 +701,7 @@ impl DroverClient {
         let payload = serde_json::to_vec(body).map_err(|err| ClientError::Local {
             message: format!("encode request body: {err}"),
         })?;
-        self.send_json(reqwest::Method::POST, path, &[], Some(payload)).await
+        self.send_json(Method::POST, path, &[], Some(payload)).await
     }
 }
 
@@ -592,6 +709,7 @@ const fn bool_str(value: bool) -> &'static str {
     if value { "true" } else { "false" }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn parse_base_url(raw: &str) -> Result<reqwest::Url, ClientError> {
     let bad = || ClientError::BadUrl { url: raw.to_owned() };
     let parsed = reqwest::Url::parse(raw).map_err(|_| bad())?;
@@ -605,6 +723,7 @@ fn parse_base_url(raw: &str) -> Result<reqwest::Url, ClientError> {
     Ok(parsed)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn validate_base_url(raw: &str) -> Result<String, ClientError> {
     parse_base_url(raw)?;
     Ok(raw.trim_end_matches('/').to_owned())
@@ -612,6 +731,7 @@ pub(crate) fn validate_base_url(raw: &str) -> Result<String, ClientError> {
 
 /// Returns the canonical `scheme://host[:port]` origin for a valid `http`/`https` Drover server URL.
 #[must_use]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn server_origin(raw: &str) -> Option<String> {
     let origin = parse_base_url(raw.trim()).ok()?.origin();
     origin.is_tuple().then(|| origin.ascii_serialization())
@@ -619,13 +739,69 @@ pub fn server_origin(raw: &str) -> Option<String> {
 
 /// Returns `true` when both URLs are valid Drover server URLs sharing the exact same origin (scheme, normalized host, and effective port).
 #[must_use]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn same_server_origin(lhs: &str, rhs: &str) -> bool {
     matches!((server_origin(lhs), server_origin(rhs)), (Some(a), Some(b)) if a == b)
 }
 
-fn is_valid_segment_bytes(bytes: &[u8]) -> bool {
+pub(crate) fn is_valid_segment_bytes(bytes: &[u8]) -> bool {
     let valid_byte = |&b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
     bytes.first().is_some_and(|&first| first != b'.') && bytes.iter().all(valid_byte)
+}
+
+const CLOSED_EPICS_SECS: i64 = 60;
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ClosedEpics(std::sync::Arc<std::sync::Mutex<Option<ClosedEpicsAt>>>);
+
+type ClosedEpicsAt = (i64, Vec<FleetIssue>);
+
+impl ClosedEpics {
+    fn store(&self, value: Option<ClosedEpicsAt>) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = value;
+    }
+
+    fn fresh(&self, now: i64) -> Option<Vec<FleetIssue>> {
+        let guard = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .as_ref()
+            .filter(|(at, _)| (0..CLOSED_EPICS_SECS).contains(&now.saturating_sub(*at)))
+            .map(|(_, items)| items.clone())
+    }
+
+    fn last(&self) -> Vec<FleetIssue> {
+        let guard = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.as_ref().map_or_else(Vec::new, |(_, items)| items.clone())
+    }
+}
+
+/// True for a file name Drover serves as an ask image: non-empty, not hidden, and free of path separators and NUL.
+#[must_use]
+pub fn is_plain_file_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', '\0'])
+}
+
+fn percent_encode_segment(segment: &str) -> String {
+    let hex = |n: u8| char::from_digit(u32::from(n), 16).map(|c| c.to_ascii_uppercase());
+    segment
+        .bytes()
+        .fold(String::with_capacity(segment.len()), |mut out, b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                out.push(char::from(b));
+            } else {
+                out.push('%');
+                out.extend(hex(b >> 4));
+                out.extend(hex(b & 0xF));
+            }
+            out
+        })
+}
+
+/// API path `/asks/{id}/images/{name}` with the file name percent-encoded, or `None` when either part cannot be served.
+#[must_use]
+pub fn ask_image_path(id: &str, name: &str) -> Option<String> {
+    (is_valid_segment_bytes(id.as_bytes()) && is_plain_file_name(name))
+        .then(|| format!("/asks/{id}/images/{}", percent_encode_segment(name)))
 }
 
 pub(crate) fn safe_segment(segment: &str, context: &str) -> Result<String, ClientError> {
@@ -637,6 +813,7 @@ pub(crate) fn safe_segment(segment: &str, context: &str) -> Result<String, Clien
     Ok(segment.to_owned())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn read_checked_body(mut resp: reqwest::Response, max_body: usize) -> Result<Vec<u8>, ClientError> {
     let status = resp.status().as_u16();
     let is_ok = (200..300).contains(&status);
@@ -707,14 +884,9 @@ fn soft_optional_endpoint<T>(res: Result<T, ClientError>) -> (Option<T>, Option<
 }
 
 fn truncate_chars(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_owned();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.get(..end).unwrap_or_default().to_owned()
+    text.get(..text.floor_char_boundary(max_bytes))
+        .unwrap_or_default()
+        .to_owned()
 }
 
 #[cfg(kani)]
@@ -803,6 +975,8 @@ mod tests {
         assert!(validate_base_url("http://127.0.0.1:7780?x=1").is_err());
         assert!(validate_base_url("http://user:pass@127.0.0.1:7780").is_err());
         assert!(validate_base_url("http://127.0.0.1:7780#frag").is_err());
+        assert!(validate_base_url("http://user@127.0.0.1:7780").is_err());
+        assert!(validate_base_url("http://:pass@127.0.0.1:7780").is_err());
 
         assert_eq!(safe_segment("drover-ui", "/repos").unwrap(), "drover-ui");
         assert!(safe_segment("", "/repos").is_err());
@@ -817,6 +991,71 @@ mod tests {
             "choice is required"
         );
         assert_eq!(extract_error_message(b"  bad gateway  "), "bad gateway");
+    }
+
+    #[test]
+    fn truncate_chars_keeps_the_longest_utf8_prefix_within_the_budget() {
+        let samples = [
+            "",
+            "abcdef",
+            "a\u{00E9}b\u{00E9}",
+            "\u{2713}ok\u{2713}",
+            "\u{1F680}x\u{1F680}",
+        ];
+        for sample in samples {
+            for max_bytes in 0..=sample.len() + 2 {
+                let out = truncate_chars(sample, max_bytes);
+                assert!(sample.starts_with(&out), "{sample:?} {max_bytes}");
+                assert!(out.len() <= max_bytes, "{sample:?} {max_bytes}");
+                let next = sample.get(out.len()..).and_then(|rest| rest.chars().next());
+                assert!(
+                    next.is_none_or(|c| out.len() + c.len_utf8() > max_bytes),
+                    "{sample:?} {max_bytes}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn refresh_sequences_and_auth_epochs_order_every_refresh() {
+        let client = DroverClient::new(ClientConfig::new("http://127.0.0.1:7780/")).unwrap();
+        assert_eq!(client.base_url(), "http://127.0.0.1:7780");
+        assert_eq!(client.auth_epoch(), 0);
+        let first = client.next_refresh_seq();
+        let second = client.next_refresh_seq();
+        assert_eq!((first, second), (1, 2));
+        let scope = client.cache_scope();
+        assert!(client.is_current_refresh(second, &scope));
+        assert!(!client.is_current_refresh(first, &scope));
+        client.invalidate_refreshes();
+        assert!(!client.is_current_refresh(second, &scope));
+        let third = client.next_refresh_seq();
+        client.set_bearer_token(Some("tok".into()));
+        assert_eq!(client.auth_epoch(), 1);
+        client.set_bearer_token(Some("tok".into()));
+        assert_eq!(client.auth_epoch(), 1);
+        let fourth = client.next_refresh_seq();
+        assert!(!client.is_current_refresh(third, &client.cache_scope()));
+        assert!(!client.is_current_refresh(fourth, &scope));
+        assert!(client.is_current_refresh(fourth, &client.cache_scope()));
+    }
+
+    #[test]
+    fn latest_committed_refresh_requires_newest_commit_and_unchanged_scope() {
+        let client = DroverClient::new(ClientConfig::new("http://127.0.0.1:7780/")).unwrap();
+        let scope = client.cache_scope();
+        let first = client.next_refresh_seq();
+        let second = client.next_refresh_seq();
+        assert!(!client.is_latest_committed_refresh(first, &scope));
+        client.mark_refresh_committed(first);
+        assert!(client.is_latest_committed_refresh(first, &scope));
+        client.mark_refresh_committed(second);
+        client.mark_refresh_committed(first);
+        assert!(client.is_latest_committed_refresh(second, &scope));
+        assert!(!client.is_latest_committed_refresh(first, &scope));
+        assert!(!client.is_latest_committed_refresh(second, &CacheScope::new("http://127.0.0.1:7781", None)));
+        client.invalidate_refreshes();
+        assert!(!client.is_latest_committed_refresh(second, &scope));
     }
 
     #[test]

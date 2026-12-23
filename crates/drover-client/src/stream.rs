@@ -240,7 +240,6 @@ where
                 && reduce_and_notify_if_epoch(ctx, ReducerAction::ConnectionChanged(ConnectionState::Disconnected))
                     .await
                     .is_some()
-                && ctx.client.auth_epoch() == ctx.initial_epoch
             {
                 ctx.callbacks.on_end(Some(err));
             }
@@ -319,6 +318,7 @@ pub fn commit_refresh_with(
     let mut guard = lock_unpoisoned(state);
     if client.is_current_refresh(seq, scope) {
         let change = guard.reduce(ReducerAction::SnapshotReceived(snapshot.clone()));
+        client.mark_refresh_committed(seq);
         save_cache(snapshot);
         return (change.changed, guard.clone());
     }
@@ -364,16 +364,14 @@ impl<'a> RefreshRun<'a> {
     where
         P: Fn() -> bool,
     {
-        let setup_seq = setup_clock.map(SetupClock::begin);
         match self
             .client
-            .fetch_board_snapshot(options.done_hours, options.events_limit)
+            .fetch_board_snapshot_reserving_setup(options.done_hours, options.events_limit, || {
+                setup_clock.map(SetupClock::begin)
+            })
             .await
         {
-            Ok(snapshot) => {
-                if !should_apply() || !self.client.is_current_refresh(self.seq, &self.scope) {
-                    return Ok(());
-                }
+            Ok((snapshot, setup_seq)) => {
                 if let Some((ticket, next_state, saved_snapshot)) =
                     self.reduce_snapshot(&should_apply, snapshot, setup_clock.zip(setup_seq))
                 {
@@ -412,12 +410,14 @@ impl<'a> RefreshRun<'a> {
         if !guard.reduce(ReducerAction::SnapshotReceived(snapshot)).changed {
             return None;
         }
+        self.client.mark_refresh_committed(self.seq);
         let next_state = guard.clone();
         let saved_snapshot = next_state.snapshot.clone();
         Some((DeliveryTicket::acquire(self.state), next_state, saved_snapshot))
     }
 
     async fn persist_and_deliver(&self, ticket: DeliveryTicket, next_state: BoardState, saved_snapshot: BoardSnapshot) {
+        ticket.wait_turn().await;
         if let (Some(store), Some(expected_gen)) = (self.cache.cloned(), self.cache_gen) {
             let client_for_save = self.client.clone();
             let scope_for_save = self.scope.clone();
@@ -425,7 +425,7 @@ impl<'a> RefreshRun<'a> {
             tokio::task::spawn_blocking(move || {
                 store
                     .save_if_current(expected_gen, &scope_for_save, &saved_snapshot, || {
-                        client_for_save.is_current_refresh(seq, &scope_for_save)
+                        client_for_save.is_latest_committed_refresh(seq, &scope_for_save)
                     })
                     .ok();
             })
@@ -747,3 +747,7 @@ impl Drop for DeliveryTicket {
         self.queue.notify.notify_waiters();
     }
 }
+
+#[cfg(test)]
+#[path = "stream_tests.rs"]
+mod tests;

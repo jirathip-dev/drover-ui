@@ -8,7 +8,9 @@ use drover_client::{
 
 use crate::model::config::{LaunchOverrides, OriginToken, Prefs, Tab, normalize_done_hours};
 use crate::model::fmt::board::{EventFilter, IssueSheetActions, issue_sheet_actions, pick_queue_entry};
-use crate::model::fmt::ops::{SetupFilter, effective_job_status, has_live_job_lane, saved_job_status};
+use crate::model::fmt::ops::{
+    JobTiming, SetupFilter, effective_job_status, has_live_job_lane, job_timing, saved_job_status,
+};
 use crate::model::fmt::{Tone, now_unix_secs, parse_labels, queue_key, resolve_ask_text_reply};
 use crate::model::theme::Palette;
 use crate::model::updater::UpdateState;
@@ -21,6 +23,7 @@ pub(crate) const ASK_SNOOZE_SECS: i64 = 900;
 pub(crate) enum InputTarget {
     Search,
     BacklogSearch,
+    SheetSearch,
     AskReply(String),
     IssueBlockers,
     NewIssueTitle,
@@ -43,7 +46,12 @@ pub(crate) enum QueueFilter {
     #[default]
     All,
     Queued,
-    Paused,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToastPlace {
+    Board,
+    Sheet,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,9 +73,18 @@ pub(crate) struct IssueSheetState {
     pub merge_sha: Option<String>,
     pub merged_at: Option<i64>,
     pub blockers_input: String,
+    pub original_blockers: String,
     pub blockers_open: bool,
+    pub sections: HashSet<&'static str>,
     pub extra_events: Vec<EventRecord>,
     pub extra_events_error: Option<String>,
+    pub diff: Option<IssueDiff>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct IssueDiff {
+    pub number: u64,
+    pub response: Option<Result<String, String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -82,6 +99,7 @@ pub(crate) struct NewIssueState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BacklogSheetState {
+    pub spike: bool,
     pub repo: String,
     pub search: String,
     pub loading: bool,
@@ -111,6 +129,7 @@ pub(crate) struct EventSheetState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LaneTailState {
     pub name: String,
+    pub run: drover_client::presentation::run::RunBinding,
     pub loading: bool,
     pub tail: Option<String>,
     pub error: Option<String>,
@@ -160,6 +179,9 @@ pub(crate) enum ActiveSheet {
     NewIssue(NewIssueState),
     Backlog(BacklogSheetState),
     Fleets,
+    View,
+    Requests,
+    Jobs,
     Limits { signed_out_expanded: HashSet<String> },
     Setup { filter: SetupFilter, busy: bool },
     Event(Box<EventSheetState>),
@@ -257,12 +279,19 @@ pub(crate) struct UiState {
     pub repo_filter: String,
     pub search: String,
     pub issue_limit: usize,
+    pub open_expanded: bool,
     pub event_filter: EventFilter,
     pub snoozed_asks: HashMap<String, i64>,
     pub ask_drafts: HashMap<String, String>,
     pub ask_feedback_open: HashSet<String>,
     pub ask_submitting: HashSet<String>,
-    pub dependencies: bool,
+    pub all_graph: bool,
+    pub hide_repo_graph: bool,
+    pub focused_node: Option<String>,
+    pub summary_open: bool,
+    pub pulls_open: bool,
+    pub confirm_ready: Option<drover_client::presentation::fleet::PullRow>,
+    pub ready_pending: HashSet<(String, u64)>,
     pub confirm_link: Option<(String, u64, u64)>,
     pub epic_collapsed: HashSet<String>,
     pub job_running: HashSet<String>,
@@ -285,10 +314,17 @@ pub(crate) struct UiState {
     pub toast: Option<ToastBanner>,
     pub sheet: Option<ActiveSheet>,
     pub sheet_id: u64,
+    last_sheet_id: u64,
+    pub sheet_parents: Vec<(u64, ActiveSheet)>,
+    pub sheet_search: String,
+    pub confirm_discard: bool,
+    pub fleet_actions_open: bool,
+    pub confirm_op: Option<&'static str>,
     pub lightbox: Option<LightboxState>,
     pub lightbox_id: u64,
     pub active_input: Option<InputTarget>,
     pub update: UpdateState,
+    job_timing_sig: Option<Vec<JobTiming>>,
 }
 
 #[derive(Debug)]
@@ -312,6 +348,7 @@ impl UiState {
             overrides,
             credential,
             issue_limit: 80,
+            open_expanded: false,
             job_run_hold_timeout: JOB_RUN_HOLD_TIMEOUT,
             loading: true,
             ..Self::default()
@@ -376,9 +413,10 @@ impl UiState {
             return false;
         }
         match target {
-            InputTarget::Search => self.sheet.is_none() && self.prefs.tab == Tab::Queue,
+            InputTarget::Search => self.sheet.is_none(),
+            InputTarget::SheetSearch => matches!(self.sheet, Some(ActiveSheet::Jobs | ActiveSheet::Fleets)),
             InputTarget::AskReply(ask_id) => {
-                self.sheet.is_none()
+                matches!(self.sheet, None | Some(ActiveSheet::Requests))
                     && self.is_ask_open(ask_id)
                     && !self.is_ask_snoozed(ask_id, now_unix_secs())
                     && !self.ask_submitting.contains(ask_id)
@@ -420,7 +458,27 @@ impl UiState {
         self.prefs.done_hours = normalize_done_hours(hours);
     }
 
+    pub(crate) fn graph_visible(&self) -> bool {
+        if self.repo_filter.is_empty() {
+            self.all_graph
+        } else {
+            !self.hide_repo_graph
+        }
+    }
+
+    pub(crate) fn toggle_graph(&mut self) {
+        if self.repo_filter.is_empty() {
+            self.all_graph = !self.all_graph;
+        } else {
+            self.hide_repo_graph = !self.hide_repo_graph;
+        }
+        self.focused_node = None;
+    }
+
     pub(crate) fn set_repo_filter(&mut self, repo: impl AsRef<str>) {
+        self.focused_node = None;
+        self.confirm_ready = None;
+        self.confirm_link = None;
         let next = repo.as_ref();
         if self.repo_filter != next {
             next.clone_into(&mut self.repo_filter);
@@ -430,16 +488,6 @@ impl UiState {
 
     pub(crate) fn clear_repo_filter(&mut self) {
         self.set_repo_filter("");
-    }
-
-    pub(crate) fn toggle_repo_filter(&mut self, repo: &str) -> bool {
-        if self.repo_filter == repo {
-            self.clear_repo_filter();
-            false
-        } else {
-            self.set_repo_filter(repo);
-            true
-        }
     }
 
     fn reset_event_pagination(&mut self) {
@@ -484,6 +532,7 @@ impl UiState {
     }
 
     pub(crate) fn apply_board_update(&mut self, next: BoardState) {
+        self.job_timing_sig = None;
         let prev_bounds = event_seq_bounds(&self.board.snapshot.events);
         let next_bounds = event_seq_bounds(&next.snapshot.events);
         let gen_changed = next.events_history_gen != self.board.events_history_gen;
@@ -501,6 +550,11 @@ impl UiState {
             && next_min > prev_min
         {
             self.on_live_events_trimmed(&next, next_min);
+        }
+        for (_, sheet) in self.open_sheets_mut() {
+            if let ActiveSheet::LaneTail(lt) = sheet {
+                lt.run.observe(&next.snapshot.lanes);
+            }
         }
         self.board = next;
         if let Some(ActiveSheet::NewIssue(form)) = &self.sheet
@@ -740,10 +794,11 @@ impl UiState {
             credential: self.credential.take(),
             job_run_hold_timeout: self.job_run_hold_timeout,
             toast: self.toast.take(),
-            sheet_id: self.sheet_id,
+            last_sheet_id: self.last_sheet_id,
             lightbox_id: self.lightbox_id,
             update: std::mem::take(&mut self.update),
             issue_limit: 80,
+            open_expanded: false,
             loading: true,
             ..Self::default()
         };
@@ -768,9 +823,11 @@ impl UiState {
         applied: bool,
         res: Result<SetupSnapshot, String>,
     ) {
-        if (sheet_id.is_none() || self.current_sheet_id() == sheet_id)
-            && let Some(ActiveSheet::Setup { busy, .. }) = &mut self.sheet
-        {
+        let sheet = match sheet_id {
+            Some(id) => self.matching_sheet_mut(id),
+            None => self.sheet.as_mut(),
+        };
+        if let Some(ActiveSheet::Setup { busy, .. }) = sheet {
             *busy = false;
         }
         match res {
@@ -839,6 +896,45 @@ impl UiState {
 
     pub(crate) fn begin_lane_action(&mut self, name: &str) -> bool {
         self.lane_actions_busy.insert(name.to_owned())
+    }
+
+    #[must_use]
+    pub(crate) fn lane_tail_run(&self) -> Option<&drover_client::LaneInfo> {
+        let Some(ActiveSheet::LaneTail(lt)) = &self.sheet else {
+            return None;
+        };
+        lt.run.current(&self.board.snapshot.lanes)
+    }
+
+    #[must_use]
+    pub(crate) fn lane_tail_replaced(&self) -> bool {
+        matches!(&self.sheet, Some(ActiveSheet::LaneTail(lt))
+            if lt.run.replaced_in(&self.board.snapshot.lanes))
+    }
+
+    pub(crate) fn review_lane_tail_change(&mut self) -> bool {
+        let Some(ActiveSheet::LaneTail(lt)) = &mut self.sheet else {
+            return false;
+        };
+        let Some(notice) = lt.run.unconfirmed_notice() else {
+            return false;
+        };
+        lt.run.acknowledge();
+        lt.kill_confirm = false;
+        self.show_toast(notice, Tone::Warn);
+        true
+    }
+
+    pub(crate) fn open_lane_tail(&mut self, name: String) -> u64 {
+        let run = drover_client::presentation::run::RunBinding::bind(&self.board.snapshot.lanes, &name);
+        self.open_sheet(ActiveSheet::LaneTail(LaneTailState {
+            name,
+            run,
+            loading: true,
+            tail: None,
+            error: None,
+            kill_confirm: false,
+        }))
     }
 
     pub(crate) fn finish_lane_action(
@@ -1128,9 +1224,13 @@ impl UiState {
         result: Result<String, String>,
     ) -> bool {
         self.enqueuing_issues.remove(&queue_key(repo, issue));
-        if let Some(ActiveSheet::Backlog(bl)) = &mut self.sheet
-            && bl.repo == repo
-        {
+        for (_, sheet) in self.open_sheets_mut() {
+            let ActiveSheet::Backlog(bl) = sheet else {
+                continue;
+            };
+            if bl.repo != repo {
+                continue;
+            }
             bl.enqueuing.remove(&issue);
             if result.is_ok() {
                 bl.queued_now.insert(issue);
@@ -1151,9 +1251,28 @@ impl UiState {
     }
 
     fn matching_sheet_mut(&mut self, sheet_id: u64) -> Option<&mut ActiveSheet> {
-        (self.current_sheet_id() == Some(sheet_id))
-            .then_some(&mut self.sheet)
-            .and_then(Option::as_mut)
+        self.open_sheets_mut()
+            .find_map(|(id, sheet)| (id == sheet_id).then_some(sheet))
+    }
+
+    #[must_use]
+    pub(crate) fn is_sheet_open(&self, sheet_id: u64) -> bool {
+        self.open_sheets().any(|(id, _)| id == sheet_id)
+    }
+
+    fn open_sheets(&self) -> impl Iterator<Item = (u64, &ActiveSheet)> {
+        self.sheet_parents
+            .iter()
+            .map(|(id, sheet)| (*id, sheet))
+            .chain(self.sheet.iter().map(|sheet| (self.sheet_id, sheet)))
+    }
+
+    fn open_sheets_mut(&mut self) -> impl Iterator<Item = (u64, &mut ActiveSheet)> {
+        let current = self.sheet_id;
+        self.sheet_parents
+            .iter_mut()
+            .map(|(id, sheet)| (*id, sheet))
+            .chain(self.sheet.iter_mut().map(move |sheet| (current, sheet)))
     }
 
     pub(crate) fn handle_lane_tail_loaded(
@@ -1162,10 +1281,19 @@ impl UiState {
         name: &str,
         result: Result<String, String>,
     ) -> bool {
+        let replaced = self.open_sheets().any(|(id, sheet)| {
+            id == sheet_id
+                && matches!(sheet, ActiveSheet::LaneTail(lt) if lt.run.replaced_in(&self.board.snapshot.lanes))
+        });
         let Some(ActiveSheet::LaneTail(lt)) = self.matching_sheet_mut(sheet_id) else {
             return false;
         };
         if lt.name != name {
+            return false;
+        }
+        if replaced {
+            lt.loading = false;
+            lt.kill_confirm = false;
             return false;
         }
         apply_load(&mut lt.loading, &mut lt.error, result, |tail| lt.tail = Some(tail));
@@ -1214,6 +1342,22 @@ impl UiState {
         apply_load(&mut ev.diff_loading, &mut ev.diff_error, result, |diff| {
             ev.diff = Some(diff);
         });
+        true
+    }
+
+    pub(crate) fn handle_issue_diff_loaded(
+        &mut self,
+        sheet_id: u64,
+        number: u64,
+        result: Result<String, String>,
+    ) -> bool {
+        let Some(ActiveSheet::Issue(s)) = self.matching_sheet_mut(sheet_id) else {
+            return false;
+        };
+        let Some(diff) = s.diff.as_mut().filter(|d| d.number == number) else {
+            return false;
+        };
+        diff.response = Some(result);
         true
     }
 
@@ -1280,15 +1424,120 @@ impl UiState {
     }
 
     pub(crate) fn open_sheet(&mut self, sheet: ActiveSheet) -> u64 {
-        self.sheet_id = self.sheet_id.wrapping_add(1).max(1);
+        let previous_id = self.sheet_id;
+        self.last_sheet_id = self.last_sheet_id.wrapping_add(1).max(1);
+        self.sheet_id = self.last_sheet_id;
+        if matches!(sheet, ActiveSheet::Jobs | ActiveSheet::Fleets) {
+            self.sheet_search.clear();
+            self.fleet_actions_open = false;
+            self.confirm_op = None;
+        }
+        if let Some(previous) = self.sheet.take() {
+            use ActiveSheet::{
+                Backlog, Event, Issue, JobDetail, Jobs, LaneTail, Limits, Requests, Settings, Setup, View,
+            };
+            if matches!(
+                (&previous, &sheet),
+                (Jobs, JobDetail { .. } | Issue(_))
+                    | (View, Backlog(_))
+                    | (Settings(_), Limits { .. } | Setup { .. })
+                    | (JobDetail { .. }, Event(_) | LaneTail(_) | Issue(_))
+                    | (Backlog(_) | Setup { .. } | LaneTail(_), Issue(_))
+                    | (Issue(_), LaneTail(_) | Requests)
+                    | (Event(_), Issue(_) | LaneTail(_))
+                    | (Limits { .. }, LaneTail(_))
+            ) {
+                self.sheet_parents.push((previous_id, previous));
+            } else if !matches!((&previous, &sheet), (Backlog(_), Backlog(_))) {
+                self.sheet_parents.clear();
+            }
+        }
         self.sheet = Some(sheet);
+        self.confirm_discard = false;
         self.clear_input();
         self.sheet_id
     }
 
     pub(crate) fn close_sheet(&mut self) {
         self.sheet = None;
+        if let Some((id, sheet)) = self.sheet_parents.pop() {
+            self.sheet_id = id;
+            self.sheet = Some(sheet);
+        }
+        self.confirm_discard = false;
+        self.confirm_op = None;
         self.clear_input();
+    }
+
+    pub(crate) fn show_repo_queue(&mut self, repo: &str) {
+        if self.submitted() || self.has_edits() {
+            self.dismiss();
+            return;
+        }
+        while self.sheet.is_some() && !self.has_edits() {
+            self.close_sheet();
+        }
+        if self.sheet.is_some() {
+            self.dismiss();
+            return;
+        }
+        self.set_repo_filter(repo);
+        self.queue_filter = QueueFilter::All;
+        self.select_tab(Tab::Queue);
+    }
+
+    pub(crate) fn submitted(&self) -> bool {
+        match &self.sheet {
+            Some(ActiveSheet::NewIssue(form)) => form.submitting,
+            Some(ActiveSheet::Issue(s)) => {
+                self.is_issue_action_busy(&s.repo, s.number) || self.is_issue_enqueuing(&s.repo, s.number)
+            }
+            Some(ActiveSheet::Backlog(s)) => !s.enqueuing.is_empty(),
+            Some(ActiveSheet::Requests) => !self.ask_submitting.is_empty(),
+            Some(ActiveSheet::Jobs | ActiveSheet::JobDetail { .. }) => {
+                self.drive_busy
+                    || !self.ops_busy.is_empty()
+                    || self.job_run_pending.values().any(|pending| pending.in_flight)
+            }
+            Some(ActiveSheet::LaneTail(lane)) => self.is_lane_action_busy(&lane.name),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn has_edits(&self) -> bool {
+        match &self.sheet {
+            Some(ActiveSheet::NewIssue(form)) => {
+                !form.body.is_empty()
+                    || !form.title.is_empty()
+                    || !form.labels.is_empty()
+                    || form.enqueue
+                    || form.repo != self.default_repo().unwrap_or_default()
+            }
+            Some(ActiveSheet::Settings(s)) => {
+                s.url != self.effective_server_url()
+                    || s.actor != self.effective_actor()
+                    || s.clear_token
+                    || !s.token.is_empty()
+            }
+            Some(ActiveSheet::Issue(s)) => s.blockers_input != s.original_blockers,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn dismiss(&mut self) {
+        if self.lightbox.take().is_some() || self.confirm_op.take().is_some() {
+            return;
+        }
+        if self.confirm_discard {
+            self.confirm_discard = false;
+        } else if self.submitted() {
+            self.show_toast("Waiting for the current action to finish", Tone::Muted);
+        } else if self.has_edits() {
+            self.confirm_discard = true;
+            self.clear_input();
+        } else {
+            self.close_sheet();
+        }
     }
 
     #[must_use]
@@ -1307,13 +1556,16 @@ impl UiState {
         close_sheet: Option<u64>,
     ) -> bool {
         self.show_toast(message, tone);
-        if let Some(expected_id) = close_sheet
-            && self.current_sheet_id() == Some(expected_id)
-        {
+        let Some(expected_id) = close_sheet else {
+            return false;
+        };
+        if self.current_sheet_id() == Some(expected_id) {
             self.close_sheet();
             return true;
         }
-        false
+        let depth = self.sheet_parents.len();
+        self.sheet_parents.retain(|(id, _)| *id != expected_id);
+        self.sheet_parents.len() < depth
     }
 
     pub(crate) fn show_toast(&mut self, message: impl Into<String>, tone: Tone) {
@@ -1321,6 +1573,15 @@ impl UiState {
             message: message.into(),
             tone,
         });
+    }
+
+    pub(crate) fn toast_at(&self, place: ToastPlace) -> Option<&ToastBanner> {
+        let visible = if self.sheet.is_some() {
+            ToastPlace::Sheet
+        } else {
+            ToastPlace::Board
+        };
+        self.toast.as_ref().filter(|_| place == visible)
     }
 
     pub(crate) fn snooze_ask(&mut self, ask_id: &str, now_sec: i64) {
@@ -1352,7 +1613,26 @@ impl UiState {
     }
 
     pub(crate) fn needs_periodic_redraw(&mut self, now_sec: i64) -> bool {
-        self.prune_expired_snoozes(now_sec)
+        let snoozes_expired = self.prune_expired_snoozes(now_sec);
+        let jobs_changed = self.refresh_job_timing_sig(now_sec);
+        snoozes_expired || jobs_changed
+    }
+
+    fn refresh_job_timing_sig(&mut self, now_sec: i64) -> bool {
+        let jobs = self.board.snapshot.jobs.as_deref().unwrap_or_default();
+        let sig: Vec<JobTiming> = jobs
+            .iter()
+            .map(|job| {
+                let eff = effective_job_status(job, &self.board.snapshot.lanes, &self.job_running);
+                job_timing(job, now_sec, eff.is_running)
+            })
+            .collect();
+        let changed = self
+            .job_timing_sig
+            .as_ref()
+            .map_or(!sig.is_empty(), |prev| *prev != sig);
+        self.job_timing_sig = Some(sig);
+        changed
     }
 
     fn build_issue_sheet(
@@ -1363,19 +1643,12 @@ impl UiState {
         done_override: Option<&RecentDoneItem>,
     ) -> IssueSheetState {
         let q = self.find_queue_entry(repo, number);
-        let fleet = host
-            .is_none()
-            .then(|| {
-                self.board
-                    .snapshot
-                    .issues
-                    .iter()
-                    .find(|i| i.repo == repo && i.number == number)
-            })
-            .flatten();
-        let done = self
-            .board
-            .snapshot
+        let snapshot = &self.board.snapshot;
+        let fleet = snapshot
+            .issues
+            .iter()
+            .find(|i| host.is_none() && i.repo == repo && i.number == number);
+        let done = snapshot
             .recent_done
             .iter()
             .find(|d| d.repo == repo && d.issue == number)
@@ -1397,7 +1670,6 @@ impl UiState {
             .or_else(|| fleet.map(|i| i.state.clone()))
             .unwrap_or_else(|| if done.is_some() { "closed" } else { "open" }.to_owned());
         let stage = q.map(|e| e.stage).or_else(|| done.map(|_| IssueStage::Merged));
-        let actions = issue_sheet_actions(q, &issue_state, stage);
         let blockers = q.map_or_default(|e| e.blocked_by.iter().map(u64::to_string).collect::<Vec<_>>().join(", "));
         let merge_sha = done
             .and_then(|d| d.merge_sha.clone())
@@ -1407,17 +1679,20 @@ impl UiState {
             .filter(|&ts| ts > 0 || done_override.is_none())
             .or_else(|| done_override.map(|d| d.merged_at).filter(|&ts| ts > 0));
         IssueSheetState {
+            diff: None,
             repo: repo.to_owned(),
             number,
             title,
             body: host.map_or_else(|| fleet.map_or_default(|i| i.body.clone()), |i| i.body.clone()),
-            state: issue_state,
             stage,
             labels: host.map_or_else(|| fleet.map_or_default(|i| i.labels.clone()), |i| i.labels.clone()),
             paused: fleet.map_or(repo_paused, |i| i.paused),
             merge_sha,
             merged_at,
-            blockers_open: actions.can_queue_act && !blockers.is_empty(),
+            blockers_open: false,
+            sections: HashSet::new(),
+            state: issue_state,
+            original_blockers: blockers.clone(),
             blockers_input: blockers,
             extra_events: Vec::new(),
             extra_events_error: None,

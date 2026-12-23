@@ -282,6 +282,12 @@ impl DroverFfiClient {
         .await
     }
 
+    /// Marks a pull request ready. This does not merge, approve or link it.
+    pub async fn mark_pr_ready(&self, repo: String, number: u64) -> Result<(), FfiError> {
+        self.call(move |c| async move { c.mark_pr_ready(&repo, number).await.map(|_| ()) })
+            .await
+    }
+
     /// `POST /api/v1/queue`.
     pub async fn queue_add(
         &self,
@@ -373,6 +379,17 @@ impl DroverFfiClient {
     /// `POST /api/v1/lanes/{name}/kill`.
     pub async fn lane_kill(&self, name: String, actor: Option<String>) -> Result<FfiLaneActionResult, FfiError> {
         self.call(move |c| async move { c.lane_kill(&name, actor.as_deref()).await })
+            .await
+    }
+
+    /// Re-reads lanes and sends stop or kill only while `run` still owns the lane name.
+    pub async fn lane_control_bound(
+        &self,
+        run: crate::links::FfiRunBinding,
+        kill: bool,
+        actor: Option<String>,
+    ) -> Result<FfiLaneActionResult, FfiError> {
+        self.call(move |c| async move { c.lane_control_bound(&run.into(), kill, actor.as_deref()).await })
             .await
     }
 
@@ -590,5 +607,38 @@ mod tests {
         let persisted = cache.load(&scope).unwrap().unwrap();
         assert_eq!((persisted.fetched_at, persisted.done_hours), (200, 168));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    struct Silent;
+
+    impl BoardListener for Silent {
+        fn on_state(&self, _: crate::models::FfiBoardState) {}
+        fn on_connection(&self, _: crate::models::FfiConnectionState) {}
+        fn on_event(&self, _: crate::models::FfiStreamEvent) {}
+        fn on_end(&self, _: Option<FfiError>) {}
+    }
+
+    #[test]
+    fn subscribe_prunes_dropped_handles_and_keeps_live_ones() {
+        let client = DroverFfiClient::new(FfiServerConfig {
+            base_url: "http://127.0.0.1:9".into(),
+            bearer_token: None,
+            retry_ms: 60_000,
+            timeout_secs: 1,
+            cache_path: None,
+        })
+        .unwrap();
+        let tracked = || {
+            let subs = client.subscriptions.lock().unwrap();
+            (subs.len(), subs.iter().filter(|w| w.upgrade().is_some()).count())
+        };
+        let first = client.subscribe(24, 10, Arc::new(Silent)).unwrap();
+        let dropped = client.subscribe(24, 10, Arc::new(Silent)).unwrap();
+        drop(dropped);
+        let third = client.subscribe(24, 10, Arc::new(Silent)).unwrap();
+        assert_eq!(tracked(), (2, 2));
+        client.set_bearer_token(Some("rotated".into()));
+        assert_eq!(tracked(), (0, 0));
+        drop((first, third));
     }
 }

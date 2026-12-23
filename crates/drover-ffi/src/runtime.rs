@@ -59,3 +59,35 @@ pub(crate) fn blocking<R>(f: impl FnOnce() -> R) -> R {
         f()
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "unit tests fail loudly on unexpected errors")]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+
+    struct Signal(mpsc::Sender<()>);
+
+    impl Drop for Signal {
+        fn drop(&mut self) {
+            self.0.send(()).ok();
+        }
+    }
+
+    #[test]
+    fn dropping_a_pending_call_aborts_its_runtime_task() {
+        let (tx, rx) = mpsc::channel();
+        let caller = Builder::new_current_thread().enable_time().build().unwrap();
+        let outcome = caller.block_on(async move {
+            let work = async move {
+                let _signal = Signal(tx);
+                std::future::pending::<Result<(), FfiError>>().await
+            };
+            tokio::time::timeout(Duration::from_millis(20), run(work)).await
+        });
+        assert!(outcome.is_err());
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+}

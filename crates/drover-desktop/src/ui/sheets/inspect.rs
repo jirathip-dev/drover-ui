@@ -5,10 +5,7 @@ use gpui::prelude::*;
 use gpui::{ClipboardItem, Context, Div, div, px};
 
 use crate::model::controller::{ActiveSheet, EventSheetState, LaneTailState};
-use crate::model::fmt::board::{
-    DiffLineKind, TranscriptLine, classify_diff_lines, diff_stats, event_lane_name, event_pr_number, event_sha,
-    lane_state_tone, lane_telemetry_tags, parse_lane_transcript,
-};
+use crate::model::fmt::board::{event_lane_name, event_pr_number, event_sha};
 use crate::model::fmt::ops::{effective_job_status, job_events_for, job_open_issue, job_timing, metric_trend};
 use crate::model::fmt::{
     Tone, account_is_signed_out, fmt_age, fmt_cadence, fmt_reset_in, now_unix_secs, pace_left_pct, parse_host_health,
@@ -18,8 +15,8 @@ use crate::model::theme::Palette;
 
 use super::super::DroverApp;
 use super::super::style::{
-    between, bold, bracket_btn, btn, card, col, empty_line, fg, fg_bold, hsla, limit_bar, muted, pill, row,
-    section_heading, tone_hsla, toned, txt, wrap_row,
+    between, bracket_btn, btn, card, col, empty_line, fg, fg_bold, hsla, limit_bar, muted, pill, row, section_heading,
+    tone_hsla, toned, wrap_row,
 };
 
 pub(crate) fn render_limits_sheet(
@@ -53,7 +50,15 @@ fn render_provider_card(
         group.accounts.iter().partition(|a| account_is_signed_out(a));
     let mut box_div = card(palette, None).flex().flex_col().gap(px(8.0)).child(
         between(8.0)
-            .child(fg_bold(provider_short(&group.provider).to_owned(), 13.0, palette))
+            .child(
+                row(6.)
+                    .child(super::super::style::glyph(
+                        drover_client::icons::provider(&group.provider),
+                        hsla(palette.mute),
+                        16.,
+                    ))
+                    .child(fg_bold(provider_short(&group.provider).to_owned(), 13.0, palette)),
+            )
             .child(muted(format!("{} signed in", signed_in.len()), 11.0, palette)),
     );
     for acct in signed_in {
@@ -198,7 +203,7 @@ pub(crate) fn render_event_sheet(state: &EventSheetState, palette: &Palette, cx:
     let now = now_unix_secs();
     col(8.0)
         .child(render_event_meta_and_actions(ev, now, palette, cx))
-        .child(render_event_structured_fields(ev, palette))
+        .child(render_event_structured_fields(ev, palette, cx))
         .when_some(event_pr_number(ev), |c, pr_num| {
             c.child(render_event_pr_section(state, pr_num, palette, cx))
         })
@@ -212,7 +217,10 @@ fn render_event_meta_and_actions(
     cx: &mut Context<DroverApp>,
 ) -> Div {
     let mut actions = wrap_row(6.0)
-        .child(pill(ev.kind.clone(), hsla(palette.accent)))
+        .child(pill(
+            ev.kind.replace('-', " "),
+            tone_hsla(palette, drover_client::presentation::board::event_tone(&ev.kind)),
+        ))
         .child(pill(ev.repo.clone(), hsla(palette.cyan)))
         .child(muted(format!("#{} · {}", ev.seq, fmt_age(ev.ts, now)), 11.0, palette));
 
@@ -246,12 +254,31 @@ fn render_event_meta_and_actions(
     actions
 }
 
-fn render_event_structured_fields(ev: &drover_client::EventRecord, palette: &Palette) -> Div {
+fn render_event_structured_fields(
+    ev: &drover_client::EventRecord,
+    palette: &Palette,
+    cx: &mut Context<DroverApp>,
+) -> Div {
     let Some(obj) = ev.data.as_object().filter(|m| !m.is_empty()) else {
         return div();
     };
     obj.iter()
         .fold(card(palette, None).flex().flex_col().gap(px(4.0)), |b, (k, v)| {
+            if let Some(text) = v.as_str()
+                && matches!(
+                    k.as_str(),
+                    "body" | "summary" | "question" | "answer" | "description" | "notes" | "message"
+                )
+            {
+                return b
+                    .child(muted(k.clone(), 11., palette))
+                    .child(super::super::activity::rich_text(
+                        format!("event-{k}"),
+                        text,
+                        palette,
+                        cx,
+                    ));
+            }
             let val = match v {
                 serde_json::Value::String(s) => s.clone(),
                 other => other.to_string(),
@@ -287,6 +314,9 @@ fn render_event_pr_section(
             .flex_col()
             .gap(px(4.0))
             .child(fg_bold(pr.title.clone(), 12.0, palette))
+            .when(!pr.body.trim().is_empty(), |b| {
+                b.child(super::super::activity::rich_text("pr-body", &pr.body, palette, cx))
+            })
             .child(muted(
                 format!("{} · {} → {}", pr.state, pr.head_branch, pr.base_branch),
                 11.0,
@@ -328,10 +358,10 @@ fn render_event_pr_section(
                 cx.notify();
             })),
         )
-        .when(state.diff_expanded, |c| c.child(render_diff_viewer(state, palette)))
+        .when(state.diff_expanded, |c| c.child(render_diff_viewer(state, palette, cx)))
 }
 
-fn render_diff_viewer(state: &EventSheetState, palette: &Palette) -> Div {
+fn render_diff_viewer(state: &EventSheetState, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     if state.diff_loading {
         return muted("loading diff…", 11.0, palette);
     }
@@ -341,29 +371,7 @@ fn render_diff_viewer(state: &EventSheetState, palette: &Palette) -> Div {
     let Some(diff) = &state.diff else {
         return muted("empty diff", 11.0, palette);
     };
-    let s = diff_stats(diff);
-    let box_div = card(palette, None).flex().flex_col().gap(px(2.0)).child(
-        muted(
-            format!("{} files · +{} -{}", s.files, s.additions, s.deletions),
-            11.0,
-            palette,
-        )
-        .pb(px(4.0)),
-    );
-    classify_diff_lines(diff)
-        .into_iter()
-        .take(240)
-        .fold(box_div, |b, (kind, line)| {
-            let color = match kind {
-                DiffLineKind::File => hsla(palette.accent),
-                DiffLineKind::Hunk => hsla(palette.cyan),
-                DiffLineKind::Add => hsla(palette.ok),
-                DiffLineKind::Del => hsla(palette.bad),
-                DiffLineKind::Meta => hsla(palette.purple),
-                DiffLineKind::Context => hsla(palette.fg),
-            };
-            b.child(txt(line.to_owned(), 11.0, color))
-        })
+    super::super::activity::diff(diff, palette, cx)
 }
 
 fn render_event_raw_json(state: &EventSheetState, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
@@ -406,24 +414,18 @@ pub(crate) fn render_lane_tail_sheet(
     palette: &Palette,
     cx: &mut Context<DroverApp>,
 ) -> Div {
-    let lane = app.ui.board.snapshot.lanes.iter().find(|l| l.name == state.name);
-    let q = lane
-        .and_then(|l| l.repo.as_deref().zip(l.issue))
-        .and_then(|(r, n)| app.ui.find_queue_entry(r, n));
-    let now = now_unix_secs();
-
-    let mut stack = col(8.0);
+    let lane = app.ui.lane_tail_run();
+    let mut stack = col(10.).h_full().min_h(px(0.0));
     if let Some(l) = lane {
-        let tags_row = lane_telemetry_tags(l, q, now).into_iter().fold(
-            wrap_row(6.0).child(pill(l.state.clone(), tone_hsla(palette, lane_state_tone(&l.state)))),
-            |r, t| r.child(pill(t, hsla(palette.mute))),
-        );
-        stack = stack.child(tags_row);
+        let item = drover_client::presentation::fleet::lane_row(&app.ui.board.snapshot, l, app.fresh());
+        stack = stack.child(super::super::lanes::lane_summary(l, &item, true, palette, cx).flex_shrink_0());
+    } else {
+        stack = stack.child(fg_bold(state.name.clone(), 14., palette));
     }
-    let lane_busy = app.ui.is_lane_action_busy(&state.name);
+    let lane_busy = app.ui.is_lane_action_busy(&state.name) || !app.fresh();
     stack
         .child(render_lane_controls(state, lane, lane_busy, palette, cx))
-        .child(render_lane_transcript_card(state, palette))
+        .child(super::super::activity::transcript_view(app, state, palette, cx))
 }
 
 fn render_lane_controls(
@@ -433,7 +435,6 @@ fn render_lane_controls(
     palette: &Palette,
     cx: &mut Context<DroverApp>,
 ) -> Div {
-    let name_ref = state.name.clone();
     let is_live = lane.is_some_and(drover_client::LaneInfo::is_live);
     let mut r = wrap_row(6.0);
     if let Some((repo, issue)) = lane.and_then(|l| l.repo.clone().zip(l.issue)) {
@@ -448,20 +449,10 @@ fn render_lane_controls(
         );
     }
     r = r.child(
-        bracket_btn("lt-refresh", "refresh tail", palette, false, None, state.loading).on_click(cx.listener(
+        bracket_btn("lt-refresh", "Refresh", palette, false, None, state.loading).on_click(cx.listener(
             move |this, _, _, cx| {
-                let load_sheet_id = if let Some(ActiveSheet::LaneTail(lt)) = &mut this.ui.sheet
-                    && !lt.loading
-                {
-                    lt.loading = true;
-                    this.ui.current_sheet_id()
-                } else {
-                    None
-                };
-                if let Some(sheet_id) = load_sheet_id {
-                    this.backend.load_lane_tail(sheet_id, name_ref.clone());
-                    cx.notify();
-                }
+                this.refresh_tail(false);
+                cx.notify();
             },
         )),
     );
@@ -475,15 +466,30 @@ fn render_lane_live_controls(state: &LaneTailState, busy: bool, palette: &Palett
     let ctrl_btn = |id: &'static str, label: &'static str, tone: Tone, kill: bool, cx: &mut Context<DroverApp>| {
         let name = state.name.clone();
         bracket_btn(id, label, palette, false, Some(tone), busy).on_click(cx.listener(move |this, _, _, cx| {
-            if !busy && this.ui.begin_lane_action(&name) {
+            if !busy && this.ui.review_lane_tail_change() {
+                this.refresh_tail(false);
+                cx.notify();
+                return;
+            }
+            let run = match &this.ui.sheet {
+                Some(ActiveSheet::LaneTail(lt)) if lt.run.controllable(&this.ui.board.snapshot.lanes) => {
+                    Some(lt.run.clone())
+                }
+                _ => None,
+            };
+            if !busy
+                && this.fresh()
+                && let Some(run) = run
+                && this.ui.begin_lane_action(&name)
+            {
                 let actor = this.ui.effective_actor().to_owned();
                 let sheet_id = this.ui.current_sheet_id();
-                this.backend.lane_control(name.clone(), kill, actor, sheet_id);
+                this.backend.lane_control(run, kill, actor, sheet_id);
                 cx.notify();
             }
         }))
     };
-    let mut r = row(6.0).child(ctrl_btn("lt-stop", "stop", Tone::Warn, false, cx));
+    let mut r = row(6.0).child(ctrl_btn("lt-stop", "Stop gracefully", Tone::Warn, false, cx));
     if state.kill_confirm {
         r = r
             .child(ctrl_btn("lt-kill-yes", "confirm kill", Tone::Bad, true, cx))
@@ -499,7 +505,7 @@ fn render_lane_live_controls(state: &LaneTailState, busy: bool, palette: &Palett
             );
     } else {
         r = r.child(
-            bracket_btn("lt-kill", "kill", palette, false, Some(Tone::Bad), busy).on_click(cx.listener(
+            bracket_btn("lt-kill", "Kill…", palette, false, Some(Tone::Bad), busy).on_click(cx.listener(
                 move |this, _, _, cx| {
                     if !busy && let Some(ActiveSheet::LaneTail(lt)) = &mut this.ui.sheet {
                         lt.kill_confirm = true;
@@ -510,44 +516,6 @@ fn render_lane_live_controls(state: &LaneTailState, busy: bool, palette: &Palett
         );
     }
     r
-}
-
-fn render_lane_transcript_card(state: &LaneTailState, palette: &Palette) -> Div {
-    if state.loading {
-        return card(palette, None).child(empty_line("loading lane log tail…", palette));
-    }
-    if let Some(err) = &state.error {
-        return card(palette, Some(Tone::Bad))
-            .text_size(px(12.0))
-            .text_color(hsla(palette.bad))
-            .child(err.clone());
-    }
-    let Some(tail) = &state.tail else {
-        return card(palette, None).child(empty_line("no log output yet", palette));
-    };
-    parse_lane_transcript(tail)
-        .into_iter()
-        .fold(
-            card(palette, None).flex().flex_col().gap(px(2.0)),
-            |b, line| match line {
-                TranscriptLine::Tool { title, status } => {
-                    let tone = match status.as_str() {
-                        "completed" => Tone::Ok,
-                        "failed" => Tone::Bad,
-                        _ => Tone::Cyan,
-                    };
-                    b.child(
-                        row(6.0)
-                            .child(pill("tool", tone_hsla(palette, tone)))
-                            .child(fg(title, 11.0, palette))
-                            .when(!status.is_empty(), |r| r.child(toned(status, 11.0, tone, palette))),
-                    )
-                }
-                TranscriptLine::Heading(h) => b.child(bold(h, 12.0, hsla(palette.accent)).pt(px(4.0))),
-                TranscriptLine::Code(c) => b.child(toned(c, 11.0, Tone::Cyan, palette).pl(px(8.0))),
-                TranscriptLine::Text(t) => b.child(fg(t, 11.0, palette)),
-            },
-        )
 }
 
 pub(crate) fn render_job_detail_sheet(
@@ -571,6 +539,7 @@ pub(crate) fn render_job_detail_sheet(
             11.0,
             palette,
         ));
+    stack = job_output(stack, job, palette, cx);
     if !job.metrics.is_empty() {
         let table = job
             .metrics
@@ -585,17 +554,51 @@ pub(crate) fn render_job_detail_sheet(
                 t.child(toned(format!("{}{prev}", tr.label), 11.0, tr.tone, palette))
             });
         stack = stack
-            .child(section_heading("ratchet metrics", Tone::Purple, palette))
+            .child(section_heading("Ratchet metrics", Tone::Purple, palette))
             .child(table);
     }
     let recent = job_events_for(&app.ui.board.snapshot.events, repo, job_name);
     stack
         .child(section_heading(
-            format!("recent runs ({})", recent.len()),
+            format!("Recent runs ({})", recent.len()),
             Tone::Muted,
             palette,
         ))
         .child(render_job_recent_runs(&recent, now, palette, cx))
+}
+
+fn job_output(mut stack: Div, job: &drover_client::JobInfo, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
+    for (text, tone) in [
+        (job.error.as_deref(), Tone::Bad),
+        (job.skip_reason.as_deref(), Tone::Warn),
+    ] {
+        if let Some(value) = text.filter(|s| !s.trim().is_empty()) {
+            stack = stack.child(toned(value.to_owned(), 13., tone, palette));
+        }
+    }
+    if let Some(value) = job
+        .last_summary
+        .as_deref()
+        .or(job.summary.as_deref())
+        .filter(|s| !s.trim().is_empty())
+    {
+        stack = stack.child(super::super::activity::rich_text("job-summary", value, palette, cx));
+    }
+    if let Some(tail) = job.last_tail.as_deref().filter(|s| !s.trim().is_empty()) {
+        stack = stack
+            .child(
+                between(6.)
+                    .child(section_heading("Latest output", Tone::Muted, palette))
+                    .child(super::super::activity::copy(
+                        "copy-job".to_owned(),
+                        tail.to_owned(),
+                        palette,
+                        cx,
+                    )),
+            )
+            .child(super::super::activity::rich_text("job-tail", tail, palette, cx));
+    }
+    stack
 }
 
 fn render_job_detail_actions(

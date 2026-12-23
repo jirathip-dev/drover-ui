@@ -23,7 +23,7 @@ fn rand_idx(state: &mut u64, len: usize) -> usize {
 }
 
 #[test]
-fn prop_parse_blockers_dedup_and_self_exclusion() {
+fn bug_20_blocker_pills_dedupe_and_exclude_self() {
     let seps = [", ", " ", " #", "\t", "/", ";"];
     let mut rng = 0x0020_B10C_E001_u64;
 

@@ -303,8 +303,19 @@ wire_struct! {
         @req pub id: String, @req pub repo: String, pub issue: Option<u64>, pub kind: String,
         @req pub question: String, pub options: Vec<String>, pub status: String,
         pub answer: Option<String>, pub answered_by: Option<String>, pub created_at: i64,
-        pub answered_at: Option<i64>, pub images: Vec<String>,
+        pub answered_at: Option<i64>,
+        #[serde(deserialize_with = "attachment_names")] pub images: Vec<String>,
     }
+}
+
+fn attachment_name(path: &str) -> Option<String> {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    crate::client::is_plain_file_name(name).then(|| name.to_owned())
+}
+
+fn attachment_names<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<String>, D::Error> {
+    let paths = Option::<Vec<String>>::deserialize(de)?.unwrap_or_default();
+    Ok(paths.iter().filter_map(|p| attachment_name(p)).collect())
 }
 
 impl AskRecord {
@@ -408,6 +419,9 @@ wire_struct! {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StatusSnapshot {
+    #[cfg(target_arch = "wasm32")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_build: Option<Value>,
     pub now: i64,
     pub heavy: HeavySlots,
     pub heavy_in_flight: usize,

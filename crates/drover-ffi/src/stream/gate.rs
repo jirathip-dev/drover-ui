@@ -92,4 +92,15 @@ mod tests {
         gate.on_end(None);
         assert_eq!(counter.0.load(Ordering::SeqCst), 1);
     }
+
+    #[test]
+    fn panic_notice_ends_the_stream_once_and_closes_the_gate() {
+        let counter = Arc::new(CountingListener::default());
+        let gate = Gate::new(counter.clone());
+        gate.notify_panic("boom".into());
+        assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+        gate.on_connection(ConnectionState::Live);
+        gate.notify_panic("again".into());
+        assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+    }
 }

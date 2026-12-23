@@ -83,3 +83,31 @@ fn lane_ask_event_and_job_defaults_match_wire_contract() {
     let job: JobInfo = serde_json::from_str(r#"{"repo":"drover-ui","job":"bug-tests"}"#).unwrap();
     assert!(job.enabled, "JobInfo::enabled must default to true when omitted");
 }
+
+#[test]
+fn ask_images_decode_to_servable_basenames() {
+    let wire = serde_json::json!({
+        "id": "a1", "repo": "r", "question": "?",
+        "images": ["/work/docs/design/home.png", "C:\\shots\\diff.jpg", "plain.webp", "/tmp/.env", "/tmp/", "/w/a b.png", "/w/หน้าแรก.png"]
+    });
+    let ask: AskRecord = serde_json::from_value(wire).unwrap();
+    assert_eq!(
+        ask.images,
+        ["home.png", "diff.jpg", "plain.webp", "a b.png", "หน้าแรก.png"]
+    );
+    assert_eq!(
+        crate::client::ask_image_path("a1", "a b.png").as_deref(),
+        Some("/asks/a1/images/a%20b.png")
+    );
+    assert_eq!(
+        crate::client::ask_image_path("a1", "é#?.png").as_deref(),
+        Some("/asks/a1/images/%C3%A9%23%3F.png")
+    );
+    assert_eq!(crate::client::ask_image_path("a1", ".env"), None);
+    assert_eq!(crate::client::ask_image_path("../x", "a.png"), None);
+    let again: AskRecord = serde_json::from_value(serde_json::to_value(&ask).unwrap()).unwrap();
+    assert_eq!(again.images, ask.images);
+    let null: AskRecord =
+        serde_json::from_value(serde_json::json!({"id": "a", "repo": "r", "question": "?", "images": null})).unwrap();
+    assert_eq!(null.images, Vec::<String>::new());
+}

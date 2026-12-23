@@ -1,0 +1,80 @@
+// Synthetic board shared with the native renderer smoke tests. Never connects to a forge.
+import {readFileSync as read} from 'node:fs';
+export const board = JSON.parse(read('design/board.json','utf8'));
+export const output = read('design/output.txt','utf8');
+export const patch='diff --git a/main.rs b/main.rs\n--- a/main.rs\n+++ b/main.rs\n@@ -3 +3 @@\n-let hidden = true;\n+let visible = false;\n';
+export const domain = 'https://drover.invalid';
+const mime={html:'text/html',js:'text/javascript',css:'text/css',wasm:'application/octet-stream',png:'image/png',svg:'image/svg+xml',txt:'text/plain',webmanifest:'application/manifest+json'};
+export function boardResponse(state,path,params) {
+  const b=state.board;
+  if (path==='/status') return {...b.status,ui_build:state.version??'status-one',now:Math.floor(Date.now()/1000)};
+  if (path==='/queue') return {items:b.queue,recent_done:b.recent_done,done_hours:Number(params.get('done_hours')||24)};
+  if (path==='/events'&&params.has('before_seq')) return [{...b.events[0],seq:1024,kind:'older-event',data:{title:'Loaded earlier activity'}}];
+  if (/^\/(?:issues|stats|jobs|lanes|asks|events|setup)$/.test(path)) return b[path.slice(1)];
+  if (path.endsWith('/tail')) return {name:path.split('/')[2],tail:state.tail};
+  if (path.endsWith('/diff')) return {diff:patch};
+  if (path.endsWith('/issues')) return b.issues;
+  if (path.endsWith('/prs')) return [14,69].map(number=>({number,title:'Build a diff preview',state:'open',head_branch:'topic',base_branch:'staging',body:'Changes **with** tests'}));
+  if (path==='/push/vapid-key') return {enabled:false,key:''};
+  return null;
+}
+function mutation(state,path,data) {
+  const b=state.board;
+  if (path==='/drive')return [{repo:'atlas',actions:['scheduled']}];
+  if (path.endsWith('/answer')) return {...b.asks[0],status:'answered',answer:data.choice};
+  if (path.endsWith('/issues'))return {number:121,...data};
+  if (path.endsWith('/pause'))return {...b.status.repos[0],paused:data.paused};
+  if (/^\/lanes\/[^/]+\/(stop|kill)$/.test(path))return {name:path.split('/')[2],action:path.split('/')[3],ok:true};
+  if (path==='/queue'||path==='/queue/add')return {...b.queue[0],...data,stage:'queued'};
+  if (path.endsWith('/park')) return {ok:true,changed:true,parked:data.parked};
+  return {ok:true,removed:true};
+}
+export async function mock(page) {
+  const shift=Math.floor(Date.now()/1000)-board.status.now;
+  const current=JSON.parse(JSON.stringify(board),(key,value)=>
+    Number.isInteger(value)&&value>0&&/^(?:now|ts|since|\w+_at)$/.test(key)?value+shift:value);
+  const state={board:current,tail:output,requests:[],writes:[],fail:new Set(),errors:[],dialogs:[],accept:false};
+  page.on('pageerror',err=>state.errors.push(err.message+'\n'+err.stack));
+  page.on('dialog',async d=>{state.dialogs.push(d.message());await (state.accept?d.accept():d.dismiss());});
+  await page.addInitScript(()=>{
+    window.EventSource=class extends EventTarget{
+      constructor(url) {
+        super();
+        window.mockStream=this;window.streamUrl=url;
+        setTimeout(()=>this.onopen?.(new Event('open')),5);
+      }
+      close(){}
+    };
+  });
+  await page.route('**/*',async route=>{
+    const r=route.request(),u=new URL(r.url());
+    if(u.origin!==domain){state.errors.push('unexpected outbound request '+u.origin);return route.abort();}
+    const p=u.pathname;
+    if (p.includes('/images/')){
+      const first=p.endsWith('one.png');
+      const data=first?'M0 99 22 78 55 86 96 59 122 67 176 31 215 39 260 12':'M0 25 22 56 55 28 96 80 122 62 176 78 215 50 260 70';
+      const base=first?'#95c8ef':'#8ed8b9';
+      return route.fulfill({contentType:'image/svg+xml',body:`<svg xmlns="http://www.w3.org/2000/svg" width="260" height="125"><rect width="260" height="125" fill="#242d38"/><path d="${data}V125H0Z" fill="${base}" fill-opacity=".17"/><path d="${data}" fill="none" stroke="${base}" stroke-width="5"/></svg>`});
+    }
+    if (p.startsWith('/api/v1/')){
+      const path=p.slice(7);
+      state.requests.push(p+u.search);
+      if (state.fail.has(path)) return route.fulfill({status:500,json:{error:'Synthetic failure'}});
+      if (r.method()!=='GET'){
+        const data=JSON.parse(r.postData()||'{}');
+        state.writes.push({path,method:r.method(),data});
+        await state.beforeWrite?.(path);
+        return route.fulfill({json:mutation(state,path,data)});
+      }
+      const json=boardResponse(state,path,u.searchParams);
+      if(json!==null)return route.fulfill({json,headers:{'x-build':state.header??'header-one'}});
+      state.errors.push('unexpected read '+path);
+      return route.fulfill({status:404,json:{error:'Unknown route'}});
+    }
+    const name=p==='/'?'index.html':p.slice(1);
+    if (!/^[a-z0-9_.-]+$/.test(name)||name.includes('..'))return route.abort();
+    try{return await route.fulfill({contentType:mime[name.split('.').at(-1)],body:read('dist/'+name)});}
+    catch{return route.fulfill({status:404,body:'Not found'});}
+  });
+  return state;
+}

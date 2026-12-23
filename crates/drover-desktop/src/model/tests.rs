@@ -31,8 +31,8 @@ use crate::model::config::{
     load_prefs_checked, normalize_done_hours, parse_launch, save_prefs, save_prefs_if_allowed,
 };
 use crate::model::controller::{
-    ASK_SNOOZE_SECS, ActiveSheet, BacklogSheetState, EventSheetState, InputTarget, JOB_RUN_HOLD_TIMEOUT, LaneTailState,
-    LightboxState, NewIssueState, QueueFilter, UiState,
+    ASK_SNOOZE_SECS, ActiveSheet, BacklogSheetState, EventSheetState, InputTarget, IssueDiff, JOB_RUN_HOLD_TIMEOUT,
+    LightboxState, NewIssueState, QueueFilter, ToastPlace, UiState,
 };
 use crate::model::fmt::board::{
     DiffLineKind, EventFilter, IssueSheetActions, LaneGroup, QueueSegment, StepState, TranscriptLine,
@@ -91,7 +91,7 @@ fn config_cli_env_and_prefs_roundtrip() {
         server_url: "http://10.0.0.5:7780".to_owned(),
         actor: "alice".to_owned(),
         scheme: SchemeId::CleanDark,
-        tab: Tab::Jobs,
+        tab: Tab::Lanes,
         done_hours: 72,
         ..Prefs::default()
     };
@@ -175,7 +175,7 @@ fn keyboard_shortcuts_match_spec() {
     assert_eq!(map_key(plain("1"), board), Some(KeyAction::SwitchTab(Tab::Queue)));
     assert_eq!(map_key(plain("2"), board), Some(KeyAction::SwitchTab(Tab::Events)));
     assert_eq!(map_key(plain("3"), board), Some(KeyAction::SwitchTab(Tab::Lanes)));
-    assert_eq!(map_key(plain("4"), board), Some(KeyAction::SwitchTab(Tab::Jobs)));
+    assert_eq!(map_key(plain("4"), board), Some(KeyAction::OpenJobs));
     assert_eq!(map_key(plain("s"), board), None);
     assert_eq!(map_key(plain("/"), board), Some(KeyAction::FocusFilter));
     assert_eq!(map_key(plain("r"), board), Some(KeyAction::Refresh));
@@ -194,7 +194,12 @@ fn keyboard_shortcuts_match_spec() {
         ..board
     };
     assert_eq!(map_key(plain("s"), typing), None);
-    assert_eq!(map_key(plain("escape"), typing), Some(KeyAction::BlurInput));
+    assert_eq!(map_key(plain("escape"), typing), Some(KeyAction::CloseSheet));
+    assert_eq!(
+        map_key(plain("escape"), KeyContext { typing: true, ..board }),
+        Some(KeyAction::BlurInput)
+    );
+    assert_eq!(serde_json::from_str::<Tab>(r#""jobs""#).unwrap(), Tab::Queue);
 }
 
 #[test]
@@ -397,6 +402,11 @@ fn events_diff_and_transcript_helpers() {
     let ds = diff_stats(diff);
     assert_eq!((ds.files, ds.additions, ds.deletions), (1, 1, 1));
 
+    let inline = parse_lane_transcript("```foo``` is a flag\n[tool] ls (completed)");
+    assert!(matches!(
+        inline.as_slice(),
+        [TranscriptLine::Text(_), TranscriptLine::Tool { .. }]
+    ));
     let transcript = parse_lane_transcript("# Plan\n[tool] cargo test (completed)\n```\nlet x = 1;\n```\nok");
     assert!(matches!(transcript[0], TranscriptLine::Heading(_)));
     assert!(matches!(transcript[1], TranscriptLine::Tool { .. }));
@@ -651,12 +661,12 @@ fn desktop_backend_roundtrips_snapshot_and_commands_against_mock_server() {
 
     rt.block_on(async {
         wait_for_initial_snapshot(&mut rx).await;
-        backend.load_lane_tail(1, "drv-ui-50".to_owned());
+        backend.load_lane_tail(1, "drv-ui-50".to_owned(), 140);
         backend.load_backlog(2, "drover-ui".to_owned());
         backend.load_event_pr(3, 10, "drover-ui".to_owned(), 99);
         backend.load_event_diff(3, 10, "drover-ui".to_owned(), 99);
         backend.load_ask_image(1, "ask-1".to_owned(), "mock.png".to_owned());
-        backend.run_fleet_op("housekeep".to_owned(), "housekeep".to_owned());
+        backend.run_fleet_op("housekeep".to_owned(), "housekeep".to_owned(), None);
         backend.run_job("drover-ui".to_owned(), "perf".to_owned());
         backend.answer_ask("ask-1".to_owned(), "Approve".to_owned(), "desktop".to_owned());
         backend.create_issue(
@@ -739,6 +749,21 @@ fn ask_draft_survives_failed_answer_and_clears_on_success() {
     assert!(!ui.ask_drafts.contains_key("ask-1"));
     assert!(!ui.ask_feedback_open.contains("ask-1"));
     assert_eq!(ui.toast.as_ref().map(|t| t.tone), Some(Tone::Ok));
+}
+
+#[test]
+fn a_failed_answer_shows_inside_the_open_requests_sheet() {
+    let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
+    let shown = |ui: &UiState, place| ui.toast_at(place).map(|t| (t.message.clone(), t.tone));
+    ui.open_sheet(ActiveSheet::Requests);
+    assert!(ui.begin_ask_answer("ask-1"));
+    assert!(!ui.finish_ask_answer("ask-1", Err("answer failed: timeout".to_owned())));
+    let failure = Some(("answer failed: timeout".to_owned(), Tone::Bad));
+    assert_eq!(shown(&ui, ToastPlace::Sheet), failure);
+    assert_eq!(shown(&ui, ToastPlace::Board), None);
+    ui.close_sheet();
+    assert_eq!(shown(&ui, ToastPlace::Sheet), None);
+    assert_eq!(shown(&ui, ToastPlace::Board), failure);
 }
 
 #[test]
@@ -1232,6 +1257,7 @@ fn active_input_clears_when_switching_or_closing_sheets_and_tabs() {
     assert_eq!(ui.active_input, None);
 
     ui.open_sheet(ActiveSheet::Backlog(BacklogSheetState {
+        spike: false,
         repo: "drover-ui".to_owned(),
         search: "perf".to_owned(),
         loading: false,
@@ -1971,6 +1997,7 @@ fn backlog_enqueue_failure_rolls_back_row_for_retry_and_run_job_error_includes_r
     let (backend, mut rx, mut ui) = connect_test_backend(&base_url);
 
     ui.open_sheet(ActiveSheet::Backlog(BacklogSheetState {
+        spike: false,
         repo: "drover-ui".to_owned(),
         search: String::new(),
         loading: false,
@@ -3427,7 +3454,7 @@ fn unknown_fleet_op_is_rejected_without_triggering_run_due() {
     let (backend, mut rx, _ui) = connect_test_backend(&base_url);
 
     rt.block_on(async {
-        backend.run_fleet_op("unknown-op".to_owned(), "unknown".to_owned());
+        backend.run_fleet_op("unknown-op".to_owned(), "unknown".to_owned(), None);
         tokio::time::timeout(Duration::from_secs(15), async {
             while let Some(msg) = rx.recv().await {
                 if let BackendEvent::FleetOpFinished { op_id, message, tone } = msg.event
@@ -3448,7 +3475,7 @@ fn unknown_fleet_op_is_rejected_without_triggering_run_due() {
             "unknown fleet op must not fall through to /api/v1/ops/jobs-run"
         );
 
-        backend.run_fleet_op("run-due".to_owned(), "run due".to_owned());
+        backend.run_fleet_op("run-due".to_owned(), "run due".to_owned(), None);
         tokio::time::timeout(Duration::from_secs(15), async {
             while let Some(msg) = rx.recv().await {
                 if let BackendEvent::FleetOpFinished { op_id, tone, .. } = msg.event
@@ -4911,7 +4938,7 @@ fn reconnect_clears_server_filters_and_selections() {
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
     ui.apply_board_update(board_with_repos(&["alpha", "shared"]));
     ui.set_repo_filter("alpha");
-    ui.queue_filter = QueueFilter::Paused;
+    ui.queue_filter = QueueFilter::Queued;
     ui.search = "old-search".to_owned();
     ui.event_filter = EventFilter::Merges;
     ui.epic_collapsed.insert("legacy-epic".to_owned());
@@ -5045,6 +5072,37 @@ fn snoozed_ask_schedules_expiry_delay_and_triggers_redraw_on_quiet_board() {
     assert!(ui.next_snooze_expiry_delay(3_000).is_some());
     ui.unsnooze_all();
     assert_eq!(ui.next_snooze_expiry_delay(3_000), None);
+}
+
+#[test]
+fn job_countdown_and_due_changes_trigger_periodic_redraw_on_quiet_board() {
+    let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
+    let mut board = BoardState::default();
+    board.snapshot.jobs = Some(vec![JobInfo {
+        repo: "drover-ui".to_owned(),
+        job: "nightly".to_owned(),
+        enabled: true,
+        interval_secs: 3600,
+        last_run_at: Some(9_000),
+        next_run_at: Some(13_600),
+        ..JobInfo::default()
+    }]);
+    ui.apply_board_update(board.clone());
+
+    assert!(ui.needs_periodic_redraw(10_000));
+    assert!(ui.needs_periodic_redraw(10_020));
+    assert!(!ui.needs_periodic_redraw(10_030));
+    assert!(ui.needs_periodic_redraw(10_080));
+    assert!(!ui.needs_periodic_redraw(10_081));
+    assert!(ui.needs_periodic_redraw(13_600));
+    assert!(!ui.needs_periodic_redraw(13_610));
+
+    ui.apply_board_update(board);
+    assert!(ui.needs_periodic_redraw(13_610));
+    assert!(!ui.needs_periodic_redraw(13_615));
+
+    ui.apply_board_update(BoardState::default());
+    assert!(!ui.needs_periodic_redraw(14_000));
 }
 
 #[test]
@@ -5276,17 +5334,41 @@ fn startup_silent_sse_stream_catches_update_during_initial_fetch_to_subscribe_ga
 }
 
 fn open_test_lane_tail(ui: &mut UiState, name: &str) -> u64 {
-    ui.open_sheet(ActiveSheet::LaneTail(LaneTailState {
-        name: name.to_owned(),
-        loading: true,
-        tail: None,
-        error: None,
-        kill_confirm: false,
-    }))
+    ui.open_lane_tail(name.to_owned())
+}
+
+#[test]
+fn lane_sheet_asks_for_renewed_confirmation_after_a_state_change() {
+    let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
+    let first = LaneInfo {
+        name: "drv-1".to_owned(),
+        state: "running".to_owned(),
+        since: Some(100),
+        ..LaneInfo::default()
+    };
+    ui.board.snapshot.lanes = vec![first.clone()];
+    open_test_lane_tail(&mut ui, "drv-1");
+    assert!(!ui.review_lane_tail_change());
+    let mut next = ui.board.clone();
+    next.snapshot.lanes = vec![LaneInfo {
+        state: "blocked".to_owned(),
+        since: Some(150),
+        ..first
+    }];
+    ui.apply_board_update(next);
+    if let Some(ActiveSheet::LaneTail(lt)) = &mut ui.sheet {
+        lt.kill_confirm = true;
+    }
+    assert!(ui.review_lane_tail_change());
+    assert!(ui.toast.as_ref().is_some_and(|t| t.message.contains("blocked")));
+    assert!(matches!(&ui.sheet, Some(ActiveSheet::LaneTail(lt)) if !lt.kill_confirm
+        && lt.run.controllable_as_seen(&ui.board.snapshot.lanes)));
+    assert!(!ui.review_lane_tail_change());
 }
 
 fn open_test_backlog(ui: &mut UiState, repo: &str) -> u64 {
     ui.open_sheet(ActiveSheet::Backlog(BacklogSheetState {
+        spike: false,
         repo: repo.to_owned(),
         search: String::new(),
         loading: true,
@@ -5546,13 +5628,13 @@ async fn verify_reversed_lane_tail(
     gate: &RequestGate,
 ) {
     let gen1 = open_test_lane_tail(ui, "drv-50");
-    backend.load_lane_tail(gen1, "drv-50".to_owned());
+    backend.load_lane_tail(gen1, "drv-50".to_owned(), 140);
     tokio::time::timeout(Duration::from_secs(15), gate.entered.notified())
         .await
         .expect("tail req1 entered");
     ui.close_sheet();
     let gen2 = open_test_lane_tail(ui, "drv-50");
-    backend.load_lane_tail(gen2, "drv-50".to_owned());
+    backend.load_lane_tail(gen2, "drv-50".to_owned(), 140);
     let (id2, name2, res2) = recv_matching_event(
         rx,
         |ev| match ev {
@@ -5803,4 +5885,332 @@ fn concurrent_backend_refresh_and_done_hours_change_applies_latest_lookback() {
         .expect("RefreshDone after releasing stalled 24h refresh");
         assert_eq!(ui.board.snapshot.done_hours, 168);
     });
+}
+
+#[test]
+fn lane_sheet_stays_bound_to_the_run_it_opened() {
+    let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
+    let first = LaneInfo {
+        name: "drv-1".to_owned(),
+        state: "running".to_owned(),
+        since: Some(100),
+        ..LaneInfo::default()
+    };
+    ui.board.snapshot.lanes = vec![first.clone()];
+    let id = open_test_lane_tail(&mut ui, "drv-1");
+    assert_eq!(ui.lane_tail_run(), Some(&first));
+    assert!(ui.handle_lane_tail_loaded(id, "drv-1", Ok("first run".to_owned())));
+    let done = LaneInfo {
+        state: "done".to_owned(),
+        exit: Some(0),
+        since: Some(160),
+        ..first.clone()
+    };
+    let mut next = ui.board.clone();
+    next.snapshot.lanes = vec![done.clone()];
+    ui.apply_board_update(next);
+    assert_eq!(ui.lane_tail_run(), Some(&done), "completion is the same run");
+    assert!(!ui.lane_tail_replaced());
+    assert!(ui.handle_lane_tail_loaded(id, "drv-1", Ok("final output".to_owned())));
+    ui.board.snapshot.lanes = vec![LaneInfo {
+        since: Some(200),
+        ..first
+    }];
+    assert_eq!(ui.lane_tail_run(), None);
+    assert!(ui.lane_tail_replaced());
+    assert!(!ui.handle_lane_tail_loaded(id, "drv-1", Ok("second run".to_owned())));
+    assert!(
+        matches!(&ui.sheet, Some(ActiveSheet::LaneTail(lt)) if lt.tail.as_deref() == Some("final output") && !lt.loading)
+    );
+}
+
+fn lane_board(ui: &UiState, state: &str, since: i64) -> BoardState {
+    let mut board = ui.board.clone();
+    board.snapshot.lanes = vec![LaneInfo {
+        name: "drv-1".to_owned(),
+        state: state.to_owned(),
+        since: Some(since),
+        ..LaneInfo::default()
+    }];
+    board
+}
+
+fn open_covered_lane(state: &str) -> (UiState, u64) {
+    let mut ui = UiState::default();
+    ui.board = lane_board(&ui, state, 100);
+    let id = open_test_lane_tail(&mut ui, "drv-1");
+    assert!(ui.handle_lane_tail_loaded(id, "drv-1", Ok("first run".to_owned())));
+    if let Some(ActiveSheet::LaneTail(lt)) = &mut ui.sheet {
+        lt.loading = true;
+    }
+    ui.open_issue_sheet_for("drover-ui", 50);
+    (ui, id)
+}
+
+#[test]
+fn lane_under_an_issue_follows_its_run_through_state_changes() {
+    let (mut ui, id) = open_covered_lane("working");
+    for (state, since) in [("waiting-approval", 120), ("working", 140)] {
+        ui.apply_board_update(lane_board(&ui, state, since));
+    }
+    assert!(ui.handle_lane_tail_loaded(id, "drv-1", Ok("newer output".to_owned())));
+    assert!(matches!(&ui.sheet, Some(ActiveSheet::Issue(_))));
+    ui.dismiss();
+    assert_eq!(ui.current_sheet_id(), Some(id));
+    assert!(!ui.lane_tail_replaced());
+    assert_eq!(ui.lane_tail_run().and_then(|lane| lane.since), Some(140));
+    assert!(matches!(
+        &ui.sheet,
+        Some(ActiveSheet::LaneTail(lt)) if !lt.loading
+            && lt.tail.as_deref() == Some("newer output")
+            && lt.run.controllable(&ui.board.snapshot.lanes)
+    ));
+}
+
+#[test]
+fn lane_under_an_issue_rejects_output_from_a_restarted_run() {
+    let (mut ui, id) = open_covered_lane("working");
+    ui.apply_board_update(lane_board(&ui, "working", 200));
+    assert!(!ui.handle_lane_tail_loaded(id, "drv-1", Ok("second run".to_owned())));
+    ui.dismiss();
+    assert_eq!(ui.current_sheet_id(), Some(id));
+    assert!(ui.lane_tail_replaced());
+    assert!(matches!(
+        &ui.sheet,
+        Some(ActiveSheet::LaneTail(lt)) if !lt.loading && lt.tail.as_deref() == Some("first run")
+    ));
+}
+
+#[test]
+fn covering_lane_replacement_does_not_reject_its_parents_output() {
+    let (mut ui, id) = open_covered_lane("working");
+    let mut board = lane_board(&ui, "working", 100);
+    let review = |since| LaneInfo {
+        name: "drv-2".to_owned(),
+        state: "working".to_owned(),
+        since: Some(since),
+        ..LaneInfo::default()
+    };
+    board.snapshot.lanes.push(review(100));
+    ui.apply_board_update(board.clone());
+    let child = open_test_lane_tail(&mut ui, "drv-2");
+    board.snapshot.lanes[1] = review(200);
+    ui.apply_board_update(board);
+    assert!(ui.lane_tail_replaced());
+    assert!(!ui.handle_lane_tail_loaded(child, "drv-2", Ok("other run".to_owned())));
+    assert!(ui.handle_lane_tail_loaded(id, "drv-1", Ok("newer output".to_owned())));
+}
+
+#[test]
+fn filtering_the_queue_from_a_nested_issue_closes_every_sheet() {
+    let mut ui = UiState::default();
+    ui.select_tab(Tab::Lanes);
+    ui.queue_filter = QueueFilter::Queued;
+    ui.open_sheet(ActiveSheet::Jobs);
+    ui.open_sheet(ActiveSheet::JobDetail {
+        repo: "atlas".into(),
+        job: "triage".into(),
+    });
+    let issue = ui.open_issue_sheet_for("atlas", 7);
+    assert_eq!(ui.sheet_parents.len(), 2);
+    ui.show_repo_queue("atlas");
+    assert!(ui.sheet.is_none() && ui.sheet_parents.is_empty());
+    assert!(!ui.is_sheet_open(issue));
+    assert_eq!(ui.repo_filter, "atlas");
+    assert_eq!(ui.prefs.tab, Tab::Queue);
+    assert_eq!(ui.queue_filter, QueueFilter::All);
+}
+
+#[test]
+fn filtering_the_queue_stops_at_a_covered_sheet_with_unsaved_edits() {
+    let mut ui = UiState::default();
+    ui.open_settings_sheet();
+    if let Some(ActiveSheet::Settings(settings)) = &mut ui.sheet {
+        settings.clear_token = true;
+    }
+    ui.open_sheet(ActiveSheet::Setup {
+        filter: SetupFilter::All,
+        busy: false,
+    });
+    ui.open_issue_sheet_for("atlas", 7);
+    ui.show_repo_queue("atlas");
+    assert!(ui.confirm_discard && ui.sheet_parents.is_empty());
+    assert!(matches!(&ui.sheet, Some(ActiveSheet::Settings(s)) if s.clear_token));
+    assert_eq!(ui.repo_filter, "");
+    ui.close_sheet();
+    ui.show_repo_queue("atlas");
+    assert!(ui.sheet.is_none());
+    assert_eq!(ui.repo_filter, "atlas");
+}
+
+#[test]
+fn sheet_dismissal_keeps_filter_and_closes_only_the_top_layer() {
+    let mut ui = UiState::default();
+    ui.set_repo_filter("atlas");
+    ui.search = "cache".into();
+    ui.open_sheet(ActiveSheet::Jobs);
+    ui.sheet_search = "triage".into();
+    ui.open_sheet(ActiveSheet::JobDetail {
+        repo: "atlas".into(),
+        job: "triage".into(),
+    });
+    ui.dismiss();
+    assert!(matches!(ui.sheet, Some(ActiveSheet::Jobs)));
+    assert_eq!(ui.sheet_search, "triage");
+    ui.dismiss();
+    assert!(ui.sheet.is_none());
+    assert_eq!((ui.repo_filter.as_str(), ui.search.as_str()), ("atlas", "cache"));
+}
+
+#[test]
+fn dismiss_requires_discard_and_keeps_pending_submissions() {
+    let mut ui = UiState::default();
+    ui.open_new_issue_sheet();
+    new_issue_form_mut(&mut ui).body = "draft".into();
+    ui.dismiss();
+    assert!(ui.confirm_discard);
+    ui.dismiss();
+    assert!(!ui.confirm_discard);
+    assert_eq!(new_issue_form_mut(&mut ui).body, "draft");
+    new_issue_form_mut(&mut ui).submitting = true;
+    ui.dismiss();
+    assert!(ui.submitted() && !ui.confirm_discard);
+    ui.close_sheet();
+    ui.open_issue_sheet_for("atlas", 1);
+    if let Some(ActiveSheet::Issue(issue)) = &mut ui.sheet {
+        issue.blockers_input = "29".into();
+    }
+    ui.dismiss();
+    assert!(ui.confirm_discard);
+    ui.close_sheet();
+    ui.open_settings_sheet();
+    assert!(!ui.has_edits());
+    if let Some(ActiveSheet::Settings(settings)) = &mut ui.sheet {
+        settings.clear_token = true;
+    }
+    ui.dismiss();
+    assert!(ui.confirm_discard);
+}
+
+#[test]
+fn backlog_under_an_issue_receives_its_enqueue_result() {
+    for (result, queued) in [(Ok("queued".to_owned()), true), (Err("offline".to_owned()), false)] {
+        let mut ui = UiState::default();
+        open_test_backlog(&mut ui, "drover-ui");
+        assert!(ui.begin_backlog_enqueue("drover-ui", 55));
+        ui.open_issue_sheet_for("drover-ui", 56);
+        ui.finish_queue_add("drover-ui", 55, None, result);
+        assert!(matches!(&ui.sheet, Some(ActiveSheet::Issue(s)) if s.number == 56));
+        ui.dismiss();
+        assert!(!ui.submitted());
+        assert!(matches!(
+            &ui.sheet,
+            Some(ActiveSheet::Backlog(bl)) if bl.enqueuing.is_empty() && bl.queued_now.contains(&55) == queued
+        ));
+        ui.dismiss();
+        assert!(ui.sheet.is_none());
+    }
+}
+
+#[test]
+fn issue_under_requests_receives_history_and_diff() {
+    let mut ui = UiState::default();
+    let id = ui.open_issue_sheet_for("drover-ui", 50);
+    if let Some(ActiveSheet::Issue(s)) = &mut ui.sheet {
+        s.diff = Some(IssueDiff {
+            number: 7,
+            response: None,
+        });
+    }
+    let child = ui.open_sheet(ActiveSheet::Requests);
+    assert_ne!(child, id);
+    assert!(ui.handle_issue_events_loaded(
+        id,
+        "drover-ui",
+        50,
+        vec![make_seq_event(9, "drover-ui")],
+        Some("partial history".to_owned())
+    ));
+    assert!(ui.handle_issue_diff_loaded(id, 7, Ok("+late".to_owned())));
+    assert!(!ui.handle_issue_diff_loaded(id, 8, Ok("+other".to_owned())));
+    assert!(matches!(ui.sheet, Some(ActiveSheet::Requests)));
+    ui.dismiss();
+    assert_eq!(ui.current_sheet_id(), Some(id));
+    assert!(matches!(
+        &ui.sheet,
+        Some(ActiveSheet::Issue(s)) if s.extra_events.len() == 1
+            && s.extra_events_error.as_deref() == Some("partial history")
+            && matches!(&s.diff, Some(IssueDiff { response: Some(Ok(diff)), .. }) if diff == "+late")
+    ));
+    assert_ne!(ui.open_sheet(ActiveSheet::Requests), child);
+}
+
+#[test]
+fn nested_event_receives_responses_before_and_after_back() {
+    let mut ui = UiState::default();
+    let id = open_test_event_sheet(&mut ui, 42);
+    ui.open_issue_sheet_for("drover-ui", 50);
+    ui.open_lane_tail("drv-1".to_owned());
+    assert!(ui.handle_event_pr_loaded(id, 42, Ok(Some(make_test_host_pr(99, "late PR")))));
+    ui.dismiss();
+    ui.dismiss();
+    assert!(ui.handle_event_diff_loaded(id, 42, Ok("+late".to_owned())));
+    assert!(matches!(
+        &ui.sheet,
+        Some(ActiveSheet::Event(ev)) if !ev.pr_loading && !ev.diff_loading
+            && ev.pr.as_ref().is_some_and(|pr| pr.title == "late PR")
+            && ev.diff.as_deref() == Some("+late")
+    ));
+    ui.dismiss();
+    assert!(!ui.handle_event_pr_loaded(id, 42, Ok(None)));
+}
+
+#[test]
+fn finished_action_closes_its_sheet_under_a_child() {
+    let mut ui = UiState::default();
+    open_test_event_sheet(&mut ui, 42);
+    let id = ui.open_issue_sheet_for("drover-ui", 50);
+    let child = ui.open_sheet(ActiveSheet::Requests);
+    assert!(ui.apply_mutation_feedback("parked drover-ui#50", Tone::Ok, Some(id)));
+    assert_eq!(ui.current_sheet_id(), Some(child));
+    ui.dismiss();
+    assert!(matches!(ui.sheet, Some(ActiveSheet::Event(_))));
+}
+
+#[test]
+fn issue_returns_to_the_sheet_that_opened_it() {
+    let opens: [fn(&mut UiState) -> u64; 4] = [
+        |ui| ui.open_sheet(ActiveSheet::Jobs),
+        |ui| {
+            ui.open_sheet(ActiveSheet::Setup {
+                filter: SetupFilter::All,
+                busy: false,
+            })
+        },
+        |ui| open_test_backlog(ui, "drover-ui"),
+        |ui| ui.open_lane_tail("drv-1".to_owned()),
+    ];
+    for open in opens {
+        let mut ui = UiState::default();
+        let id = open(&mut ui);
+        let kind = ui.sheet.as_ref().map(std::mem::discriminant);
+        ui.open_issue_sheet_for("drover-ui", 50);
+        assert!(ui.is_sheet_open(id));
+        ui.dismiss();
+        assert_eq!(ui.sheet.as_ref().map(std::mem::discriminant), kind);
+        assert_eq!(ui.current_sheet_id(), Some(id));
+        ui.dismiss();
+        assert!(ui.sheet.is_none() && !ui.is_sheet_open(id));
+    }
+}
+
+#[test]
+fn switching_backlog_repo_keeps_the_view_sheet_underneath() {
+    let mut ui = UiState::default();
+    let view = ui.open_sheet(ActiveSheet::View);
+    open_test_backlog(&mut ui, "drover-ui");
+    open_test_backlog(&mut ui, "drover");
+    ui.dismiss();
+    assert_eq!(ui.current_sheet_id(), Some(view));
+    assert!(matches!(ui.sheet, Some(ActiveSheet::View)));
 }

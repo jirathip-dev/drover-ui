@@ -1,55 +1,26 @@
-// Lanes tab: host/quota strip, live & exited agent lane cards with real-time telemetry and quick actions.
 import DroverFFI
 import SwiftUI
 
-internal struct LanesView: View {
+struct LanesView: View {
     @Environment(\.look) private var look
-    let model: BoardModel
+    @Bindable var model: BoardModel
 
-    internal var body: some View {
+    var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                AskStripView(model: model)
-
-                if let status = model.snapshot.status,
-                    status.heavy.max > 0 || !status.accounts.isEmpty
-                {
-                    HostQuotaStrip(status: status) { model.showLimits = true }
-                        .padding(.horizontal, 16)
-                }
-
-                if !model.repos.isEmpty {
-                    RepoPillBar(model: model)
-                }
-
-                let lanes = model.filteredLanes
-                if lanes.isEmpty {
-                    EmptyStateCard(
-                        icon: "list.bullet",
-                        title: "No live lanes",
-                        subtitle: "No active or recent lanes match your filter."
-                    )
-                    .padding(.horizontal, 16)
-                } else {
-                    let live = lanes.filter(\.isLive)
-                    let ended = lanes.filter { !$0.isLive }
-
-                    if !live.isEmpty {
-                        sectionTitle("LIVE LANES (\(live.count))")
-                        ForEach(live) { lane in
-                            LaneRowCard(lane: lane, model: model)
-                                .padding(.horizontal, 16)
+            LazyVStack(alignment: .leading, spacing: Metrics.row) {
+                HStack {
+                    RepoPicker(model: model)
+                    BoardSearch(model: model, prompt: "Filter lanes or models")
+                    Menu {
+                        Button("Drive now", systemImage: "play") {
+                            Task { await model.drive(repo: model.selectedRepo) }
                         }
-                    }
-
-                    if !ended.isEmpty {
-                        sectionTitle("RECENT / EXITED (\(ended.count))")
-                        ForEach(ended) { lane in
-                            LaneRowCard(lane: lane, model: model)
-                                .padding(.horizontal, 16)
-                        }
-                    }
-                }
+                        Button("Setup", systemImage: "list.clipboard") { model.showSetup = true }
+                    } label: {
+                        Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Lane actions")
+                }.padding(.horizontal, Metrics.sheet)
+                laneSections
             }
             .padding(.bottom, 28)
         }
@@ -57,111 +28,123 @@ internal struct LanesView: View {
         .refreshable { await model.refresh() }
     }
 
-    private func sectionTitle(_ title: String) -> some View {
-        Text(title)
-            .mono(11, .bold)
-            .foregroundStyle(look.palette.mute)
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
+    @ViewBuilder private var laneSections: some View {
+        let lanes = model.filteredLanes
+        let groups = Dictionary(grouping: lanes) { lane in
+            model.presentation(for: lane)?.section ?? (lane.isLive ? "working" : "recent")
+        }
+        if lanes.isEmpty {
+            EmptyStateCard(icon: "waveform.path.ecg", title: "No matching lanes",
+                           subtitle: "No active or recent lanes match these filters.")
+                .padding(.horizontal, Metrics.sheet)
+        } else {
+            ForEach(["needs attention", "working", "at the gate", "recent"], id: \.self) { key in
+                if let rows = groups[key] {
+                    Text("\(key.prefix(1).uppercased())\(key.dropFirst()) · \(rows.count)")
+                        .font(.subheadline.weight(.medium)).foregroundStyle(look.palette.mute)
+                        .padding(.horizontal, Metrics.sheet)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(rows) { lane in
+                        LaneRowCard(lane: lane, model: model)
+                            .padding(.horizontal, Metrics.sheet)
+                    }
+                }
+            }
+        }
     }
 }
 
-internal struct LaneRowCard: View {
+struct LaneRowCard: View {
     @Environment(\.look) private var look
     let lane: FfiLaneInfo
     let model: BoardModel
+    @State private var confirmKill = false
 
-    private var stateTone: Tone {
-        if lane.isLive { return .good }
-        if let exit = lane.exit, exit != 0 { return .bad }
-        return .neutral
-    }
-
-    internal var body: some View {
+    var body: some View {
         Button { model.selectedLane = lane } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 7) {
-                    Circle()
-                        .fill(stateTone.color(in: look.palette))
-                        .frame(width: 8, height: 8)
-                    Text(lane.name)
-                        .mono(13, .bold)
-                        .foregroundStyle(look.palette.foreground)
-                        .lineLimit(1)
-                    if let role = lane.role, !role.isEmpty {
-                        TagBadge(text: role, tone: .purple)
-                    }
-                    Spacer()
-                    if let since = lane.since {
-                        Text(Formatting.relativeAge(from: since, now: model.referenceNow))
-                            .mono(11)
-                            .foregroundStyle(look.palette.mute)
-                    }
-                }
-
-                HStack(spacing: 6) {
-                    if let repo = lane.repo {
-                        let ref = lane.issue.map { "\(repo)#\($0)" } ?? repo
-                        TagBadge(text: ref, tone: .accent)
-                    }
-                    if let pr = lane.prNumber {
-                        TagBadge(text: "PR #\(pr)", tone: .good)
-                    }
-                    if let modelName = lane.model, !modelName.isEmpty {
-                        TagBadge(text: modelName, tone: .cyan)
-                    }
-                    if let effort = lane.effort, !effort.isEmpty {
-                        TagBadge(text: effort, tone: .neutral)
-                    }
-                }
-
-                HStack(spacing: 12) {
-                    if let account = lane.account, !account.isEmpty {
-                        Label(account, systemImage: "person.crop.circle")
-                            .mono(11)
-                            .foregroundStyle(look.palette.mute)
-                            .lineLimit(1)
-                    }
-                    if let tok = lane.tokS {
-                        Text("\(tok) tok/s")
-                            .mono(11, .semibold)
-                            .foregroundStyle(look.palette.green)
-                    }
-                    if let rss = lane.rssBytes {
-                        Text(Formatting.formatBytes(rss))
-                            .mono(11)
-                            .foregroundStyle(look.palette.mute)
-                    }
-                    if let cpu = lane.cpuPct {
-                        Text("\(cpu)% CPU")
-                            .mono(11)
-                            .foregroundStyle(cpu > 85 ? look.palette.amber : look.palette.mute)
-                    }
-                    if !lane.isLive, let exit = lane.exit {
-                        Text("exit \(exit)")
-                            .mono(11, .semibold)
-                            .foregroundStyle(exit == 0 ? look.palette.green : look.palette.red)
-                    }
-                    Spacer()
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(13)
-            .panelCard(look, radius: 14)
+            LaneHeading(lane: lane, model: model)
+                .padding(.bottom, Metrics.row)
+                .overlay(alignment: .bottom) { RowRule() }
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button("View Live Logs", systemImage: "terminal") {
-                model.selectedLane = lane
-            }
+            Button("View Activity", systemImage: "terminal") { model.selectedLane = lane }
             if lane.isLive {
-                Button("Stop Lane", systemImage: "stop.circle") {
-                    Task { await model.stopLane(lane) }
-                }
-                Button("Kill Lane", systemImage: "xmark.octagon", role: .destructive) {
-                    Task { await model.killLane(lane) }
-                }
+                Group {
+                    Button("Stop gracefully", systemImage: "stop.circle") { Task { await model.stopLane(lane) } }
+                    Button("Kill lane…", systemImage: "xmark.octagon", role: .destructive) { confirmKill = true }
+                }.disabled(!model.fresh(at: .now))
             }
         }
+        .alert("Kill \(lane.name)?", isPresented: $confirmKill) {
+            Button("Cancel", role: .cancel) {}
+            Button("Kill lane", role: .destructive) {
+                Task { await model.killLane(lane) }
+            }
+        } message: {
+            Text("This immediately terminates the agent process.")
+        }
+    }
+}
+
+struct LaneHeading: View {
+    @Environment(\.look) private var look
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let lane: FfiLaneInfo
+    let model: BoardModel
+    var expanded = false
+    private var row: FfiLaneRow? { model.presentation(for: lane) }
+
+    private func fields(_ row: FfiLaneRow, compact: Bool) -> some View {
+        let items = row.details.filter { field in
+            expanded || (!field.detailOnly && (!compact || field.icon != nil || field.tone != .muted))
+        }
+        return ForEach(Array(items.enumerated()), id: \.offset) { _, field in
+            HStack(spacing: 3) {
+                if let icon = field.icon {
+                    Image(systemName: icon.symbol).accessibilityHidden(true)
+                }
+                Text(verbatim: field.label).monospacedDigit()
+            }
+            .foregroundStyle(field.tone.color(look.palette))
+            .layoutPriority(field.tone == .muted ? 0 : 1)
+        }
+    }
+
+    private var tint: Color {
+        if let row, row.moving { return row.phase.tone.color(look.palette) }
+        return (row?.tone ?? (lane.isLive ? .ok : .muted)).color(look.palette)
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Metrics.inline) {
+            WorkSignal(model: model, moving: row?.moving == true, style: row?.phase)
+                .foregroundStyle(tint).frame(width: 14, height: 21)
+            VStack(alignment: .leading, spacing: 6) {
+                RowTitle(title: row?.title ?? lane.name, state: row?.moving == true && !expanded ? "" : row?.state ?? lane.state, tone: tint,
+                         age: lane.since.map { Formatting.relativeAge(from: $0, now: model.referenceNow) } ?? "",
+                         expanded: expanded, reference: row?.reference ?? "")
+                if let row {
+                    if !expanded && sizeClass == .compact && !typeSize.isAccessibilitySize {
+                        HStack(spacing: Metrics.inline) { fields(row, compact: true) }
+                            .font(.footnote).lineLimit(1)
+                    } else {
+                        FieldLine { fields(row, compact: false) }.font(.footnote)
+                    }
+                    if let reason = row.reason {
+                        Label(reason, systemImage: "exclamationmark.circle")
+                            .foregroundStyle(look.palette.amber).font(.footnote)
+                            .lineLimit(expanded ? nil : 1)
+                    }
+                } else {
+                    // Offline previews predate presentation records.
+                    Text([lane.role, lane.account, lane.model, lane.effort].compactMap { $0 }.joined(separator: " · "))
+                        .font(.footnote).foregroundStyle(look.palette.mute)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .multilineTextAlignment(.leading)
     }
 }

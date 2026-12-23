@@ -1,16 +1,24 @@
+#[cfg(not(target_arch = "wasm32"))]
 pub mod cache;
 pub mod client;
 pub mod error;
+pub mod icons;
 pub mod models;
+pub mod presentation;
 pub use drover_sha256 as sha256;
 pub mod sse;
 pub mod state;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod stream;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use cache::{CacheScope, SnapshotCache};
+#[cfg(not(target_arch = "wasm32"))]
 pub use client::{
     ClientConfig, DEFAULT_RETRY_MS, DEFAULT_TIMEOUT_SECS, DroverClient, MIN_RETRY_MS, same_server_origin, server_origin,
 };
+#[cfg(target_arch = "wasm32")]
+pub use client::{DroverClient, LiveStream};
 pub use error::ClientError;
 pub use models::{
     AccountInfo, AccountSummary, AskAnswerRequest, AskCreateRequest, AskRecord, DEFAULT_DONE_HOURS,
@@ -29,6 +37,7 @@ pub use state::{
     DEFAULT_MAX_RETAINED_EVENTS, EventsPageOutcome, ReducerAction, StateChange, fold_live_events,
     fold_live_events_bounded, merge_events, merge_events_bounded,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use stream::{
     SetupClock, StreamCallbacks, WatchOptions, commit_refresh_with, refresh_into_state, refresh_into_state_if,
     refresh_into_state_with_clocks, refresh_into_state_with_setup_clock, update_state_and_notify, watch_board,
@@ -60,6 +69,10 @@ pub fn event_in_group(kind: &str, body: &str, group: &str) -> bool {
         _ => kind == group,
     }
 }
+
+#[cfg(test)]
+#[allow(dead_code, reason = "shared harness: each test module uses a subset")]
+mod sim;
 
 #[cfg(test)]
 mod parity {

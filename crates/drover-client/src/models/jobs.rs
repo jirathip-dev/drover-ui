@@ -234,4 +234,65 @@ mod tests {
 
         assert!(serde_json::from_str::<JobsWire>("{}").is_err());
     }
+
+    #[test]
+    fn metric_values_parse_finite_numbers_and_numeric_strings_only() {
+        let cases = [
+            (serde_json::json!(14), Some(14.0)),
+            (serde_json::json!(-2.5), Some(-2.5)),
+            (serde_json::json!(" 7.25 "), Some(7.25)),
+            (serde_json::json!("NaN"), None),
+            (serde_json::json!("inf"), None),
+            (serde_json::json!("fast"), None),
+            (serde_json::json!(true), None),
+            (serde_json::json!(null), None),
+        ];
+        for (raw, want) in cases {
+            let metric = JobMetric {
+                value: Some(raw.clone()),
+                prev_value: Some(raw.clone()),
+                ..JobMetric::default()
+            };
+            assert_eq!(metric.value_f64(), want, "value {raw}");
+            assert_eq!(metric.prev_value_f64(), want, "prev_value {raw}");
+        }
+        let split = JobMetric {
+            value: Some(serde_json::json!(3)),
+            prev_value: None,
+            ..JobMetric::default()
+        };
+        assert_eq!((split.value_f64(), split.prev_value_f64()), (Some(3.0), None));
+        let missing = JobMetric {
+            value: None,
+            prev_value: Some(serde_json::json!("9")),
+            ..JobMetric::default()
+        };
+        assert_eq!((missing.value_f64(), missing.prev_value_f64()), (None, Some(9.0)));
+    }
+
+    #[test]
+    fn open_issue_requires_a_positive_number_in_every_shape() {
+        let parse = |raw: Value| {
+            JobInfo {
+                open_issue: Some(raw),
+                ..JobInfo::default()
+            }
+            .parsed_open_issue()
+        };
+        assert_eq!(parse(serde_json::json!({ "number": 0, "title": "t" })), None);
+        assert_eq!(parse(serde_json::json!({ "issue": 0 })), None);
+        assert_eq!(parse(serde_json::json!({ "issue": 5 })).map(|i| i.number), Some(5));
+        assert_eq!(
+            parse(serde_json::json!({ "number": 1, "title": "t", "url": "u" })),
+            Some(JobOpenIssue {
+                number: 1,
+                title: "t".into(),
+                url: "u".into(),
+            })
+        );
+        assert_eq!(parse(serde_json::json!(1)).map(|i| i.number), Some(1));
+        assert_eq!(parse(serde_json::json!(-3)), None);
+        assert_eq!(parse(serde_json::json!("12")), None);
+        assert_eq!(JobInfo::default().parsed_open_issue(), None);
+    }
 }

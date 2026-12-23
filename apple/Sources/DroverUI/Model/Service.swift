@@ -65,12 +65,14 @@ public protocol BoardService: AnyObject, Sendable {
     func queueAdd(
         repo: String, issue: UInt64, spike: Bool, spikeTimeboxSecs: UInt64?, actor: String?, fromPr: UInt64?
     ) async throws -> FfiQueueEntry
+    func markPrReady(repo: String, number: UInt64) async throws
     func queueRemove(repo: String, issue: UInt64) async throws -> Bool
     func queueReorder(repo: String, order: [UInt64], actor: String?) async throws -> Bool
     func queueSetBlockers(repo: String, issue: UInt64, blockers: [UInt64], actor: String?) async throws -> Bool
     func queueSetParked(repo: String, issue: UInt64, parked: Bool, actor: String?) async throws -> FfiQueueParkResult
     func laneStop(name: String, actor: String?) async throws -> FfiLaneActionResult
     func laneKill(name: String, actor: String?) async throws -> FfiLaneActionResult
+    func laneControlBound(run: FfiRunBinding, kill: Bool, actor: String?) async throws -> FfiLaneActionResult
     func setRepoPaused(repo: String, paused: Bool, actor: String?) async throws -> FfiRepoStatus
     func drive(repo: String?) async throws -> [FfiDriveReport]
     func createIssue(
@@ -82,7 +84,16 @@ public protocol BoardService: AnyObject, Sendable {
 }
 
 public extension BoardService {
+    func markPrReady(repo: String, number: UInt64) async throws {
+        throw CocoaError(.featureUnsupported)
+    }
     func setMaxRetainedEvents(_ maxEvents: UInt32) {}
+    func laneControlBound(run: FfiRunBinding, kill: Bool, actor: String?) async throws -> FfiLaneActionResult {
+        guard runControllableAsSeen(run: run, lanes: currentState().snapshot.lanes) else {
+            throw FfiError.Local(message: "\(run.name) changed since you opened it; check the lane and try again")
+        }
+        return kill ? try await laneKill(name: run.name, actor: actor) : try await laneStop(name: run.name, actor: actor)
+    }
 }
 
 extension DroverFfiClient: BoardService {

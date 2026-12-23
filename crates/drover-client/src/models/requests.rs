@@ -15,6 +15,21 @@ pub struct QueueAddRequest {
     pub from_pr: Option<u64>,
 }
 
+impl QueueAddRequest {
+    /// All clients timebox an opt-in investigative spike to 30 minutes.
+    #[must_use]
+    pub fn backlog(repo: String, issue: u64, actor: String, spike: bool) -> Self {
+        Self {
+            repo,
+            issue,
+            actor: Some(actor),
+            spike,
+            spike_timebox_secs: spike.then_some(1800),
+            from_pr: None,
+        }
+    }
+}
+
 /// Body for `POST /api/v1/queue/{repo}/reorder`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueReorderRequest {

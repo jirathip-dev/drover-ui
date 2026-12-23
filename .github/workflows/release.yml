@@ -51,6 +51,9 @@ jobs:
           ref: ${{ env.SHA }}
       - name: package
         run: |
+          for asset in index.html drover_web.js drover_web_bg.wasm board.css build-id.txt; do
+            test -s "dist/$asset" || { echo "Missing browser asset $asset"; exit 1; }
+          done
           # dist/ unpacks as dist/, ready for `drover serve --ui-dir <dir>/dist`; fixed owner and mtime keep it
           # reproducible for one commit.
           tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git log -1 --format=%ct)" \

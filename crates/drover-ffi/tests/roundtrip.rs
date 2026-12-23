@@ -128,10 +128,17 @@ impl BoardListener for TestListener {
 fn assert_refreshed_snapshot(refreshed: &FfiBoardState) {
     assert!(!refreshed.stale && refreshed.snapshot.fetched_at == 500 && refreshed.snapshot.asks.len() == 1);
     let status = refreshed.snapshot.status.as_ref().unwrap();
-    assert_eq!(status.repos[0].external_prs.len(), 1);
-    assert_eq!(status.repos[0].external_prs[0].number, 91);
-    assert!(status.repos[0].external_prs[0].draft);
-    assert!(refreshed.snapshot.queue[0].pr_draft);
+    let pulls = &status.repos.first().unwrap().external_prs;
+    assert_eq!(pulls.len(), 1);
+    let pull = pulls.first().unwrap();
+    assert_eq!(pull.number, 91);
+    assert!(pull.draft);
+    assert!(refreshed.snapshot.queue.first().unwrap().pr_draft);
+    let presentation = refreshed.snapshot.presentation.as_ref().unwrap();
+    let row = presentation.entries.first().unwrap();
+    assert_eq!((row.rank, row.repo_rank), (Some(1), Some(1)));
+    assert_eq!(row.status.reason.as_deref(), Some("Draft"));
+    assert!(!row.status.moving);
     assert_eq!(refreshed.snapshot.jobs.as_ref().map(Vec::len), Some(1));
 }
 
@@ -141,7 +148,7 @@ async fn wait_ffi_end_and_disconnected(
 ) -> (Option<FfiError>, bool) {
     let mut end_error = None;
     let mut saw_disconnected = false;
-    tokio::time::timeout(Duration::from_secs(15), async {
+    let delivery = tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             match msg {
                 CallbackMsg::Conn(FfiConnectionState::Disconnected) => saw_disconnected = true,
@@ -153,8 +160,8 @@ async fn wait_ffi_end_and_disconnected(
             }
         }
     })
-    .await
-    .expect(context);
+    .await;
+    assert!(delivery.is_ok(), "{context}");
     (end_error, saw_disconnected)
 }
 
