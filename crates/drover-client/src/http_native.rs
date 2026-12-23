@@ -62,11 +62,7 @@ impl DroverClient {
     pub fn new(config: ClientConfig) -> Result<Self, ClientError> {
         let base_url = validate_base_url(&config.base_url)?;
         let timeout = Duration::from_secs(config.timeout_secs.max(1));
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10).min(timeout))
-            .read_timeout(timeout)
-            .build()?;
+        let http = http_builder(timeout).build()?;
         let auth = AuthState {
             token: config.bearer_token,
             epoch: 0,
@@ -183,8 +179,34 @@ impl DroverClient {
         for (key, value) in query {
             req.url_mut().query_pairs_mut().append_pair(key, value);
         }
-        read_checked_body(self.http.execute(req).await?, self.max_body).await
+        let spare = (*req.method() == Method::GET).then(|| req.try_clone()).flatten();
+        match (exchange(&self.http, req, self.max_body).await, spare) {
+            (Err(err), Some(again)) if connection_dropped(&err) => {
+                let unpooled = http_builder(self.timeout).pool_max_idle_per_host(0).build()?;
+                exchange(&unpooled, again, self.max_body).await?
+            }
+            (reply, _) => reply?,
+        }
     }
+}
+
+fn http_builder(timeout: Duration) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10).min(timeout))
+        .read_timeout(timeout)
+}
+
+fn connection_dropped(err: &reqwest::Error) -> bool {
+    (err.is_request() || err.is_body() || err.is_decode()) && !err.is_connect() && !err.is_timeout()
+}
+
+async fn exchange(
+    http: &reqwest::Client,
+    req: reqwest::Request,
+    max_body: usize,
+) -> reqwest::Result<Result<Vec<u8>, ClientError>> {
+    read_checked_body(http.execute(req).await?, max_body).await
 }
 
 fn parse_base_url(raw: &str) -> Result<reqwest::Url, ClientError> {
@@ -214,7 +236,10 @@ pub fn same_server_origin(lhs: &str, rhs: &str) -> bool {
     server_origin(lhs).is_some_and(|origin| server_origin(rhs) == Some(origin))
 }
 
-async fn read_checked_body(mut resp: reqwest::Response, max_body: usize) -> Result<Vec<u8>, ClientError> {
+async fn read_checked_body(
+    mut resp: reqwest::Response,
+    max_body: usize,
+) -> reqwest::Result<Result<Vec<u8>, ClientError>> {
     let status = resp.status();
     let refused = |body: &[u8]| ClientError::Http {
         status: status.as_u16(),
@@ -230,18 +255,18 @@ async fn read_checked_body(mut resp: reqwest::Response, max_body: usize) -> Resu
     };
     let cap = u64::try_from(max_body).unwrap_or(u64::MAX);
     if resp.content_length().is_some_and(|len| len > cap) {
-        return Err(overflow(&[]));
+        return Ok(Err(overflow(&[])));
     }
     let mut body = Vec::new();
     while let Some(chunk) = resp.chunk().await? {
         if body.len().saturating_add(chunk.len()) > max_body {
-            return Err(overflow(&body));
+            return Ok(Err(overflow(&body)));
         }
         body.extend_from_slice(&chunk);
     }
-    if status.is_success() {
+    Ok(if status.is_success() {
         Ok(body)
     } else {
         Err(refused(&body))
-    }
+    })
 }

@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Show plain error text on Apple instead of the raw Swift `FfiError` value, and "Offline — unable to reach server" when
+  the device has no network. Apple and desktop now retry a read once when its connection drops mid-reply (#121).
 - Show a pull request diff's full totals on every client. Web, desktop and Apple now draw the first 800 lines, say how
   much is shown beside the totals and link to the full diff. Copy still takes all of it (#116).
 - Add `v0.x.y` milestone releases beside `build-<sha7>`, with this changelog's section as the notes. The newest one is

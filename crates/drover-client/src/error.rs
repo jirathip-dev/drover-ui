@@ -15,6 +15,7 @@ impl fmt::Display for ClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Http { status, message } if message.is_empty() => write!(f, "HTTP {status}"),
+            Self::Network { offline: true, .. } => f.write_str("Offline — unable to reach server"),
             Self::Http { message, .. }
             | Self::Network { message, .. }
             | Self::Decode { message }
@@ -59,7 +60,7 @@ impl From<reqwest::Error> for ClientError {
         }
         Self::Network {
             offline: is_offline_error(&err),
-            message: err.to_string(),
+            message: transport_message(&err),
         }
     }
 }
@@ -73,8 +74,23 @@ impl From<serde_json::Error> for ClientError {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn is_offline_error(err: &(dyn std::error::Error + 'static)) -> bool {
+fn transport_message(err: &reqwest::Error) -> String {
+    let cause = std::error::Error::source(err)
+        .filter(|_| err.is_decode() || err.is_body())
+        .and_then(|source| causes(source).last());
+    cause.map_or_else(|| err.to_string(), |cause| format!("{err}: {cause}"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn causes<'a>(
+    err: &'a (dyn std::error::Error + 'static),
+) -> impl Iterator<Item = &'a (dyn std::error::Error + 'static)> {
     std::iter::successors(Some(err), |err| err.source())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_offline_error(err: &(dyn std::error::Error + 'static)) -> bool {
+    causes(err)
         .find_map(|err| err.downcast_ref::<std::io::Error>())
         .is_some_and(|io| {
             matches!(
@@ -118,6 +134,16 @@ mod tests {
             assert!(!terminal.retryable());
             assert!(terminal.stops_stream());
         }
+    }
+
+    #[test]
+    fn network_errors_name_the_offline_state_or_keep_the_transport_message() {
+        let network = |offline| ClientError::Network {
+            message: "connection reset".into(),
+            offline,
+        };
+        assert_eq!(network(true).to_string(), "Offline — unable to reach server");
+        assert_eq!(network(false).to_string(), "connection reset");
     }
 
     #[test]

@@ -13,6 +13,13 @@ pub enum FfiError {
     Cache { message: String },
 }
 
+/// User-facing text for a failed call.
+#[uniffi::export]
+#[must_use]
+pub fn ffi_error_text(error: &FfiError) -> String {
+    error.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -23,10 +30,10 @@ mod tests {
             status: 502,
             message: message.into(),
         };
-        assert_eq!(http("").to_string(), "HTTP 502");
-        assert_eq!(http("bad gateway").to_string(), "bad gateway");
-        assert_eq!(FfiError::BadUrl { url: "x:".into() }.to_string(), "bad URL: x:");
-        assert_eq!(FfiError::Cache { message: "disk".into() }.to_string(), "disk");
+        assert_eq!(ffi_error_text(&http("")), "HTTP 502");
+        assert_eq!(ffi_error_text(&http("bad gateway")), "bad gateway");
+        assert_eq!(ffi_error_text(&FfiError::BadUrl { url: "x:".into() }), "bad URL: x:");
+        assert_eq!(ffi_error_text(&FfiError::Cache { message: "disk".into() }), "disk");
     }
 }
 

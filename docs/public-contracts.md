@@ -41,6 +41,11 @@ refresh. `404`/`405`/`501` degrades softly to `None` with no error, while transi
 preserves any previously loaded `setup`/`jobs` while still updating status, queue, lanes, asks,
 and events.
 
+## [`crates/drover-client/src/http_native.rs`](../crates/drover-client/src/http_native.rs)
+
+A `GET` whose connection drops before or during the reply is sent once more on a new connection. Timeouts, refused
+connections and every other method are not retried.
+
 ## [`crates/drover-client/src/push.rs`](../crates/drover-client/src/push.rs)
 
 **`push_status`**
@@ -83,9 +88,11 @@ titles and questions never enter it. Writes replace the file atomically and are 
 
 - `ClientError::Network` — The request failed at the transport layer (DNS, refused, timeout, TLS).
 
-- `ClientError::Network::message` — Human-readable transport error description.
+- `ClientError::Network::message` — Human-readable transport error description. A reply cut off mid-body also names
+  its root cause.
 
-- `ClientError::Network::offline` — `true` when the OS reported no local network connectivity.
+- `ClientError::Network::offline` — `true` when the OS reported no local network connectivity. The error then displays
+  as "Offline — unable to reach server" and `message` keeps the detail.
 
 - `ClientError::Decode` — A `2xx` response body failed JSON decoding or exceeded the safety cap.
 
@@ -251,6 +258,9 @@ reduced state or cache. Sequence checks, state reduction, and cache persistence 
 - `FfiError::Local` — Local request/runtime failure that will not succeed on retry.
 
 - `FfiError::Cache` — Offline snapshot cache read/write failure.
+
+- `ffi_error_text` — The `ClientError` display text. DroverUI uses it as `FfiError.errorDescription`, so
+  `localizedDescription` is safe to show.
 
 ## [`crates/drover-ffi/src/models.rs`](../crates/drover-ffi/src/models.rs)
 

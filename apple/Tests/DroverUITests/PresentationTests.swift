@@ -122,6 +122,23 @@ struct PresentationTests {
         }
     #endif
 
+    @Test(arguments: [
+        (.Http(status: 502, message: "bad gateway"), "bad gateway"),
+        (.Http(status: 502, message: ""), "HTTP 502"),
+        (.Network(message: "refused", offline: true), "Offline — unable to reach server"),
+        (.Network(message: "error decoding response body", offline: false), "error decoding response body"),
+        (.Decode(message: "expected value"), "expected value"),
+        (.BadUrl(url: "x:"), "bad URL: x:"),
+        (.Local(message: "not connected"), "not connected"),
+        (.Cache(message: "disk full"), "disk full"),
+    ] as [(FfiError, String)])
+    func errorsReadAsPlainTextInsteadOfTheSwiftEnum(error: FfiError, expected: String) {
+        let shown = (error as any Error).localizedDescription
+        #expect(shown == expected)
+        #expect(!shown.contains("FfiError."))
+        #expect(!shown.contains("DroverFFI."))
+    }
+
     @Test func approvalAnswersUseTheSharedContract() throws {
         let approval = FfiAskRecord(
             id: "a1", repo: "atlas", issue: 7, kind: "design-approval", question: "Ship it?",
