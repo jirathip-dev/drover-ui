@@ -333,6 +333,23 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn queue_rows_search_only_their_own_issue_labels() -> Result<(), Box<dyn std::error::Error>> {
+        let s: BoardSnapshot = serde_json::from_value(serde_json::json!({
+            "fetched_at": 1,
+            "queue": [{"repo": "atlas", "issue": 7, "stage": "queued"}],
+            "issues": [
+                {"repo": "ledger", "number": 7, "title": "Other repo", "state": "open", "labels": ["otherrepo"]},
+                {"repo": "atlas", "number": 8, "title": "Other issue", "state": "open", "labels": ["othernum"]},
+                {"repo": "atlas", "number": 7, "title": "Login", "state": "open", "labels": ["mine"]}
+            ]
+        }))?;
+        let ui = FfiPresentation::from(&s);
+        let search = &ui.entries.first().ok_or("no row")?.search;
+        assert!(search.contains("mine"));
+        assert!(!search.contains("otherrepo") && !search.contains("othernum"));
+        Ok(())
+    }
     fn ask(kind: &str, options: &[&str]) -> AskRecord {
         AskRecord {
             id: "a1".into(),
@@ -376,6 +393,7 @@ mod tests {
         assert_eq!(feedback.as_deref(), Some("Request revisions: tighten scope"));
         assert!(ask_text_answer(approval.into(), " ").is_err());
         let plain = ask("question", &["Yes", "No"]);
+        assert!(!ask_is_approval(plain.clone().into()));
         let picks = ask_option_picks(&plain.options);
         let native = ask_buttons(plain.clone().into());
         assert_eq!(

@@ -688,3 +688,251 @@ fn fold_live_events_checked_exact_boundaries() {
     assert!(!replaced_s);
     assert_eq!(same_head.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![5, 4, 3]);
 }
+
+#[derive(Debug, Default)]
+struct EventModel {
+    seqs: Vec<i64>,
+    max_events: usize,
+    history_gen: u64,
+    revision: u64,
+}
+
+fn model_union(existing: &[i64], incoming: &[i64]) -> Vec<i64> {
+    let set: std::collections::BTreeSet<i64> = existing.iter().chain(incoming).copied().collect();
+    set.into_iter().rev().collect()
+}
+
+impl EventModel {
+    fn trim(&mut self) -> bool {
+        if self.max_events > 0 && self.seqs.len() > self.max_events {
+            self.seqs.truncate(self.max_events);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn cache_loaded(&mut self, seqs: &[i64]) {
+        self.seqs = model_union(&[], seqs);
+        self.trim();
+        self.history_gen += 1;
+        self.revision += 1;
+    }
+
+    fn snapshot(&mut self, fresh: &[i64]) {
+        let replaced = match (fresh.iter().min(), fresh.iter().max(), self.seqs.iter().max()) {
+            (None, _, _) | (_, None, _) => {
+                let replaced = !self.seqs.is_empty();
+                self.seqs.clear();
+                replaced
+            }
+            (Some(_), Some(_), None) => {
+                self.seqs = model_union(&[], fresh);
+                true
+            }
+            (Some(&oldest), Some(&newest), Some(&head)) => {
+                if oldest > head + 1 || newest < head {
+                    self.seqs = model_union(&[], fresh);
+                    true
+                } else {
+                    self.seqs = model_union(&self.seqs, fresh);
+                    false
+                }
+            }
+        };
+        if replaced {
+            self.history_gen += 1;
+        }
+        self.trim();
+        self.revision += 1;
+    }
+
+    fn page_loaded(&mut self, page: &[i64]) {
+        let mut merged = model_union(&self.seqs, page);
+        if self.max_events > 0 {
+            merged.truncate(self.max_events);
+        }
+        if merged != self.seqs {
+            self.revision += 1;
+        }
+        self.seqs = merged;
+    }
+
+    fn older_page(&mut self, page: &[i64], max_ceiling: usize) -> EventsPageOutcome {
+        if page.is_empty() {
+            return EventsPageOutcome {
+                changed: false,
+                retained: self.seqs.len(),
+                exhausted: true,
+                cap_reached: false,
+            };
+        }
+        let mut merged = model_union(&self.seqs, page);
+        let ceiling = (self.max_events != 0 && max_ceiling != 0).then(|| max_ceiling.max(self.max_events));
+        if let Some(limit) = ceiling {
+            merged.truncate(limit);
+        }
+        if self.max_events > 0 && merged.len() > self.max_events {
+            self.max_events = merged.len();
+        }
+        let changed = merged != self.seqs;
+        if changed {
+            self.revision += 1;
+        }
+        self.seqs = merged;
+        let hit = ceiling.is_some_and(|limit| self.seqs.len() >= limit);
+        EventsPageOutcome {
+            changed,
+            retained: self.seqs.len(),
+            exhausted: !changed || hit,
+            cap_reached: hit,
+        }
+    }
+
+    fn set_max(&mut self, max_events: usize) {
+        self.max_events = max_events;
+        if self.trim() {
+            self.revision += 1;
+        }
+    }
+}
+
+fn gen_seqs(rng: &mut crate::sim::SplitMix64, lo: i64, hi: i64) -> Vec<i64> {
+    let mut seqs: Vec<i64> = (lo..=hi).filter(|_| rng.chance(1, 2)).collect();
+    match rng.below(4) {
+        0 => seqs.reverse(),
+        1 => {
+            seqs.sort_unstable_by(|a, b| b.cmp(a));
+            if let Some(&first) = seqs.first() {
+                seqs.push(first);
+            }
+        }
+        2 => {
+            for i in (1..seqs.len()).rev() {
+                seqs.swap(i, rng.below(i + 1));
+            }
+        }
+        _ => seqs.sort_unstable_by(|a, b| b.cmp(a)),
+    }
+    seqs
+}
+
+fn records(seqs: &[i64]) -> Vec<EventRecord> {
+    seqs.iter().copied().map(sample_event).collect()
+}
+
+fn step_event_model(rng: &mut crate::sim::SplitMix64, state: &mut BoardState, model: &mut EventModel, at: &str) {
+    let head = model.seqs.first().copied().unwrap_or(10);
+    match rng.below(7) {
+        0 => {
+            let seqs = gen_seqs(rng, 1, 30);
+            state.reduce(ReducerAction::CacheLoaded(BoardSnapshot {
+                events: records(&seqs),
+                ..BoardSnapshot::default()
+            }));
+            model.cache_loaded(&seqs);
+            assert!(state.stale, "{at}: cache load marks stale");
+        }
+        1 | 2 => {
+            let lo = rng.range_i64(head - 6, head + 3).max(1);
+            let hi = lo + rng.range_i64(-1, 6);
+            let seqs = gen_seqs(rng, lo, hi);
+            state.last_error = Some("boom".into());
+            state.refresh_needed = true;
+            state.reduce(ReducerAction::SnapshotReceived(BoardSnapshot {
+                events: records(&seqs),
+                ..BoardSnapshot::default()
+            }));
+            model.snapshot(&seqs);
+            assert!(
+                !state.stale && !state.refresh_needed && state.last_error.is_none(),
+                "{at}"
+            );
+        }
+        3 => {
+            let seqs = gen_seqs(rng, 1, 30);
+            state.reduce(ReducerAction::EventsPageLoaded(records(&seqs)));
+            model.page_loaded(&seqs);
+        }
+        4 => {
+            let oldest = model.seqs.last().copied().unwrap_or(10);
+            let seqs = gen_seqs(rng, (oldest - 5).max(1), oldest + 1);
+            let ceiling = rng.below(12);
+            let got = state.apply_older_events_page(&records(&seqs), ceiling);
+            assert_eq!(got, model.older_page(&seqs, ceiling), "{at}: older page outcome");
+        }
+        5 => {
+            let max = rng.below(8);
+            state.set_max_events(max);
+            model.set_max(max);
+        }
+        _ => {
+            let max = rng.below(8);
+            state.set_max_retained_events(max);
+            model.set_max(max.max(1));
+        }
+    }
+}
+
+#[test]
+fn prop_event_reducer_matches_reference_model() {
+    crate::sim::cases(0x5EED_0082_0001, 400, |case, rng| {
+        let initial_max = rng.below(8);
+        let mut state = BoardState::with_max_events(initial_max);
+        let mut model = EventModel {
+            max_events: initial_max,
+            ..EventModel::default()
+        };
+        for step in 0..16 {
+            let at = format!("case {case} step {step}");
+            step_event_model(rng, &mut state, &mut model, &at);
+            let seqs: Vec<i64> = state.snapshot.events.iter().map(|e| e.seq).collect();
+            assert_eq!(seqs, model.seqs, "{at}: retained events");
+            assert_eq!(state.max_events, model.max_events, "{at}: cap");
+            assert_eq!(state.max_retained_events(), model.max_events, "{at}: retained cap");
+            assert_eq!(state.events_history_gen, model.history_gen, "{at}: gen");
+            assert_eq!(state.revision, model.revision, "{at}: revision");
+        }
+    });
+}
+
+#[test]
+fn answering_an_ask_listed_only_in_status_still_reports_a_change() {
+    let mut state = BoardState::default();
+    let listed = sample_ask("s1", "open");
+    state.snapshot.status = Some(StatusSnapshot {
+        open_asks: vec![listed.clone(), sample_ask("s2", "open")],
+        ..StatusSnapshot::default()
+    });
+    let mut answered = listed;
+    answered.status = "answered".into();
+    let before = state.revision;
+    assert!(state.reduce(ReducerAction::AskAnswered(answered.clone())).changed);
+    assert_eq!(state.revision, before + 1);
+    let open: Vec<&str> = state
+        .snapshot
+        .status
+        .as_ref()
+        .unwrap()
+        .open_asks
+        .iter()
+        .map(|a| a.id.as_str())
+        .collect();
+    assert_eq!(open, vec!["s2"]);
+    assert!(!state.reduce(ReducerAction::AskAnswered(answered)).changed);
+}
+
+#[test]
+fn merge_events_keeps_the_last_duplicate_and_incoming_over_existing() {
+    let tagged = |seq: i64, tag: &str| EventRecord {
+        kind: tag.into(),
+        ..sample_event(seq)
+    };
+    let existing = vec![tagged(3, "old"), tagged(1, "first"), tagged(1, "second")];
+    let incoming = vec![tagged(2, "new"), tagged(3, "fresh")];
+    let merged = merge_events(&existing, &incoming);
+    let got: Vec<(i64, &str)> = merged.iter().map(|e| (e.seq, e.kind.as_str())).collect();
+    assert_eq!(got, vec![(3, "fresh"), (2, "new"), (1, "second")]);
+    let bounded = merge_events_bounded(&existing, &incoming, 0);
+    assert_eq!(bounded.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![3]);
+}

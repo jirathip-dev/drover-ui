@@ -9,36 +9,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::sim::SplitMix64;
 use drover_client::{
     BoardSnapshot, BoardState, ClientConfig, ClientError, DroverClient, EventRecord, IssueStage, MIN_RETRY_MS,
     QueueEntry, ReducerAction, SseFrame, SseParser, WorkflowState,
 };
-
-struct SplitMix64(u64);
-
-impl SplitMix64 {
-    const fn new(seed: u64) -> Self {
-        Self(seed)
-    }
-
-    const fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn range_usize(&mut self, bound: usize) -> usize {
-        if bound == 0 {
-            return 0;
-        }
-        let Ok(bound_u64) = u64::try_from(bound) else {
-            return 0;
-        };
-        usize::try_from(self.next_u64() % bound_u64).unwrap_or_default()
-    }
-}
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -143,13 +118,13 @@ fn bug_36_repo_queue_order_excludes_terminal_and_other_repos() {
 
     for _ in 0..200 {
         let mut board = BoardState::default();
-        let count = rng.range_usize(18);
+        let count = rng.below(18);
         for _ in 0..count {
-            let repo = repos.get(rng.range_usize(repos.len())).copied().unwrap_or("drover-ui");
-            let issue = u64::try_from(rng.range_usize(9) + 1).unwrap();
-            let pos = i64::try_from(rng.range_usize(11)).unwrap() - 3;
+            let repo = repos.get(rng.below(repos.len())).copied().unwrap_or("drover-ui");
+            let issue = u64::try_from(rng.below(9) + 1).unwrap();
+            let pos = i64::try_from(rng.below(11)).unwrap() - 3;
             let stage = stages
-                .get(rng.range_usize(stages.len()))
+                .get(rng.below(stages.len()))
                 .copied()
                 .unwrap_or(IssueStage::Queued);
             board.snapshot.queue.push(make_queue_entry(repo, issue, pos, stage));
@@ -196,14 +171,14 @@ fn gen_sse_stream(rng: &mut SplitMix64, initial_id: &str) -> (Vec<u8>, Vec<SseFr
     let mut raw = Vec::new();
     let mut expected = Vec::new();
     let mut last_id = initial_id.to_owned();
-    let frames = rng.range_usize(5) + 1;
+    let frames = rng.below(5) + 1;
     for f in 0..frames {
-        let eol = eols.get(rng.range_usize(eols.len())).copied().unwrap_or("\n");
-        if rng.range_usize(3) == 0 {
+        let eol = eols.get(rng.below(eols.len())).copied().unwrap_or("\n");
+        if rng.below(3) == 0 {
             raw.extend_from_slice(b": keepalive");
             raw.extend_from_slice(eol.as_bytes());
         }
-        match rng.range_usize(3) {
+        match rng.below(3) {
             0 => {
                 raw.extend_from_slice(format!("id: {f}{eol}").as_bytes());
                 last_id = f.to_string();
@@ -211,18 +186,18 @@ fn gen_sse_stream(rng: &mut SplitMix64, initial_id: &str) -> (Vec<u8>, Vec<SseFr
             1 => raw.extend_from_slice(format!("id:{eol}").as_bytes()),
             _ => {}
         }
-        let event = if rng.range_usize(2) == 0 {
-            let ev = if rng.range_usize(2) == 0 { "update" } else { "custom" };
+        let event = if rng.below(2) == 0 {
+            let ev = if rng.below(2) == 0 { "update" } else { "custom" };
             raw.extend_from_slice(format!("event: {ev}{eol}").as_bytes());
             ev
         } else {
             "message"
         };
-        let lines = rng.range_usize(3) + 1;
+        let lines = rng.below(3) + 1;
         let mut data_lines = Vec::with_capacity(lines);
         let mut last_eol = eol;
         for l in 0..lines {
-            let leol = eols.get(rng.range_usize(eols.len())).copied().unwrap_or("\n");
+            let leol = eols.get(rng.below(eols.len())).copied().unwrap_or("\n");
             let line = format!("f{f}-l{l}");
             raw.extend_from_slice(format!("data: {line}{leol}").as_bytes());
             data_lines.push(line);
@@ -253,7 +228,7 @@ fn prop_sse_parser_chunk_split_invariance_nonempty() {
         let mut actual_frames = Vec::new();
         let mut offset = 0;
         while offset < payload.len() {
-            let step = (rng.range_usize(7) + 1).min(payload.len() - offset);
+            let step = (rng.below(7) + 1).min(payload.len() - offset);
             if let Some(chunk) = payload.get(offset..offset + step) {
                 actual_frames.extend(split.feed(chunk));
             }
@@ -293,7 +268,7 @@ fn assert_strictly_descending_seqs(events: &[EventRecord]) {
 fn prop_board_state_event_folding_and_cap_invariants() {
     let mut rng = SplitMix64::new(0xB0AD_57A7_0001);
     for _ in 0..150 {
-        let cap = rng.range_usize(6);
+        let cap = rng.below(6);
         let mut state = BoardState::with_max_events(cap);
         let mut head = 20_i64;
         let initial: Vec<EventRecord> = (16..=head).rev().map(make_event).collect();
@@ -304,10 +279,10 @@ fn prop_board_state_event_folding_and_cap_invariants() {
 
         for _ in 0..12 {
             let prev_gen = state.events_history_gen;
-            let op = rng.range_usize(4);
+            let op = rng.below(4);
             match op {
                 0 => {
-                    let advance = i64::try_from(rng.range_usize(3) + 1).unwrap();
+                    let advance = i64::try_from(rng.below(3) + 1).unwrap();
                     let next_head = head + advance;
                     let fresh: Vec<EventRecord> = (head..=next_head).rev().map(make_event).collect();
                     head = next_head;

@@ -608,4 +608,37 @@ mod tests {
         assert_eq!((persisted.fetched_at, persisted.done_hours), (200, 168));
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    struct Silent;
+
+    impl BoardListener for Silent {
+        fn on_state(&self, _: crate::models::FfiBoardState) {}
+        fn on_connection(&self, _: crate::models::FfiConnectionState) {}
+        fn on_event(&self, _: crate::models::FfiStreamEvent) {}
+        fn on_end(&self, _: Option<FfiError>) {}
+    }
+
+    #[test]
+    fn subscribe_prunes_dropped_handles_and_keeps_live_ones() {
+        let client = DroverFfiClient::new(FfiServerConfig {
+            base_url: "http://127.0.0.1:9".into(),
+            bearer_token: None,
+            retry_ms: 60_000,
+            timeout_secs: 1,
+            cache_path: None,
+        })
+        .unwrap();
+        let tracked = || {
+            let subs = client.subscriptions.lock().unwrap();
+            (subs.len(), subs.iter().filter(|w| w.upgrade().is_some()).count())
+        };
+        let first = client.subscribe(24, 10, Arc::new(Silent)).unwrap();
+        let dropped = client.subscribe(24, 10, Arc::new(Silent)).unwrap();
+        drop(dropped);
+        let third = client.subscribe(24, 10, Arc::new(Silent)).unwrap();
+        assert_eq!(tracked(), (2, 2));
+        client.set_bearer_token(Some("rotated".into()));
+        assert_eq!(tracked(), (0, 0));
+        drop((first, third));
+    }
 }

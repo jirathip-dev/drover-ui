@@ -884,14 +884,9 @@ fn soft_optional_endpoint<T>(res: Result<T, ClientError>) -> (Option<T>, Option<
 }
 
 fn truncate_chars(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_owned();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.get(..end).unwrap_or_default().to_owned()
+    text.get(..text.floor_char_boundary(max_bytes))
+        .unwrap_or_default()
+        .to_owned()
 }
 
 #[cfg(kani)]
@@ -980,6 +975,8 @@ mod tests {
         assert!(validate_base_url("http://127.0.0.1:7780?x=1").is_err());
         assert!(validate_base_url("http://user:pass@127.0.0.1:7780").is_err());
         assert!(validate_base_url("http://127.0.0.1:7780#frag").is_err());
+        assert!(validate_base_url("http://user@127.0.0.1:7780").is_err());
+        assert!(validate_base_url("http://:pass@127.0.0.1:7780").is_err());
 
         assert_eq!(safe_segment("drover-ui", "/repos").unwrap(), "drover-ui");
         assert!(safe_segment("", "/repos").is_err());
@@ -994,6 +991,71 @@ mod tests {
             "choice is required"
         );
         assert_eq!(extract_error_message(b"  bad gateway  "), "bad gateway");
+    }
+
+    #[test]
+    fn truncate_chars_keeps_the_longest_utf8_prefix_within_the_budget() {
+        let samples = [
+            "",
+            "abcdef",
+            "a\u{00E9}b\u{00E9}",
+            "\u{2713}ok\u{2713}",
+            "\u{1F680}x\u{1F680}",
+        ];
+        for sample in samples {
+            for max_bytes in 0..=sample.len() + 2 {
+                let out = truncate_chars(sample, max_bytes);
+                assert!(sample.starts_with(&out), "{sample:?} {max_bytes}");
+                assert!(out.len() <= max_bytes, "{sample:?} {max_bytes}");
+                let next = sample.get(out.len()..).and_then(|rest| rest.chars().next());
+                assert!(
+                    next.is_none_or(|c| out.len() + c.len_utf8() > max_bytes),
+                    "{sample:?} {max_bytes}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn refresh_sequences_and_auth_epochs_order_every_refresh() {
+        let client = DroverClient::new(ClientConfig::new("http://127.0.0.1:7780/")).unwrap();
+        assert_eq!(client.base_url(), "http://127.0.0.1:7780");
+        assert_eq!(client.auth_epoch(), 0);
+        let first = client.next_refresh_seq();
+        let second = client.next_refresh_seq();
+        assert_eq!((first, second), (1, 2));
+        let scope = client.cache_scope();
+        assert!(client.is_current_refresh(second, &scope));
+        assert!(!client.is_current_refresh(first, &scope));
+        client.invalidate_refreshes();
+        assert!(!client.is_current_refresh(second, &scope));
+        let third = client.next_refresh_seq();
+        client.set_bearer_token(Some("tok".into()));
+        assert_eq!(client.auth_epoch(), 1);
+        client.set_bearer_token(Some("tok".into()));
+        assert_eq!(client.auth_epoch(), 1);
+        let fourth = client.next_refresh_seq();
+        assert!(!client.is_current_refresh(third, &client.cache_scope()));
+        assert!(!client.is_current_refresh(fourth, &scope));
+        assert!(client.is_current_refresh(fourth, &client.cache_scope()));
+    }
+
+    #[test]
+    fn latest_committed_refresh_requires_newest_commit_and_unchanged_scope() {
+        let client = DroverClient::new(ClientConfig::new("http://127.0.0.1:7780/")).unwrap();
+        let scope = client.cache_scope();
+        let first = client.next_refresh_seq();
+        let second = client.next_refresh_seq();
+        assert!(!client.is_latest_committed_refresh(first, &scope));
+        client.mark_refresh_committed(first);
+        assert!(client.is_latest_committed_refresh(first, &scope));
+        client.mark_refresh_committed(second);
+        client.mark_refresh_committed(first);
+        assert!(client.is_latest_committed_refresh(second, &scope));
+        assert!(!client.is_latest_committed_refresh(first, &scope));
+        assert!(!client.is_latest_committed_refresh(second, &CacheScope::new("http://127.0.0.1:7781", None)));
+        client.invalidate_refreshes();
+        assert!(!client.is_latest_committed_refresh(second, &scope));
     }
 
     #[test]

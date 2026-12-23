@@ -67,3 +67,7 @@ pub fn svg(icon: Icon) -> String {
         named(icon)
     )
 }
+
+#[cfg(test)]
+#[path = "icons_tests.rs"]
+mod tests;

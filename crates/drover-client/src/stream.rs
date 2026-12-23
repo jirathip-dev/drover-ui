@@ -240,7 +240,6 @@ where
                 && reduce_and_notify_if_epoch(ctx, ReducerAction::ConnectionChanged(ConnectionState::Disconnected))
                     .await
                     .is_some()
-                && ctx.client.auth_epoch() == ctx.initial_epoch
             {
                 ctx.callbacks.on_end(Some(err));
             }
@@ -373,9 +372,6 @@ impl<'a> RefreshRun<'a> {
             .await
         {
             Ok((snapshot, setup_seq)) => {
-                if !should_apply() || !self.client.is_current_refresh(self.seq, &self.scope) {
-                    return Ok(());
-                }
                 if let Some((ticket, next_state, saved_snapshot)) =
                     self.reduce_snapshot(&should_apply, snapshot, setup_clock.zip(setup_seq))
                 {
@@ -751,3 +747,7 @@ impl Drop for DeliveryTicket {
         self.queue.notify.notify_waiters();
     }
 }
+
+#[cfg(test)]
+#[path = "stream_tests.rs"]
+mod tests;

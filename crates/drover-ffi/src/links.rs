@@ -223,6 +223,40 @@ mod tests {
     }
 
     #[test]
+    fn every_bound_identity_field_crosses_the_bridge() {
+        let base = || LaneInfo {
+            name: "drv-1".into(),
+            repo: Some("atlas".into()),
+            issue: Some(7),
+            role: Some("impl".into()),
+            state: "running".into(),
+            cwd: "/w/7".into(),
+            since: Some(100),
+            ..LaneInfo::default()
+        };
+        let bound = run_bind_lane(base().into());
+        assert_eq!(bound.name, "drv-1");
+        assert!(!run_replaced(bound.clone(), vec![base().into()]));
+        assert!(run_controllable_as_seen(bound.clone(), vec![base().into()]));
+        let successors: [fn(&mut LaneInfo); 4] = [
+            |l| l.repo = Some("ledger".into()),
+            |l| l.issue = Some(8),
+            |l| l.role = Some("fix".into()),
+            |l| l.cwd = "/w/8".into(),
+        ];
+        for change in successors {
+            let mut next = base();
+            change(&mut next);
+            assert!(run_replaced(bound.clone(), vec![next.into()]));
+        }
+        let exited = LaneInfo {
+            exit: Some(1),
+            ..base()
+        };
+        assert!(!run_controllable_as_seen(bound, vec![exited.into()]));
+    }
+
+    #[test]
     fn forge_url_maps_anvil_api_links_for_remote_devices() {
         assert_eq!(
             forge_url(

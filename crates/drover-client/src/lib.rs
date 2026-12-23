@@ -71,6 +71,10 @@ pub fn event_in_group(kind: &str, body: &str, group: &str) -> bool {
 }
 
 #[cfg(test)]
+#[allow(dead_code, reason = "shared harness: each test module uses a subset")]
+mod sim;
+
+#[cfg(test)]
 mod parity {
     #[test]
     fn shared_event_cases() {

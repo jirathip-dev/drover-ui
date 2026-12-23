@@ -27,7 +27,7 @@ pub fn ffi_version() -> String {
 #[uniffi::export]
 #[must_use]
 pub fn event_in_group(kind: &str, data_json: &str, group: &str) -> bool {
-    let data = (kind == "verdict" && group == "important")
+    let data = (kind == "verdict")
         .then(|| serde_json::from_str::<serde_json::Value>(data_json).ok())
         .flatten();
     let body = data.as_ref().and_then(|d| d.get("body")?.as_str()).unwrap_or_default();
@@ -39,4 +39,28 @@ pub fn event_in_group(kind: &str, data_json: &str, group: &str) -> bool {
 #[must_use]
 pub fn event_tone(kind: &str) -> models::FfiTone {
     drover_client::presentation::board::event_tone(kind).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verdict_importance_reads_the_body_from_event_json() {
+        assert!(event_in_group("verdict", r#"{"body":"FAIL: clippy"}"#, "important"));
+        assert!(!event_in_group("verdict", r#"{"body":"PASS"}"#, "important"));
+        assert!(!event_in_group("verdict", "not json", "important"));
+        assert!(event_in_group("verdict", r#"{"body":"PASS"}"#, "checks"));
+        assert!(event_in_group("merged", "{}", "important"));
+        assert!(!event_in_group("spawn-impl", r#"{"body":"FAIL"}"#, "important"));
+    }
+
+    #[test]
+    fn event_tone_matches_the_shared_board_palette() {
+        assert_eq!(
+            event_tone("merged"),
+            drover_client::presentation::board::event_tone("merged").into()
+        );
+        assert_ne!(event_tone("merged"), event_tone("conflict"));
+    }
 }

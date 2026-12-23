@@ -13,6 +13,24 @@ ignore = ["README.md", "docs/**"]
 [rust]
 unsafe_crates = ["drover-ffi"]
 
+[rust.mutants]
+paths = [
+    "crates/drover-client/src/cache.rs",
+    "crates/drover-client/src/client.rs",
+    "crates/drover-client/src/error.rs",
+    "crates/drover-client/src/icons.rs",
+    "crates/drover-client/src/models.rs",
+    "crates/drover-client/src/models/**",
+    "crates/drover-client/src/sse.rs",
+    "crates/drover-client/src/state.rs",
+    "crates/drover-client/src/stream.rs",
+    "crates/drover-ffi/src/**",
+]
+cap_secs = 18000
+
+[budgets]
+"rust/mutants" = 18300
+
 [rust.exported]
 "crates/drover-sha256/src/**" = "public SHA-256 API re-exported by drover-client and consumed by drover-updater"
 "crates/drover-client/src/**" = "public library API consumed by drover-ffi and wave 2 drover-desktop"

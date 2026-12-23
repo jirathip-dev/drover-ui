@@ -137,3 +137,66 @@ fn load_and_clear_distinguish_not_found_from_other_io_errors() {
     .unwrap();
     assert_eq!(SnapshotCache::new(&bad_ver).load(&scope).unwrap(), None);
 }
+
+#[test]
+fn generation_counts_clears_and_gates_only_stale_saves() {
+    let path = test_cache_path("generation.json");
+    let cache = SnapshotCache::new(&path);
+    let scope = CacheScope::new("http://127.0.0.1:7780///", Some("tok"));
+    assert_eq!(scope.server_url(), "http://127.0.0.1:7780");
+    let snap = BoardSnapshot {
+        fetched_at: 42,
+        ..BoardSnapshot::default()
+    };
+
+    for expected in 0..4_u64 {
+        assert_eq!(cache.generation(), expected);
+        assert!(cache.save_if_generation(expected, &scope, &snap).unwrap());
+        assert_eq!(cache.load(&scope).unwrap(), Some(snap.clone()));
+        assert!(!cache.save_if_generation(expected + 1, &scope, &snap).unwrap());
+        cache.clear().unwrap();
+        assert_eq!(cache.load(&scope).unwrap(), None);
+    }
+    assert_eq!(cache.clone().generation(), 4);
+
+    if let Some(dir) = path.parent() {
+        fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[test]
+fn load_rejects_each_mismatched_envelope_field_independently() {
+    let path = test_cache_path("envelope.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let scope = CacheScope::new("http://127.0.0.1:7780", Some("tok"));
+    let cache = SnapshotCache::new(&path);
+    let write = |version: u32, server_url: &str, auth_digest: &str| {
+        let envelope = serde_json::json!({
+            "version": version,
+            "server_url": server_url,
+            "auth_digest": auth_digest,
+            "saved_at": 0,
+            "snapshot": BoardSnapshot::default(),
+        });
+        fs::write(&path, serde_json::to_vec(&envelope).unwrap()).unwrap();
+    };
+
+    write(CACHE_VERSION, &scope.server_url, &scope.auth_digest);
+    assert_eq!(cache.load(&scope).unwrap(), Some(BoardSnapshot::default()));
+    write(CACHE_VERSION + 1, &scope.server_url, &scope.auth_digest);
+    assert_eq!(cache.load(&scope).unwrap(), None);
+    write(CACHE_VERSION, "http://other:7780", &scope.auth_digest);
+    assert_eq!(cache.load(&scope).unwrap(), None);
+    write(CACHE_VERSION, &scope.server_url, "00");
+    assert_eq!(cache.load(&scope).unwrap(), None);
+    let mut flipped = scope.auth_digest.clone().into_bytes();
+    if let Some(last) = flipped.last_mut() {
+        *last = if *last == b'0' { b'1' } else { b'0' };
+    }
+    write(CACHE_VERSION, &scope.server_url, &String::from_utf8(flipped).unwrap());
+    assert_eq!(cache.load(&scope).unwrap(), None);
+
+    if let Some(dir) = path.parent() {
+        fs::remove_dir_all(dir).ok();
+    }
+}

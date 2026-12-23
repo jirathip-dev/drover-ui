@@ -1,8 +1,13 @@
 #![allow(clippy::unwrap_used, reason = "integration test helpers fail tests loudly")]
 
 mod bug_classes;
+mod client_faults;
 mod mock;
 mod parity;
+#[path = "../src/sim.rs"]
+#[allow(dead_code, reason = "shared harness: each test target uses a subset")]
+mod sim;
+mod stream_faults;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
