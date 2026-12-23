@@ -24,6 +24,7 @@ codegen-units = 1
 panic = "abort"
 
 [workspace.dependencies]
+pulldown-cmark = { version = "=0.13.6", default-features = false }
 drover-sha256 = { path = "crates/drover-sha256" }
 drover-desktop-assets = { path = "crates/drover-desktop-assets" }
 js-sys = "=0.3.107"

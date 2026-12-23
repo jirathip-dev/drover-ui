@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Connect dependencies alongside the displayed Queue rows. Simplify filters, bring Jobs into
+  Queue and put capacity details under Live. Use matching phase cues across Web, GPUI and iOS.
+- Surface requests, blockers and checks before the formatted issue description. Render nested
+  Markdown in details and protect unsaved edits when dismissing a sheet.
+- Keep desktop details loading, and Backlog closable, while another sheet is open on top. Allow a server
+  connection attempt to be cancelled on Apple. Keep whole bare links, including paired `_`, `*` and `~`, and
+  separate headings inside list items.
+- Stop the desktop app closing on blank code lines and empty table cells. Closing an issue opened from Jobs, Setup or
+  a lane returns to that sheet, and switching the Backlog repo keeps View options underneath.
+- Keep a desktop lane sheet bound to its run while its issue is open on top. Filtering to a repo from an issue closes
+  every open sheet, and asks before dropping unsaved edits.
+- Show errors and results inside the open sheet on Apple and desktop, so a failed answer in Needs you or a fleet
+  action in Jobs is visible. Text that starts with inline triple backticks no longer hides later lane commands.
+
 - Move the browser board to Leptos with a shared Rust client. Keep the tab or repo name in the header,
   distinguish current dependencies from past holds, and show formatted lane Activity alongside Raw output.
 

@@ -1,6 +1,6 @@
 use crate::FfiError;
 use crate::models::{FfiAskRecord, FfiIcon, FfiTone};
-use drover_client::presentation::{board, fleet, transcript};
+use drover_client::presentation::{board, fleet, transcript, work};
 use drover_client::{AskRecord, BoardSnapshot, LaneInfo, QueueEntry};
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -26,19 +26,50 @@ pub struct FfiEdge {
     pub prerequisite: u64,
     pub dependent: u64,
 }
+
+/// Resolve the rail against the displayed order, including blank keys for headings.
+#[uniffi::export]
+#[must_use]
+pub fn queue_rails(
+    keys: &[String],
+    edges: Vec<FfiEdge>,
+    focus: Option<String>,
+    compact: bool,
+) -> Vec<crate::models::FfiRailRow> {
+    let focus = focus.filter(|key| !key.is_empty());
+    let edges = edges
+        .into_iter()
+        .map(|e| fleet::Edge {
+            repo: e.repo,
+            prerequisite: e.prerequisite,
+            dependent: e.dependent,
+        })
+        .collect::<Vec<_>>();
+    drover_client::presentation::rails::layout(keys, &edges, focus.as_deref(), compact)
+        .into_iter()
+        .map(Into::into)
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiQueueRow {
     pub repo: String,
     pub issue: u64,
+    pub in_progress: bool,
+    pub rank: Option<u64>,
+    pub repo_rank: Option<u64>,
     pub pending: Vec<u64>,
     pub completed: Vec<u64>,
     pub unknown: Vec<u64>,
     pub checks_running: bool,
+    pub status: crate::models::FfiQueueStatus,
+    pub checks: Option<crate::models::FfiChecks>,
     pub wait_reason: Option<String>,
     pub pr_wait: bool,
     pub tone: FfiTone,
     pub steps: Vec<FfiWorkflowStep>,
     pub search: String,
+    pub verdicts: Vec<crate::models::FfiVerdict>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiWorkflowStep {
@@ -50,9 +81,11 @@ pub struct FfiLaneField {
     pub label: String,
     pub tone: FfiTone,
     pub icon: Option<FfiIcon>,
+    pub detail_only: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiLaneRow {
+    pub phase: crate::models::FfiPhase,
     pub name: String,
     pub title: String,
     pub reference: String,
@@ -67,6 +100,7 @@ pub struct FfiLaneRow {
 fn lane(s: &BoardSnapshot, l: &LaneInfo) -> FfiLaneRow {
     let row = fleet::lane_row(s, l, true);
     FfiLaneRow {
+        phase: row.phase.into(),
         name: l.name.clone(),
         title: row.title,
         reference: row.reference,
@@ -82,6 +116,7 @@ fn lane(s: &BoardSnapshot, l: &LaneInfo) -> FfiLaneRow {
                 label: field.label,
                 tone: field.tone.into(),
                 icon: field.icon.map(Into::into),
+                detail_only: field.detail_only,
             })
             .collect(),
     }
@@ -93,16 +128,27 @@ fn queue_entry(s: &BoardSnapshot, q: &QueueEntry) -> FfiQueueRow {
         .iter()
         .find(|i| i.repo == q.repo && i.number == q.issue)
         .map_or(&[][..], |i| i.labels.as_slice());
+    let checks_running = fleet::active_check(s, q, true);
     FfiQueueRow {
         repo: q.repo.clone(),
         issue: q.issue,
+        in_progress: board::is_queue_entry_in_progress(q),
+        rank: None,
+        repo_rank: None,
         pending: deps.pending,
         completed: deps.completed,
         unknown: deps.unknown,
-        checks_running: fleet::active_check(s, q, true),
+        checks_running,
+        status: work::queue_status(s, q, checks_running, true).into(),
+        checks: work::checks(Some(q), s.events.iter(), &q.repo, q.issue).map(Into::into),
         wait_reason: fleet::wait_reason(q).map(str::to_owned),
         pr_wait: fleet::pr_wait(s, q),
         tone: board::stage_tone(q.stage).into(),
+        verdicts: board::issue_verdicts(Some(q), &s.events, &q.repo, q.issue)
+            .into_iter()
+            .take(6)
+            .map(Into::into)
+            .collect(),
         steps: board::workflow_steps(q)
             .into_iter()
             .map(|step| FfiWorkflowStep {
@@ -113,6 +159,21 @@ fn queue_entry(s: &BoardSnapshot, q: &QueueEntry) -> FfiQueueRow {
         search: board::queue_search_text(q, labels),
     }
 }
+
+fn ranked_entries(s: &BoardSnapshot) -> Vec<FfiQueueRow> {
+    let mut entries: Vec<_> = s.queue.iter().map(|q| queue_entry(s, q)).collect();
+    let mut counts = std::collections::HashMap::new();
+    for (position, index) in board::queue_order(&s.queue, "").into_iter().enumerate() {
+        if let Some(row) = entries.get_mut(index) {
+            row.rank = u64::try_from(position + 1).ok();
+            let count = counts.entry(row.repo.clone()).or_insert(0_u64);
+            *count += 1;
+            row.repo_rank = Some(*count);
+        }
+    }
+    entries
+}
+
 impl From<&BoardSnapshot> for FfiPresentation {
     fn from(s: &BoardSnapshot) -> Self {
         Self {
@@ -129,7 +190,7 @@ impl From<&BoardSnapshot> for FfiPresentation {
                 .map(|n| u64::try_from(n).unwrap_or(u64::MAX))
                 .collect(),
             lanes: s.lanes.iter().map(|l| lane(s, l)).collect(),
-            entries: s.queue.iter().map(|q| queue_entry(s, q)).collect(),
+            entries: ranked_entries(s),
             pulls: fleet::pull_rows(s).into_iter().map(Into::into).collect(),
             graph: fleet::edges(s, "")
                 .into_iter()
@@ -158,6 +219,9 @@ impl From<&BoardSnapshot> for FfiPresentation {
 pub struct FfiActivitySpan {
     pub text: String,
     pub ink: String,
+    pub strong: bool,
+    pub emphasis: bool,
+    pub strike: bool,
     pub link: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -173,6 +237,10 @@ pub struct FfiActivityBlock {
     pub command: String,
     pub folds: bool,
     pub lines: Vec<FfiActivityLine>,
+    pub marker: String,
+    pub indent: u8,
+    pub quoted: u8,
+    pub columns: Vec<String>,
 }
 
 impl From<transcript::Block> for FfiActivityBlock {
@@ -184,6 +252,10 @@ impl From<transcript::Block> for FfiActivityBlock {
             kind: block.kind.into(),
             label: block.label,
             status: block.status,
+            marker: block.marker,
+            indent: block.indent,
+            quoted: block.quoted,
+            columns: block.columns.into_iter().map(str::to_owned).collect(),
             lines: block
                 .lines
                 .into_iter()
@@ -195,6 +267,9 @@ impl From<transcript::Block> for FfiActivityBlock {
                         .map(|span| FfiActivitySpan {
                             text: span.text,
                             ink: span.ink.into(),
+                            strong: span.strong,
+                            emphasis: span.emphasis,
+                            strike: span.strike,
                             link: span.link,
                         })
                         .collect(),

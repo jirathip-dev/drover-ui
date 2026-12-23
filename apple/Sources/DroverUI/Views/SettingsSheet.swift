@@ -277,6 +277,7 @@ internal struct ServerSetupSheet: View {
     let model: BoardModel
 
     @State private var urlText: String
+    @State private var initialURL: String
     @State private var tokenText = ""
     @State private var connecting = false
     @State private var connectTask: Task<Void, Never>?
@@ -285,7 +286,9 @@ internal struct ServerSetupSheet: View {
 
     internal init(model: BoardModel) {
         self.model = model
-        _urlText = State(initialValue: model.isDemoMode ? "" : (model.serverURL ?? "http://127.0.0.1:7780"))
+        let url = model.isDemoMode ? "" : (model.serverURL ?? "http://127.0.0.1:7780")
+        _urlText = State(initialValue: url)
+        _initialURL = State(initialValue: url)
     }
 
     internal var body: some View {
@@ -326,6 +329,7 @@ internal struct ServerSetupSheet: View {
                             .padding(12)
                             .panelCard(look, radius: 10)
                     }
+                    .disabled(connecting)
 
                     if let errorMessage {
                         Text(errorMessage)
@@ -370,16 +374,9 @@ internal struct ServerSetupSheet: View {
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif
-            .toolbar {
-                if model.service != nil {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") {
-                            cancelConnect()
-                            dismiss()
-                        }
-                    }
-                }
-            }
+            .modifier(SheetEdits(dirty: urlText != initialURL || !tokenText.isEmpty,
+                                 pending: connecting, required: model.service == nil,
+                                 cancelPending: cancelConnect))
             .onDisappear {
                 if model.hasPendingConnect || (connecting && connectStartGeneration == model.generation) {
                     cancelConnect()

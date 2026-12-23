@@ -1,6 +1,7 @@
 growth = 10
 
 [cargo]
+pulldown-cmark = "Shared Markdown event parser for Web, GPUI and Apple detail views, without HTML output or CLI features"
 axum = "local mock Drover HTTP/SSE server for integration tests in drover-client, drover-ffi, and drover-desktop"
 futures-util = "stream combinators for mock Axum SSE integration tests"
 gpui = "GPU-accelerated desktop UI framework for crates/drover-desktop on macOS"

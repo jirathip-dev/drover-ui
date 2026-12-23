@@ -128,12 +128,16 @@ pub(super) fn gallery(a: App) -> impl IntoView {
     move || {
         a.options().gallery.get().and_then(|(images,index)|{
         let url=images.get(index)?.to_owned();
-        Some(view!{<div class="lightbox" role="dialog" aria-label="Image viewer">
+        let dialog=NodeRef::<leptos::html::Dialog>::new();
+        Effect::new(move |_|if let Some(el)=dialog.get(){drop(el.show_modal());});
+        Some(view!{<dialog class="lightbox" node_ref=dialog aria-label="Image viewer"
+            on:cancel=move|e:web_sys::Event|{e.prevent_default();a.options().gallery.set(None);}
+            on:click=move|e|{if event_target::<web_sys::Element>(&e).tag_name()=="DIALOG"{a.options().gallery.set(None);}}>
             <img src=url alt="Request attachment"/>
             <div class="actions"><button on:click=move|_|a.switch_image(-1)>"Previous"</button>
             <span>{format!("{} / {}",index+1,images.len())}</span><button on:click=move|_|a.switch_image(1)>"Next"</button>
             <button on:click=move|_|a.options().gallery.set(None)>"Close image"</button></div>
-        </div>})
+        </dialog>})
     })
     }
 }

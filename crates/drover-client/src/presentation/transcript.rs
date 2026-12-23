@@ -1,3 +1,5 @@
+mod markdown;
+
 use super::board::{DiffLineKind, classify_diff_lines};
 use super::highlight::{SyntaxLang, TokenKind, highlight_line};
 
@@ -6,6 +8,9 @@ pub struct Span {
     pub text: String,
     pub ink: &'static str,
     pub link: Option<String>,
+    pub strong: bool,
+    pub emphasis: bool,
+    pub strike: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
@@ -21,6 +26,10 @@ pub struct Block {
     pub label: String,
     pub status: String,
     pub lines: Vec<Line>,
+    pub marker: String,
+    pub indent: u8,
+    pub quoted: u8,
+    pub columns: Vec<&'static str>,
 }
 impl Block {
     fn new(kind: &'static str, lines: Vec<Line>) -> Self {
@@ -29,6 +38,10 @@ impl Block {
             label: String::new(),
             status: String::new(),
             lines,
+            marker: String::new(),
+            indent: 0,
+            quoted: 0,
+            columns: Vec::new(),
         }
     }
     #[must_use]
@@ -58,6 +71,9 @@ fn span(text: &str, ink: &'static str) -> Span {
         text: text.to_owned(),
         ink,
         link: None,
+        strong: false,
+        emphasis: false,
+        strike: false,
     }
 }
 fn syntax(text: &str, language: SyntaxLang, kind: &'static str) -> Line {
@@ -89,51 +105,21 @@ fn syntax(text: &str, language: SyntaxLang, kind: &'static str) -> Line {
     Line { kind, spans }
 }
 
-fn link_target(text: &str) -> Option<(Span, &str)> {
-    let (label, suffix) = text.strip_prefix('[')?.split_once("](")?;
-    let (url, rest) = suffix.split_once(')')?;
-    if !(url.starts_with("https://") || url.starts_with("http://"))
-        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+#[must_use]
+pub fn safe_link(raw: &str) -> Option<String> {
+    let host = raw
+        .strip_prefix("https://")
+        .or_else(|| raw.strip_prefix("http://"))?
+        .split(['/', '?', '#'])
+        .next()?;
+    if host.is_empty()
+        || host.contains('@')
+        || raw.contains('\\')
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
     {
         return None;
     }
-    Some((
-        Span {
-            text: label.into(),
-            ink: "link",
-            link: Some(url.into()),
-        },
-        rest,
-    ))
-}
-
-fn inline(mut text: &str) -> Line {
-    let mut spans = vec![];
-    while !text.is_empty() && spans.len() < 256 {
-        let Some(start) = text.find(['`', '*', '[']) else { break };
-        let (first, rest) = text.split_at(start);
-        if !first.is_empty() {
-            spans.push(span(first, "plain"));
-        }
-        if let Some((link, after)) = link_target(rest) {
-            spans.push(link);
-            text = after;
-        } else if let Some((code, after)) = rest.strip_prefix('`').and_then(|s| s.split_once('`')) {
-            spans.push(span(code, "inline"));
-            text = after;
-        } else if let Some((bold, after)) = rest.strip_prefix("**").and_then(|s| s.split_once("**")) {
-            spans.push(span(bold, "bold"));
-            text = after;
-        } else {
-            let (symbol, after) = rest.split_at(1);
-            spans.push(span(symbol, "plain"));
-            text = after;
-        }
-    }
-    if !text.is_empty() {
-        spans.push(span(text, "plain"));
-    }
-    Line { kind: "text", spans }
+    Some(raw.to_owned())
 }
 
 #[must_use]
@@ -157,10 +143,8 @@ pub fn diff(raw: &str) -> Block {
         })
         .collect();
     Block {
-        kind: "diff",
         label: "Diff".to_owned(),
-        status: String::new(),
-        lines,
+        ..Block::new("diff", lines)
     }
 }
 fn fence(lines: &[&str], tag: &str) -> Block {
@@ -169,10 +153,8 @@ fn fence(lines: &[&str], tag: &str) -> Block {
     }
     let lang = SyntaxLang::from_path_or_tag(tag);
     Block {
-        kind: "code",
         label: tag.into(),
-        status: String::new(),
-        lines: lines.iter().map(|line| syntax(line, lang, "code")).collect(),
+        ..Block::new("code", lines.iter().map(|line| syntax(line, lang, "code")).collect())
     }
 }
 fn tool_status(s: &str) -> Option<(&str, &'static str)> {
@@ -198,7 +180,7 @@ fn tool(title: &str, lines: &[&str]) -> (Block, usize) {
     let mut consumed = 0;
     if tool_status(title).is_none() && continues(title) {
         for (n, line) in lines.iter().take(23).enumerate() {
-            if line.starts_with("[tool] ") || line.trim_start().starts_with("```") {
+            if line.starts_with("[tool] ") || fence_open(line).is_some() {
                 break;
             }
             if tool_status(line).is_some() {
@@ -216,38 +198,43 @@ fn tool(title: &str, lines: &[&str]) -> (Block, usize) {
         .collect();
     (
         Block {
-            kind: "tool",
             label: "Command".into(),
             status: status.replace('_', " "),
-            lines,
+            ..Block::new("tool", lines)
         },
         consumed,
     )
 }
-fn prose(line: &str) -> Block {
-    let trimmed = line.trim_start();
-    let heading = trimmed.trim_start_matches('#');
-    let (kind, content) = if heading.len() != trimmed.len() && heading.starts_with(' ') {
-        ("heading", heading.trim_start())
-    } else if let Some(quote) = trimmed.strip_prefix("> ") {
-        ("quote", quote)
-    } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("+ ") {
-        ("bullet", trimmed.get(2..).unwrap_or_default())
-    } else if trimmed.starts_with("FAIL") || trimmed.starts_with("error:") || trimmed.starts_with("Error:") {
-        ("error", line)
-    } else if trimmed.starts_with("PASS") {
-        ("success", line)
-    } else {
-        ("text", line)
-    };
-    Block::new(kind, vec![inline(content)])
+fn patch_line(line: &str) -> bool {
+    line.starts_with([' ', '-', '+', '@', '\\']) || line.starts_with("index ") || line.starts_with("diff --git ")
+}
+
+pub(super) fn fence_open(line: &str) -> Option<(char, usize)> {
+    let start = line.trim_start();
+    let delimiter = start.chars().next().filter(|ch| matches!(ch, '`' | '~'))?;
+    let info = start.trim_start_matches(delimiter);
+    let width = start.len() - info.len();
+    (width >= 3 && (delimiter == '~' || !info.contains('`'))).then_some((delimiter, width))
+}
+
+fn fenced_lines(lines: &[&str]) -> Option<usize> {
+    let (delimiter, width) = fence_open(lines.first()?)?;
+    let end = lines.iter().skip(1).position(|s| {
+        let s = s.trim();
+        s.len() >= width && s.chars().all(|c| c == delimiter)
+    });
+    Some(end.map_or(lines.len(), |n| n + 2))
 }
 
 /// Interpret Markdown, optionally recognizing Drover prompt and tool records.
 #[must_use]
 pub fn parse(raw: &str, lane: bool) -> Vec<Block> {
-    let lines: Vec<_> = raw.lines().collect();
     let mut blocks = Vec::new();
+    if !lane && !raw.contains("diff --git ") {
+        markdown::render(raw, false, &mut blocks);
+        return blocks;
+    }
+    let lines: Vec<_> = raw.lines().collect();
     let mut it = lines.as_slice();
     if lane && it.first().is_some_and(|line| line.starts_with('>')) {
         let count = it
@@ -255,40 +242,36 @@ pub fn parse(raw: &str, lane: bool) -> Vec<Block> {
             .take_while(|s| s.starts_with('>') || s.trim().is_empty())
             .count();
         let (prompt, rest) = it.split_at(count);
-        blocks.push(Block::new(
-            "prompt",
-            prompt
-                .iter()
-                .map(|s| inline(s.trim_start_matches('>').trim_start()))
-                .collect(),
-        ));
+        let prompt = prompt
+            .iter()
+            .map(|s| s.trim_start_matches('>').trim_start())
+            .collect::<Vec<_>>();
+        let mut parsed = vec![];
+        markdown::render(&prompt.join("\n"), true, &mut parsed);
+        blocks.push(Block::new("prompt", parsed.into_iter().flat_map(|b| b.lines).collect()));
         it = rest;
     }
+    let mut pending = it;
     while let Some((&line, rest)) = it.split_first() {
-        it = rest;
-        if let Some(tag) = line.trim_start().strip_prefix("```") {
-            let count = it.iter().take_while(|s| !s.trim_start().starts_with("```")).count();
-            let (code, after) = it.split_at(count);
-            blocks.push(fence(code, tag.split_whitespace().next().unwrap_or("")));
-            it = after.get(1..).unwrap_or_default();
-        } else if let Some(title) = line.strip_prefix("[tool] ").filter(|_| lane) {
-            let (block, skip) = tool(title, it);
-            blocks.push(block);
-            it = it.get(skip..).unwrap_or_default();
+        let (block, skip) = if let Some(title) = line.strip_prefix("[tool] ").filter(|_| lane) {
+            tool(title, rest)
         } else if line.starts_with("diff --git ") {
-            let count = it
-                .iter()
-                .take_while(|s| {
-                    s.starts_with([' ', '-', '+', '@', '\\']) || s.starts_with("index ") || s.starts_with("diff --git ")
-                })
-                .count();
-            let (patch, after) = it.split_at(count);
-            blocks.push(diff(&format!("{line}\n{}", patch.join("\n"))));
-            it = after;
-        } else if !line.trim().is_empty() {
-            blocks.push(prose(line));
-        }
+            let n = rest.iter().take_while(|s| patch_line(s)).count();
+            (diff(&it.split_at(n + 1).0.join("\n")), n)
+        } else {
+            it = it.split_at(fenced_lines(it).unwrap_or(1)).1;
+            continue;
+        };
+        markdown::render(
+            &pending.split_at(pending.len() - it.len()).0.join("\n"),
+            lane,
+            &mut blocks,
+        );
+        blocks.push(block);
+        it = rest.split_at(skip).1;
+        pending = it;
     }
+    markdown::render(&pending.join("\n"), lane, &mut blocks);
     blocks
 }
 
@@ -327,6 +310,24 @@ mod tests {
         assert!(last.lines.iter().flat_map(|l| &l.spans).any(|s| s.ink == "string"));
     }
     #[test]
+    fn inline_triple_backticks_do_not_swallow_later_records() {
+        for (opening, kinds) in [
+            ("```foo``` is a flag", vec!["text", "tool"]),
+            ("  ````a``b```` stays prose", vec!["text", "tool"]),
+            ("```foo", vec!["code"]),
+            ("~~~foo`bar`", vec!["code"]),
+        ] {
+            let raw = format!("{opening}\n[tool] cargo test (completed)");
+            let blocks = parse(&raw, true);
+            assert_eq!(blocks.iter().map(|b| b.kind).collect::<Vec<_>>(), kinds, "{opening}");
+        }
+        let command = parse("[tool] printf 'a\n```b``` c' (completed)\nnext", true);
+        assert_eq!(
+            command.iter().map(|b| (b.kind, b.lines.len())).collect::<Vec<_>>(),
+            [("tool", 2), ("text", 1)]
+        );
+    }
+    #[test]
     fn command_continuation_and_safe_links() {
         let blocks = parse(
             "[tool] printf 'a\nb' (completed)\n[tool] status unknown\ntext\n[a](https://example.com) [b](javascript:unsafe)",
@@ -353,5 +354,189 @@ mod tests {
                 .any(|l| l.kind == "add" && l.spans.iter().any(|s| s.ink == "keyword"))
         );
         assert!(b.lines.iter().any(|l| l.kind == "del" && l.text() == "-old"));
+    }
+    #[test]
+    fn links_are_data() {
+        for s in [
+            "javascript:alert(1)",
+            "data:text/html,foo",
+            "//example.org",
+            "https://user@example.org",
+            "https:///path",
+            "http://a\nx",
+        ] {
+            assert!(safe_link(s).is_none());
+        }
+        assert_eq!(
+            safe_link("https://example.org/t/7").as_deref(),
+            Some("https://example.org/t/7")
+        );
+    }
+
+    #[test]
+    fn repeated_reference_urls_keep_their_labels_with_bounded_destination_bytes() {
+        let raw = format!(
+            "{}\n\n[docs]: https://example.org/{}",
+            "[**text**][docs] ".repeat(256),
+            "a".repeat(2048)
+        );
+        let blocks = parse(&raw, false);
+        let spans = blocks.iter().flat_map(|b| &b.lines).flat_map(|l| &l.spans);
+        let bytes = spans
+            .clone()
+            .filter_map(|s| s.link.as_ref())
+            .map(String::len)
+            .sum::<usize>();
+        assert!(bytes > 0 && bytes <= raw.len() * 8);
+        assert_eq!(spans.filter(|s| s.text == "text" && s.strong).count(), 256);
+    }
+
+    #[test]
+    fn nested_prose_does_not_reparse_code_or_autolinks() {
+        let raw = "*outer **bold** end* and **use \x60a ** #23\x60 now** <https://example.org/a~~b~~c>";
+        let blocks = parse(raw, false);
+        let mut spans = blocks.iter().flat_map(|b| &b.lines).flat_map(|l| &l.spans);
+        assert!(spans.clone().any(|s| s.text == "bold" && s.strong && s.emphasis));
+        assert!(
+            spans
+                .clone()
+                .any(|s| s.text == "a ** #23" && s.ink == "inline" && s.strong)
+        );
+        assert!(
+            spans.any(|s| !s.strike && s.text == "https://example.org/a~~b~~c" && s.link.as_ref() == Some(&s.text))
+        );
+    }
+
+    #[test]
+    fn github_blocks_preserve_nested_styles_tasks_and_tables() {
+        let raw = "> 3. **Read [*this*](https://example.org/a)**\n>    - [x] ~~old~~ \x60item\x60\n>    - [ ] next\n> 4. Done\n\n| Name | Count |\n|:---|---:|\n| **ok** | 2 |\n\n---";
+        let blocks = parse(raw, false);
+        let first = blocks.first().unwrap();
+        assert_eq!((first.marker.as_str(), first.quoted), ("3.", 1));
+        assert!(first.lines.iter().flat_map(|l| &l.spans).any(|s| {
+            s.text == "this" && s.strong && s.emphasis && s.link.as_deref() == Some("https://example.org/a")
+        }));
+        let task = blocks.iter().find(|b| b.marker == "☑").unwrap();
+        assert_eq!((task.indent, task.quoted), (1, 1));
+        assert!(
+            task.lines
+                .iter()
+                .flat_map(|l| &l.spans)
+                .any(|s| s.strike && s.text == "old")
+        );
+        assert!(blocks.iter().any(|b| b.marker == "☐"));
+        assert!(blocks.iter().any(|b| b.marker == "4."));
+        let table = blocks.iter().find(|b| b.kind == "table").unwrap();
+        assert_eq!(table.columns, ["left", "right"]);
+        assert_eq!(
+            table.lines.iter().map(|l| l.kind).collect::<Vec<_>>(),
+            ["th", "th", "td", "td"]
+        );
+        assert_eq!(blocks.last().unwrap().kind, "rule");
+    }
+
+    #[test]
+    fn linkify_only_web_prose_and_preserve_fenced_records() {
+        let raw = "See https://example.org/a. [code](src/lib.rs) [bad](javascript:x) [private](https://a@b/)\n\n<img src=x>\n\n~~~md\n[tool] ignored (failed)\ndiff --git a b\nhttps://example.org/b\n~~~";
+        for lane in [false, true] {
+            let blocks = parse(raw, lane);
+            let links: Vec<_> = blocks
+                .iter()
+                .flat_map(|b| &b.lines)
+                .flat_map(|l| &l.spans)
+                .filter_map(|s| s.link.as_deref())
+                .collect();
+            assert_eq!(links, ["https://example.org/a"]);
+            assert_eq!(blocks.last().unwrap().kind, "code");
+            assert!(blocks.last().unwrap().text().contains("[tool] ignored"));
+            assert!(blocks.iter().any(|b| b.text().contains("<img src=x>")));
+        }
+    }
+
+    #[test]
+    fn bare_links_keep_markdown_punctuation() {
+        for (raw, url) in [
+            ("https://x.com/~user/page", "https://x.com/~user/page"),
+            ("see https://x.com/a*b/c now", "https://x.com/a*b/c"),
+            ("https://x.com/a[0]/b?c[]=1&d=2", "https://x.com/a[0]/b?c[]=1&d=2"),
+            ("https://x.com/a[0]", "https://x.com/a[0]"),
+            ("https://x.com/a_(b)", "https://x.com/a_(b)"),
+            ("https://x.com/?a=1&amp;b=2", "https://x.com/?a=1&b=2"),
+            ("([https://x.com/a].)", "https://x.com/a"),
+            ("**https://x.com/~a**", "https://x.com/~a"),
+            ("https://x.com/a&lt;b", "https://x.com/a"),
+            (
+                "https://github.com/a/b/blob/main/pkg/__init__.py",
+                "https://github.com/a/b/blob/main/pkg/__init__.py",
+            ),
+            ("https://x.com/a*b*c", "https://x.com/a*b*c"),
+            ("https://x.com/_foo_/b", "https://x.com/_foo_/b"),
+            ("https://x.com/~~a~~/b", "https://x.com/~~a~~/b"),
+            ("https://x.com/a[0](b)/c", "https://x.com/a[0](b)/c"),
+            ("https://x.com/a\\_b_c_d", "https://x.com/a_b_c_d"),
+            ("**see https://x.com/__a__/b.**", "https://x.com/__a__/b"),
+            ("- > # https://x.com/_a_/b", "https://x.com/_a_/b"),
+            ("https://x.com/_a_/b`code`", "https://x.com/_a_/b"),
+            ("https://x.com/_a_/b[^1]\n\n[^1]: note", "https://x.com/_a_/b"),
+            ("|a|b|\n|-|-|\n|https://x.com/_a_/b|*c*|", "https://x.com/_a_/b"),
+        ] {
+            for lane in [false, true] {
+                let blocks = parse(raw, lane);
+                let links: Vec<_> = blocks
+                    .iter()
+                    .flat_map(|b| &b.lines)
+                    .flat_map(|l| &l.spans)
+                    .filter_map(|s| s.link.as_deref().map(|link| (s.text.as_str(), link)))
+                    .collect();
+                assert_eq!(links, [(url, url)], "{raw}");
+            }
+        }
+    }
+
+    #[test]
+    fn protecting_bare_links_leaves_other_markdown_alone() {
+        let raw = "*a* https://x.com/_b_/c *d* `https://x.com/_e_` [https://x.com/_f_/g](https://x.com/_h_) http_*i*\n\n|a|b|\n|-|-|\n|https://x.com/_j_/k|*l*|\n\n```\nhttps://x.com/_m_/n\n```";
+        let blocks = parse(raw, false);
+        let spans: Vec<_> = blocks.iter().flat_map(|b| &b.lines).flat_map(|l| &l.spans).collect();
+        let italic: Vec<_> = spans.iter().filter(|s| s.emphasis).map(|s| s.text.as_str()).collect();
+        assert_eq!(italic, ["a", "d", "f", "i", "l"]);
+        let links: Vec<_> = spans.iter().filter_map(|s| s.link.as_deref()).collect();
+        assert_eq!(
+            links,
+            [
+                "https://x.com/_b_/c",
+                "https://x.com/_h_",
+                "https://x.com/_h_",
+                "https://x.com/_h_",
+                "https://x.com/_j_/k"
+            ]
+        );
+        assert!(spans.iter().any(|s| s.ink == "inline" && s.text == "https://x.com/_e_"));
+        assert_eq!(blocks.last().unwrap().text(), "https://x.com/_m_/n");
+        assert!(blocks.iter().all(|b| !b.text().contains('\\')));
+    }
+
+    #[test]
+    fn blocks_inside_tight_items_stay_separate() {
+        let shape = |raw: &str| {
+            parse(raw, false)
+                .iter()
+                .map(|b| (b.kind, b.marker.clone(), b.indent, b.text().trim_end().to_owned()))
+                .collect::<Vec<_>>()
+        };
+        let foo = ("bullet", "•".to_owned(), 0, "foo".to_owned());
+        assert_eq!(
+            shape("- foo\n  # bar\n- baz"),
+            [
+                foo.clone(),
+                ("heading", String::new(), 1, "bar".to_owned()),
+                ("bullet", "•".to_owned(), 0, "baz".to_owned())
+            ]
+        );
+        assert_eq!(
+            shape("- foo\n  <div>\n  bar\n  </div>"),
+            [foo.clone(), ("text", String::new(), 1, "<div>\nbar\n</div>".to_owned())]
+        );
+        assert_eq!(shape("#\n\nplain"), [("text", String::new(), 0, "plain".to_owned())]);
     }
 }

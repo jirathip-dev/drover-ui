@@ -67,6 +67,12 @@ test("adapters reject appearance and behavioral drift",()=>{
     ["ui/activity.rs",'"type" => hsla(p.cyan)','"type" => hsla(p.fg)',/GPUI type/],
     ["src/presentation.rs","fleet::active_check(","local_check(",/must use fleet::active_check/],
     ["src/web/mod.rs","<i/><i/><i/>","<i/>",/Web bars/],
+    ["Views/QueueLinks.swift","queueRails(","legacyPairs(",/queueRails/],
+    ["Views/JobsSheet.swift",".boardSheet(item: $model.selectedJob, model: model)",".sheet(item: $model.selectedJob)",/must use boardSheet/],
+    ["Views/BoardSheet.swift","content().modifier(SheetNotice(model: model))","content()",/Swift sheets must show notices/],
+    ["ui/sheets.rs","ToastPlace::Sheet, palette","ToastPlace::Board, palette",/GPUI sheets must show notices/],
+    ["web/queue.rs","work::queue_status(","local_queue(",/work::queue_status/],
+    ["src/web/sheets/issue.rs","work::checks(","other_checks(",/work::checks/],
     ["ui/shell.rs","use ",'.child("drover")\nuse ',/repeats the launcher/]
   ];
   for(const [suffix,from,to,message] of cases){

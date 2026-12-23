@@ -47,11 +47,11 @@ fn heavy(s: &StatusSnapshot) -> String {
     }
 }
 pub(super) fn limits_strip(a: App) -> impl IntoView {
-    view! {<button class="quota" on:click=move|_|a.show(Sheet::Limits) aria-label="Limits and quotas">
+    view! {<div class="quota" aria-label="Limits and quotas">
         {move||a.read(|s|s.status.as_ref().map(|st|view!{<strong>{heavy(st)}</strong>
         {st.accounts.iter().map(|group|view!{<span title=group.provider.clone()>{icon(icons::provider(&group.provider))}{fmt::provider_short(&group.provider).to_owned()}" "{left(fmt::provider_lead_account(group))}</span>}).collect_view()}
-        <small>"remaining ›"</small>}))}
-    </button>}
+        <small>"remaining"</small>}))}
+    </div>}
 }
 
 fn account_row(account: &AccountInfo, active: bool, ts: i64) -> AnyView {
@@ -236,11 +236,7 @@ fn job_row(a: App, s: &BoardSnapshot, job: &JobInfo) -> AnyView {
     let name = job.job.clone();
     let r = repo.clone();
     let n = name.clone();
-    let desc = job
-        .error
-        .clone()
-        .or_else(|| job.skip_reason.clone())
-        .or_else(|| job.summary.clone());
+    let desc = job.error.clone().or_else(|| job.skip_reason.clone());
     let kind = if job.ratchet {
         "Ratchet"
     } else if job.builtin {
@@ -256,7 +252,8 @@ fn job_row(a: App, s: &BoardSnapshot, job: &JobInfo) -> AnyView {
     let fresh = status.is_running
         && !job.repo_paused
         && drover_client::presentation::fleet::job_moving(s, status.active_lane.as_deref(), a.recent());
-    view!{<div class="split item"><button class="stretch" on:click=move|_|a.show(Sheet::Job(repo.clone(),name.clone()))>
+    let expanded = a.sheet.with_untracked(|sheet| matches!(sheet, Some(Sheet::Job(..))));
+    view!{<div class="split item"><button class="stretch" disabled=expanded on:click=move|_|a.show(Sheet::Job(repo.clone(),name.clone()))>
     <span class="between"><b>{job.job.clone()}</b><span class=tone(status.tone)>{activity(fresh)}{status.status}</span></span>
     <small>{kind.to_owned()}" · "{cadence}" · "{when.last_text}" · "{when.next_text}</small>
     {desc.map(|s|view!{<span class="excerpt">{s}</span>})}</button>
@@ -272,7 +269,7 @@ pub(super) fn detail(a: App, s: &BoardSnapshot, repo: &str, job: &str) -> AnyVie
     view!{<h3>{repo.to_owned()}</h3>{job_row(a,s,j)}
         {status.active_lane.map(|lane|view!{<button class="link" on:click=move|_|a.show(Sheet::Lane(lane.clone()))>"View active lane"</button>})}
         {jobs::job_open_issue(j).map(|i|queue::issue_button(a,repo,i.number,&i.title,&[]))}
-        {j.last_summary.as_ref().map(|v|rich::text(a,v,false))}
+        {j.last_summary.as_ref().or(j.summary.as_ref()).map(|v|rich::text(a,v,false))}
         {j.metrics.iter().map(|m|{
             let t=jobs::metric_trend(m);
             let value=m.value.as_ref().map_or_else(||"—".to_owned(),|v|v.as_str().map_or_else(||v.to_string(),str::to_owned));
@@ -289,19 +286,17 @@ fn list(a: App, s: &BoardSnapshot) -> AnyView {
         return empty("Scheduled jobs unavailable");
     };
     let repo = a.repo.get();
-    let query = a.query.get();
+    let query = a.options().jobs_query.get();
     let repos = s.status.as_ref().map_or(&[][..], |v| v.repos.as_slice());
     let (active, paused) = a
         .options()
         .jobs
         .with(|keys| jobs::group_jobs_by_repo(items, repos, &s.lanes, keys, a.clock.get()));
-    let groups = active
+    let mut ordered = active.into_iter().chain(paused).collect::<Vec<_>>();
+    ordered.sort_by_key(|g| g.repo != repo);
+    let groups = ordered
         .into_iter()
-        .chain(paused)
         .filter_map(|g| {
-            if !repo.is_empty() && g.repo != repo {
-                return None;
-            }
             let rows = g
                 .jobs
                 .iter()
@@ -327,13 +322,20 @@ fn list(a: App, s: &BoardSnapshot) -> AnyView {
     groups.into_any()
 }
 pub(super) fn page(a: App) -> impl IntoView {
-    view! {<h2>{move||a.repo.with(|r|if r.is_empty(){"Fleet operations".to_owned()}else{format!("Operations · {r}")})}</h2>
-        <div class="ops">{ACTIONS.into_iter().map(|(label,summary)|view!{
-            <button on:click=move|_|run_op(a,label,summary) disabled=move||a.request.get()><strong>{label}</strong><small>{summary}</small></button>
-        }).collect_view()}</div>
-        <h2>"Scheduled jobs and ratchets"</h2>
+    let query = a.options().jobs_query;
+    let scope = a.repo.get_untracked();
+    view! {
+        <input type="search" aria-label="Filter jobs" placeholder="Filter jobs or repositories" prop:value=move||query.get() on:input=move|e|query.set(event_target_value(&e))/>
         {move||a.read(|s|s.jobs_error.clone().map(|v|view!{<p role="alert" class="warn">{v}</p>}))}
         {move||a.read(|s|list(a,s))}
+        <details class="fleet-actions"><summary>"Fleet actions"</summary>
+        <div class="ops">{ACTIONS.into_iter().map(|(label,summary)| {
+            let target = if label=="Housekeep" || scope.is_empty() { "All repos" } else { &scope };
+            view!{
+            <button on:click=move|_|run_op(a,label,summary) disabled=move||a.request.get()>
+                <strong>{label}</strong><small>{format!("{target} · {summary}")}</small></button>
+            }
+        }).collect_view()}</div></details>
     }
 }
 pub(super) fn drive(a: App) {

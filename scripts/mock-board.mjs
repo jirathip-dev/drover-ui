@@ -30,7 +30,10 @@ function mutation(state,path,data) {
   return {ok:true,removed:true};
 }
 export async function mock(page) {
-  const state={board:structuredClone(board),tail:output,requests:[],writes:[],fail:new Set(),errors:[],dialogs:[],accept:false};
+  const shift=Math.floor(Date.now()/1000)-board.status.now;
+  const current=JSON.parse(JSON.stringify(board),(key,value)=>
+    Number.isInteger(value)&&value>0&&/^(?:now|ts|since|\w+_at)$/.test(key)?value+shift:value);
+  const state={board:current,tail:output,requests:[],writes:[],fail:new Set(),errors:[],dialogs:[],accept:false};
   page.on('pageerror',err=>state.errors.push(err.message+'\n'+err.stack));
   page.on('dialog',async d=>{state.dialogs.push(d.message());await (state.accept?d.accept():d.dismiss());});
   await page.addInitScript(()=>{
@@ -60,6 +63,7 @@ export async function mock(page) {
       if (r.method()!=='GET'){
         const data=JSON.parse(r.postData()||'{}');
         state.writes.push({path,method:r.method(),data});
+        await state.beforeWrite?.(path);
         return route.fulfill({json:mutation(state,path,data)});
       }
       const json=boardResponse(state,path,u.searchParams);

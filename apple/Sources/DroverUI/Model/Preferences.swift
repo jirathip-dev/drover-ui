@@ -1,12 +1,11 @@
 // Non-secret UI preferences (active tab, look, colour scheme, pack, done window, alert toggles).
 import Foundation
 
-/// Primary navigation sections mirroring the Web UI's 4-tab layout.
+/// Primary navigation sections.
 public enum BoardTab: String, Sendable, CaseIterable, Identifiable, Codable {
     case queue
     case events
     case lanes
-    case ops
 
     public var id: String { rawValue }
 
@@ -15,7 +14,6 @@ public enum BoardTab: String, Sendable, CaseIterable, Identifiable, Codable {
         case .queue: "Queue"
         case .events: "Events"
         case .lanes: "Lanes"
-        case .ops: "Ops"
         }
     }
 
@@ -24,7 +22,6 @@ public enum BoardTab: String, Sendable, CaseIterable, Identifiable, Codable {
         case .queue: "checklist"
         case .events: "text.alignleft"
         case .lanes: "bolt.horizontal.circle"
-        case .ops: "wrench.and.screwdriver"
         }
     }
 }
@@ -80,7 +77,7 @@ public struct UserPreferences: Equatable, Sendable {
     public init(
         scheme: SchemeID = .cleanDark,
         doneWindow: DoneWindow = .day,
-        groupByRepo: Bool = true,
+        groupByRepo: Bool = false,
         alerts: AlertSettings = AlertSettings()
     ) {
         self.scheme = scheme
@@ -110,7 +107,7 @@ public final class DefaultsPreferencesStore: PreferencesStore, @unchecked Sendab
         let scheme = defaults.string(forKey: prefix + "scheme").map(SchemeID.migrated) ?? .cleanDark
         let rawHours = defaults.object(forKey: prefix + "doneHours") as? Int
         let doneWindow = rawHours.flatMap { DoneWindow(rawValue: UInt64($0)) } ?? .day
-        let groupByRepo = defaults.object(forKey: prefix + "groupByRepo") as? Bool ?? true
+        let groupByRepo = defaults.object(forKey: prefix + "groupByRepo") as? Bool ?? false
         let alerts: AlertSettings =
             defaults.data(forKey: prefix + "alerts").flatMap { try? JSONDecoder().decode(AlertSettings.self, from: $0) }
             ?? AlertSettings()

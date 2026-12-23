@@ -2,30 +2,33 @@
 import DroverFFI
 import SwiftUI
 
-/// Pinned banner of open Owner Ask cards rendered at the top of the board.
-internal struct AskStripView: View {
-    @Environment(\.look) private var look
-    let model: BoardModel
+struct RequestsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var model: BoardModel
+    private var busy: Bool { model.busyIDs.contains { $0.hasPrefix("ask:") } }
 
-    internal var body: some View {
-        let asks = model.openAsks
-        if !asks.isEmpty {
-            TimelineView(.periodic(from: .now, by: 15)) { tick in
-                let hidden = asks.filter { model.snoozed($0, at: tick.date) }.count
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(asks) { ask in
-                        AskCardView(ask: ask, model: model, hidden: model.snoozed(ask, at: tick.date))
-                    }
-                    if hidden > 0 {
-                        Button("Show \(hidden) snoozed", systemImage: "clock.arrow.circlepath") {
-                            model.showAllRequests()
-                        }.font(.subheadline).foregroundStyle(look.palette.amber)
-                    }
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                TimelineView(.periodic(from: .now, by: 15)) { tick in
+                    let asks = model.openAsks
+                    let hidden = asks.filter { model.snoozed($0, at: tick.date) }.count
+                    VStack(alignment: .leading, spacing: Metrics.sheet) {
+                        if asks.isEmpty { Text("No open requests").foregroundStyle(.secondary) }
+                        if hidden > 0 {
+                            Button("Show \(hidden) snoozed", systemImage: "clock.arrow.circlepath") { model.showAllRequests() }
+                        }
+                        ForEach(asks) { ask in
+                            AskCardView(ask: ask, model: model, hidden: model.snoozed(ask, at: tick.date))
+                        }
+                    }.padding(Metrics.sheet)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 2)
-        }
+            .background(Backdrop())
+            .navigationTitle("Needs you")
+            .toolbar { Button("Done") { dismiss() }.disabled(busy) }
+            .boardSheet(item: $model.selectedAskImage, model: model) { AskLightboxSheet(selection: $0, model: model) }
+        }.interactiveDismissDisabled(busy)
     }
 }
 
@@ -35,7 +38,9 @@ internal struct AskCardView: View {
     let ask: FfiAskRecord
     let model: BoardModel
     var hidden = false
-    @State private var customReply = ""
+    private var draft: Binding<String> {
+        Binding(get: { model.replyDrafts[ask.id] ?? "" }, set: { model.replyDrafts[ask.id] = $0 })
+    }
     @State private var showSpec = false
     @State private var showImages = false
     @State private var replying = false
@@ -47,7 +52,7 @@ internal struct AskCardView: View {
 
     internal var body: some View {
         // Keep the card's state alive while hidden, so a draft is never lost.
-        if !hidden { content }
+        if !hidden { content.onAppear { if !draft.wrappedValue.isEmpty { replying = true } } }
     }
 
     private var content: some View {
@@ -75,10 +80,7 @@ internal struct AskCardView: View {
                     .foregroundStyle(look.palette.mute)
             }
 
-            Text(parsed.lead)
-                .ui(14, .medium, look)
-                .foregroundStyle(look.palette.foreground)
-                .fixedSize(horizontal: false, vertical: true)
+            ActivityText(parsed.lead)
 
             if !parsed.openQuestions.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -87,10 +89,7 @@ internal struct AskCardView: View {
                             Text("\(idx + 1).")
                                 .mono(12, .semibold)
                                 .foregroundStyle(look.palette.amber)
-                            Text(q)
-                                .ui(13, .regular, look)
-                                .foregroundStyle(look.palette.foreground.opacity(0.92))
-                                .fixedSize(horizontal: false, vertical: true)
+                            ActivityText(q)
                         }
                     }
                 }
@@ -98,12 +97,7 @@ internal struct AskCardView: View {
 
             if let spec = parsed.spec {
                 DisclosureGroup("Spec details", isExpanded: $showSpec) {
-                    Text(spec)
-                        .mono(12)
-                        .foregroundStyle(look.palette.mute)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
-                        .background(look.palette.background.opacity(0.6), in: RoundedRectangle(cornerRadius: look.radius(8)))
+                    ActivityText(spec)
                 }
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(look.palette.link)
@@ -152,7 +146,7 @@ internal struct AskCardView: View {
             }
             if replying || buttons.isEmpty {
                 HStack(spacing: 8) {
-                    TextField(approval ? "Revision feedback…" : "Custom reply…", text: $customReply)
+                    TextField(approval ? "Revision feedback…" : "Custom reply…", text: draft)
                         .textFieldStyle(.plain)
                         .ui(13, .regular, look)
                         .padding(.horizontal, 10)
@@ -168,7 +162,7 @@ internal struct AskCardView: View {
                             .background(look.palette.lead, in: RoundedRectangle(cornerRadius: look.radius(10)))
                     }
                     .buttonStyle(.plain)
-                    .disabled(customReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isBusy)
+                    .disabled(draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isBusy)
                     .accessibilityLabel("Send custom reply")
                 }
             }
@@ -183,13 +177,12 @@ internal struct AskCardView: View {
     private func sendCustom() {
         let choice: String?
         do {
-            choice = try askTextAnswer(ask: ask, draft: customReply)
+            choice = try askTextAnswer(ask: ask, draft: draft.wrappedValue)
         } catch {
             model.showToast(error.localizedDescription, tone: .warn)
             return
         }
         guard let choice else { return }
-        customReply = ""
         Task { await model.answerAsk(ask, choice: choice) }
     }
 }

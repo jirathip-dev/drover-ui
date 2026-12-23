@@ -4,8 +4,10 @@ pub mod forge;
 pub mod gates;
 pub mod highlight;
 pub mod ops;
+pub mod rails;
 pub mod run;
 pub mod transcript;
+pub mod work;
 
 use crate::{AccountInfo, AccountSummary, AskRecord, UsageWindow};
 use serde_json::Value;

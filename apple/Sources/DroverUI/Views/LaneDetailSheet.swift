@@ -8,6 +8,9 @@ struct LaneDetailSheet: View {
     let lane: FfiLaneInfo
     let model: BoardModel
 
+    private var busy: Bool {
+        model.busyIDs.contains("lane-stop:\(lane.name)") || model.busyIDs.contains("lane-kill:\(lane.name)")
+    }
     @State private var tailText = ""
     @State private var blocks: [FfiActivityBlock] = []
     @State private var lineCount: UInt32 = 140
@@ -51,12 +54,13 @@ struct LaneDetailSheet: View {
             .background(Backdrop())
             .onChange(of: model.snapshot.lanes, initial: true) { _, lanes in run = runObserve(run: run, lanes: lanes) }
             .navigationTitle("Lane")
+            .interactiveDismissDisabled(busy)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done") { dismiss() }.disabled(busy)
                 }
             }
             .alert("Kill \(lane.name)?", isPresented: $confirmKill) {

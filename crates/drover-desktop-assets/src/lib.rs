@@ -8,10 +8,10 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum Tab {
     #[default]
+    #[serde(alias = "jobs", alias = "ops")]
     Queue,
     Events,
     Lanes,
-    Jobs,
 }
 
 impl Tab {
@@ -22,7 +22,6 @@ impl Tab {
             Self::Queue => "queue",
             Self::Events => "events",
             Self::Lanes => "lanes",
-            Self::Jobs => "jobs",
         }
     }
 }

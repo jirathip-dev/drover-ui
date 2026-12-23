@@ -1,72 +1,90 @@
 use super::{
     DroverApp,
-    style::{
-        bracket_btn, btn, chip, col, disclosure_heading, empty_line, fg_bold, glyph, hsla, muted, row, toned, wrap_row,
-    },
+    style::{bracket_btn, btn, col, disclosure_heading, fg_bold, glyph, hsla, muted, row, tone_hsla, toned, wrap_row},
 };
 use crate::model::{fmt::Tone, theme::Palette};
+use drover_client::presentation::rails::{RailRow, Stroke, Track};
 use drover_client::{
     icons::Icon,
     presentation::fleet::{self, PullRow},
 };
-use gpui::{Context, Div, prelude::*, px};
+use gpui::{AnyElement, Bounds, Context, Div, PathBuilder, Pixels, canvas, div, point, prelude::*, px};
 
-pub(super) fn graph(app: &DroverApp, p: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let edges = fleet::edges(&app.ui.board.snapshot, &app.ui.repo_filter);
-    let focus = app.ui.focused_node.as_ref().filter(|(repo, n)| {
-        edges
-            .iter()
-            .any(|e| e.repo == *repo && [e.prerequisite, e.dependent].contains(n))
-    });
-    let mut list = col(6.).child(
-        row(6.)
-            .child(glyph(Icon::Graph, hsla(p.link), 16.))
-            .child(fg_bold("Prerequisite → Dependent", 13., p))
-            .when(focus.is_some(), |r| {
-                r.child(btn("unfocus", "Clear", p, None).on_click(cx.listener(|this, _, _, cx| {
-                    this.ui.focused_node = None;
-                    cx.notify();
-                })))
-            }),
-    );
-    if edges.is_empty() {
-        return list.child(empty_line("No pending dependencies", p));
-    }
-    for (idx, e) in edges.iter().enumerate() {
-        if focus.is_some_and(|(repo, n)| e.repo != *repo || ![e.prerequisite, e.dependent].contains(n)) {
-            continue;
+fn path(bounds: Bounds<Pixels>, track: Track) -> Option<gpui::Path> {
+    let x = bounds.left() + px(f32::from(track.x));
+    let left = bounds.left() + px(7.);
+    let y = bounds.center().y;
+    let mut path = PathBuilder::stroke(px(1.5));
+    if matches!(track.stroke, Stroke::Through | Stroke::Fork) {
+        path.move_to(point(x, bounds.top()));
+        path.line_to(point(x, bounds.bottom()));
+        if track.stroke == Stroke::Fork {
+            path.move_to(point(left, y));
+            path.line_to(point(x, y));
         }
-        let mut pair = row(10.);
-        for n in [e.prerequisite, e.dependent] {
-            let key = (e.repo.clone(), n);
-            let selected = focus == Some(&key);
-            if n == e.dependent {
-                pair = pair.child(muted("→", 15., p));
+    } else {
+        let up = track.stroke == Stroke::Up;
+        let radius = px(if up { -5. } else { 5. });
+        path.move_to(point(left, y));
+        path.line_to(point(x - px(5.), y));
+        path.curve_to(point(x, y + radius), point(x, y));
+        path.line_to(point(x, if up { bounds.top() } else { bounds.bottom() }));
+    }
+    path.build().ok()
+}
+
+pub(super) fn rail(rail: RailRow, key: String, p: &Palette, cx: &Context<DroverApp>) -> AnyElement {
+    let palette = *p;
+    let node = rail.has_node();
+    let selected = rail.focused;
+    let tracks = canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            for track in rail.tracks {
+                if let Some(line) = path(bounds, track) {
+                    window.paint_path(
+                        line,
+                        tone_hsla(&palette, track.tone).opacity(if track.dim { 0.16 } else { 0.65 }),
+                    );
+                }
             }
-            pair = pair.child(
-                chip(format!("edge-{idx}-{n}"), format!("{}#{n}", e.repo), p, selected)
-                    .text_color(hsla(p.link))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.ui.focused_node = (!selected).then_some(key.clone());
-                        cx.notify();
-                    })),
-            );
-        }
-        list = list.child(pair);
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full();
+    let gutter = div()
+        .relative()
+        .flex_shrink_0()
+        .w(px(f32::from(rail.width)))
+        .child(tracks);
+    if !node {
+        return gutter.into_any_element();
     }
-    if let Some((repo, n)) = focus {
-        let label = app
-            .ui
-            .find_queue_entry(repo, *n)
-            .and_then(|q| q.title.clone())
-            .unwrap_or_else(|| format!("{repo}#{n}"));
-        let key = (repo.clone(), *n);
-        list = list.child(
-            btn("open-focused", format!("Open · {label}"), p, Some(Tone::Accent))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_issue_detail(&key.0, key.1, cx))),
-        );
-    }
-    list
+    let dot = div()
+        .ml(px(3.))
+        .rounded_full()
+        .size(px(8.))
+        .bg(hsla(if selected {
+            p.link
+        } else if rail.blocked {
+            p.bg
+        } else {
+            p.mute
+        }))
+        .when(rail.blocked, |r| r.border_2().border_color(hsla(p.warn)));
+    gutter
+        .id(format!("rail-{key}"))
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .child(dot)
+        .aria_label(format!("Highlight dependencies of {key}"))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.ui.focused_node = (!selected).then(|| key.clone());
+            cx.notify();
+        }))
+        .into_any_element()
 }
 
 pub(super) fn pulls(app: &DroverApp, p: &Palette, cx: &mut Context<DroverApp>) -> Div {

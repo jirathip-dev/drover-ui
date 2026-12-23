@@ -5,6 +5,56 @@ import Testing
 
 @Suite("Shared presentation")
 struct PresentationTests {
+    @Test func railsConnectVisibleRowsAcrossSectionsAndRespectRepoScope() {
+        let edge = FfiEdge(repo: "atlas", prerequisite: 1, dependent: 2)
+        let rows = queueRails(
+            keys: ["atlas#1", "", "ledger#2", "atlas#2"], edges: [edge], focus: "atlas#2", compact: true
+        )
+        #expect(rows.map(\.node) == [true, false, false, true])
+        #expect(rows.allSatisfy { !$0.tracks.isEmpty && $0.width <= 50 })
+        #expect(rows.last?.blocked == true)
+        #expect(rows.last?.focused == true)
+        let filtered = queueRails(keys: ["atlas#1", "ledger#2"], edges: [edge], focus: nil, compact: false)
+        #expect(filtered.allSatisfy { $0.tracks.isEmpty && $0.width == 0 })
+    }
+
+    @Test func nestedMarkdownPreservesListAndTableStructure() {
+        let source = "1. **Bold with _emphasis_**\n   - [x] Done\n\n|Name|State|\n|---|---|\n|Job|~~old~~|"
+        let blocks = activityBlocks(raw: source, lane: false, diff: false)
+        #expect(blocks.contains { $0.marker == "1." })
+        #expect(blocks.contains { $0.marker == "☑" && $0.indent > 0 })
+        let spans = blocks.flatMap(\.lines).flatMap(\.spans)
+        #expect(spans.contains { $0.text == "emphasis" && $0.strong && $0.emphasis })
+        #expect(spans.contains { $0.text == "old" && $0.strike })
+        #expect(blocks.contains { $0.kind == "table" && $0.columns.count == 2 })
+        let link = activityBlocks(raw: "https://x.com/~user/page", lane: false, diff: false)
+        #expect(link.flatMap(\.lines).flatMap(\.spans).compactMap(\.link) == ["https://x.com/~user/page"])
+        let item = activityBlocks(raw: "- foo\n  # bar", lane: false, diff: false)
+        #expect(item.map(\.kind) == ["bullet", "heading"])
+    }
+
+    @Test func connectionAttemptsCanAlwaysBeAbandoned() {
+        let clean = SheetExit(dirty: false, pending: true, cancellable: true)
+        #expect(!clean.locked && clean.showsButton && !clean.blocksSwipe)
+        #expect(clean.step == .dismiss)
+        let edited = SheetExit(dirty: true, pending: true, cancellable: true)
+        #expect(!edited.locked && edited.showsButton && edited.blocksSwipe)
+        #expect(edited.step == .confirm)
+        let firstRun = SheetExit(dirty: true, pending: true, required: true, cancellable: true)
+        #expect(!firstRun.locked && firstRun.showsButton && firstRun.blocksSwipe)
+        #expect(firstRun.step == .stay)
+    }
+
+    @Test func submissionsStayProtectedWhilePending() {
+        for dirty in [false, true] {
+            let exit = SheetExit(dirty: dirty, pending: true)
+            #expect(exit.locked && exit.showsButton && exit.blocksSwipe)
+            #expect(exit.step == .stay)
+        }
+        let idle = SheetExit(dirty: false, pending: false, required: true, cancellable: true)
+        #expect(!idle.showsButton && idle.blocksSwipe)
+    }
+
     @Test func eventColorsMatchAcrossTheListAndDetail() {
         #expect(eventTone(kind: "checks-fail") == .bad)
         #expect(eventTone(kind: "merged") == .ok)

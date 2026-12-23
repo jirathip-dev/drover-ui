@@ -16,6 +16,7 @@ path = "tests/main.rs"
 
 [dependencies]
 drover-sha256.workspace = true
+pulldown-cmark.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

@@ -3,7 +3,7 @@ use gpui::prelude::*;
 use gpui::{Context, Div, div, px};
 
 use crate::model::config::Tab;
-use crate::model::fmt::ops::effective_job_status;
+use crate::model::controller::{ActiveSheet, ToastPlace};
 use crate::model::fmt::{
     ApprovalVerb, AskOptionPick, Tone, approval_choice, approval_extra_options, approval_verb_label, ask_option_picks,
     fmt_age, is_approval_ask, now_unix_secs,
@@ -12,9 +12,7 @@ use crate::model::theme::Palette;
 
 use super::DroverApp;
 use super::input::{FieldState, InputTarget, text_field_box_with_state};
-use super::style::{
-    between, bracket_btn, btn, col, fg, glyph, hsla, muted, pill, row, tone_hsla, toned, tool, wrap_row,
-};
+use super::style::{between, bracket_btn, btn, col, glyph, hsla, muted, pill, row, tone_hsla, toned, tool, wrap_row};
 
 pub(crate) fn render_header(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     let (dot_tone, conn_label) = match app.ui.board.connection {
@@ -35,8 +33,30 @@ pub(crate) fn render_header(app: &DroverApp, palette: &Palette, cx: &mut Context
         .child(render_nav(app, palette, cx))
         .child(
             row(6.0)
-                .child(div().size(px(7.0)).rounded_full().bg(tone_hsla(palette, dot_tone)))
-                .child(muted(conn_label, 12.0, palette).mr(px(6.0)))
+                .child(
+                    btn("fleet-status", format!("● {conn_label}"), palette, Some(dot_tone))
+                        .aria_label("Fleet status, limits and quotas")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.ui.open_sheet(ActiveSheet::Limits {
+                                signed_out_expanded: std::collections::HashSet::new(),
+                            });
+                            cx.notify();
+                        })),
+                )
+                .when(!app.ui.board.open_asks().is_empty(), |r| {
+                    r.child(
+                        btn(
+                            "open-asks",
+                            format!("{} needs you", app.ui.board.open_asks().len()),
+                            palette,
+                            Some(Tone::Warn),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.ui.open_sheet(ActiveSheet::Requests);
+                            cx.notify();
+                        })),
+                    )
+                })
                 .child(render_header_actions(app, palette, cx)),
         )
 }
@@ -64,6 +84,10 @@ fn render_header_update_pill(
 fn render_header_actions(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
     row(6.0)
         .when_some(render_header_update_pill(app, palette, cx), ParentElement::child)
+        .when_some(
+            super::queue::render_setup_badge("header-setup", app, palette, cx),
+            Div::child,
+        )
         .child(
             tool("hdr-refresh", Icon::Refresh, "Refresh", palette)
                 .opacity(if app.ui.loading { 0.45 } else { 1.0 })
@@ -102,25 +126,36 @@ pub(crate) fn render_banners(app: &DroverApp, palette: &Palette, cx: &mut Contex
             });
         stack = stack.child(strip);
     }
-    if let Some(toast) = &app.ui.toast {
-        stack = stack.child(
-            between(8.0)
-                .w_full()
-                .px(px(14.0))
-                .py(px(6.0))
-                .bg(hsla(palette.card))
-                .border_b_1()
-                .border_color(tone_hsla(palette, toast.tone))
-                .child(toned(toast.message.clone(), 12.0, toast.tone, palette))
-                .child(
-                    btn("toast-dismiss", "×", palette, Some(Tone::Muted)).on_click(cx.listener(|this, _, _, cx| {
-                        this.ui.toast = None;
-                        cx.notify();
-                    })),
-                ),
-        );
-    }
-    stack
+    stack.when_some(render_toast(app, ToastPlace::Board, palette, cx), Div::child)
+}
+
+pub(crate) fn render_toast(
+    app: &DroverApp,
+    place: ToastPlace,
+    palette: &Palette,
+    cx: &mut Context<DroverApp>,
+) -> Option<Div> {
+    let toast = app.ui.toast_at(place)?;
+    Some(
+        between(8.0)
+            .w_full()
+            .px(px(14.0))
+            .py(px(6.0))
+            .bg(hsla(palette.card))
+            .border_b_1()
+            .border_color(tone_hsla(palette, toast.tone))
+            .child(
+                toned(toast.message.clone(), 12.0, toast.tone, palette)
+                    .flex_1()
+                    .min_w(px(0.0)),
+            )
+            .child(
+                btn("toast-dismiss", "×", palette, Some(Tone::Muted)).on_click(cx.listener(|this, _, _, cx| {
+                    this.ui.toast = None;
+                    cx.notify();
+                })),
+            ),
+    )
 }
 
 pub(crate) fn render_asks_banner(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Option<Div> {
@@ -193,7 +228,12 @@ fn render_ask_card(app: &DroverApp, ask: &AskRecord, now: i64, palette: &Palette
         .border_l_2()
         .border_color(hsla(palette.warn).opacity(0.8))
         .child(ask_card_header(ask, &target, &age, palette, cx))
-        .child(fg(ask.question.clone(), 13.0, palette))
+        .child(super::activity::rich_text(
+            format!("ask-{}", ask.id),
+            &ask.question,
+            palette,
+            cx,
+        ))
         .child(ask_actions(buttons, ask, editing, approval, palette, cx))
         .when(editing, |r| r.child(reply))
 }
@@ -362,57 +402,28 @@ fn render_ask_reply_row(spec: &AskReplySpec<'_>, palette: &Palette, cx: &mut Con
 }
 
 fn render_nav(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    nav_tab_labels(app).into_iter().fold(wrap_row(4.0), |b, (tab, label)| {
-        let active = app.ui.prefs.tab == tab;
-        let icon = match tab {
-            Tab::Queue => Icon::Queue,
-            Tab::Lanes => Icon::Lanes,
-            Tab::Events => Icon::Events,
-            Tab::Jobs => Icon::Ops,
-        };
-        let tint = hsla(if active { palette.link } else { palette.mute });
-        b.child(
-            row(6.0)
-                .id(gpui::SharedString::from(format!("nav-{}", tab.label())))
-                .px(px(10.0))
-                .py(px(7.0))
-                .rounded(px(8.0))
-                .cursor_pointer()
-                .when(active, |r| r.bg(tint.opacity(0.12)))
-                .hover(move |v| v.bg(tint.opacity(0.09)))
-                .child(glyph(icon, tint, 16.0))
-                .child(super::style::txt(label, 13.0, tint).font_weight(gpui::FontWeight::MEDIUM))
-                .on_click(cx.listener(move |this, _, _, cx| this.select_tab_view(tab, cx))),
-        )
-    })
-}
-
-fn nav_tab_labels(app: &DroverApp) -> [(Tab, String); 4] {
-    let open_asks = app.ui.board.open_asks().len();
-    let running_jobs = app
-        .ui
-        .board
-        .snapshot
-        .jobs
-        .as_deref()
-        .unwrap_or(&[])
-        .iter()
-        .filter(|j| effective_job_status(j, &app.ui.board.snapshot.lanes, &app.ui.job_running).is_running)
-        .count();
-    let queue_lbl = if open_asks > 0 {
-        format!("Queue · {open_asks}")
-    } else {
-        "Queue".to_owned()
-    };
-    let jobs_lbl = if running_jobs > 0 {
-        format!("Ops · {running_jobs}")
-    } else {
-        "Ops".to_owned()
-    };
-    [
-        (Tab::Queue, queue_lbl),
-        (Tab::Events, "Events".to_owned()),
-        (Tab::Lanes, "Lanes".to_owned()),
-        (Tab::Jobs, jobs_lbl),
-    ]
+    [(Tab::Queue, "Queue"), (Tab::Events, "Events"), (Tab::Lanes, "Lanes")]
+        .into_iter()
+        .fold(wrap_row(12.0), |b, (tab, label)| {
+            let active = app.ui.prefs.tab == tab;
+            let icon = match tab {
+                Tab::Queue => Icon::Queue,
+                Tab::Lanes => Icon::Lanes,
+                Tab::Events => Icon::Events,
+            };
+            let tint = hsla(if active { palette.fg } else { palette.mute });
+            b.child(
+                row(6.0)
+                    .id(gpui::SharedString::from(format!("nav-{}", tab.label())))
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .cursor_pointer()
+                    .border_b_2()
+                    .border_color(if active { tint } else { tint.opacity(0.) })
+                    .hover(move |v| v.bg(tint.opacity(0.09)))
+                    .child(glyph(icon, tint, 16.0))
+                    .child(super::style::txt(label, 13.0, tint).font_weight(gpui::FontWeight::MEDIUM))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_tab_view(tab, cx))),
+            )
+        })
 }

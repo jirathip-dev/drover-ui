@@ -40,62 +40,62 @@ public struct RootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: model.toast)
-        .sheet(item: $model.selectedQueueItem) { item in
+        .boardSheet(item: $model.selectedQueueItem, model: model) { item in
             IssueDetailSheet(entry: item, model: model)
                 .environment(\.look, look)
                 .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
-        .sheet(item: $model.selectedLane) { lane in
+        .boardSheet(item: $model.selectedLane, model: model) { lane in
             LaneDetailSheet(lane: lane, model: model)
                 .environment(\.look, look)
                 .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
-        .sheet(item: $model.selectedEvent) { event in
+        .boardSheet(item: $model.selectedEvent, model: model) { event in
             EventDetailSheet(event: event, model: model)
                 .environment(\.look, look)
                 .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
-        .sheet(item: $model.selectedJob) { job in
-            JobDetailSheet(job: job, model: model)
+        .boardSheet(isPresented: $model.showJobs, model: model) {
+            JobsSheet(model: model)
                 .environment(\.look, look)
                 .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
-        .sheet(item: $model.selectedAskImage) { selection in
-            AskLightboxSheet(selection: selection, model: model)
+        .boardSheet(isPresented: $model.showRequests, model: model) {
+            RequestsSheet(model: model)
                 .environment(\.look, look)
                 .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
-        .sheet(isPresented: $model.showBacklog) {
+        .boardSheet(isPresented: $model.showBacklog, model: model) {
             BacklogSheet(model: model)
                 .environment(\.look, look)
                 .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
-        .sheet(isPresented: $model.showNewIssue) {
+        .boardSheet(isPresented: $model.showNewIssue, model: model) {
             NewIssueSheet(model: model)
                 .environment(\.look, look)
                 .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
-        .sheet(isPresented: $model.showLimits) {
+        .boardSheet(isPresented: $model.showLimits, model: model) {
             LimitsSheet(model: model)
                 .environment(\.look, look)
                 .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
-        .sheet(isPresented: $model.showSetup) {
+        .boardSheet(isPresented: $model.showSetup, model: model) {
             SetupSheet(model: model)
                 .environment(\.look, look)
                 .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
-        .sheet(isPresented: $model.showSettings) {
+        .boardSheet(isPresented: $model.showSettings, model: model) {
             SettingsSheet(model: model)
                 .environment(\.look, look)
                 .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
-        .sheet(isPresented: $model.showServerSetup) {
+        .boardSheet(isPresented: $model.showServerSetup, model: model) {
             ServerSetupSheet(model: model)
                 .environment(\.look, look)
                 .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
-                .interactiveDismissDisabled(model.service == nil)
         }
+        .environment(\.look, look)
         .task { await model.start() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, model.service != nil {
@@ -122,10 +122,6 @@ public struct RootView: View {
                 .badge(model.liveLaneCount)
                 .tag(BoardTab.lanes)
 
-            tabNavigation(.ops) { OpsView(model: model) }
-                .tabItem { Label(BoardTab.ops.title, systemImage: BoardTab.ops.icon) }
-                .badge(model.requiredSetupGaps)
-                .tag(BoardTab.ops)
         }
     }
 
@@ -165,48 +161,9 @@ public struct RootView: View {
                     }
                 }
 
-                if !model.repos.isEmpty {
-                    Section("Repositories") {
-                        Button {
-                            model.selectedRepo = nil
-                        } label: {
-                            HStack {
-                                Text("All Repos")
-                                    .foregroundStyle(model.selectedRepo == nil ? look.palette.lead : look.palette.foreground)
-                                Spacer()
-                                Text("\(model.snapshot.queue.count)").mono(11).foregroundStyle(look.palette.mute)
-                            }
-                        }
-                        .buttonStyle(.plain)
-
-                        ForEach(model.repos) { repo in
-                            Button {
-                                model.selectedRepo = model.selectedRepo == repo.name ? nil : repo.name
-                            } label: {
-                                HStack {
-                                    Text(repo.name)
-                                        .foregroundStyle(
-                                            model.selectedRepo == repo.name ? look.palette.lead : look.palette.foreground
-                                        )
-                                    if repo.paused {
-                                        Image(systemName: "pause.circle.fill")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(look.palette.amber)
-                                    }
-                                    Spacer()
-                                    Text("\(model.queuedCount(for: repo.name))")
-                                        .mono(11)
-                                        .foregroundStyle(look.palette.mute)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
                 Section("System") {
                     Button { model.showLimits = true } label: {
-                        Label("Limits & usage", systemImage: "gauge.with.dots.needle.67percent")
+                        Label("Fleet status", systemImage: "gauge.with.dots.needle.67percent")
                     }
                     Button { model.showSetup = true } label: {
                         Label("Setup & Gaps", systemImage: "checkmark.shield")
@@ -235,7 +192,6 @@ public struct RootView: View {
         case .queue: QueueView(model: model)
         case .events: EventsView(model: model)
         case .lanes: LanesView(model: model)
-        case .ops: OpsView(model: model)
         }
     }
 
@@ -243,41 +199,38 @@ public struct RootView: View {
         switch tab {
         case .queue: model.allOpenAsksCount
         case .lanes: model.liveLaneCount
-        case .ops: model.requiredSetupGaps
         case .events: nil
         }
     }
 
     @ToolbarContentBuilder
     private var boardToolbar: some ToolbarContent {
-        ToolbarItem(placement: .automatic) {
-            ConnectionBadge(
-                state: model.boardState.connection,
-                stale: model.boardState.stale,
-                isDemo: model.isDemoMode
-            )
+        ToolbarItem(placement: .navigation) {
+            Button { model.showLimits = true } label: {
+                ConnectionBadge(state: model.boardState.connection, stale: model.boardState.stale, isDemo: model.isDemoMode)
+            }
+            .accessibilityHint("Open fleet status")
         }
         ToolbarItemGroup(placement: .primaryAction) {
-            Button {
-                Task { await model.refresh() }
-            } label: {
-                if model.isRefreshing {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "arrow.clockwise")
+            Button { model.showRequests = true } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "exclamationmark.bubble")
+                    Text("\(model.allOpenAsksCount)").font(.subheadline.weight(.medium))
                 }
+                .foregroundStyle(model.allOpenAsksCount > 0 ? look.palette.amber : look.palette.mute)
             }
-            .accessibilityLabel("Refresh board")
-
-            Button { model.showLimits = true } label: {
-                Image(systemName: "gauge.with.dots.needle.67percent")
+            .accessibilityLabel("Needs you · \(model.allOpenAsksCount)")
+            if horizontalSizeClass == .regular {
+                Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
+                    .labelStyle(.iconOnly).disabled(model.isRefreshing)
             }
-            .accessibilityLabel("Limits & usage")
-
-            Button { model.showSettings = true } label: {
-                Image(systemName: "gearshape")
+            if model.requiredSetupGaps > 0 {
+                Button("Setup · \(model.requiredSetupGaps) required", systemImage: FfiIcon.setup.symbol) {
+                    model.showSetup = true
+                }.labelStyle(.iconOnly).foregroundStyle(look.palette.amber)
             }
-            .accessibilityLabel("Settings")
+            Button("Settings", systemImage: "gearshape") { model.showSettings = true }
+                .labelStyle(.iconOnly)
         }
     }
 }

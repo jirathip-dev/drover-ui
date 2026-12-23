@@ -6,11 +6,20 @@ internal struct LimitsSheet: View {
     @Environment(\.look) private var look
     @Environment(\.dismiss) private var dismiss
     let model: BoardModel
+    @State private var setup = false
 
     internal var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if let stats = model.snapshot.stats { StatsStripView(stats: stats, model: model) }
+                    Button { setup = true } label: {
+                        HStack {
+                            Label(model.setupReadiness.headline, systemImage: model.setupReadiness.iconName)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                        }.font(.subheadline.weight(.medium))
+                    }.boardSheet(isPresented: $setup, model: model) { SetupSheet(model: model) }
                     if let status = model.snapshot.status {
                         heavySlotsCard(status.heavy)
                         accountsSection(status.accounts)
@@ -25,7 +34,7 @@ internal struct LimitsSheet: View {
                 .padding(16)
             }
             .background(Backdrop())
-            .navigationTitle("Limits & usage")
+            .navigationTitle("Fleet status")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -105,7 +114,7 @@ internal struct LimitsSheet: View {
                             .foregroundStyle(look.palette.mute)
                     }
                     .padding(.bottom, 4)
-                    .overlay(alignment: .bottom) { Divider().overlay(look.palette.line) }
+                    .overlay(alignment: .bottom) { RowRule() }
 
                     ForEach(group.accounts) { account in
                         AccountQuotaRow(

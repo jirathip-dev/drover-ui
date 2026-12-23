@@ -1,41 +1,45 @@
 use super::{
     App, BoardSnapshot, Duration, ForgeItem, Icon, Sheet, activity, api, clipboard, confirm, contains, empty, fleet,
-    fmt, forge_url, icon, link, model, ops, rich, selected, spawn_local, tone,
+    fmt, forge_url, icon, link, model, rich, selected, spawn_local, tone,
 };
 use drover_client::LaneInfo;
 use drover_client::presentation::run::{RunBinding, TailFollow};
 use fmt::board::LaneGroup;
 use leptos::prelude::*;
-fn metadata(row: &fleet::LaneRow, url: &str, issue: Option<&str>) -> AnyView {
+fn metadata(row: &fleet::LaneRow, url: &str, expanded: bool) -> AnyView {
     let parts = row
         .details
         .iter()
+        .filter(|field| expanded || !field.detail_only)
         .map(|field| {
             let label = &field.label;
             let glyph = field.icon;
             let pr = glyph == Some(Icon::Pull);
+            let secondary = glyph.is_none() && field.tone == fmt::Tone::Muted;
             let item = if pr && !url.is_empty() {
                 link(label, url)
             } else {
                 label.clone().into_any()
             };
-            view! {<span class=tone(field.tone)>{glyph.map(icon)}{item}</span>}
+            view! {<span class=tone(field.tone) class:secondary=secondary>{glyph.map(icon)}{item}</span>}
         })
         .collect_view();
-    view! {<div class="meta"><span class="link">{link(row.reference.clone(),issue.unwrap_or_default())}</span>{parts}</div>}.into_any()
+    view! {<div class="meta">{parts}</div>}.into_any()
 }
 fn row(a: App, s: &BoardSnapshot, l: &LaneInfo, fresh: bool) -> AnyView {
     let r = fleet::lane_row(s, l, fresh);
     let name = l.name.clone();
-    let meta = metadata(&r, "", None);
+    let meta = metadata(&r, "", false);
     let age = l
         .since
         .map_or_else(|| "—".to_owned(), |t| fmt::fmt_age(t, s.fetched_at));
     view!{
         <button class="item lane" on:click=move|_|a.show(Sheet::Lane(name.clone()))>
-            <span class=tone(r.tone)>{activity(r.moving)}</span>
-            <div class="grow"><strong>{r.title}</strong>{meta}{r.reason.map(|text|view!{<div class="warn">{text}</div>})}</div>
-            <div class="end"><strong class=tone(r.tone)>{r.state}</strong><small>{age}</small></div>
+            <span class=format!("{} {}",tone(if r.moving{r.phase.tone}else{r.tone}),super::rhythm(r.phase))
+                style:--cycle=format!("{}ms",r.phase.cycle_ms)>{activity(r.moving)}</span>
+            <div class="grow"><div class="headline" title=r.title.clone()><strong>{r.reference}</strong>" "{r.title.clone()}</div>{meta}
+                {r.reason.map(|text|view!{<div class="reason warn">{text}</div>})}</div>
+            <div class="end">{(!r.moving).then(||view!{<small class=tone(r.tone)>{r.state}</small>})}<small>{age}</small></div>
         </button>
     }.into_any()
 }
@@ -75,9 +79,7 @@ fn content(a: App, s: &BoardSnapshot) -> AnyView {
     views.into_any()
 }
 pub(super) fn page(a: App) -> impl IntoView {
-    view! {<div class="between"><button on:click=move|_|a.show(Sheet::Repos(false))>{icon(Icon::Repo)}"Repositories"</button>
-    <button on:click=move|_|ops::drive(a)>"Drive now"</button></div>
-    {move||a.read(|s|content(a,s))}}
+    move || a.read(|s| content(a, s))
 }
 #[derive(Clone, Copy)]
 struct Tail {
@@ -231,10 +233,10 @@ fn lane_header(a: App, s: &BoardSnapshot, t: Tail) -> AnyView {
             queued.and_then(|q| q.issue_url.as_deref()),
         )
     });
-    let meta = metadata(&r, &pr, issue.as_deref());
+    let meta = metadata(&r, &pr, true);
     let branch = lane.branch.clone().unwrap_or_default();
     let since = lane.since.map_or_else(String::new, |t| fmt::fmt_age(t, s.fetched_at));
-    view!{<div class="between"><strong>{r.title}</strong><span class=tone(r.tone)>{activity(r.moving)}" "{r.state}" "{since}</span></div>
+    view!{<div class="between"><strong>{link(r.reference,issue.as_deref().unwrap_or_default())}" "{r.title}</strong><span class=tone(r.tone)>{activity(r.moving)}" "{r.state}" "{since}</span></div>
         {meta}{r.reason.map(|text|view!{<p class="warn">{text}</p>})}
         <div class="meta">{(!branch.is_empty()).then(||view!{<span>{icon(Icon::Branch)}<code>{branch}</code></span>})}<code>{name}</code>
         {(!lane.cwd.is_empty()).then(||view!{<code>{lane.cwd.clone()}</code>})}</div>

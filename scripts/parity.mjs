@@ -28,6 +28,10 @@ export function checkAdapters(read = source) {
                        "presentation?.graph", "presentation?.pulls", "presentation?.lanes"]) {
     assert(swift.includes(field), "Swift missing "+field);
   }
+  const sheets=read(apple+"BoardSheet.swift");
+  assert.equal(swift.match(/\.sheet\(|(?<![\w.])sheet\((item|isPresented)|\.fullScreenCover\(/g)?.length,2,"Swift sheets must use boardSheet");
+  assert.equal(sheets.match(/\.modifier\(SheetNotice\(model: model\)\)/g)?.length,2,"Swift sheets must show notices");
+  assert(clients.get(desktop).includes("ToastPlace::Sheet, palette"),"GPUI sheets must show notices");
   const constants=read(rust);
   const {space,activity}=design;
   for(const [name, property, expected] of [
@@ -37,7 +41,10 @@ export function checkAdapters(read = source) {
     const literal = key => new RegExp("\\b"+key+":\\s*\\w+\\s*=\\s*([\\d.]+)");
     assert.equal(Number(constants.match(literal(name))?.[1]),expected,"Rust "+name);
     assert.equal(Number(swift.match(literal(property))?.[1]),expected,"Swift "+property);
-    assert(clients.get(desktop).includes("fleet::"+name), "Unused GPUI "+name);
+    if (name==="BAR_CYCLE_MS") {
+      assert(read("crates/drover-client/src/presentation/work.rs").includes("fleet::BAR_CYCLE_MS"),"Shared wave cycle");
+      assert(clients.get(desktop).includes("from_millis(phase.cycle_ms)"),"Unused GPUI wave cycle");
+    } else assert(clients.get(desktop).includes("fleet::"+name), "Unused GPUI "+name);
     assert(swift.includes("Metrics."+property), "Unused Swift "+property);
   }
 
@@ -47,8 +54,22 @@ export function checkAdapters(read = source) {
   assert.match(swift,/\.accessibilityReduceMotion/);
   assert.match(css,/@media\(prefers-reduced-motion:no-preference\)\{\.activity i\{animation:working var\(--bar-cycle\)/);
   assert.equal(browser.match(/class="activity"[^>]*>(.*?)<\/span>/)?.[1].match(/<i\s*\/>/g)?.length,activity.bars,"Web bars");
-  assert.equal(Number(swift.match(/ForEach\(0\.\.<(\d+), id: \\\.self\) \{ i in\s*let wave/)?.[1]),activity.bars,"Swift bars");
+  assert.equal(Number(swift.match(/ForEach\(0\.\.<(\d+), id: \\\.self\) \{ i in\s*Capsule\(\)/)?.[1]),activity.bars,"Swift bars");
   assert.equal(gp.match(/\[(0\.0_f32,[\d.,\s]+)\]\s*\.into_iter\(\)/)?.[1].split(",").length,activity.bars,"GPUI bars");
+  for (const [dir,code] of clients) {
+    for (const call of ["rails::layout(", "work::queue_status(", "work::checks("]) {
+      assert(code.includes(call),dir+" must use "+call);
+    }
+  }
+  for (const name of [desktop+"ui/queue.rs", web+"web/queue.rs"]) {
+    assert(read(name).includes("work::queue_status("),name+" must use work::queue_status");
+  }
+  assert.match(swift,/queueRails\(/);
+  assert.match(swift,/\.phase\.tone/);
+  assert.match(swift,/\.detailOnly/);
+  assert.match(gp,/\.detail_only/);
+  assert.match(browser,/\.detail_only/);
+  assert.match(css,/\.phase-icon\.moving\{animation:phase-work /);
   const inks = {role:["purple","purple"], model:["cyan","cyan"], muted:["mute","mute"],
     success:["ok","green"], warning:["warn","amber"], reference:["link","link"], error:["bad","red"]};
   for(const [token,role] of Object.entries(design.syntax)){

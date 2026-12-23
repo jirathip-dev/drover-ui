@@ -25,6 +25,14 @@ pub const fn named(key: Icon) -> &'static str {
         Icon::Copy => "M9 9h11v12H9zM4 15V4h11",
         Icon::Graph => "M3 3h6v6H3zM15 15h6v6h-6zM6 9v9h9",
         Icon::Repo => "M5 19q0-3 3-3h11V3H8Q5 3 5 6v13q0 2 3 2h11v-5M9 7h5",
+        Icon::Fix => "M14 6l4 4 4-4a6 6 0 0 1-8 8l-7 7a3 3 0 0 1-4-4l7-7a6 6 0 0 1 8-8z",
+        Icon::Review => "M2 12Q12-3 22 12Q12 27 2 12ZM15 12a3 3 0 1 0-6 0a3 3 0 1 0 6 0",
+        Icon::Merge => {
+            "M6 7a2.5 2.5 0 1 0-.01 0M6 7v10M6 17a2.5 2.5 0 1 0 .01 0M6 7c0 4 5 7 10 7M21 14a2.5 2.5 0 1 0-5 0a2.5 2.5 0 1 0 5 0"
+        }
+        Icon::Inbox => "M2 13l4-9h12l4 9v7H2zM2 13h6l2 3h4l2-3h6",
+        Icon::Jobs => "M12 3a9 9 0 1 0 .01 0M12 7v5l4 2",
+        Icon::Code => "m7 6-5 6 5 6m10-12 5 6-5 6m-3-15-4 18",
         Icon::Search => "M20 20l-5-5M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0",
     }
 }
@@ -49,6 +57,12 @@ pub enum Icon {
     Graph,
     Repo,
     Search,
+    Fix,
+    Review,
+    Merge,
+    Inbox,
+    Jobs,
+    Code,
 }
 
 #[must_use]

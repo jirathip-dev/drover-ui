@@ -7,7 +7,8 @@ use drover_client::{BoardSnapshot, BoardState, ClientError, ConnectionState, Dro
 use leptos::{ev, prelude::*, task::spawn_local};
 use wasm_bindgen::JsCast;
 
-use crate::preferences::{Tab, hours, safe_link, scheme};
+use crate::preferences::{Tab, hours, scheme};
+use fmt::transcript::safe_link;
 
 mod alerts;
 mod asks;
@@ -21,7 +22,8 @@ mod sheets;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Sheet {
-    Repos(bool),
+    Repos,
+    View,
     Limits,
     Setup,
     Settings,
@@ -30,6 +32,8 @@ enum Sheet {
     Issue(String, u64),
     Event(i64),
     Lane(String),
+    Jobs,
+    Requests,
     Job(String, String),
 }
 
@@ -43,6 +47,10 @@ struct Options {
     page_busy: RwSignal<bool>,
     jobs: RwSignal<HashSet<String>>,
     submitting: RwSignal<usize>,
+    dirty: RwSignal<bool>,
+    jobs_query: RwSignal<String>,
+    queued_only: RwSignal<bool>,
+    epics: RwSignal<bool>,
     new_build: RwSignal<bool>,
     build_ids: RwSignal<[Option<String>; 3]>,
     drafts: RwSignal<BTreeMap<String, String>>,
@@ -133,6 +141,15 @@ fn link(label: impl Into<String>, raw: &str) -> AnyView {
         view! {<span>{label}</span>}.into_any()
     }
 }
+fn rhythm(phase: fmt::work::Phase) -> &'static str {
+    use fmt::work::Rhythm;
+    match phase.rhythm {
+        Rhythm::Wave => "wave",
+        Rhythm::Steps => "stepped",
+        Rhythm::Breathe => "breathe",
+    }
+}
+
 fn activity(running: bool) -> AnyView {
     if running {
         view! {<span class="activity" aria-hidden="true"><i/><i/><i/></span>}.into_any()
@@ -189,7 +206,13 @@ impl App {
     fn new() -> Self {
         let hash = window().location().hash().unwrap_or_default();
         let saved_tab = load("tab");
-        let tab = Tab::select(if hash.is_empty() { &saved_tab } else { &hash });
+        let route = if hash.is_empty() { &saved_tab } else { &hash };
+        let tab = Tab::select(route);
+        let jobs = Tab::opens_jobs(route);
+        if jobs {
+            normalize_jobs_route();
+            save("tab", tab.id());
+        }
         Self {
             board: RwSignal::new(BoardState::default()),
             options: StoredValue::new(Options {
@@ -201,6 +224,10 @@ impl App {
                 page_busy: RwSignal::new(false),
                 jobs: RwSignal::new(HashSet::new()),
                 submitting: RwSignal::new(0),
+                dirty: RwSignal::new(false),
+                jobs_query: RwSignal::new(String::new()),
+                queued_only: RwSignal::new(false),
+                epics: pref("epic-group", false),
                 new_build: RwSignal::new(false),
                 build_ids: RwSignal::new([None, None, None]),
                 drafts: RwSignal::new(BTreeMap::new()),
@@ -208,7 +235,7 @@ impl App {
             tab: RwSignal::new(tab),
             repo: RwSignal::new(String::new()),
             query: RwSignal::new(String::new()),
-            sheet: RwSignal::new(None),
+            sheet: RwSignal::new(jobs.then_some(Sheet::Jobs)),
             stack: RwSignal::new(Vec::new()),
             notice: RwSignal::new(String::new()),
             error: RwSignal::new(String::new()),
@@ -230,7 +257,37 @@ impl App {
                 .board
                 .with(|b| b.connection == ConnectionState::Live && !b.stale && b.last_error.is_none())
     }
+    fn can_leave(self) -> bool {
+        if self.sheet.with_untracked(Option::is_none) {
+            return true;
+        }
+        if self.request.get_untracked() || self.options().submitting.get_untracked() != 0 {
+            self.message("Waiting for the current action to finish");
+            return false;
+        }
+        !self.options().dirty.get_untracked() || confirm("Discard unsaved changes?")
+    }
+    fn dismiss(self) {
+        if self.can_leave() {
+            sheets::back(self);
+        }
+    }
+    fn open_jobs(self) {
+        if self.tab.get_untracked() != Tab::Queue {
+            self.navigate(Tab::Queue);
+        }
+        if self.tab.get_untracked() == Tab::Queue {
+            self.show(Sheet::Jobs);
+        }
+    }
     fn show(self, sheet: Sheet) {
+        if self.sheet.with_untracked(|v| v.as_ref() == Some(&sheet)) || !self.can_leave() {
+            return;
+        }
+        if sheet == Sheet::Jobs {
+            self.options().jobs_query.set(String::new());
+        }
+        self.options().dirty.set(false);
         self.session.update(|v| *v = v.wrapping_add(1));
         self.error.set(String::new());
         if let Some(current) = self.sheet.get_untracked()
@@ -241,6 +298,7 @@ impl App {
         self.sheet.set(Some(sheet));
     }
     fn close(self) {
+        self.options().dirty.set(false);
         self.session.update(|v| *v = v.wrapping_add(1));
         self.stack.set(Vec::new());
         self.sheet.set(None);
@@ -275,7 +333,7 @@ impl App {
             match result {
                 Ok(_) => {
                     if close && self.session.get_untracked() == token {
-                        self.close();
+                        sheets::back(self);
                     }
                     self.message(caption);
                     self.refresh();
@@ -288,6 +346,10 @@ impl App {
         });
     }
     fn navigate(self, tab: Tab) {
+        if !self.can_leave() {
+            drop(window().location().set_hash(self.tab.get_untracked().id()));
+            return;
+        }
         if self.sheet.get_untracked().is_some() {
             self.close();
         }
@@ -347,6 +409,9 @@ impl App {
         });
     }
     fn select_repo(self, name: &str) {
+        if !self.can_leave() {
+            return;
+        }
         self.repo.set(name.to_owned());
         self.query.set(String::new());
         if self.sheet.get_untracked().is_some() {
@@ -400,9 +465,20 @@ fn start_live(a: App) {
     });
     register_shortcuts(a);
 }
+fn normalize_jobs_route() {
+    if let Ok(history) = window().history() {
+        drop(history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some("#queue")));
+    }
+}
 fn register_shortcuts(a: App) {
     let routing = window_event_listener(ev::hashchange, move |_| {
-        let tab = Tab::select(&window().location().hash().unwrap_or_default());
+        let hash = window().location().hash().unwrap_or_default();
+        if Tab::opens_jobs(&hash) {
+            normalize_jobs_route();
+            a.open_jobs();
+            return;
+        }
+        let tab = Tab::select(&hash);
         if a.tab.get_untracked() != tab {
             a.navigate(tab);
         }
@@ -420,6 +496,8 @@ fn register_shortcuts(a: App) {
                 "Escape" => a.options().gallery.set(None),
                 _ => return,
             }
+        } else if key == "Escape" && a.sheet.with_untracked(Option::is_some) {
+            a.dismiss();
         } else if key == "Escape" && writing() {
             if let Some(el) = document()
                 .active_element()
@@ -427,12 +505,12 @@ fn register_shortcuts(a: App) {
             {
                 drop(el.blur());
             }
-        } else if key == "Escape" && a.sheet.with_untracked(Option::is_some) {
-            a.close();
         } else if writing() || a.sheet.with_untracked(Option::is_some) {
             return;
         } else if key == "/" {
             focus("search");
+        } else if key == "4" {
+            a.open_jobs();
         } else if let Some(tab) = key
             .parse::<usize>()
             .ok()
@@ -453,22 +531,14 @@ fn register_shortcuts(a: App) {
 }
 
 fn search(a: App) -> impl IntoView {
-    view! {<input id="search" type="search" placeholder=move||match a.tab.get(){Tab::Queue=>"Filter issues, repos or labels",Tab::Lanes=>"Filter lanes, models or repos",Tab::Events=>"Search events, actors or payloads",Tab::Jobs=>"Filter jobs or repositories"} aria-label="Search" prop:value=move||a.query.get() on:input=move|e|a.query.set(event_target_value(&e))/>}
+    view! {<input id="search" type="search" placeholder=move||match a.tab.get(){Tab::Queue=>"Filter issues, repos or labels",Tab::Lanes=>"Filter lanes, models or repos",Tab::Events=>"Search events, actors or payloads"} aria-label="Search" prop:value=move||a.query.get() on:input=move|e|a.query.set(event_target_value(&e))/>}
 }
 
 fn filters(a: App) -> impl IntoView {
-    view! {<div class="chips" aria-label="Repository filters">
-    <button aria-pressed=move||selected(a.repo.with(String::is_empty)) on:click=move|_|a.select_repo("")>"All"</button>
-    {move||a.read(|s|{
-        let active=a.repo.get();
-        s.status.iter().flat_map(|st|&st.repos).filter(|r|(!r.paused&&fleet::has_work(s,r))||r.name==active).map(|r|{
-            let name=r.name.clone();let display=name.clone();let picked=active==name;
-            view!{<button aria-pressed=selected(picked) on:click=move|_|a.select_repo(&name)>{display}</button>}
-        }).collect_view()
-    })}
-    <button on:click=move|_|a.show(Sheet::Repos(false))>"All Repos"</button>
-    <button on:click=move|_|a.show(Sheet::Repos(true))>"Paused"</button>
-    </div>}
+    view! {<button class="repo-select" on:click=move|_|a.show(Sheet::Repos)
+        aria-label=move||format!("Select repository · {}",a.repo.with(|v|if v.is_empty(){"All repos".into()}else{v.clone()}))>
+        <span>{move||a.repo.with(|v|if v.is_empty(){"All repos".into()}else{v.clone()})}</span>" ▾"
+    </button>}
 }
 
 fn readiness(a: App) -> impl IntoView {
@@ -492,13 +562,16 @@ fn readiness(a: App) -> impl IntoView {
 
 fn navigation(a: App) -> impl IntoView {
     let item = move |tab: Tab| {
-        view! {<button aria-pressed=move||selected(a.tab.get()==tab) on:click=move|_|a.navigate(tab)>{icon(match tab{Tab::Queue=>Icon::Queue,Tab::Events=>Icon::Events,Tab::Lanes=>Icon::Lanes,Tab::Jobs=>Icon::Ops})}{tab.title()}</button>}
+        view! {<button aria-pressed=move||selected(a.tab.get()==tab) on:click=move|_|a.navigate(tab)>{icon(match tab{Tab::Queue=>Icon::Queue,Tab::Events=>Icon::Events,Tab::Lanes=>Icon::Lanes})}{tab.title()}</button>}
     };
     view! {<header>
         <h1>{move||a.tab.get().title()}</h1>
         <nav class="tabs" aria-label="Primary">{Tab::ALL.into_iter().map(item).collect_view()}</nav>
         <div class="tools">
-            <span class="live" class:good=move||a.recent()>{move||if a.recent(){"● Live"}else if a.board.with(|b|b.stale){"● Stale"}else{"● Connecting"}}</span>
+            <button class="live" aria-label="Fleet status" title="Fleet status, limits and quotas" class:good=move||a.recent() on:click=move|_|a.show(Sheet::Limits)>{move||if a.recent(){"● Live"}else if a.board.with(|b|b.stale){"● Stale"}else{"● Connecting"}}</button>
+            {move||{let n=a.board.with(|b|b.open_asks().len()); (n>0).then(||view!{
+                <button class="warn" aria-label=format!("{n} needs you") on:click=move|_|a.show(Sheet::Requests)>{icon(Icon::Alert)}{n}<span class="wide">"needs you"</span></button>
+            })}}
             <button on:click=move|_|a.refresh() aria-label="Refresh" title="Refresh" disabled=move||a.refreshing.get()>{icon(Icon::Refresh)}</button>
             {readiness(a)}<button aria-label="Settings" title="Settings" on:click=move|_|a.show(Sheet::Settings)>{icon(Icon::Settings)}</button>
         </div>
@@ -523,17 +596,12 @@ pub fn app() -> impl IntoView {
         {move||a.options().new_build.get().then(||view!{<button on:click=move|_|drop(window().location().reload())>"Update available · Reload"</button>})}
 
         {move||a.board.with(|b|b.snapshot.status.is_none()&&b.last_error.is_none()).then(||empty("Loading fleet…"))}
-        {move||if a.tab.get()==Tab::Queue{queue::summary(a).into_any()}else{().into_any()}}
-        {ops::limits_strip(a)}
-        {asks::banner(a)}
-        {filters(a)}
-        <div class="searchbar">{search(a)}
-            {move||(a.tab.get()==Tab::Queue).then(||view!{
-                <button on:click=move|_|a.show(Sheet::Backlog)>"Backlog"</button>
-                <button class="primary" on:click=move|_|a.show(Sheet::NewIssue)>"+ Issue"</button>
-            })}
-        </div>
-        {move||match a.tab.get(){Tab::Queue=>queue::page(a).into_any(),Tab::Events=>events::page(a).into_any(),Tab::Lanes=>lanes::page(a).into_any(),Tab::Jobs=>ops::page(a).into_any()}}
+        {move||(a.tab.get()!=Tab::Queue).then(||view!{
+            <div class="searchbar">{filters(a)}{search(a)}
+                {(a.tab.get()==Tab::Lanes).then(||view!{<button on:click=move|_|ops::drive(a)>"Drive now"</button>})}
+            </div>
+        })}
+        {move||match a.tab.get(){Tab::Queue=>queue::page(a).into_any(),Tab::Events=>events::page(a).into_any(),Tab::Lanes=>lanes::page(a).into_any()}}
         </main>
         {sheets::container(a)}
         {asks::gallery(a)}

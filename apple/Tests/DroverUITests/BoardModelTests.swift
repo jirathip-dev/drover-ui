@@ -1,9 +1,11 @@
 // Unit tests for `BoardModel` covering launch modes, queue mutations, asks, events pagination, lanes, ops, and prefs.
+import AppKit
 import Darwin
 import DroverFFI
 @testable import DroverUI
 import Foundation
 import Security
+import SwiftUI
 import Testing
 
 final class MemoryCredentials: CredentialStore, @unchecked Sendable {
@@ -89,6 +91,20 @@ private func makeModel(
     #expect(model.allOpenAsksCount == 1)
 }
 
+@Test @MainActor func jobShortcutsOpenTheSheetOverQueue() {
+    for tab in ["jobs", "ops"] {
+        let model = BoardModel.launch(
+            arguments: ["Drover", "-fixtures", "-tab", tab],
+            environment: [:],
+            credentials: MemoryCredentials(),
+            preferencesStore: MemoryPreferences()
+        )
+        #expect(model.selectedTab == .queue)
+        #expect(model.showJobs)
+        #expect(BoardTab.allCases == [.queue, .events, .lanes])
+    }
+}
+
 @Test @MainActor func launchWithoutServerOpensServerSetupSheet() {
     let model = BoardModel.launch(
         arguments: ["Drover"],
@@ -106,6 +122,37 @@ private func makeModel(
     await model.answerAsk(ask, choice: "Approve")
     #expect(model.openAsks.isEmpty)
     #expect(model.toast?.text.contains("Approve") == true)
+}
+
+@Test @MainActor func failedAnswerAndFleetActionShowInsideTheOpenSheet() async throws {
+    let service = ControlledBoardService()
+    let model = makeModel(service: service)
+    let ask = try #require(model.openAsks.first)
+    func sheetHeight() -> CGFloat {
+        let sheet = Color.clear.frame(width: 390, height: 400).modifier(SheetNotice(model: model))
+        return NSHostingView(rootView: sheet).fittingSize.height
+    }
+    model.dismissToast()
+    #expect(sheetHeight() == 400)
+
+    model.showRequests = true
+    service.setAnswerError(.Network(message: "server unreachable", offline: true))
+    await model.answerAsk(ask, choice: "Approve")
+    #expect(model.showRequests)
+    #expect(model.openAsks.contains { $0.id == ask.id })
+    #expect(!model.busyIDs.contains("ask:\(ask.id)"))
+    #expect(model.toast?.tone == .bad)
+    #expect(sheetHeight() > 420)
+
+    model.dismissToast()
+    #expect(sheetHeight() == 400)
+    model.showRequests = false
+    model.showJobs = true
+    service.setMutationOverrides(runOp: #"{"ok":false,"error":"locked"}"#)
+    await model.runOp(.housekeep)
+    #expect(model.showJobs)
+    #expect(model.toast?.tone == .bad)
+    #expect(sheetHeight() > 420)
 }
 
 @Test @MainActor func queueMutationsReorderParkSetBlockersRemoveAndEnqueue() async throws {
@@ -240,6 +287,7 @@ final class ControlledBoardService: BoardService, @unchecked Sendable {
     private var laneKillOverride: FfiLaneActionResult?
     private var repoPauseOverride: FfiRepoStatus?
     private var runOpOverride: String?
+    private var answerError: FfiError?
     private var runJobOverride: Result<String, FfiError>?
     private var jobRuns: [(repo: String, job: String, force: Bool)] = []
     private var healthOverride: FfiHealth?
@@ -290,6 +338,10 @@ final class ControlledBoardService: BoardService, @unchecked Sendable {
             repoPauseOverride = repoPause
             runOpOverride = runOp
         }
+    }
+
+    func setAnswerError(_ error: FfiError?) {
+        lock.withLock { answerError = error }
     }
 
     func enableMutationBarrier() {
@@ -511,6 +563,7 @@ final class ControlledBoardService: BoardService, @unchecked Sendable {
 
     func answerAsk(id: String, choice: String, actor: String?) async throws -> FfiAskRecord {
         await pauseIfHeld()
+        if let error = lock.withLock({ answerError }) { throw error }
         return try await inner.answerAsk(id: id, choice: choice, actor: actor)
     }
     func queueAdd(
@@ -2913,7 +2966,9 @@ private final class KeepaliveSseLoopbackServer: @unchecked Sendable {
         events: [makeMergedEvent(504, issue: 1004), makeMergedEvent(503, issue: 999), makeMergedEvent(501, issue: 11)]
     )
     listener.onState(state: newerSse14)
-    for _ in 0..<40 where model.boardState.revision < 14 {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while ContinuousClock.now < deadline &&
+        (model.boardState.revision < 14 || !dispatcher.delivered().contains("drover-ev-504")) {
         await Task.yield()
     }
     #expect(model.boardState.revision == 14)

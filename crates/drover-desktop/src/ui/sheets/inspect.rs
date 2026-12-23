@@ -203,7 +203,7 @@ pub(crate) fn render_event_sheet(state: &EventSheetState, palette: &Palette, cx:
     let now = now_unix_secs();
     col(8.0)
         .child(render_event_meta_and_actions(ev, now, palette, cx))
-        .child(render_event_structured_fields(ev, palette))
+        .child(render_event_structured_fields(ev, palette, cx))
         .when_some(event_pr_number(ev), |c, pr_num| {
             c.child(render_event_pr_section(state, pr_num, palette, cx))
         })
@@ -254,12 +254,31 @@ fn render_event_meta_and_actions(
     actions
 }
 
-fn render_event_structured_fields(ev: &drover_client::EventRecord, palette: &Palette) -> Div {
+fn render_event_structured_fields(
+    ev: &drover_client::EventRecord,
+    palette: &Palette,
+    cx: &mut Context<DroverApp>,
+) -> Div {
     let Some(obj) = ev.data.as_object().filter(|m| !m.is_empty()) else {
         return div();
     };
     obj.iter()
         .fold(card(palette, None).flex().flex_col().gap(px(4.0)), |b, (k, v)| {
+            if let Some(text) = v.as_str()
+                && matches!(
+                    k.as_str(),
+                    "body" | "summary" | "question" | "answer" | "description" | "notes" | "message"
+                )
+            {
+                return b
+                    .child(muted(k.clone(), 11., palette))
+                    .child(super::super::activity::rich_text(
+                        format!("event-{k}"),
+                        text,
+                        palette,
+                        cx,
+                    ));
+            }
             let val = match v {
                 serde_json::Value::String(s) => s.clone(),
                 other => other.to_string(),
@@ -295,6 +314,9 @@ fn render_event_pr_section(
             .flex_col()
             .gap(px(4.0))
             .child(fg_bold(pr.title.clone(), 12.0, palette))
+            .when(!pr.body.trim().is_empty(), |b| {
+                b.child(super::super::activity::rich_text("pr-body", &pr.body, palette, cx))
+            })
             .child(muted(
                 format!("{} · {} → {}", pr.state, pr.head_branch, pr.base_branch),
                 11.0,
@@ -549,11 +571,18 @@ fn job_output(mut stack: Div, job: &drover_client::JobInfo, palette: &Palette, c
     for (text, tone) in [
         (job.error.as_deref(), Tone::Bad),
         (job.skip_reason.as_deref(), Tone::Warn),
-        (job.last_summary.as_deref().or(job.summary.as_deref()), Tone::Muted),
     ] {
         if let Some(value) = text.filter(|s| !s.trim().is_empty()) {
             stack = stack.child(toned(value.to_owned(), 13., tone, palette));
         }
+    }
+    if let Some(value) = job
+        .last_summary
+        .as_deref()
+        .or(job.summary.as_deref())
+        .filter(|s| !s.trim().is_empty())
+    {
+        stack = stack.child(super::super::activity::rich_text("job-summary", value, palette, cx));
     }
     if let Some(tail) = job.last_tail.as_deref().filter(|s| !s.trim().is_empty()) {
         stack = stack
@@ -567,7 +596,7 @@ fn job_output(mut stack: Div, job: &drover_client::JobInfo, palette: &Palette, c
                         cx,
                     )),
             )
-            .child(super::super::activity::rich_text(tail, palette, cx));
+            .child(super::super::activity::rich_text("job-tail", tail, palette, cx));
     }
     stack
 }

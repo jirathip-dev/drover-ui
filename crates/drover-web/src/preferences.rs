@@ -4,15 +4,16 @@ pub enum Tab {
     Queue,
     Events,
     Lanes,
-    Jobs,
 }
 impl Tab {
-    pub const ALL: [Self; 4] = [Self::Queue, Self::Events, Self::Lanes, Self::Jobs];
+    pub const ALL: [Self; 3] = [Self::Queue, Self::Events, Self::Lanes];
+    pub(crate) fn opens_jobs(value: &str) -> bool {
+        matches!(value.trim_start_matches('#'), "jobs" | "ops")
+    }
     pub fn select(value: &str) -> Self {
         match value.trim_start_matches('#') {
             "events" => Self::Events,
             "lanes" => Self::Lanes,
-            "ops" | "jobs" => Self::Jobs,
             _ => Self::Queue,
         }
     }
@@ -21,7 +22,6 @@ impl Tab {
             Self::Queue => "queue",
             Self::Events => "events",
             Self::Lanes => "lanes",
-            Self::Jobs => "jobs",
         }
     }
     pub const fn title(self) -> &'static str {
@@ -29,7 +29,6 @@ impl Tab {
             Self::Queue => "Queue",
             Self::Events => "Events",
             Self::Lanes => "Lanes",
-            Self::Jobs => "Ops",
         }
     }
 }
@@ -51,21 +50,6 @@ pub fn hours(value: &str) -> u64 {
     }
 }
 
-pub(crate) fn safe_link(raw: &str) -> Option<String> {
-    let host = raw
-        .strip_prefix("https://")
-        .or_else(|| raw.strip_prefix("http://"))?
-        .split('/')
-        .next()?;
-    if host.is_empty()
-        || host.contains(['@', '\\', '#', '?'])
-        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
-        return None;
-    }
-    Some(raw.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,31 +57,16 @@ mod tests {
     fn old_preferences_and_routes() {
         for t in Tab::ALL {
             assert_eq!(Tab::select(t.id()), t);
-            assert!(matches!(t.title(), "Queue" | "Events" | "Lanes" | "Ops"));
+            assert!(matches!(t.title(), "Queue" | "Events" | "Lanes"));
         }
-        assert_eq!(Tab::select("#ops"), Tab::Jobs);
+        assert_eq!(Tab::select("#ops"), Tab::Queue);
+        assert!(Tab::opens_jobs("#ops") && Tab::opens_jobs("jobs"));
+        assert_eq!(Tab::ALL.len(), 3);
         assert_eq!(Tab::select("scene"), Tab::Queue);
         assert_eq!(scheme("github-dark"), "clean-dark");
         assert_eq!(scheme("paper"), "clean-light");
         assert_eq!(scheme(""), "system");
         assert_eq!(hours("168"), 168);
         assert_eq!(hours("1"), 24);
-    }
-    #[test]
-    fn links_are_data() {
-        for s in [
-            "javascript:alert(1)",
-            "data:text/html,foo",
-            "//example.org",
-            "https://user@example.org",
-            "https:///path",
-            "http://a\nx",
-        ] {
-            assert!(safe_link(s).is_none());
-        }
-        assert_eq!(
-            safe_link("https://example.org/t/7").as_deref(),
-            Some("https://example.org/t/7")
-        );
     }
 }

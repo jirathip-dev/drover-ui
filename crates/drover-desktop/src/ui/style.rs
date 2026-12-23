@@ -1,10 +1,13 @@
 use drover_client::StatusSnapshot;
 use drover_client::{
     icons::{self, Icon},
-    presentation::fleet,
+    presentation::{
+        fleet,
+        work::{self, Phase, Rhythm},
+    },
 };
 use gpui::prelude::*;
-use gpui::{AnyElement, Div, FontWeight, Hsla, SharedString, div, px, relative, rgba};
+use gpui::{Animation, AnimationExt, AnyElement, Div, FontWeight, Hsla, SharedString, div, px, relative, rgba};
 
 use crate::model::fmt::ops::NormalizedSetup;
 use crate::model::fmt::{Tone, account_left_pct, parse_host_health, provider_lead_account, provider_short, quota_tone};
@@ -96,22 +99,99 @@ pub(crate) fn pill(label: impl Into<SharedString>, color: Hsla) -> Div {
     txt(label, 12.0, color).font_weight(FontWeight::MEDIUM)
 }
 
+pub(super) fn headline(reference: &str, title: &str, expanded: bool, palette: &Palette) -> Div {
+    let value = if title == reference || title.is_empty() {
+        reference.to_owned()
+    } else if reference.is_empty() {
+        title.to_owned()
+    } else {
+        format!("{reference}  {title}")
+    };
+    let text = gpui::StyledText::new(value).with_highlights([(
+        0..reference.len(),
+        gpui::HighlightStyle {
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..Default::default()
+        },
+    )]);
+    div()
+        .min_w(px(0.))
+        .flex_1()
+        .text_color(hsla(palette.fg))
+        .text_size(px(14.))
+        .when(!expanded, gpui::Styled::truncate)
+        .child(text)
+}
+
 pub(crate) fn signal(id: &str, color: Hsla, moving: bool, cx: &gpui::App) -> Div {
-    use gpui::{Animation, AnimationExt};
+    bars(id, color, moving, work::phase("job"), cx)
+}
+
+fn cycle(phase: Phase) -> Animation {
+    Animation::new(std::time::Duration::from_millis(phase.cycle_ms))
+        .repeat_synced()
+        .with_max_fps(24.0)
+}
+
+pub(super) fn phase_icon(id: String, status: &work::QueueStatus, palette: &Palette, cx: &gpui::App) -> AnyElement {
+    let phase = status.phase;
+    let icon = glyph(phase.icon, tone_hsla(palette, phase.tone), 16.);
+    if !status.moving || cx.reduce_motion() {
+        return icon.into_any_element();
+    }
+    icon.with_animation(SharedString::from(id), cycle(phase), move |icon, t| {
+        let wave = (t * std::f32::consts::TAU).cos();
+        match phase.rhythm {
+            Rhythm::Wave => icon
+                .opacity(0.84 - wave * 0.16)
+                .with_transformation(gpui::Transformation::rotate(gpui::radians(-0.15 * wave))),
+            Rhythm::Steps => {
+                let rise = (t.min(1. - t) * 4.).min(1.);
+                icon.opacity(0.55 + rise * 0.45)
+                    .with_transformation(gpui::Transformation::translate(gpui::point(px(0.), px(-rise))))
+            }
+            Rhythm::Breathe => icon.opacity(0.775 - wave * 0.225),
+        }
+    })
+    .into_any_element()
+}
+
+pub(super) fn bars(id: &str, color: Hsla, moving: bool, phase: Phase, cx: &gpui::App) -> Div {
     let area = row(2.0).w(px(12.0)).h(px(16.0)).justify_center().flex_shrink_0();
-    if !moving || cx.reduce_motion() {
+    if !moving || phase.cycle_ms == 0 {
         return area.child(div().rounded_full().size(px(6.0)).bg(color));
     }
-    let period = std::time::Duration::from_millis(fleet::BAR_CYCLE_MS);
     [0.0_f32, 0.333, 0.667]
         .into_iter()
         .enumerate()
         .fold(area, |r, (idx, delay)| {
             let bar = div().w(px(2.0)).rounded_full().bg(color);
+            if cx.reduce_motion() {
+                return r.child(bar.h(px(if idx == 1 { 13.0 } else { 7.0 })));
+            }
             r.child(bar.with_animation(
                 SharedString::from(format!("{id}-bar-{idx}")),
-                Animation::new(period).repeat_synced().with_max_fps(24.0),
-                move |bar, time| bar.h(px(8.0 + 4.0 * ((time - delay) * std::f32::consts::TAU).sin())),
+                cycle(phase),
+                move |bar, time| {
+                    let offset = match phase.rhythm {
+                        Rhythm::Wave => delay,
+                        Rhythm::Steps => delay * 0.4,
+                        Rhythm::Breathe => {
+                            if idx == 1 {
+                                0.5
+                            } else {
+                                0.
+                            }
+                        }
+                    };
+                    let wave = -((time - offset) * std::f32::consts::TAU).cos();
+                    let height = if phase.rhythm == Rhythm::Steps {
+                        (wave * 2.).clamp(-1., 1.)
+                    } else {
+                        wave
+                    };
+                    bar.h(px(8.0 + 4.0 * height))
+                },
             ))
         })
 }

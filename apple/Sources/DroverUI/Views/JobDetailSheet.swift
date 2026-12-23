@@ -7,6 +7,9 @@ internal struct JobDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
     let job: FfiJobRecord
     let model: BoardModel
+    @State private var lane: FfiLaneInfo?
+    @State private var issue: FfiQueueEntry?
+    private var submitting: Bool { model.runningJobKeys.contains(job.id) }
 
     private var nowSecs: Int64 {
         model.snapshot.fetchedAt > 0 ? model.snapshot.fetchedAt : Int64(Date().timeIntervalSince1970)
@@ -67,12 +70,7 @@ internal struct JobDetailSheet: View {
                             Text("Last summary")
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(look.palette.mute)
-                            Text(summary)
-                                .ui(13, .regular, look)
-                                .foregroundStyle(look.palette.foreground)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(12)
-                                .panelCard(look, radius: 12)
+                            ActivityText(summary)
                         }
                     }
 
@@ -110,13 +108,16 @@ internal struct JobDetailSheet: View {
                 .padding(16)
             }
             .background(Backdrop())
+            .boardSheet(item: $lane, model: model) { LaneDetailSheet(lane: $0, model: model) }
+            .boardSheet(item: $issue, model: model) { IssueDetailSheet(entry: $0, model: model) }
+            .interactiveDismissDisabled(submitting)
             .navigationTitle("\(job.repo) · \(job.job)")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done") { dismiss() }.disabled(submitting)
                 }
             }
         }
@@ -188,8 +189,7 @@ internal struct JobDetailSheet: View {
 
             if let laneName = effective.activeLane {
                 Button {
-                    dismiss()
-                    model.jumpToLane(named: laneName)
+                    lane = model.snapshot.lanes.first { $0.name == laneName }
                 } label: {
                     Label("Lane Log", systemImage: "terminal")
                         .font(.footnote.weight(.semibold))
@@ -202,20 +202,15 @@ internal struct JobDetailSheet: View {
             }
 
             if let openIssue = job.openIssue {
-                Button {
-                    dismiss()
-                    model.openJobIssue(openIssue, repo: job.repo)
-                } label: {
-                    Label("Issue #\(openIssue.number)", systemImage: "number")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(look.palette.link)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .panelCard(look, radius: 10)
+                if let entry = model.snapshot.queue.first(where: { $0.repo == job.repo && $0.issue == openIssue.number }) {
+                    Button("Issue #\(openIssue.number)", systemImage: "number") { issue = entry }
+                        .font(.footnote.weight(.semibold)).foregroundStyle(look.palette.link)
+                } else if let url = model.forgeLink(.issue, repo: job.repo, number: openIssue.number, url: openIssue.url) {
+                    Link("Issue #\(openIssue.number)", destination: url).foregroundStyle(look.palette.link)
+                } else {
+                    Text("#\(openIssue.number) \(openIssue.title)").font(.footnote)
                 }
-                .buttonStyle(.plain)
             }
-
             Spacer()
         }
     }

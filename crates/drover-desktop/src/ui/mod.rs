@@ -514,13 +514,7 @@ impl DroverApp {
                 number,
                 result,
             } => {
-                if self.ui.current_sheet_id() == Some(sheet_id)
-                    && let Some(ActiveSheet::Issue(sheet)) = &mut self.ui.sheet
-                    && let Some(diff) = &mut sheet.diff
-                    && diff.number == number
-                {
-                    diff.response = Some(result);
-                }
+                self.ui.handle_issue_diff_loaded(sheet_id, number, result);
             }
             BackendEvent::EventDiffLoaded { sheet_id, seq, result } => {
                 self.ui.handle_event_diff_loaded(sheet_id, seq, result);
@@ -552,12 +546,12 @@ impl DroverApp {
         self.ui.prune_stale_input();
         let key = event.keystroke.key.as_str();
         let mods = &event.keystroke.modifiers;
-        if let Some(target) = self.ui.active_input.clone() {
-            if key.eq_ignore_ascii_case("escape") {
-                self.ui.clear_input();
-                cx.notify();
-                return;
-            }
+        if self.ui.confirm_discard && !key.eq_ignore_ascii_case("escape") {
+            return;
+        }
+        if let Some(target) = self.ui.active_input.clone()
+            && !key.eq_ignore_ascii_case("escape")
+        {
             if key.eq_ignore_ascii_case("enter") && !target.is_multiline() {
                 self.submit_active_input(&target, cx);
                 return;
@@ -589,7 +583,7 @@ impl DroverApp {
             meta: mods.platform,
         };
         let ctx = KeyContext {
-            typing: false,
+            typing: self.ui.active_input.is_some(),
             lightbox_open: self.ui.lightbox.is_some(),
             sheet_open: self.ui.sheet.is_some(),
         };
@@ -608,7 +602,17 @@ impl DroverApp {
                     let repo = s.repo.clone();
                     let num = s.number;
                     let nums = parse_blockers(&s.blockers_input, num);
-                    if self.ui.begin_issue_action(&repo, num) {
+                    let changed = self
+                        .ui
+                        .find_queue_entry(&repo, num)
+                        .is_none_or(|q| q.blocked_by != parse_blockers(&s.original_blockers, num));
+                    if changed {
+                        self.ui
+                            .show_toast("Dependencies changed. Reopen the issue to edit them.", Tone::Warn);
+                    } else if nums.is_empty() && !s.blockers_input.trim().is_empty() {
+                        self.ui
+                            .show_toast("Enter valid issue numbers or clear the field", Tone::Warn);
+                    } else if self.ui.begin_issue_action(&repo, num) {
                         let actor = self.ui.effective_actor().to_owned();
                         let sheet_id = self.ui.current_sheet_id();
                         self.backend.queue_set_blockers(repo, num, nums, actor, sheet_id);
@@ -623,7 +627,7 @@ impl DroverApp {
             InputTarget::SettingsUrl | InputTarget::SettingsToken | InputTarget::SettingsActor => {
                 self.submit_settings(cx);
             }
-            InputTarget::Search | InputTarget::BacklogSearch | InputTarget::NewIssueBody => {
+            InputTarget::Search | InputTarget::SheetSearch | InputTarget::BacklogSearch | InputTarget::NewIssueBody => {
                 self.ui.clear_input();
                 cx.notify();
             }
@@ -656,6 +660,7 @@ impl DroverApp {
     fn input_buffer_mut(&mut self, target: &InputTarget) -> Option<&mut String> {
         match target {
             InputTarget::Search => Some(&mut self.ui.search),
+            InputTarget::SheetSearch => Some(&mut self.ui.sheet_search),
             InputTarget::BacklogSearch => match &mut self.ui.sheet {
                 Some(ActiveSheet::Backlog(b)) => Some(&mut b.search),
                 _ => None,
@@ -718,8 +723,12 @@ impl DroverApp {
                 self.backend.refresh();
             }
             KeyAction::BlurInput => self.ui.clear_input(),
-            KeyAction::CloseSheet => self.ui.close_sheet(),
-            KeyAction::CloseLightbox => self.ui.lightbox = None,
+            KeyAction::CloseSheet | KeyAction::CloseLightbox => self.ui.dismiss(),
+            KeyAction::OpenJobs => {
+                self.ui.select_tab(Tab::Queue);
+                self.ui.open_sheet(ActiveSheet::Jobs);
+                self.persist_prefs();
+            }
             KeyAction::LightboxPrev => {
                 self.step_lightbox(-1, cx);
                 return;
@@ -736,6 +745,7 @@ impl DroverApp {
 impl Render for DroverApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::model::theme::SchemeId;
+        self.reclaim_tail();
         let palette = if self.ui.prefs.scheme == SchemeId::System
             && matches!(
                 window.appearance(),
@@ -746,10 +756,9 @@ impl Render for DroverApp {
             self.ui.palette()
         };
         let main_body = match self.ui.prefs.tab {
-            Tab::Queue => queue::render_queue_tab(self, &palette, cx),
+            Tab::Queue => queue::render_queue_tab(self, &palette, window.viewport_size().width <= px(560.), cx),
             Tab::Events => events::render_events_tab(self, &palette, cx),
             Tab::Lanes => lanes::render_lanes_tab(self, &palette, cx),
-            Tab::Jobs => jobs::render_jobs_tab(self, &palette, cx),
         };
 
         let mut root = div()
@@ -775,14 +784,14 @@ impl Render for DroverApp {
                     .py(px(12.0))
                     .flex()
                     .flex_col()
-                    .when(self.ui.prefs.tab != Tab::Queue, |r| {
-                        r.when_some(shell::render_asks_banner(self, &palette, cx), ParentElement::child)
-                    })
                     .child(main_body.flex_shrink_0()),
             );
 
         if let Some(sheet) = sheets::render_active_sheet(self, &palette, cx) {
             root = root.child(sheet);
+        }
+        if self.ui.confirm_discard {
+            root = root.child(sheets::render_discard(&palette, cx));
         }
         if let Some(lb) = &self.ui.lightbox {
             root = root.child(sheets::render_lightbox(lb, &palette, cx));

@@ -25,6 +25,7 @@ pub struct KeyInput<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyAction {
     SwitchTab(Tab),
+    OpenJobs,
     FocusFilter,
     Refresh,
     BlurInput,
@@ -38,16 +39,13 @@ pub enum KeyAction {
 #[must_use]
 pub fn map_key(input: KeyInput<'_>, ctx: KeyContext) -> Option<KeyAction> {
     if input.key.eq_ignore_ascii_case("escape") {
-        if ctx.typing {
-            return Some(KeyAction::BlurInput);
-        }
         if ctx.lightbox_open {
             return Some(KeyAction::CloseLightbox);
         }
         if ctx.sheet_open {
             return Some(KeyAction::CloseSheet);
         }
-        return None;
+        return ctx.typing.then_some(KeyAction::BlurInput);
     }
 
     if ctx.typing || input.ctrl || input.alt || input.meta {
@@ -70,7 +68,7 @@ pub fn map_key(input: KeyInput<'_>, ctx: KeyContext) -> Option<KeyAction> {
         "1" => Some(KeyAction::SwitchTab(Tab::Queue)),
         "2" => Some(KeyAction::SwitchTab(Tab::Events)),
         "3" => Some(KeyAction::SwitchTab(Tab::Lanes)),
-        "4" => Some(KeyAction::SwitchTab(Tab::Jobs)),
+        "4" => Some(KeyAction::OpenJobs),
         "/" => Some(KeyAction::FocusFilter),
         "r" | "R" => Some(KeyAction::Refresh),
         _ => None,
@@ -185,12 +183,12 @@ mod kani_proofs {
         let action = map_key(input, ctx);
         let is_escape = key_idx < 2;
         if is_escape {
-            let expected = if ctx.typing {
-                Some(KeyAction::BlurInput)
-            } else if ctx.lightbox_open {
+            let expected = if ctx.lightbox_open {
                 Some(KeyAction::CloseLightbox)
             } else if ctx.sheet_open {
                 Some(KeyAction::CloseSheet)
+            } else if ctx.typing {
+                Some(KeyAction::BlurInput)
             } else {
                 None
             };

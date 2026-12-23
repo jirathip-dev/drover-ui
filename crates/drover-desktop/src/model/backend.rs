@@ -790,13 +790,14 @@ impl DesktopBackend {
         });
     }
 
-    pub(crate) fn run_fleet_op(&self, op_id: String, label: String) {
+    pub(crate) fn run_fleet_op(&self, op_id: String, label: String, repo: Option<String>) {
         self.spawn_ctx(move |ctx| async move {
+            let req = OpsRepoRequest { repo, force: None };
             let res = match op_id.as_str() {
                 "housekeep" => ctx.client().ops_housekeep().await,
-                "mirror" => ctx.client().ops_mirror_sync(&OpsRepoRequest::default()).await,
-                "watch" => ctx.client().ops_mirror_watch(&OpsRepoRequest::default()).await,
-                "run-due" => ctx.client().ops_jobs_run(&OpsRepoRequest::default()).await,
+                "mirror" => ctx.client().ops_mirror_sync(&req).await,
+                "watch" => ctx.client().ops_mirror_watch(&req).await,
+                "run-due" => ctx.client().ops_jobs_run(&req).await,
                 unknown => {
                     ctx.send(BackendEvent::FleetOpFinished {
                         message: format!("unknown fleet op: {unknown}"),

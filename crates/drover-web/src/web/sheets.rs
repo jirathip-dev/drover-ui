@@ -5,7 +5,8 @@ use super::{
 use drover_client::{HostIssue, IssueCreateRequest, IssueStage, QueueAddRequest, QueueEntry};
 use leptos::prelude::*;
 mod issue;
-fn back(a: App) {
+pub(super) fn back(a: App) {
+    a.options().dirty.set(false);
     if let Some(previous) = a.stack.try_update(Vec::pop).flatten() {
         a.session.update(|v| *v = v.wrapping_add(1));
         a.error.set(String::new());
@@ -16,24 +17,24 @@ fn back(a: App) {
 }
 fn body(a: App, route: Sheet) -> (String, AnyView) {
     match route {
-        Sheet::Repos(paused) => (
-            (if paused { "Paused repos" } else { "All repos" }).to_owned(),
-            repositories(a, paused),
-        ),
+        Sheet::Repos => ("Repositories".into(), repositories(a)),
+        Sheet::View => ("View options".into(), queue::options(a)),
         Sheet::Settings => ("Settings".to_owned(), settings(a)),
         Sheet::Setup => ("Setup and readiness".to_owned(), {
             let query = RwSignal::new(String::new());
             view! {{filter(query,"Filter gaps")}{move||a.read(|s|ops::setup(a,s,&query.get()))}}.into_any()
         }),
         Sheet::Limits => (
-            "Limits and quotas".to_owned(),
-            (move || a.read(|s| ops::limits(a, s))).into_any(),
+            "Fleet status".to_owned(),
+            view! {{queue::summary(a)}{ops::limits_strip(a)}{move||a.read(|s|ops::limits(a,s))}}.into_any(),
         ),
         Sheet::NewIssue => ("New issue".to_owned(), new_issue(a)),
         Sheet::Backlog => ("Backlog".to_owned(), backlog(a)),
         Sheet::Issue(repo, n) => (fmt::queue_key(&repo, n), issue::detail(a, repo, n)),
         Sheet::Event(seq) => (format!("Event #{seq}"), events::detail(a, seq)),
         Sheet::Lane(name) => ("Lane".to_owned(), lanes::detail(a, name)),
+        Sheet::Requests => ("Needs you".into(), super::asks::banner(a).into_any()),
+        Sheet::Jobs => ("Jobs".into(), ops::page(a).into_any()),
         Sheet::Job(repo, job) => (
             job.clone(),
             (move || a.read(|s| ops::detail(a, s, &repo, &job))).into_any(),
@@ -48,17 +49,19 @@ pub(super) fn container(a: App) -> impl IntoView {
         let is_lane=matches!(route,Sheet::Lane(_));
         let (title,content)=untrack(||body(a,route));
         let show_back=!a.stack.with_untracked(Vec::is_empty);
+        let outside=StoredValue::new(false);
         Effect::new(move |_|if let Some(el)=dialog.get(){drop(el.show_modal());});
         let saved=StoredValue::new_local(previous);
         on_cleanup(move||{
             if let Some(Some(el))=saved.try_get_value(){drop(el.focus());}
         });
         view!{<dialog node_ref=dialog class:lane-dialog=is_lane aria-labelledby="sheet-title"
-            on:cancel=move|e:web_sys::Event|{e.prevent_default();a.close();}
-            on:click=move|e|{if event_target::<web_sys::Element>(&e).tag_name()=="DIALOG"{a.close();}}>
+            on:cancel=move|e:web_sys::Event|{e.prevent_default();a.dismiss();}
+            on:pointerdown=move|e|outside.set_value(event_target::<web_sys::Element>(&e).tag_name()=="DIALOG")
+            on:click=move|e|{if outside.get_value() && event_target::<web_sys::Element>(&e).tag_name()=="DIALOG"{a.dismiss();}}>
             <div class="sheet"><div class="sheet-heading">
-            {show_back.then(||view!{<button on:click=move|_|back(a)>"‹ Back"</button>})}
-            <h2 id="sheet-title">{title}</h2><button on:click=move|_|a.close()>"Close"</button></div>
+            {show_back.then(||view!{<button on:click=move|_|a.dismiss()>"‹ Back"</button>})}
+            <h2 id="sheet-title">{title}</h2><button on:click=move|_|a.dismiss()>"Close"</button></div>
             {move||(!a.error.with(String::is_empty)).then(||view!{<div role="alert" class="bad">{a.error.get()}</div>})}
             {content}
             {move||(!a.notice.with(String::is_empty)).then(||view!{<div role="status" class="toast">{a.notice.get()}</div>})}
@@ -70,19 +73,23 @@ pub(super) fn container(a: App) -> impl IntoView {
 fn filter(q: RwSignal<String>, label: &'static str) -> impl IntoView {
     view! {<input type="search" placeholder=label aria-label=label prop:value=move||q.get() on:input=move|e|q.set(event_target_value(&e))/>}
 }
-fn repositories(a: App, paused: bool) -> AnyView {
+fn repositories(a: App) -> AnyView {
     let query = RwSignal::new(String::new());
     view!{{filter(query,"Filter repositories")}
+        <button class="link" on:click=move|_|a.select_repo("")>"All repos"</button>
         {move||a.read(|s|{
             let q=query.get();
-            let rows=s.status.iter().flat_map(|v|&v.repos).filter(|r|(!paused||r.paused)&&contains(&r.name,&q)).map(|r|{
-                let name=r.name.clone();
-                let kind=if r.paused{"Paused"}else if fleet::has_work(s,r){"Active"}else{"Idle"};
-                let info=format!("{kind} · {} queued · {} in flight · {} slots · {} asks · {} unlinked PRs",r.queued,r.in_flight,r.effective_cap,r.open_asks,r.external_prs.len());
-                view!{<div class="split item"><button class="stretch" on:click=move|_|a.select_repo(&name)>
-                    <b>{icon(Icon::Repo)}{r.name.clone()}</b><small>{info}</small></button>{ops::pause(a,&r.name,r.paused)}</div>}
+            let group = |r:&drover_client::RepoStatus| if r.paused {"Paused"} else if fleet::has_work(s,r) {"Active"} else {"Idle"};
+            let sections=["Active","Idle","Paused"].into_iter().filter_map(|label| {
+                let rows=s.status.iter().flat_map(|v|&v.repos).filter(|r|group(r)==label&&contains(&r.name,&q)).map(|r|{
+                    let name=r.name.clone();
+                    let info=format!("{} queued · {} in flight · {} slots · {} asks · {} unlinked PRs",r.queued,r.in_flight,r.effective_cap,r.open_asks,r.external_prs.len());
+                    view!{<div class="split item"><button class="stretch" on:click=move|_|a.select_repo(&name)>
+                        <b>{icon(Icon::Repo)}{r.name.clone()}</b><small>{info}</small></button>{ops::pause(a,&r.name,r.paused)}</div>}
+                }).collect::<Vec<_>>();
+                (!rows.is_empty()).then(||view!{<section><h3>{label}</h3>{rows}</section>})
             }).collect::<Vec<_>>();
-            if rows.is_empty(){empty("No matching repositories")}else{rows.into_any()}
+            if sections.is_empty(){empty("No matching repositories")}else{sections.into_any()}
         })}
     }.into_any()
 }
@@ -103,7 +110,7 @@ fn settings(a: App) -> AnyView {
         <div class="actions"><button on:click=move|_|a.show(Sheet::Limits)>"Limits and quotas"</button>
         <button on:click=move|_|a.show(Sheet::Setup)>"Setup and readiness"</button></div>
         <h3>"Shortcuts"</h3>
-        <p>"1–4 switch tabs · / searches · Esc closes · ← and → browse attachments"</p>
+        <p>"1–3 switch tabs · 4 opens Jobs · / searches · Esc closes · ← and → browse attachments"</p>
         <small>"Install Drover from your browser’s app menu or choose Share → Add to Home Screen on iPhone."</small>
     }.into_any()
 }
@@ -123,6 +130,13 @@ fn new_issue(a: App) -> AnyView {
     let body = RwSignal::new(String::new());
     let labels = RwSignal::new(String::new());
     let enqueue = RwSignal::new(false);
+    Effect::new(move |_| {
+        a.options().dirty.set(
+            repo.get() != a.repo.get_untracked()
+                || enqueue.get()
+                || [title, body, labels].iter().any(|s| !s.with(String::is_empty)),
+        );
+    });
     view!{<form on:submit=move|e|{
         e.prevent_default();
         let name=repo.get_untracked();let heading=title.get_untracked().trim().to_owned();
@@ -130,13 +144,13 @@ fn new_issue(a: App) -> AnyView {
         let req=IssueCreateRequest{title:heading,body:body.get_untracked(),labels:fmt::parse_labels(&labels.get_untracked()),enqueue:enqueue.get_untracked(),actor:Some("ui".to_owned())};
         a.action(async move{api().create_issue(&name,&req).await},"Issue created",true);
     }>
-    {choose_repo(a,repo)}
+    <fieldset disabled=move||a.request.get()>{choose_repo(a,repo)}
     <label>"Title"<input required on:input=move|e|title.set(event_target_value(&e))/></label>
     <label>"Description"<textarea rows="8" on:input=move|e|body.set(event_target_value(&e))></textarea></label>
     <label>"Labels"<input placeholder="Comma separated" on:input=move|e|labels.set(event_target_value(&e))/></label>
     <label><input type="checkbox" on:change=move|e|enqueue.set(event_target_checked(&e))/>" Add to queue"</label>
     <button class="primary" type="submit" disabled=move||a.request.get()>"Create issue"</button>
-    </form>}.into_any()
+    </fieldset></form>}.into_any()
 }
 fn enqueue(a: App, repo: String, issue: u64, close: bool, spike: bool) {
     let req = QueueAddRequest::backlog(repo, issue, "ui".to_owned(), spike);

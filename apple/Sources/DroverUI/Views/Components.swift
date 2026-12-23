@@ -217,150 +217,112 @@ internal struct SparklineView: View {
     }
 }
 
-/// One-line heavy build slots & per-provider `% left` strip (tapping opens Limits & Barn sheet).
-internal struct HostQuotaStrip: View {
+struct BoardSearch: View {
     @Environment(\.look) private var look
-    let status: FfiStatusSnapshot
-    let onTap: () -> Void
+    @Bindable var model: BoardModel
+    let prompt: String
 
-    internal var body: some View {
-        Button(action: onTap) {
-            HStack(spacing: 10) {
-                HStack(spacing: 5) {
-                    Image(systemName: "cpu")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(look.palette.mute)
-                    Text("heavy \(status.heavy.active)/\(status.heavy.max)")
-                        .mono(11, .semibold)
-                        .foregroundStyle(status.heavy.active >= status.heavy.max && status.heavy.max > 0 ? look.palette.amber : look.palette.foreground)
-                }
-
-                ForEach(status.accounts) { group in
-                    let lead = group.accounts.first(where: { $0.name == group.active }) ?? group.accounts.first
-                    let left = lead?.leftPct
-                    let tone = Formatting.quotaTone(leftPct: left)
-                    HStack(spacing: 4) {
-                        Circle().fill(tone.color(in: look.palette)).frame(width: 6, height: 6)
-                        Text("\(group.provider) \(left.map { "\($0)%" } ?? "—")")
-                            .mono(11, .semibold)
-                            .foregroundStyle(tone.color(in: look.palette))
-                    }
-                }
-
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(look.palette.mute)
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(look.palette.mute)
+            TextField(prompt, text: $model.searchText)
+                .textFieldStyle(.plain).autocorrectionDisabled()
+            if !model.searchText.isEmpty {
+                Button("Clear", systemImage: "xmark.circle.fill") { model.searchText = "" }
+                    .labelStyle(.iconOnly).foregroundStyle(look.palette.mute)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .surface(look, radius: 12, interactive: true)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Open limits and usage")
+        .font(.subheadline).padding(.horizontal, 10)
+        .frame(minHeight: 44)
+        .background(look.palette.card, in: .rect(cornerRadius: 10))
     }
 }
 
-/// Active repo filter pills showing queued count (not total open issues, matching Web `#36`) and pause state.
-internal struct RepoPillBar: View {
+struct RepoPicker: View {
     @Environment(\.look) private var look
     let model: BoardModel
+    @State private var presented = false
 
-    internal var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                pill(
-                    title: "All",
-                    count: model.selectedTab == .queue ? model.snapshot.queue.count : nil,
-                    paused: false,
-                    asks: 0,
-                    selected: model.selectedRepo == nil
-                ) {
-                    model.selectedRepo = nil
-                }
-
-                Menu("All Repos", systemImage: "chevron.down") {
-                    ForEach(model.repos.filter { !$0.paused }) { repo in
-                        Button(repo.name) { model.selectedRepo = repo.name }
-                    }
-                    Section("Paused") {
-                        ForEach(model.repos.filter(\.paused)) { repo in
-                            Button(repo.name) { model.selectedRepo = repo.name }
-                        }
-                    }
-                }
-                .font(.subheadline).foregroundStyle(look.palette.mute)
-                ForEach(model.repos.filter(isVisible)) { repo in
-                    pill(
-                        title: repo.name,
-                        count: model.selectedTab == .queue ? model.queuedCount(for: repo.name) : nil,
-                        paused: repo.paused,
-                        asks: Int(repo.openAsks),
-                        selected: model.selectedRepo == repo.name
-                    ) {
-                        model.selectedRepo = model.selectedRepo == repo.name ? nil : repo.name
-                    }
-                    .contextMenu {
-                        Button(repo.paused ? "Resume \(repo.name)" : "Pause \(repo.name)") {
-                            Task { await model.toggleRepoPause(repo) }
-                        }
-                        Button("Drive \(repo.name)") {
-                            Task { await model.drive(repo: repo.name) }
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
-        }
-    }
-
-    private func isVisible(_ repo: FfiRepoStatus) -> Bool {
-        if model.selectedRepo == repo.name { return true }
-        if let ui = model.snapshot.presentation { return ui.activeRepos.contains(repo.name) }
-        return !repo.paused && (repo.queued > 0 || repo.openAsks > 0 || !repo.externalPrs.isEmpty
-            || model.snapshot.queue.contains { $0.repo == repo.name && $0.prNumber != nil }
-            || model.snapshot.lanes.contains { $0.repo == repo.name && $0.isLive })
-    }
-
-    private func pill(
-        title: String, count: Int?, paused: Bool, asks: Int, selected: Bool, action: @escaping () -> Void
-    ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: look.radius(14))
-        return Button(action: action) {
-            HStack(spacing: 6) {
-                if paused {
-                    Image(systemName: "pause.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(look.palette.amber)
-                }
-                Text(title)
-                    .font(.system(size: 12, weight: selected ? .bold : .medium, design: look.design))
-                    .foregroundStyle(selected ? look.palette.background : look.palette.foreground)
-                if let count, count > 0 { Text("\(count)")
-                    .mono(11, .semibold)
-                    .foregroundStyle(selected ? look.palette.background.opacity(0.85) : look.palette.mute)
-                }
-                if (model.snapshot.presentation?.pulls ?? []).contains(where: { $0.repo == title }) {
-                    Image(systemName: FfiIcon.pull.symbol).font(.caption)
-                        .foregroundStyle(selected ? look.palette.background : look.palette.link)
-                        .accessibilityLabel("Untracked or draft pull requests")
-                }
-                if asks > 0 {
-                    Label("\(asks)", systemImage: "exclamationmark.bubble")
-                        .mono(10, .bold)
-                        .foregroundStyle(selected ? look.palette.background : look.palette.amber)
-                }
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(selected ? look.palette.lead : look.cardFill, in: shape)
-            .overlay(shape.strokeBorder(selected ? Color.clear : look.cardEdge, lineWidth: 1))
+    var body: some View {
+        Button {
+            presented = true
+        } label: {
+            HStack(spacing: 4) {
+                Text(model.selectedRepo ?? "All repos").lineLimit(1).truncationMode(.tail)
+                Image(systemName: "chevron.down").font(.caption2)
+            }.font(.subheadline.weight(.medium))
+                .foregroundStyle(model.selectedRepo == nil ? look.palette.foreground : look.palette.link)
+                .frame(minHeight: 44)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Select repository · \(model.selectedRepo ?? "All repos")")
+        .boardSheet(isPresented: $presented, model: model) { Repositories(model: model).environment(\.look, look) }
     }
 }
 
-/// Color-coded unified diff viewer shared by Issue Detail and Structured Event sheets.
+private struct Repositories: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.look) private var look
+    let model: BoardModel
+    @State private var search = ""
+
+    private func active(_ repo: FfiRepoStatus) -> Bool {
+        model.snapshot.presentation?.activeRepos.contains(repo.name) ??
+            (repo.queued > 0 || repo.openAsks > 0 || repo.inFlight > 0 || !repo.externalPrs.isEmpty)
+    }
+
+    var body: some View {
+        let repos = model.repos.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+        NavigationStack {
+            List {
+                Button { model.selectedRepo = nil; dismiss() } label: {
+                    Label("All repos", systemImage: model.selectedRepo == nil ? "checkmark" : "square.stack")
+                }
+                section("Active", repos.filter { !$0.paused && active($0) })
+                section("Idle", repos.filter { !$0.paused && !active($0) })
+                section("Paused", repos.filter(\.paused))
+                if repos.isEmpty { Text("No matching repositories").foregroundStyle(.secondary) }
+            }
+            .navigationTitle("Repositories")
+            .searchable(text: $search, prompt: "Find a repository")
+            .toolbar { Button("Done") { dismiss() } }
+        }
+    }
+
+    @ViewBuilder private func section(_ title: String, _ repos: [FfiRepoStatus]) -> some View {
+        if !repos.isEmpty {
+            Section(title) {
+                ForEach(repos) { repo in
+                    HStack {
+                        Button {
+                            model.selectedRepo = repo.name
+                            dismiss()
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(repo.name).font(.body.weight(.medium)).foregroundStyle(look.palette.foreground)
+                                Text("\(repo.inFlight)/\(repo.effectiveCap) slots · \(model.queuedCount(for: repo.name)) queued · \(repo.integration)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                if repo.recoveryActive { Text("Recovery").foregroundStyle(look.palette.amber) }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        if repo.name == model.selectedRepo { Image(systemName: "checkmark").foregroundStyle(look.palette.link) }
+                        Menu {
+                            Button(repo.paused ? "Resume \(repo.name)" : "Pause \(repo.name)") {
+                                Task { await model.toggleRepoPause(repo) }
+                            }
+                            Button("Drive \(repo.name)") { Task { await model.drive(repo: repo.name) } }
+                            Text("Max rounds · \(repo.maxRounds)")
+                        } label: {
+                            Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+                        }.accessibilityLabel("Actions for \(repo.name)")
+                    }
+                }
+            }
+        }
+    }
+}
+
 internal struct DiffViewer: View {
     @Environment(\.look) private var look
     let diffText: String
@@ -388,7 +350,7 @@ internal struct DiffViewer: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .overlay(alignment: .bottom) { Divider().overlay(look.palette.line) }
+            .overlay(alignment: .bottom) { RowRule() }
 
             ActivityText(blocks: activityBlocks(raw: diffText, lane: false, diff: true))
         }

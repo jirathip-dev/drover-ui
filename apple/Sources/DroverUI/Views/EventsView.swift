@@ -9,31 +9,14 @@ internal struct EventsView: View {
     internal var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
-                AskStripView(model: model)
-
-                if !model.repos.isEmpty {
-                    RepoPillBar(model: model)
-                }
-
                 if !model.eventKinds.isEmpty {
                     kindChips
                 }
 
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 13))
-                        .foregroundStyle(look.palette.mute)
-                    TextField("Search events", text: Binding(
-                        get: { model.searchText },
-                        set: { model.searchText = $0 }
-                    ))
-                    .textFieldStyle(.plain)
-                    .ui(14, .regular, look)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .panelCard(look, radius: 10)
-                .padding(.horizontal, 16)
+                HStack(spacing: Metrics.inline) {
+                    RepoPicker(model: model)
+                    BoardSearch(model: model, prompt: "Search events")
+                }.padding(.horizontal, Metrics.sheet)
 
                 let events = model.filteredEvents
                 if events.isEmpty {
@@ -138,7 +121,7 @@ internal struct EventRowCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .multilineTextAlignment(.leading)
             .padding(.vertical, 6).padding(.bottom, 6)
-            .overlay(alignment: .bottom) { Divider().overlay(look.palette.line) }
+            .overlay(alignment: .bottom) { RowRule() }
             .contentShape(Rectangle())
         }.buttonStyle(.plain)
     }

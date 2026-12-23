@@ -7,7 +7,14 @@ internal struct BacklogSheet: View {
     @Environment(\.dismiss) private var dismiss
     let model: BoardModel
 
+    @State private var creating = false
+    private var busy: Bool { model.busyIDs.contains { $0.hasPrefix("enq:") } }
     @State private var filterRepo: String?
+
+    init(model: BoardModel) {
+        self.model = model
+        _filterRepo = State(initialValue: model.selectedRepo)
+    }
     @State private var query = ""
     @State private var spikeMode = false
 
@@ -63,7 +70,7 @@ internal struct BacklogSheet: View {
                         ForEach(filtered) { issue in
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 6) {
-                                    Label("\(issue.repo)#\(issue.number)", systemImage: "circle.circle")
+                                    Label("\(issue.repo)#\(issue.number)", systemImage: FfiIcon.inbox.symbol)
                                         .font(.footnote.weight(.medium))
                                         .foregroundStyle(look.palette.link)
                                     if issue.paused {
@@ -102,26 +109,25 @@ internal struct BacklogSheet: View {
                                 }
                             }
                             .padding(.vertical, Metrics.row)
-                            .overlay(alignment: .bottom) { Divider().overlay(look.palette.line) }
+                            .overlay(alignment: .bottom) { RowRule() }
                         }
                     }
                 }
                 .padding(16)
             }
             .background(Backdrop())
+            .interactiveDismissDisabled(busy)
+            .boardSheet(isPresented: $creating, model: model) { NewIssueSheet(model: model) }
             .navigationTitle("Backlog (\(filtered.count))")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("New Issue") {
-                        dismiss()
-                        model.showNewIssue = true
-                    }
+                    Button("New issue") { creating = true }.disabled(busy)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done") { dismiss() }.disabled(busy)
                 }
             }
         }
@@ -148,6 +154,7 @@ internal struct NewIssueSheet: View {
     let model: BoardModel
 
     @State private var repo: String
+    @State private var initialRepo: String
     @State private var title = ""
     @State private var bodyText = ""
     @State private var labelsText = ""
@@ -159,7 +166,9 @@ internal struct NewIssueSheet: View {
         let validSelected = model.selectedRepo.flatMap { selected in
             model.repos.isEmpty || model.repos.contains(where: { $0.name == selected }) ? selected : nil
         }
-        _repo = State(initialValue: validSelected ?? model.repos.first?.name ?? "")
+        let original = validSelected ?? model.repos.first?.name ?? ""
+        _repo = State(initialValue: original)
+        _initialRepo = State(initialValue: original)
     }
 
     internal var body: some View {
@@ -190,14 +199,14 @@ internal struct NewIssueSheet: View {
             }
             .scrollContentBackground(.hidden)
             .background(Backdrop())
-            .navigationTitle("New Issue")
+            .disabled(submitting)
+            .modifier(SheetEdits(dirty: !title.isEmpty || !bodyText.isEmpty || !labelsText.isEmpty || repo != initialRepo || !enqueue,
+                                 pending: submitting))
+            .navigationTitle("New issue")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create") { submit() }
                         .disabled(
@@ -213,7 +222,7 @@ internal struct NewIssueSheet: View {
     private func submit() {
         let trimmedRepo = repo.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedRepo.isEmpty, !trimmedTitle.isEmpty else { return }
+        guard !submitting, !trimmedRepo.isEmpty, !trimmedTitle.isEmpty else { return }
         submitting = true
         let labels = labelsText
             .split(separator: ",")

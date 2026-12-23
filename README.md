@@ -68,11 +68,13 @@ curl -sN http://127.0.0.1:7780/api/v1/stream         # the live event stream beh
 node scripts/check-ui.mjs && node --test scripts/ui.test.mjs   # the UI checks and tests
 ```
 
-On the board:
+Choose a repo to see its dependency rails beside the Queue. Use Graph to change that
+view, View for grouping and backlog, and Jobs for scheduled work and fleet actions.
+Open Live for capacity and usage. Select an issue or lane for its full details.
 
 | Key | Does |
 |---|---|
-| `1` `2` `3` `4` | Queue, Events, Lanes and Ops |
+| `1` `2` `3` `4` | Queue, Events, Lanes and the Jobs sheet |
 | `/` | Focus the filter |
 | `Esc` | Close a sheet or lightbox; leave a text field |
 | `←` `→` | In a mockup lightbox, the previous or next image |

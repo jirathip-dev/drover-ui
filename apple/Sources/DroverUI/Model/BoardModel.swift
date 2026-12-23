@@ -3,7 +3,7 @@ import DroverFFI
 import Foundation
 import SwiftUI
 
-/// Lightweight toast notification displayed above the board.
+/// Lightweight toast notification displayed above the board and inside every open sheet.
 public struct ToastNotice: Equatable, Sendable {
     public let text: String
     public let tone: Tone
@@ -124,6 +124,9 @@ public final class BoardModel {
     public var selectedJob: FfiJobRecord?
     public var selectedAskImage: AskImageSelection?
     public private(set) var runningJobKeys: Set<String> = []
+    public var showJobs = false
+    public var showRequests = false
+    var replyDrafts: [String: String] = [:]
     public var showBacklog: Bool = false
     public var showNewIssue: Bool = false
     public var showLimits: Bool = false
@@ -247,7 +250,7 @@ public final class BoardModel {
         actorName: String = "ios"
     ) -> BoardModel {
         let rawTab = flagValue("-tab", in: arguments)
-        let initialTab = (rawTab == "jobs" ? .ops : rawTab.flatMap(BoardTab.init(rawValue:))) ?? .queue
+        let initialTab = rawTab.flatMap(BoardTab.init(rawValue:)) ?? .queue
         let schemeOverride = flagValue("-scheme", in: arguments).map(SchemeID.migrated)
 
         let model: BoardModel
@@ -314,6 +317,7 @@ public final class BoardModel {
         }
 
         if let schemeOverride { model.preferences.followSystem = false; model.preferences.scheme = schemeOverride }
+        if rawTab == "jobs" || rawTab == "ops" { model.showJobs = true }
         if arguments.contains("-limits") { model.showLimits = true }
         if arguments.contains("-setup") { model.showSetup = true }
         if arguments.contains("-settings") { model.showSettings = true }
@@ -497,11 +501,12 @@ public final class BoardModel {
         }.count
     }
 
-    public func groupedJobs(now nowSecs: Int64? = nil) -> (active: [JobRepoGroup], paused: [JobRepoGroup]) {
+    public func groupedJobs(now nowSecs: Int64? = nil, matching search: String = "") -> (active: [JobRepoGroup], paused: [JobRepoGroup]) {
         guard let jobs = snapshot.jobs else { return ([], []) }
         let refNow = nowSecs ?? (snapshot.fetchedAt > 0 ? snapshot.fetchedAt : Int64(Date().timeIntervalSince1970))
         return JobFormatting.groupByRepo(
-            jobs: jobs,
+            jobs: jobs.filter { search.isEmpty || $0.job.localizedCaseInsensitiveContains(search)
+                || $0.repo.localizedCaseInsensitiveContains(search) },
             repos: repos,
             lanes: snapshot.lanes,
             runningKeys: runningJobKeys,
@@ -1083,6 +1088,9 @@ public final class BoardModel {
         selectedEvent = nil
         selectedJob = nil
         selectedAskImage = nil
+        showJobs = false
+        showRequests = false
+        replyDrafts.removeAll()
         showBacklog = false
         showNewIssue = false
         showLimits = false
@@ -1099,6 +1107,7 @@ public final class BoardModel {
             _ = try await captured.answerAsk(id: ask.id, choice: trimmed, actor: self.actorName)
             guard self.isCurrentConnection(captured, generation: gen) else { return }
             self.applyBoardState(captured.currentState())
+            self.replyDrafts.removeValue(forKey: ask.id)
             self.showToast("Answered: \(trimmed)", tone: .good)
             await self.refresh()
         }
@@ -1451,20 +1460,6 @@ public final class BoardModel {
         } catch {
             guard generation == gen else { return }
             showToast("Run \(job.job) failed: \(error.localizedDescription)", tone: .bad)
-        }
-    }
-
-    public func openJobIssue(_ issue: FfiJobOpenIssue, repo: String) {
-        if let queued = snapshot.queue.first(where: { $0.repo == repo && $0.issue == issue.number }) {
-            selectedJob = nil
-            selectedTab = .queue
-            selectedQueueItem = queued
-        } else {
-            selectedJob = nil
-            selectedRepo = repo
-            searchText = "#\(issue.number)"
-            selectedTab = .queue
-            showToast("Filtered Queue for \(repo)#\(issue.number)", tone: .neutral)
         }
     }
 

@@ -56,8 +56,8 @@ fn cross_client_lane_states() -> Result<(), Box<dyn Error>> {
     );
     for (field, tone) in [
         ("PR #14", Tone::Accent),
-        ("fix", Tone::Purple),
-        ("gpt-6", Tone::Cyan),
+        ("fix", Tone::Ok),
+        ("gpt-6", Tone::Muted),
         ("codex/test", Tone::Muted),
         ("42% CPU", Tone::Muted),
     ] {
@@ -66,6 +66,16 @@ fn cross_client_lane_states() -> Result<(), Box<dyn Error>> {
             "missing {field}"
         );
     }
+    assert!(row.details.iter().any(|f| f.label == "42% CPU" && f.detail_only));
+    assert!(row.details.iter().any(|f| f.label == "PR #14" && !f.detail_only));
+    let summary: Vec<_> = row
+        .details
+        .iter()
+        .filter(|f| !f.detail_only)
+        .take(2)
+        .map(|f| f.label.as_str())
+        .collect();
+    assert_eq!(summary, ["fix", "PR #14"]);
     assert!(s.lanes.iter().skip(1).all(|l| !fleet::lane_row(&s, l, true).moving));
     assert!(s.lanes.iter().all(|l| !fleet::lane_row(&s, l, false).moving));
     Ok(())
@@ -169,4 +179,159 @@ fn spike_requires_explicit_opt_in() {
         assert_eq!(request.spike_timebox_secs, if spike { Some(1800) } else { None });
         assert_eq!(request.from_pr, None);
     }
+}
+
+#[test]
+fn rail_follows_visible_rows_across_headers_and_ignores_hidden_and_completed_issues() -> Result<(), Box<dyn Error>> {
+    use drover_client::presentation::rails::{self, QueueLine};
+    let s = board()?;
+    let edges = fleet::edges(&s, "");
+    let render = |only, fold| {
+        let list = rails::lines(&s, "atlas", "", only, true, |_| fold);
+        let keys = list.iter().map(QueueLine::key).collect::<Vec<_>>();
+        let plan = rails::layout(&keys, &edges, Some("atlas#1"), false);
+        keys.into_iter().zip(plan).collect::<Vec<_>>()
+    };
+    let rows = render(false, false);
+    assert_eq!(
+        rows.iter()
+            .filter(|(_, r)| r.has_node())
+            .map(|(k, r)| (k.as_str(), r.blocked))
+            .collect::<Vec<_>>(),
+        [("atlas#1", false), ("atlas#2", true), ("atlas#3", true)]
+    );
+    assert!(
+        rows.iter()
+            .any(|(k, r)| k.is_empty() && !r.tracks.is_empty() && !r.has_node())
+    );
+    assert!(rows.iter().any(|(k, r)| k == "atlas#1" && r.focused));
+    for filtered in [render(true, false), render(false, true)] {
+        assert!(
+            filtered
+                .iter()
+                .all(|(_, r)| !r.focused && r.tracks.iter().all(|t| !t.dim))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn branching_reverse_and_parallel_chains_reuse_tracks_without_crossing_repositories() {
+    use drover_client::presentation::rails::{self, Stroke};
+    let keys = ["a#1", "b#1", "a#2", "b#2", "a#3", "a#4", "a#4"].map(String::from);
+    let edge = |repo: &str, prerequisite, dependent| fleet::Edge {
+        repo: repo.into(),
+        prerequisite,
+        dependent,
+    };
+    let edges = [
+        edge("a", 1, 2),
+        edge("a", 1, 3),
+        edge("b", 2, 1),
+        edge("a", 3, 4),
+        edge("a", 4, 4),
+        edge("a", 1, 2),
+    ];
+    let rows = rails::layout(&keys, &edges, None, false);
+    assert_eq!(rows.get(2).map(|r| r.tracks.len()), Some(2));
+    assert_eq!(
+        rows.get(2).and_then(|r| r.tracks.first()).map(|a| a.stroke),
+        Some(Stroke::Fork)
+    );
+    assert!(rows.get(1).is_some_and(|r| r.blocked));
+    assert!(rows.get(3).is_some_and(|r| !r.blocked));
+    assert_eq!(
+        rows.first().and_then(|r| r.tracks.first()).map(|t| t.x),
+        rows.get(5).and_then(|r| r.tracks.first()).map(|t| t.x)
+    );
+    assert!(!rows.last().is_some_and(rails::RailRow::has_node));
+    let hidden = rails::layout(&["a#1".into(), "b#2".into()], &edges, None, true);
+    assert!(hidden.iter().all(|r| r.width == 0 && !r.has_node()));
+    let dense = (1..=30).map(|n| format!("a#{n}")).collect::<Vec<_>>();
+    let parallel = (1..=15).map(|n| edge("a", n, 15 + n)).collect::<Vec<_>>();
+    let phone = rails::layout(&dense, &parallel, None, true);
+    assert!(
+        phone
+            .iter()
+            .all(|r| r.width <= 50 && r.has_node() && r.tracks.iter().all(|t| t.x < r.width))
+    );
+}
+
+#[test]
+fn dense_rails_keep_independent_branches_apart_and_promote_a_selected_edge() -> Result<(), Box<dyn Error>> {
+    use drover_client::presentation::rails::{self, Stroke};
+    let keys = (1..=60).map(|n| format!("a#{n}")).collect::<Vec<_>>();
+    let edges = (1..=30)
+        .map(|n| fleet::Edge {
+            repo: "a".into(),
+            prerequisite: n,
+            dependent: 30 + n,
+        })
+        .collect::<Vec<_>>();
+    for focus in [None, Some("a#60")] {
+        let plan = rails::layout(&keys, &edges, focus, true);
+        assert!(plan.iter().all(|row| row.has_node() && row.width <= 50));
+        let middle = plan.get(29).ok_or("missing middle row")?;
+        let positions = middle
+            .tracks
+            .iter()
+            .map(|t| t.x)
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(positions.len(), middle.tracks.len());
+        assert_eq!(positions.len(), 15);
+        if focus.is_some() {
+            assert!(middle.tracks.iter().any(|t| !t.dim && t.stroke == Stroke::Down));
+            assert!(
+                plan.last().is_some_and(|r| r.focused
+                    && r.blocked
+                    && r.tracks.iter().any(|t| !t.dim && t.stroke == Stroke::Up))
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn only_fresh_confirmed_work_moves_and_elapsed_time_follows_the_head() -> Result<(), Box<dyn Error>> {
+    use drover_client::presentation::work::{self, Rhythm};
+    let mut s = board()?;
+    let fix = board::pick_queue_entry(&s.queue, "atlas", 1).ok_or("missing fix")?;
+    let active = work::queue_status(&s, fix, false, true);
+    assert!(active.moving);
+    assert_eq!(active.phase.rhythm, Rhythm::Wave);
+    assert!(!work::queue_status(&s, fix, false, false).moving);
+    let ask = board::pick_queue_entry(&s.queue, "atlas", 4).ok_or("missing request")?;
+    let waiting = work::queue_status(&s, ask, false, true);
+    assert_eq!(waiting.label, "Needs you");
+    assert_eq!(waiting.reason, None);
+    assert!(!waiting.moving);
+    assert_eq!(work::phase("review").rhythm, Rhythm::Breathe);
+    assert_eq!(work::phase("merged").cycle_ms, 0);
+    assert_eq!(work::brief_refs(&[10, 11, 12, 13]), "#10, #11 +2");
+    let mut q = s
+        .queue
+        .iter()
+        .find(|q| q.waiting.as_deref() == Some("checks running"))
+        .ok_or("no check")?
+        .clone();
+    q.head_sha = Some("current".into());
+    let mut ev = s.events.first().ok_or("no event")?.clone();
+    ev.repo = q.repo.clone();
+    ev.issue = Some(q.issue);
+    ev.kind = "checks-started".into();
+    ev.data = serde_json::json!({"head_sha":"other"});
+    s.events = vec![ev.clone()];
+    assert_eq!(work::queue_status(&s, &q, true, true).started, None);
+    ev.seq += 1;
+    ev.data = serde_json::json!({"head_sha":"current"});
+    s.events.push(ev.clone());
+    let active = work::queue_status(&s, &q, true, true);
+    assert_eq!(active.phase.rhythm, Rhythm::Steps);
+    assert_eq!(active.started, Some(ev.ts));
+    ev.kind = "checks-pass".into();
+    ev.seq += 1;
+    s.events.push(ev);
+    assert_eq!(work::queue_status(&s, &q, true, true).started, None);
+    assert_eq!(work::queue_status(&s, &q, true, false).started, None);
+    Ok(())
 }

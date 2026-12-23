@@ -26,6 +26,6 @@ explicit, and old requests cannot silently replace the active sheet.
 | `crates/drover-ffi` | Thin UniFFI `0.33.0` bridge exposing typed `DroverFfiClient` state, write actions, `SseDecoder`, and async `BoardListener` callbacks to Swift 6. |
 | `scripts/build-apple-ffi.sh` | Builds `DroverFFIRust.xcframework` and generates `drover_ffi.swift` bindings via `uniffi-bindgen`. |
 | `apple/DroverFFI` | Swift 6 package wrapping `DroverFFIRust.xcframework` and `drover_ffi.swift` with Swift Testing smoke tests. |
-| `apple/Sources/DroverUI` | Thin `@Observable` SwiftUI (Liquid Glass) iPhone, iPad, and macOS views over `DroverFFI` covering the board tabs and sheets (Queue + `done 24h`, Events + inline PR diffs, Lanes + live logs, Ops + scheduled/ratchet job rows, metrics, run times, individual job execution, and Setup gaps, instant Ask cards, Limits & usage `5h`/`7d` meters, System, Light and Dark, Keychain credentials, and `UserNotifications`). |
+| `apple/Sources/DroverUI` | Thin `@Observable` SwiftUI (Liquid Glass) iPhone, iPad, and macOS views over `DroverFFI` covering the board tabs and sheets (Queue + `done 24h`, Events + inline PR diffs, Lanes + live logs, Queue’s Jobs sheet with scheduled/ratchet job rows, metrics, run times, individual job execution, and Setup gaps, instant Ask cards, Limits & usage `5h`/`7d` meters, System, Light and Dark, Keychain credentials, and `UserNotifications`). |
 | `apple/App/Drover.xcodeproj` | Universal iPhone, iPad, and macOS app target plus `scripts/testflight.sh` and `.github/workflows/testflight.yml`. |
 

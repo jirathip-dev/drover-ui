@@ -8,24 +8,9 @@ struct LanesView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Metrics.row) {
-                AskStripView(model: model)
-                if let status = model.snapshot.status, status.heavy.max > 0 || !status.accounts.isEmpty {
-                    HostQuotaStrip(status: status) { model.showLimits = true }
-                        .padding(.horizontal, Metrics.sheet)
-                }
-                if !model.repos.isEmpty { RepoPillBar(model: model) }
                 HStack {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass").foregroundStyle(look.palette.mute)
-                        TextField("Filter lanes, models or repos", text: $model.searchText)
-                            .textFieldStyle(.plain).autocorrectionDisabled()
-                        if !model.searchText.isEmpty {
-                            Button("Clear", systemImage: "xmark.circle.fill") { model.searchText = "" }
-                                .labelStyle(.iconOnly)
-                        }
-                    }
-                    .font(.subheadline).padding(10)
-                    .background(look.palette.card, in: .rect(cornerRadius: 10))
+                    RepoPicker(model: model)
+                    BoardSearch(model: model, prompt: "Filter lanes or models")
                     Menu {
                         Button("Drive now", systemImage: "play") {
                             Task { await model.drive(repo: model.selectedRepo) }
@@ -79,7 +64,7 @@ struct LaneRowCard: View {
         Button { model.selectedLane = lane } label: {
             LaneHeading(lane: lane, model: model)
                 .padding(.bottom, Metrics.row)
-                .overlay(alignment: .bottom) { Divider().overlay(look.palette.line) }
+                .overlay(alignment: .bottom) { RowRule() }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -105,42 +90,53 @@ struct LaneRowCard: View {
 
 struct LaneHeading: View {
     @Environment(\.look) private var look
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
     let lane: FfiLaneInfo
     let model: BoardModel
     var expanded = false
     private var row: FfiLaneRow? { model.presentation(for: lane) }
+
+    private func fields(_ row: FfiLaneRow, compact: Bool) -> some View {
+        let items = row.details.filter { field in
+            expanded || (!field.detailOnly && (!compact || field.icon != nil || field.tone != .muted))
+        }
+        return ForEach(Array(items.enumerated()), id: \.offset) { _, field in
+            HStack(spacing: 3) {
+                if let icon = field.icon {
+                    Image(systemName: icon.symbol).accessibilityHidden(true)
+                }
+                Text(verbatim: field.label).monospacedDigit()
+            }
+            .foregroundStyle(field.tone.color(look.palette))
+            .layoutPriority(field.tone == .muted ? 0 : 1)
+        }
+    }
+
     private var tint: Color {
-        (row?.tone ?? (lane.isLive ? .ok : .muted)).color(look.palette)
+        if let row, row.moving { return row.phase.tone.color(look.palette) }
+        return (row?.tone ?? (lane.isLive ? .ok : .muted)).color(look.palette)
     }
 
     var body: some View {
         HStack(alignment: .top, spacing: Metrics.inline) {
-            WorkSignal(model: model, moving: row?.moving == true)
+            WorkSignal(model: model, moving: row?.moving == true, style: row?.phase)
                 .foregroundStyle(tint).frame(width: 14, height: 21)
             VStack(alignment: .leading, spacing: 6) {
-                RowTitle(title: row?.title ?? lane.name, state: row?.state ?? lane.state, tone: tint,
+                RowTitle(title: row?.title ?? lane.name, state: row?.moving == true && !expanded ? "" : row?.state ?? lane.state, tone: tint,
                          age: lane.since.map { Formatting.relativeAge(from: $0, now: model.referenceNow) } ?? "",
-                         expanded: expanded)
+                         expanded: expanded, reference: row?.reference ?? "")
                 if let row {
-                    FieldLine {
-                        if !row.reference.isEmpty {
-                            Text(row.reference).foregroundStyle(look.palette.link)
-                        }
-                        ForEach(Array(row.details.enumerated()), id: \.offset) { _, field in
-                            HStack(spacing: 3) {
-                                if let icon = field.icon {
-                                    Image(systemName: icon.symbol).accessibilityHidden(true)
-                                }
-                                Text(verbatim: field.label).monospacedDigit()
-                            }
-                            .foregroundStyle(field.tone.color(look.palette))
-                        }
+                    if !expanded && sizeClass == .compact && !typeSize.isAccessibilitySize {
+                        HStack(spacing: Metrics.inline) { fields(row, compact: true) }
+                            .font(.footnote).lineLimit(1)
+                    } else {
+                        FieldLine { fields(row, compact: false) }.font(.footnote)
                     }
-                    .font(.footnote)
                     if let reason = row.reason {
                         Label(reason, systemImage: "exclamationmark.circle")
                             .foregroundStyle(look.palette.amber).font(.footnote)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(expanded ? nil : 1)
                     }
                 } else {
                     // Offline previews predate presentation records.

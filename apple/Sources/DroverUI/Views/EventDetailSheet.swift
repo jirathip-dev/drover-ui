@@ -47,7 +47,7 @@ internal struct EventDetailSheet: View {
                             if let verdict = parsed.verdict {
                                 TagBadge(text: verdict, tone: parsed.verdictTone, filled: true)
                             }
-                            Text(summary)
+                            ActivityText(summary)
                                 .ui(14, .regular, look)
                                 .foregroundStyle(look.palette.foreground)
                                 .textSelection(.enabled)
@@ -55,7 +55,7 @@ internal struct EventDetailSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.bottom, Metrics.row)
-                        .overlay(alignment: .bottom) { Divider().overlay(look.palette.line) }
+                        .overlay(alignment: .bottom) { RowRule() }
                     } else if let verdict = parsed.verdict {
                         TagBadge(text: verdict, tone: parsed.verdictTone, filled: true)
                     }
@@ -63,14 +63,14 @@ internal struct EventDetailSheet: View {
                     if let answer = parsed.answer {
                         VStack(alignment: .leading, spacing: 6) {
                             if let question = parsed.question {
-                                Text(question)
+                                ActivityText(question)
                                     .ui(13, .medium, look)
                                     .foregroundStyle(look.palette.mute)
                             }
                             HStack(spacing: 6) {
                                 Image(systemName: "checkmark.circle.fill")
                                     .foregroundStyle(look.palette.green)
-                                Text(answer)
+                                ActivityText(answer)
                                     .ui(14, .semibold, look)
                                     .foregroundStyle(look.palette.foreground)
                             }
@@ -97,7 +97,7 @@ internal struct EventDetailSheet: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.bottom, Metrics.row)
-                        .overlay(alignment: .bottom) { Divider().overlay(look.palette.line) }
+                        .overlay(alignment: .bottom) { RowRule() }
                     }
 
                     if !parsed.facts.isEmpty {
@@ -121,7 +121,7 @@ internal struct EventDetailSheet: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.bottom, Metrics.row)
-                        .overlay(alignment: .bottom) { Divider().overlay(look.palette.line) }
+                        .overlay(alignment: .bottom) { RowRule() }
                     }
 
                     if let prNum = parsed.prNumber {
@@ -142,7 +142,7 @@ internal struct EventDetailSheet: View {
                     .foregroundStyle(look.palette.mute)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.bottom, Metrics.row)
-                    .overlay(alignment: .bottom) { Divider().overlay(look.palette.line) }
+                    .overlay(alignment: .bottom) { RowRule() }
                 }
                 .padding(16)
             }
@@ -179,7 +179,7 @@ internal struct EventDetailSheet: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.bottom, Metrics.row)
-        .overlay(alignment: .bottom) { Divider().overlay(look.palette.line) }
+        .overlay(alignment: .bottom) { RowRule() }
     }
 
     private var actionBar: some View {
@@ -261,6 +261,10 @@ internal struct EventDetailSheet: View {
                     .foregroundStyle(look.palette.mute)
             }
 
+            if let body = prInfo?.body, !body.isEmpty {
+                DisclosureGroup("PR description") { ActivityText(body) }
+            }
+
             if showDiff {
                 if loadingDiff {
                     ProgressView("Loading PR diff…").mono(12)
@@ -273,7 +277,7 @@ internal struct EventDetailSheet: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.bottom, Metrics.row)
-        .overlay(alignment: .bottom) { Divider().overlay(look.palette.line) }
+        .overlay(alignment: .bottom) { RowRule() }
     }
 
     private func loadPrMetadataIfNeeded() async {

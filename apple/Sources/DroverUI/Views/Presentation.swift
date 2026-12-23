@@ -43,6 +43,12 @@ extension FfiIcon {
         case .settings: "gearshape"
         case .copy: "doc.on.doc"
         case .graph: "point.3.connected.trianglepath.dotted"
+        case .fix: "wrench"
+        case .review: "eye"
+        case .merge: "arrow.triangle.merge"
+        case .inbox: "tray"
+        case .code: "chevron.left.forwardslash.chevron.right"
+        case .jobs: "clock"
         case .repo: "book.closed"
         case .search: "magnifyingglass"
         }
@@ -123,34 +129,78 @@ struct WorkSignal: View {
     @Environment(\.look) private var look
     let model: BoardModel
     let moving: Bool
-    var showIdleDot = true
+    var style: FfiPhase?
+    var showIcon = false
 
     var body: some View {
         Group {
-            if moving {
+            if moving && style?.cycleMs != 0 {
                 TimelineView(.periodic(from: .now, by: 3)) { tick in
                     if model.fresh(at: tick.date) {
-                        bars(!reduce && phase == .active && !look.still)
+                        active(animate: !reduce && phase == .active && !look.still)
                     } else { idle }
                 }
             } else { idle }
-        }.accessibilityHidden(true)
+        }
+        .frame(width: 16, height: 18)
+        .accessibilityHidden(true)
     }
 
     @ViewBuilder private var idle: some View {
-        if showIdleDot { Circle().frame(width: 7, height: 7) }
+        if showIcon { icon } else { Circle().frame(width: 7, height: 7) }
     }
 
-    private func bars(_ animate: Bool) -> some View {
+    private var icon: some View {
+        Image(systemName: style?.icon.symbol ?? FfiIcon.queue.symbol)
+            .font(.system(size: 15, weight: .medium))
+    }
+
+    private func active(animate: Bool) -> some View {
         TimelineView(.animation(minimumInterval: 1 / 20, paused: !animate)) { clock in
-            let t = clock.date.timeIntervalSinceReferenceDate * 1000 / Metrics.cycleMilliseconds
-            HStack(spacing: 2) {
-                ForEach(0..<3, id: \.self) { i in
-                    let wave = sin((t - Double(i) / 3) * 2 * Double.pi)
-                    Capsule().frame(width: 2.5, height: animate ? 9 + 4 * wave : (i == 1 ? 13 : 7))
+            let cycle = style.map { Double($0.cycleMs) } ?? Metrics.cycleMilliseconds
+            let t = (clock.date.timeIntervalSinceReferenceDate * 1000 / max(1, cycle)).truncatingRemainder(dividingBy: 1)
+            if showIcon {
+                movingIcon(t, animate: animate)
+            } else {
+                HStack(spacing: 2) {
+                    ForEach(0..<3, id: \.self) { i in
+                        Capsule().frame(width: 2.5, height: animate ? height(i, t) : (i == 1 ? 13 : 7))
+                    }
                 }
-            }.frame(width: 14, height: 14)
+            }
         }
+    }
+
+    @ViewBuilder private func movingIcon(_ t: Double, animate: Bool) -> some View {
+        let wave = cos(t * 2 * Double.pi)
+        if !animate { icon }
+        else if style?.rhythm == .steps {
+            let rise = min(1, min(t, 1 - t) * 4)
+            icon.offset(y: -rise).opacity(0.55 + rise * 0.45)
+        } else if style?.rhythm == .breathe {
+            icon.opacity(0.775 - 0.225 * wave)
+        } else {
+            icon.rotationEffect(.degrees(-9 * wave)).opacity(0.84 - wave * 0.16)
+        }
+    }
+
+    private func height(_ i: Int, _ t: Double) -> CGFloat {
+        let offset: Double = switch style?.rhythm ?? .wave {
+        case .wave: Double(i) / 3
+        case .steps: Double(i) / 7.5
+        case .breathe: i == 1 ? 0.5 : 0
+        }
+        let wave = -cos((t - offset) * 2 * Double.pi)
+        return 8 + 4 * (style?.rhythm == .steps ? min(1, max(-1, wave * 2)) : wave)
+    }
+}
+
+struct RowRule: View {
+    @Environment(\.look) private var look
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        look.palette.line.frame(height: 1 / scale).allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 
@@ -161,25 +211,39 @@ struct RowTitle: View {
     let tone: Color
     var age: String = ""
     var expanded = false
+    var reference = ""
+
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: Metrics.inline) {
-                label.layoutPriority(1)
-                Spacer(minLength: 2)
-                status.fixedSize()
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 3) { label; status }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: Metrics.inline) {
+                    label.frame(maxWidth: .infinity, alignment: .leading)
+                    status.fixedSize()
+                }
             }
-            VStack(alignment: .leading, spacing: 3) { label; status }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var label: some View {
-        Text(verbatim: title).font(.body.weight(.medium)).foregroundStyle(look.palette.foreground)
-            .lineLimit(expanded ? nil : 2).fixedSize(horizontal: false, vertical: true)
+        Group {
+            if reference.isEmpty {
+                Text(verbatim: title).fontWeight(.medium)
+            } else {
+                Text("\(Text(verbatim: reference).bold())  \(Text(verbatim: title))")
+            }
+        }
+        .font(.body)
+        .foregroundStyle(look.palette.foreground)
+        .lineLimit(expanded || typeSize.isAccessibilitySize ? nil : 1)
+        .fixedSize(horizontal: false, vertical: true)
     }
     private var status: some View {
         HStack(spacing: 6) {
-            Text(state).foregroundStyle(tone)
+            if !state.isEmpty { Text(state).foregroundStyle(tone) }
             if !age.isEmpty { Text(age).monospacedDigit().foregroundStyle(look.palette.mute) }
         }.font(.caption.weight(.medium))
     }

@@ -601,6 +601,7 @@ pub fn issue_verdicts<'a>(
             ts: q.map_or(0, |item| item.updated_at),
         });
     }
+    out.sort_by_key(|v| std::cmp::Reverse(v.ts));
     out
 }
 
@@ -859,7 +860,7 @@ pub fn parse_lane_transcript(tail: &str) -> Vec<TranscriptLine> {
     let mut in_fence = false;
     for raw in tail.lines() {
         let trimmed = raw.trim_start();
-        if trimmed.starts_with("```") {
+        if trimmed.starts_with("```") && (in_fence || super::transcript::fence_open(raw).is_some()) {
             in_fence = !in_fence;
             continue;
         }
@@ -914,7 +915,7 @@ pub enum QueueSegment<'a> {
 }
 
 #[must_use]
-pub fn queue_ranks(queue: &[QueueEntry], repo_filter: &str) -> HashMap<String, usize> {
+pub fn queue_order(queue: &[QueueEntry], repo_filter: &str) -> Vec<usize> {
     let mut waiting: Vec<(usize, &QueueEntry)> = queue
         .iter()
         .enumerate()
@@ -925,10 +926,16 @@ pub fn queue_ranks(queue: &[QueueEntry], repo_filter: &str) -> HashMap<String, u
         })
         .collect();
     waiting.sort_by_key(|&(idx, q)| (q.position, idx));
-    waiting
+    waiting.into_iter().map(|(i, _)| i).collect()
+}
+
+#[must_use]
+pub fn queue_ranks(queue: &[QueueEntry], repo_filter: &str) -> HashMap<String, usize> {
+    queue_order(queue, repo_filter)
         .into_iter()
+        .filter_map(|idx| queue.get(idx))
         .enumerate()
-        .map(|(k, (_, q))| (queue_key(&q.repo, q.issue), k + 1))
+        .map(|(k, q)| (queue_key(&q.repo, q.issue), k + 1))
         .collect()
 }
 

@@ -166,7 +166,7 @@ pub fn pr_wait(s: &BoardSnapshot, q: &QueueEntry) -> bool {
         && (q.pr_draft || wait_reason(q).is_some() || !dependencies(s, q).pending.is_empty())
 }
 
-fn running_checks(text: &str) -> bool {
+pub(super) fn running_checks(text: &str) -> bool {
     matches!(text, "checks running" | "running checks" | "checks in progress")
 }
 
@@ -202,16 +202,30 @@ pub struct LaneField {
     pub label: String,
     pub tone: Tone,
     pub icon: Option<Icon>,
+    pub detail_only: bool,
 }
 impl LaneField {
     fn new(label: String, tone: Tone, icon: Option<Icon>) -> Self {
-        Self { label, tone, icon }
+        Self {
+            label,
+            tone,
+            icon,
+            detail_only: false,
+        }
+    }
+
+    fn resource(label: String) -> Self {
+        Self {
+            detail_only: true,
+            ..Self::new(label, Tone::Muted, None)
+        }
     }
 }
 
 /// Names and tones are carried together. Output never depends on badge order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaneRow {
+    pub phase: super::work::Phase,
     pub title: String,
     pub reference: String,
     pub state: String,
@@ -245,7 +259,9 @@ pub fn lane_row(s: &BoardSnapshot, lane: &LaneInfo, fresh: bool) -> LaneRow {
     let group = classify_lane(lane, q, ask.is_some());
     let held = super::board::lane_hold(q);
     let reason = ask.map(|a| a.question.clone()).or_else(|| held.map(str::to_owned));
+    let phase = super::work::lane_phase(lane, q);
     let moving = fresh
+        && phase.cycle_ms > 0
         && !paused
         && lane.exit.is_none()
         && group != LaneGroup::Needs
@@ -254,11 +270,19 @@ pub fn lane_row(s: &BoardSnapshot, lane: &LaneInfo, fresh: bool) -> LaneRow {
         && q.is_none_or(|entry| !entry.stage.is_terminal() && entry.stage != IssueStage::Parked);
     let details = lane_details(lane, q);
     LaneRow {
+        phase,
         title: issue
             .map(|i| i.title.as_str())
             .or_else(|| q.and_then(|entry| entry.title.as_deref()))
             .filter(|t| !t.is_empty())
-            .unwrap_or(&lane.name)
+            .or_else(|| {
+                s.jobs
+                    .iter()
+                    .flatten()
+                    .find(|j| j.active_lane.as_ref() == Some(&lane.name))
+                    .map(|j| j.job.as_str())
+            })
+            .unwrap_or_else(|| if target.is_some() { "" } else { &lane.name })
             .to_owned(),
         reference: target.map_or_else(|| lane.repo.clone().unwrap_or_default(), |(r, n)| queue_key(r, n)),
         state: if group == LaneGroup::Needs && reason.is_some() {
@@ -297,10 +321,16 @@ fn lane_details(lane: &LaneInfo, q: Option<&QueueEntry>) -> Vec<LaneField> {
         None => "",
     };
     if !role.is_empty() {
-        details.push(LaneField::new(role.into(), Tone::Purple, None));
+        details.push(LaneField::new(role.into(), super::work::phase(role).tone, None));
     }
     if let Some(stage) = q.map(|v| v.stage.as_str()).filter(|stage| *stage != role) {
-        details.push(LaneField::new(stage.into(), Tone::Muted, None));
+        details.push(LaneField {
+            detail_only: !role.is_empty(),
+            ..LaneField::new(stage.into(), super::work::phase(stage).tone, None)
+        });
+    }
+    if let Some((pr, _)) = lane_pr(lane, q) {
+        details.push(LaneField::new(format!("PR #{pr}"), Tone::Accent, Some(Icon::Pull)));
     }
     let account = lane.account.as_deref().unwrap_or_default().trim();
     let provider = super::provider_short(lane.acp.as_deref().unwrap_or_default().trim());
@@ -314,22 +344,19 @@ fn lane_details(lane: &LaneInfo, q: Option<&QueueEntry>) -> Vec<LaneField> {
         details.push(LaneField::new(identity, Tone::Muted, Some(glyph)));
     }
     if let Some(model) = &lane.model {
-        details.push(LaneField::new(model.clone(), Tone::Cyan, None));
+        details.push(LaneField::new(model.clone(), Tone::Muted, None));
     }
     if let Some(effort) = lane.effort.as_ref().filter(|s| !s.is_empty()) {
         details.push(LaneField::new(effort.clone(), Tone::Muted, None));
-    }
-    if let Some((pr, _)) = lane_pr(lane, q) {
-        details.push(LaneField::new(format!("PR #{pr}"), Tone::Accent, Some(Icon::Pull)));
     }
     if let Some(tok) = lane.tok_s.filter(|&tok| tok > 0) {
         details.push(LaneField::new(fmt_tok_s(tok), Tone::Muted, None));
     }
     if let Some(rss) = lane.rss_bytes.filter(|&rss| rss > 0) {
-        details.push(LaneField::new(fmt_bytes(rss), Tone::Muted, None));
+        details.push(LaneField::resource(fmt_bytes(rss)));
     }
     if let Some(cpu) = lane.cpu_pct {
-        details.push(LaneField::new(format!("{cpu}% CPU"), Tone::Muted, None));
+        details.push(LaneField::resource(format!("{cpu}% CPU")));
     }
     if let Some(code) = lane.exit {
         details.push(LaneField::new(

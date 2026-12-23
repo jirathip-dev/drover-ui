@@ -1,62 +1,141 @@
 import DroverFFI
 import SwiftUI
 
-/// Each edge reads from prerequisite to dependent. Focus either end to see incoming and outgoing work.
-struct QueueGraph: View {
+struct QueueRows: View {
     @Environment(\.look) private var look
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    let entries: [FfiQueueEntry]
     let model: BoardModel
+    let groupEpics: Bool
+    let graph: Bool
     @State private var focus: String?
+    @State private var folded: Set<String> = []
 
-    private var all: [FfiEdge] {
-        (model.snapshot.presentation?.graph ?? []).filter { edge in
-            model.selectedRepo == nil || edge.repo == model.selectedRepo
+    private enum Line {
+        case section(String, Int)
+        case epic(String, Int, String)
+        case issue(FfiQueueEntry)
+        var key: String {
+            if case let .issue(entry) = self { entry.id } else { "" }
         }
+        var id: String {
+            switch self {
+            case .section(let name, _): "section-" + name
+            case .epic(_, _, let id): id
+            case .issue(let entry): entry.id
+            }
+        }
+    }
+
+    private var lines: [Line] {
+        let labels = groupEpics ? model.epicNames : [:]
+        let active = Set((model.snapshot.presentation?.entries ?? []).filter(\.inProgress).map { "\($0.repo)#\($0.issue)" })
+        let sections = Dictionary(grouping: entries) { active.contains($0.id) }
+        var result: [Line] = []
+        for current in [true, false] {
+            guard var rows = sections[current] else { continue }
+            let name = current ? "In progress" : "Queued"
+            result.append(.section(name, rows.count))
+            if !current { rows.sort { $0.position < $1.position } }
+            let groups = Dictionary(grouping: rows) { labels[$0.id] ?? "" }
+            var seen: Set<String> = []
+            for row in rows {
+                guard let slug = labels[row.id], let items = groups[slug] else {
+                    result.append(.issue(row))
+                    continue
+                }
+                guard seen.insert(slug).inserted else { continue }
+                result.append(.epic(slug, items.count, name + "-" + slug))
+                if !folded.contains(slug) { result.append(contentsOf: items.map(Line.issue)) }
+            }
+        }
+        return result
     }
 
     var body: some View {
-        let edges = all.filter { e in
-            focus == nil || focus == key(e.repo, e.prerequisite) || focus == key(e.repo, e.dependent)
-        }
-        VStack(alignment: .leading, spacing: Metrics.inline) {
-            HStack {
-                Text("Prerequisite → Dependent").font(.subheadline.weight(.semibold))
-                Spacer()
-                if focus != nil { Button("Clear") { focus = nil } }
-            }
-            if edges.isEmpty {
-                Text("No pending dependencies").font(.footnote).foregroundStyle(look.palette.mute)
-            }
-            ForEach(edges, id: \.self) { edge in
-                HStack {
-                    node(edge.repo, edge.prerequisite)
-                    Image(systemName: "arrow.right").foregroundStyle(look.palette.mute)
-                    node(edge.repo, edge.dependent)
-                }
-            }
-            if let focus, let item = model.snapshot.queue.first(where: { key($0.repo, $0.issue) == focus }) {
-                Button { model.selectedQueueItem = item } label: {
-                    Label(item.title ?? focus, systemImage: "arrow.up.right.square")
-                        .multilineTextAlignment(.leading).font(.subheadline)
-                }.foregroundStyle(look.palette.link)
+        let rows = lines
+        let keys = rows.map(\.key)
+        let rails = queueRails(keys: keys, edges: graph ? model.snapshot.presentation?.graph ?? [] : [],
+                               focus: focus, compact: sizeClass == .compact)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(zip(rows, rails)), id: \.0.id) { line, rail in
+                content(line)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.trailing, CGFloat(rail.width))
+                    .background(rail.focused ? look.palette.link.opacity(0.09) : Color.clear)
+                    .overlay(alignment: .trailing) {
+                        if rail.width > 0 {
+                            DependencyRail(rail: rail, key: line.key) { focus = rail.focused ? nil : line.key }
+                        }
+                    }
             }
         }
-        .onChange(of: model.selectedRepo) { focus = nil }
-        .onChange(of: all) {
-            if let selection = focus, !all.contains(where: {
-                key($0.repo, $0.prerequisite) == selection || key($0.repo, $0.dependent) == selection
-            }) { focus = nil }
-        }
+        .onChange(of: keys) { focus = nil }
+        .onChange(of: graph) { focus = nil }
     }
 
-    private func key(_ name: String, _ number: UInt64) -> String { "\(name)#\(number)" }
+    @ViewBuilder private func content(_ line: Line) -> some View {
+        switch line {
+        case .section(let name, let count):
+            Text("\(name) · \(count)").font(.subheadline.weight(.medium))
+                .foregroundStyle(look.palette.mute).padding(.vertical, Metrics.inline).accessibilityAddTraits(.isHeader)
+        case .epic(let slug, let count, _):
+            Button {
+                if !folded.insert(slug).inserted { folded.remove(slug) }
+            } label: {
+                Label("\(slug) · \(model.epicProgressLabel(slug, visible: count))", systemImage: folded.contains(slug) ? "chevron.right" : "chevron.down")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(look.palette.purple).frame(minHeight: 44)
+            }
+        case .issue(let entry):
+            QueueRowCard(entry: entry, model: model)
+        }
+    }
+}
 
-    private func node(_ name: String, _ number: UInt64) -> some View {
-        let ref = key(name, number)
-        return Button { focus = focus == ref ? nil : ref } label: {
-            Text(ref).font(.footnote.weight(.medium)).foregroundStyle(look.palette.link)
-                .frame(maxWidth: .infinity, minHeight: 40)
-                .background(focus == ref ? look.palette.link.opacity(0.15) : look.palette.card, in: .rect(cornerRadius: 9))
-        }.buttonStyle(.plain).accessibilityAddTraits(focus == ref ? .isSelected : [])
+private struct DependencyRail: View {
+    @Environment(\.look) private var look
+    let rail: FfiRailRow
+    let key: String
+    let toggle: () -> Void
+
+    var body: some View {
+        let palette = look.palette
+        Canvas { context, size in
+            let y = size.height / 2
+            for track in rail.tracks {
+                let x = CGFloat(track.x)
+                var path = Path()
+                if track.stroke == .through || track.stroke == .fork {
+                    path.move(to: CGPoint(x: x, y: 0))
+                    path.addLine(to: CGPoint(x: x, y: size.height))
+                    if track.stroke == .fork {
+                        path.move(to: CGPoint(x: 7, y: y))
+                        path.addLine(to: CGPoint(x: x, y: y))
+                    }
+                } else {
+                    let up = track.stroke == .up
+                    path.move(to: CGPoint(x: 7, y: y))
+                    path.addLine(to: CGPoint(x: x - 5, y: y))
+                    path.addQuadCurve(to: CGPoint(x: x, y: y + (up ? -5 : 5)), control: CGPoint(x: x, y: y))
+                    path.addLine(to: CGPoint(x: x, y: up ? 0 : size.height))
+                }
+                context.stroke(path, with: .color(track.tone.color(palette).opacity(track.dim ? 0.16 : 0.65)), lineWidth: 1.5)
+            }
+            if rail.node {
+                let dot = Path(ellipseIn: CGRect(x: 3, y: y - 4, width: 8, height: 8))
+                context.fill(dot, with: .color(rail.focused ? palette.link : rail.blocked ? palette.background : palette.mute))
+                if rail.blocked { context.stroke(dot, with: .color(palette.amber), lineWidth: 1.6) }
+            }
+        }
+        .frame(width: CGFloat(rail.width))
+        .accessibilityHidden(true)
+        .overlay {
+            if rail.node {
+                Button(action: toggle) { Color.clear.contentShape(Rectangle()) }
+                    .buttonStyle(.plain).accessibilityLabel("Highlight dependencies of \(key)")
+                    .accessibilityAddTraits(rail.focused ? .isSelected : [])
+            }
+        }
     }
 }
 
@@ -125,6 +204,6 @@ private struct PullAction: View {
             }.font(.subheadline).tint(look.palette.link)
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, Metrics.row)
-        .overlay(alignment: .bottom) { Divider().overlay(look.palette.line) }
+        .overlay(alignment: .bottom) { RowRule() }
     }
 }

@@ -4,7 +4,6 @@ import SwiftUI
 
 internal struct IssueDetailSheet: View {
     @Environment(\.look) private var look
-    @Environment(\.dismiss) private var dismiss
     let entry: FfiQueueEntry
     let model: BoardModel
 
@@ -15,6 +14,11 @@ internal struct IssueDetailSheet: View {
     @State private var showDiff = false
     @State private var removing = false
     @State private var edited = false
+    @State private var lane: FfiLaneInfo?
+    @State private var requests = false
+    private var busy: Bool {
+        ["queue", "park", "rm", "blk"].contains { model.busyIDs.contains("\($0):\(entry.id)") }
+    }
     @State private var original: [UInt64]
 
     internal init(entry: FfiQueueEntry, model: BoardModel) {
@@ -33,21 +37,35 @@ internal struct IssueDetailSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     headerCard
-                    workflowBar
+                    let verdicts = model.presentation(for: liveEntry)?.verdicts ?? []
+                    let failed = verdicts.first?.tone == .bad
+                    if failed, let latest = verdicts.first { review(latest) }
                     if let context = issue?.body, !context.isEmpty {
-                        DisclosureGroup("Context") { ActivityText(blocks: activityBlocks(raw: context, lane: false, diff: false)) }
+                        Text("Description").font(.subheadline.weight(.medium)).foregroundStyle(look.palette.mute)
+                        ActivityText(context)
                     }
                     if active {
                         Divider()
-                        actionsCard
-                        if issue?.state != "closed" {
-                            blockersCard
+                        DisclosureGroup("Queue actions") {
+                            actionsCard.disabled(edited || busy)
+                            if issue?.state != "closed" { blockersCard.disabled(busy) }
                         }
                     } else {
                         Text("This item is no longer in the queue.").font(.footnote)
                     }
-                    if let prNumber = liveEntry.prNumber {
-                        prDiffCard(prNumber: prNumber)
+                    Divider()
+                    DisclosureGroup("Technical details") {
+                        technical
+                        workflowBar
+                        if let checks = model.presentation(for: liveEntry)?.checks { report(checks) }
+                        if let prNumber = liveEntry.prNumber { prDiffCard(prNumber: prNumber) }
+                    }
+                    let past = Array(verdicts.dropFirst(failed ? 1 : 0))
+                    if !past.isEmpty {
+                        Divider()
+                        DisclosureGroup("Review history · \(past.count)") {
+                            ForEach(Array(past.enumerated()), id: \.offset) { _, verdict in review(verdict) }
+                        }
                     }
                 }
                 .padding(16)
@@ -66,12 +84,45 @@ internal struct IssueDetailSheet: View {
                 if !edited { loadBlockers() }
             }
             .onChange(of: liveEntry.prNumber) { prDiffText = nil; showDiff = false; prError = nil }
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+            .modifier(SheetEdits(dirty: edited, pending: busy, label: "Done"))
+            .boardSheet(item: $lane, model: model) { LaneDetailSheet(lane: $0, model: model) }
+            .boardSheet(isPresented: $requests, model: model) { RequestsSheet(model: model) }
+        }
+    }
+
+    private func review(_ verdict: FfiVerdict) -> some View {
+        VStack(alignment: .leading, spacing: Metrics.inline) {
+            HStack {
+                Text(verdict.kind.replacingOccurrences(of: "-", with: " ").capitalized)
+                Text(verdict.verdict).foregroundStyle(verdict.tone.color(look.palette))
+                Spacer()
+                Text(Formatting.relativeAge(from: verdict.ts, now: model.referenceNow))
+                    .font(.caption).foregroundStyle(look.palette.mute)
+            }.font(.subheadline.weight(.medium))
+            if !verdict.body.isEmpty { ActivityText(verdict.body) }
+        }.padding(.vertical, Metrics.inline)
+    }
+
+    private func report(_ checks: FfiChecks) -> some View {
+        VStack(alignment: .leading, spacing: Metrics.inline) {
+            Text(checks.heading).fontWeight(.semibold).foregroundStyle(checks.tone.color(look.palette))
+            if !checks.summary.isEmpty { Text(checks.summary).foregroundStyle(look.palette.mute) }
+            ForEach(Array(checks.gates.enumerated()), id: \.offset) { _, gate in
+                HStack {
+                    Text(verbatim: gate.name).monospaced()
+                    Spacer()
+                    Text("\(gate.status) \(gate.time)").foregroundStyle(gate.tone.color(look.palette))
                 }
             }
-        }
+            if !checks.tail.isEmpty {
+                DisclosureGroup("Check output") {
+                    Button("Copy", systemImage: FfiIcon.copy.symbol) { Clipboard.copy(checks.tail) }
+                    ScrollView(.horizontal) {
+                        Text(verbatim: checks.tail).monospaced().textSelection(.enabled)
+                    }
+                }
+            }
+        }.font(.footnote).padding(.vertical, Metrics.row)
     }
 
     private var issue: FfiFleetIssue? {
@@ -89,10 +140,33 @@ internal struct IssueDetailSheet: View {
 
     private var headerCard: some View {
         let info = model.presentation(for: liveEntry)
-        let tint = info?.tone.color(look.palette) ?? liveEntry.stage.tone.color(in: look.palette)
+        let tint = info?.status.phase.tone.color(look.palette) ?? liveEntry.stage.tone.color(in: look.palette)
         return VStack(alignment: .leading, spacing: Metrics.inline) {
             RowTitle(title: liveEntry.title ?? issue?.title ?? entry.id,
                      state: liveEntry.prDraft ? "Draft" : liveEntry.stage.label, tone: tint, expanded: true)
+            FieldLine {
+                if let url = model.forgeLink(.issue, repo: liveEntry.repo, number: liveEntry.issue, url: liveEntry.issueUrl) {
+                    Link(destination: url) { Label("Issue #\(liveEntry.issue)", systemImage: "circle.dotted") }.foregroundStyle(look.palette.link)
+                }
+                if let number = liveEntry.prNumber,
+                   let url = model.forgeLink(.pull, repo: liveEntry.repo, number: number, url: liveEntry.prUrl) {
+                    Link(destination: url) { Label("PR #\(number)", systemImage: FfiIcon.pull.symbol) }.foregroundStyle(look.palette.link)
+                }
+            }.foregroundStyle(look.palette.mute).font(.footnote)
+            QueueReasons(model: model, entry: liveEntry)
+            if let info, info.checksRunning, info.status.moving, model.fresh(at: .now) {
+                let age = info.status.started.map { " · " + Formatting.relativeAge(from: $0, now: model.referenceNow) } ?? ""
+                Label("Checks running" + age, systemImage: info.status.phase.icon.symbol)
+                    .foregroundStyle(look.palette.cyan).font(.subheadline.weight(.medium))
+            }
+            if model.openAsks.contains(where: { $0.repo == entry.repo && $0.issue == entry.issue }) {
+                Button("Needs you", systemImage: FfiIcon.alert.symbol) { requests = true }.foregroundStyle(look.palette.amber)
+            }
+        }
+    }
+
+    private var technical: some View {
+        VStack(alignment: .leading, spacing: Metrics.inline) {
             FieldLine {
                 if liveEntry.isSpike { Text("Spike").foregroundStyle(look.palette.purple) }
                 if liveEntry.round > 0 {
@@ -103,15 +177,9 @@ internal struct IssueDetailSheet: View {
                     Text(verdict).foregroundStyle(Formatting.verdictTone(verdict).color(in: look.palette))
                 }
                 if let head = liveEntry.headSha { Text(Formatting.shortSha(head)).font(.system(.caption, design: .monospaced)) }
-                if let url = model.forgeLink(.issue, repo: liveEntry.repo, number: liveEntry.issue, url: liveEntry.issueUrl) {
-                    Link(destination: url) { Label("Issue #\(liveEntry.issue)", systemImage: "circle.dotted") }.foregroundStyle(look.palette.link)
-                }
-                if let number = liveEntry.prNumber,
-                   let url = model.forgeLink(.pull, repo: liveEntry.repo, number: number, url: liveEntry.prUrl) {
-                    Link(destination: url) { Label("PR #\(number)", systemImage: FfiIcon.pull.symbol) }.foregroundStyle(look.palette.link)
-                }
-            }.foregroundStyle(look.palette.mute).font(.footnote)
-            QueueReasons(model: model, entry: liveEntry, details: true)
+                if let lane = liveEntry.lane { Text(lane).monospaced() }
+                if let labels = issue?.labels, !labels.isEmpty { Text(labels.joined(separator: " · ")) }
+            }.font(.footnote).foregroundStyle(look.palette.mute)
             if !liveEntry.failedHeads.isEmpty {
                 DisclosureGroup("Failed revisions · \(liveEntry.failedHeads.count)") {
                     ForEach(liveEntry.failedHeads, id: \.self) { Text($0).font(.system(.caption, design: .monospaced)) }
@@ -133,9 +201,6 @@ internal struct IssueDetailSheet: View {
                     HStack(spacing: 3) {
                         if step.state == .done { Image(systemName: "checkmark") }
                         if step.state == .fail { Image(systemName: "xmark") }
-                        if step.state == .active {
-                            WorkSignal(model: model, moving: ui.checksRunning)
-                        }
                         Text(step.label)
                     }.foregroundStyle(color)
                 }
@@ -167,8 +232,7 @@ internal struct IssueDetailSheet: View {
             HStack(spacing: 8) {
                 if let lane = liveEntry.lane, !lane.isEmpty {
                     actionButton("Lane Logs", icon: "terminal", tone: .cyan) {
-                        dismiss()
-                        model.jumpToLane(named: lane)
+                        self.lane = model.snapshot.lanes.first { $0.name == lane }
                     }
                 }
                 actionButton("Remove", icon: "trash", tone: .bad) {
@@ -214,6 +278,10 @@ internal struct IssueDetailSheet: View {
                 Button("Save") {
                     let parsed = Formatting.parseBlockers(blockersText, excluding: liveEntry.issue)
                     guard active && original == liveEntry.blockedBy else { return }
+                    guard blockersText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !parsed.isEmpty else {
+                        model.showToast("Enter valid issue numbers or clear the field", tone: .warn)
+                        return
+                    }
                     Task {
                         await model.setBlockers(liveEntry, blockers: parsed)
                         if liveEntry.blockedBy == parsed { loadBlockers() }

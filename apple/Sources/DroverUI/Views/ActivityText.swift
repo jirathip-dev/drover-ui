@@ -6,11 +6,28 @@ struct ActivityText: View {
     @Environment(\.look) private var look
     let blocks: [FfiActivityBlock]
 
+    init(blocks: [FfiActivityBlock]) { self.blocks = blocks }
+
+    init(_ text: String, lane: Bool = false) {
+        blocks = activityBlocks(raw: text, lane: lane, diff: false)
+    }
+
     var body: some View {
         LazyVStack(alignment: .leading, spacing: Metrics.inline) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                ActivitySection(block: block)
-                    .id([String(index), block.kind, block.label, block.lines.first?.text ?? "", block.status])
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    if !block.marker.isEmpty {
+                        Text(verbatim: block.marker).foregroundStyle(look.palette.mute)
+                            .font(.subheadline).monospacedDigit()
+                    }
+                    ActivitySection(block: block)
+                }
+                .padding(.leading, block.quoted > 0 ? CGFloat(block.quoted) * 9 : 0)
+                .overlay(alignment: .leading) {
+                    if block.quoted > 0 { Rectangle().fill(look.palette.edge).frame(width: 2) }
+                }
+                .padding(.leading, CGFloat(block.indent) * 14)
+                .id([String(index), block.kind, block.label, block.lines.first?.text ?? "", block.status])
             }
         }.textSelection(.enabled)
     }
@@ -32,9 +49,17 @@ extension FfiActivityLine {
             case "macro", "link", "inline": colors.link
             default: base
             }
-            if span.ink == "inline" { part.font = .system(.footnote, design: .monospaced) }
+            if span.ink == "inline" {
+                part.font = .system(.footnote, design: .monospaced)
+                part.backgroundColor = colors.card
+            }
+            var intent: InlinePresentationIntent = []
+            if span.strong { intent.insert(.stronglyEmphasized) }
+            if span.emphasis { intent.insert(.emphasized) }
+            if span.strike { intent.insert(.strikethrough) }
+            if !intent.isEmpty { part.inlinePresentationIntent = intent }
             if let raw = span.link, let url = URL(string: raw), url.host != nil,
-               ["https", "http"].contains(url.scheme?.lowercased() ?? "") { part.link = url }
+               ["https", "http"].contains(url.scheme?.lowercased() ?? "") { part.link = url; part.foregroundColor = colors.link }
             result.append(part)
         }
         return result
@@ -77,12 +102,35 @@ private struct ActivitySection: View {
                     if longCommand { source }
                 }
             }.padding(.vertical, 4)
-        case "heading": prose.font(.headline).padding(.top, 5)
+        case "heading":
+            prose.font(block.label == "h1" ? .title3 : .headline).fontWeight(.semibold).padding(.top, 5)
+        case "rule": Divider().padding(.vertical, 5)
+        case "table": table
         case "error": Label { prose } icon: { Image(systemName: "exclamationmark.circle") }
                 .foregroundStyle(colors.red)
-        case "bullet": HStack(alignment: .firstTextBaseline) { Text("•"); prose }
-        case "quote": prose.padding(.leading, 10).overlay(alignment: .leading) { Rectangle().fill(colors.edge).frame(width: 2) }
         default: prose.font(.subheadline)
+        }
+    }
+
+    private var table: some View {
+        let count = max(1, block.columns.count)
+        return ScrollView(.horizontal) {
+            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+                ForEach(0..<(block.lines.count / count), id: \.self) { row in
+                    GridRow {
+                        ForEach(Array(block.columns.enumerated()), id: \.offset) { col, align in
+                            let cell = block.lines[row * count + col]
+                            Text(cell.styled(colors, base: colors.foreground))
+                                .font(.footnote.weight(cell.kind == "th" ? .semibold : .regular))
+                                .frame(maxWidth: 240, alignment: .leading)
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .gridColumnAlignment(align == "right" ? .trailing : align == "center" ? .center : .leading)
+                        }
+                    }.background(row.isMultiple(of: 2) ? colors.card : Color.clear)
+                }
+            }
+            .overlay { RoundedRectangle(cornerRadius: 5).stroke(colors.edge, lineWidth: 1) }
+            .padding(1)
         }
     }
 

@@ -32,16 +32,23 @@ token use. The captures need visual review for layout, clipping, text, and tap t
 
 - Verify compact top navigation on wide windows, phone bottom tabs, one Live indicator,
   and a readable title for the selected view. Keep native iOS glass. Check Reduce Motion.
-- Check Queue totals, rolling merge windows, hidden idle repos, paused repos, global asks
+- Check totals under Live, rolling merge windows, searchable active, idle and paused repos, global asks
   outside the current filter, PR holds, graph focus and epic grouping separately. Historical
   prerequisites must not be shown as active blockers. Check both untracked and draft PRs.
+- Check automatic single-repo Graph, manual overrides, filtering and rails through section headers.
+  Check dense graphs where a rail would cross another. Overflow endpoints remain selectable.
+  Check two-line Queue rows and short blocker lists. Verify per-phase motion on fresh work in Queue
+  and Lanes and static icons for backlog and merged items.
 - Check the issue sheet, blockers, diff, backlog, Spike, create, ask, image and confirmation states.
+  Confirm that outside click, Escape and native swipe affect just the top layer. Protect edits and
+  in-flight requests. Check that returning restores the previous filter and selection.
   Linking an existing PR requires confirmation and must not take an issue from an active lane.
 - Check event groups, search, paging, detail, raw payload, PR diff, failed and empty states.
-- Compare provider, account, model, effort, references, age, CPU, memory and throughput on Lanes.
+- Compare references, phase, age and PR on Lanes, and provider, account, model, effort, CPU, memory and throughput in detail.
   Check activity, raw text, copy, line count, manual refresh, graceful stop and kill confirmation.
   Scroll back in a busy transcript and verify that a pending refresh preserves the reading position.
   Only fresh running work and actual checks can move.
-- Check Ops, job details, setup, limits, settings, server connection, stale and error recovery.
+- Check Jobs from Queue, the selected repo first, scope of fleet actions, job details and return.
+  Check setup, limits, settings, server connection, stale and error recovery.
   Apple uses its own server and notification controls. Browser push and install behavior depend
   on browser support. Keep login material and real fleet contents out of captures and commits.
