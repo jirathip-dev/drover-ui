@@ -44,6 +44,8 @@ token use. The captures need visual review for layout, clipping, text, and tap t
   in-flight requests. Check that returning restores the previous filter and selection.
   Linking an existing PR requires confirmation and must not take an issue from an active lane.
 - Check event groups, search, paging, detail, raw payload, PR diff, failed and empty states.
+  A PR diff over the shared line limit shows whole-diff totals, how much is drawn and a link to the rest beside them.
+  The end of a long line stays reachable on a phone and in the smallest desktop window.
 - Compare references, phase, age and PR on Lanes, and provider, account, model, effort, CPU, memory and throughput in detail.
   Check activity, raw text, copy, line count, manual refresh, graceful stop and kill confirmation.
   Scroll back in a busy transcript and verify that a pending refresh preserves the reading position.

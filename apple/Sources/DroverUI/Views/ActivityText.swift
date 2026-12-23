@@ -9,7 +9,7 @@ struct ActivityText: View {
     init(blocks: [FfiActivityBlock]) { self.blocks = blocks }
 
     init(_ text: String, lane: Bool = false) {
-        blocks = activityBlocks(raw: text, lane: lane, diff: false)
+        blocks = activityBlocks(raw: text, lane: lane)
     }
 
     var body: some View {
@@ -158,6 +158,15 @@ private struct ActivitySection: View {
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var source: some View { ActivitySource(block: block) }
+}
+
+/// Source lines keep their own width, so a long one scrolls sideways inside its card.
+struct ActivitySource: View {
+    @Environment(\.look) private var look
+    let block: FfiActivityBlock
+    private var colors: Palette { look.palette }
+
     private func base(_ line: FfiActivityLine) -> Color {
         switch line.kind {
         case "del": colors.red
@@ -167,7 +176,7 @@ private struct ActivitySection: View {
         }
     }
 
-    private var source: some View {
+    var body: some View {
         ScrollView(.horizontal) {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(Array(block.lines.enumerated()), id: \.offset) { _, line in
@@ -175,7 +184,7 @@ private struct ActivitySection: View {
                     Text(line.spans.isEmpty ? AttributedString(" ") : line.styled(colors, base: color))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 10).padding(.vertical, 1)
-                        .background(["add", "del"].contains(line.kind) ? color.opacity(0.11) : .clear)
+                        .background { Rectangle().fill(["add", "del"].contains(line.kind) ? color.opacity(0.11) : .clear) }
                 }
             }
             .font(.system(.footnote, design: .monospaced))

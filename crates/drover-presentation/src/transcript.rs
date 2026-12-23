@@ -1,6 +1,6 @@
 mod markdown;
 
-use super::board::{DiffLineKind, classify_diff_lines};
+use super::board::{DiffLineKind, DiffSummary, classify_diff_lines};
 use super::highlight::{SyntaxLang, highlight_line};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -91,12 +91,28 @@ pub fn safe_link(raw: &str) -> Option<String> {
     (!host.is_empty() && !host.contains('@') && !raw.contains(unsafe_char)).then(|| raw.to_owned())
 }
 
+/// A pull request patch: totals for all of it and the lines a client draws.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Patch {
+    pub summary: DiffSummary,
+    pub block: Block,
+}
+
 #[must_use]
-pub fn diff(raw: &str) -> Block {
+pub fn patch(raw: &str) -> Patch {
+    let rows = classify_diff_lines(raw);
+    let summary = DiffSummary::new(&rows);
+    Patch {
+        summary,
+        block: diff(rows.split_at(summary.lines_shown).0),
+    }
+}
+
+fn diff(rows: &[(DiffLineKind, &str)]) -> Block {
     let mut lang = SyntaxLang::Plain;
-    let lines = classify_diff_lines(raw)
-        .into_iter()
-        .map(|(kind, text)| {
+    let lines = rows
+        .iter()
+        .map(|&(kind, text)| {
             if let Some(path) = text.strip_prefix("+++ ").or_else(|| text.strip_prefix("--- "))
                 && path != "/dev/null"
                 && matches!(kind, DiffLineKind::File | DiffLineKind::Meta)
@@ -118,7 +134,7 @@ pub fn diff(raw: &str) -> Block {
 }
 fn fence(lines: &[&str], tag: &str) -> Block {
     if matches!(tag, "diff" | "patch") {
-        return diff(&lines.join("\n"));
+        return diff(&classify_diff_lines(&lines.join("\n")));
     }
     let lang = SyntaxLang::from_path_or_tag(tag);
     Block {
@@ -223,7 +239,7 @@ pub fn parse(raw: &str, lane: bool) -> Vec<Block> {
             tool(title, rest)
         } else if line.starts_with("diff --git ") {
             let n = rest.iter().take_while(|s| patch_line(s)).count();
-            (diff(&it.split_at(n + 1).0.join("\n")), n)
+            (diff(&classify_diff_lines(&it.split_at(n + 1).0.join("\n"))), n)
         } else {
             it = it.split_at(fenced_lines(it).unwrap_or(1)).1;
             continue;
@@ -243,6 +259,7 @@ pub fn parse(raw: &str, lane: bool) -> Vec<Block> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::board::DIFF_LINE_LIMIT;
     use super::*;
     #[test]
     fn command_titles_fold_at_one_threshold() {
@@ -313,13 +330,50 @@ mod tests {
     }
     #[test]
     fn respects_real_diff_hunks() {
-        let b = diff("--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-old\n+let x = 2;");
+        let b = patch("--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-old\n+let x = 2;").block;
         assert!(
             b.lines
                 .iter()
                 .any(|l| l.kind == "add" && l.spans.iter().any(|s| s.ink == "keyword"))
         );
         assert!(b.lines.iter().any(|l| l.kind == "del" && l.text() == "-old"));
+    }
+    fn files(count: usize, body: usize) -> String {
+        let file = |n| {
+            let header =
+                format!("diff --git a/{n}.sql b/{n}.sql\n--- a/{n}.sql\n+++ b/{n}.sql\n@@ -1,2 +1,{body} @@\n");
+            [&header, "--- drop index\n-old\n", &"+++ add index\n".repeat(body)].concat()
+        };
+        (0..count).map(file).collect::<Vec<_>>().concat()
+    }
+    #[test]
+    fn a_patch_over_the_limit_keeps_full_totals_and_says_what_is_missing() {
+        let shown = patch(&files(80, 94));
+        assert_eq!(shown.block.lines.len(), DIFF_LINE_LIMIT);
+        assert_eq!(shown.summary.totals(), "80 files · +7520 −160");
+        assert_eq!(
+            shown.summary.notice().as_deref(),
+            Some("Showing 8 of 80 files, 800 of 8000 lines")
+        );
+        let single = patch(&files(1, DIFF_LINE_LIMIT)).summary;
+        assert_eq!(single.totals(), "1 file · +800 −2");
+        assert_eq!(single.notice().as_deref(), Some("Showing 800 of 806 lines"));
+    }
+    #[test]
+    fn a_patch_within_the_limit_is_whole() {
+        for body in [1, DIFF_LINE_LIMIT - 6] {
+            let raw = files(1, body);
+            let whole = patch(&raw);
+            assert_eq!(whole.summary.notice(), None, "{body}");
+            assert_eq!(whole.block.text(), raw.trim_end(), "{body}");
+        }
+        assert_eq!(
+            patch(""),
+            Patch {
+                block: diff(&[]),
+                ..Patch::default()
+            }
+        );
     }
     #[test]
     fn links_are_data() {

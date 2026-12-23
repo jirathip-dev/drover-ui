@@ -10,13 +10,14 @@ const ANVIL_API_PATH: &str = "/api/v1/repos/";
 pub enum ForgeItem {
     Issue,
     Pull,
+    Diff,
 }
 
 impl ForgeItem {
     fn path(self) -> &'static str {
         match self {
             Self::Issue => "issues",
-            Self::Pull => "pulls",
+            Self::Pull | Self::Diff => "pulls",
         }
     }
 }
@@ -38,7 +39,9 @@ fn strip_scheme(raw: &str) -> Option<&str> {
     })
 }
 
-fn host_of(raw: &str) -> &str {
+/// Host part of an HTTP URL, brackets included for IPv6, or empty for anything else.
+#[must_use]
+pub fn host_of(raw: &str) -> &str {
     let Some(rest) = strip_scheme(raw) else {
         return "";
     };
@@ -84,7 +87,7 @@ fn item_number<'a>(raw: &'a str, segments: &[&str]) -> Option<(usize, u64, &'a s
 
 fn same_item(raw: &str, kind: ForgeItem, num: u64) -> bool {
     let segments: &[&str] = match kind {
-        ForgeItem::Pull => &PULL_SEGMENTS,
+        ForgeItem::Pull | ForgeItem::Diff => &PULL_SEGMENTS,
         ForgeItem::Issue => &ISSUE_SEGMENTS,
     };
     item_number(&raw.to_ascii_lowercase(), segments)
@@ -164,11 +167,29 @@ fn other_forge(raw: &str, kind: ForgeItem, num: u64, provider: &str, host: &str)
     item_page(raw, kind, num, path)
 }
 
+fn diff_page(page: &str) -> String {
+    let clean = clean_url(page);
+    let lower = clean.to_ascii_lowercase();
+    let Some((_, _, rest)) = item_number(&lower, &PULL_SEGMENTS) else {
+        return page.to_owned();
+    };
+    let pull = &clean[..clean.len() - rest.len()];
+    let tab = if pull.contains("/merge_requests/") {
+        "diffs"
+    } else {
+        "files"
+    };
+    format!("{pull}/{tab}")
+}
+
 /// Browser URL for issue or PR `num`: maps Anvil API and loopback URLs onto the Anvil UI, honouring `base`.
 #[must_use]
 pub fn forge_item_url(kind: ForgeItem, repo: &str, num: u64, link: ForgeLink<'_>) -> String {
     if num == 0 {
         return String::new();
+    }
+    if kind == ForgeItem::Diff {
+        return diff_page(&forge_item_url(ForgeItem::Pull, repo, num, link));
     }
     let raw = link.url.trim();
     let http = strip_scheme(raw).is_some();
@@ -205,7 +226,7 @@ pub fn forge_item_url(kind: ForgeItem, repo: &str, num: u64, link: ForgeLink<'_>
     format!("{origin}/{}/{}/{num}", encode(&name), kind.path())
 }
 
-/// [`forge_item_url`] for a repo on the board, falling back to the repo's `web_url` and provider.
+/// [`forge_item_url`] for a repo on the board, falling back to the queued PR's URL, then the repo's `web_url`.
 #[must_use]
 pub fn board_item_url(
     s: &BoardSnapshot,
@@ -217,8 +238,17 @@ pub fn board_item_url(
     page_host: &str,
 ) -> String {
     let status = super::fleet::repos(s).find(|r| r.name == repo);
+    let queued = || {
+        let mut rows = s.queue.iter().filter(|_| kind != ForgeItem::Issue);
+        rows.find(|q| q.repo == repo && q.pr_number == Some(num))?
+            .pr_url
+            .as_deref()
+    };
+    let filled = |u: &&str| !u.trim().is_empty();
     let url = url
-        .filter(|u| !u.trim().is_empty())
+        .filter(filled)
+        .or_else(queued)
+        .filter(filled)
         .or_else(|| status.map(|r| r.web_url.as_str()))
         .unwrap_or_default();
     forge_item_url(
@@ -244,6 +274,59 @@ mod tests {
     }
 
     const API: &str = "http://127.0.0.1:7781/api/v1/repos/drover-ui/pulls/14";
+
+    #[test]
+    fn diff_links_open_the_files_tab_of_each_forge() {
+        let link = |url, provider| ForgeLink {
+            url,
+            provider,
+            page_host: "mini.tail.ts.net",
+            ..ForgeLink::default()
+        };
+        for (raw, provider, want) in [
+            (API, "", "https://mini.tail.ts.net:3443/drover-ui/pulls/14/files"),
+            ("", "anvil", "https://mini.tail.ts.net:3443/drover-ui/pulls/14/files"),
+            (
+                "https://github.com/o/r/pull/14/commits?w=1#top",
+                "",
+                "https://github.com/o/r/pull/14/files",
+            ),
+            (
+                "https://gitlab.com/o/r",
+                "",
+                "https://gitlab.com/o/r/-/merge_requests/14/diffs",
+            ),
+            ("", "", ""),
+        ] {
+            assert_eq!(
+                url(ForgeItem::Diff, "drover-ui", 14, link(raw, provider)),
+                want,
+                "{raw}"
+            );
+        }
+        assert_eq!(url(ForgeItem::Diff, "drover-ui", 0, link(API, "")), "");
+    }
+
+    #[test]
+    fn board_links_prefer_the_queued_pull_request_url() -> Result<(), serde_json::Error> {
+        let s: BoardSnapshot = serde_json::from_value(serde_json::json!({
+            "fetched_at": 1,
+            "queue": [{"repo": "atlas", "issue": 7, "stage": "review", "pr_number": 14,
+                "pr_url": "https://github.com/o/atlas/pull/14"}]
+        }))?;
+        let link = |kind, num, url| board_item_url(&s, kind, "atlas", num, url, "", "");
+        assert_eq!(
+            link(ForgeItem::Diff, 14, None),
+            "https://github.com/o/atlas/pull/14/files"
+        );
+        assert_eq!(
+            link(ForgeItem::Pull, 14, Some(" ")),
+            "https://github.com/o/atlas/pull/14"
+        );
+        assert_eq!(link(ForgeItem::Diff, 15, None), "");
+        assert_eq!(link(ForgeItem::Issue, 14, None), "");
+        Ok(())
+    }
 
     #[test]
     fn anvil_api_urls_map_onto_the_anvil_ui() {

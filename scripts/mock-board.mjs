@@ -3,6 +3,8 @@ import {readFileSync as read} from 'node:fs';
 export const board = JSON.parse(read('design/board.json','utf8'));
 export const output = read('design/output.txt','utf8');
 export const patch='diff --git a/main.rs b/main.rs\n--- a/main.rs\n+++ b/main.rs\n@@ -3 +3 @@\n-let hidden = true;\n+let visible = false;\n';
+export const largePatch=Array.from({length:100},(_,n)=>`diff --git a/${n}.rs b/${n}.rs\n--- a/${n}.rs\n+++ b/${n}.rs\n@@ -1 +1,95 @@\n--- old\n`
+  +`+let long = "${'x'.repeat(300)}";\n`+'+++ new\n'.repeat(94)).join('');
 export const domain = 'https://drover.invalid';
 const mime={html:'text/html',js:'text/javascript',css:'text/css',wasm:'application/octet-stream',png:'image/png',svg:'image/svg+xml',txt:'text/plain',webmanifest:'application/manifest+json'};
 export function boardResponse(state,path,params) {
@@ -12,7 +14,7 @@ export function boardResponse(state,path,params) {
   if (path==='/events'&&params.has('before_seq')) return [{...b.events[0],seq:1024,kind:'older-event',data:{title:'Loaded earlier activity'}}];
   if (/^\/(?:issues|stats|jobs|lanes|asks|events|setup)$/.test(path)) return b[path.slice(1)];
   if (path.endsWith('/tail')) return {name:path.split('/')[2],tail:state.tail};
-  if (path.endsWith('/diff')) return {diff:patch};
+  if (path.endsWith('/diff')) return {diff:state.patch??patch};
   if (path.endsWith('/issues')) return b.issues;
   if (path.endsWith('/prs')) return [14,69].map(number=>({number,title:'Build a diff preview',state:'open',head_branch:'topic',base_branch:'staging',body:'Changes **with** tests'}));
   if (path==='/push/vapid-key') return {enabled:false,key:''};

@@ -217,13 +217,31 @@ ffi_record! {
     }
 }
 
-/// Activity, structured prose and patches share the same syntax colors.
+ffi_record! {
+    FfiPatch from |v: transcript::Patch| pre { let s = v.summary; } {
+        files: u64 = to_u64(s.total.files),
+        additions: u64 = to_u64(s.total.additions),
+        deletions: u64 = to_u64(s.total.deletions),
+        files_shown: u64 = to_u64(s.files_shown),
+        lines: u64 = to_u64(s.lines),
+        lines_shown: u64 = to_u64(s.lines_shown),
+        totals: String = s.totals(),
+        notice: Option<String> = s.notice(),
+        block: FfiActivityBlock => into,
+    }
+}
+
+/// Shorten a pull request patch to the limit shared with the Web and desktop clients.
 #[uniffi::export]
 #[must_use]
-pub fn activity_blocks(raw: &str, lane: bool, diff: bool) -> Vec<FfiActivityBlock> {
-    if diff {
-        return vec![transcript::diff(raw).into()];
-    }
+pub fn patch_view(raw: &str) -> FfiPatch {
+    transcript::patch(raw).into()
+}
+
+/// Activity and structured prose share the same syntax colors as patches.
+#[uniffi::export]
+#[must_use]
+pub fn activity_blocks(raw: &str, lane: bool) -> Vec<FfiActivityBlock> {
     transcript::parse(raw, lane).into_iter().map(Into::into).collect()
 }
 
@@ -288,10 +306,21 @@ mod tests {
         let worker = ui.lanes.first().ok_or("no lane")?;
         assert!(worker.details.iter().any(|v| v.icon == Some(FfiIcon::Pull)));
         assert!(worker.details.iter().any(|v| v.icon == Some(FfiIcon::Codex)));
-        let blocks = activity_blocks(include_str!("../../../design/output.txt"), true, false);
+        let blocks = activity_blocks(include_str!("../../../design/output.txt"), true);
         assert!(blocks.iter().any(|b| b.kind == "tool" && b.status == "failed"));
         assert!(blocks.iter().flat_map(|b| &b.lines).any(|l| l.kind == "add"));
         Ok(())
+    }
+    #[test]
+    fn native_patches_keep_full_totals_when_shortened() {
+        let raw = "diff --git a/x b/x\n@@ -0,0 +1,900 @@\n".to_owned() + &"+++ x\n".repeat(900);
+        let long = patch_view(&raw);
+        assert_eq!((long.files, long.additions, long.deletions), (1, 900, 0));
+        assert_eq!((long.files_shown, long.lines, long.lines_shown), (1, 902, 800));
+        assert_eq!(long.totals, "1 file · +900 −0");
+        assert_eq!(long.notice.as_deref(), Some("Showing 800 of 902 lines"));
+        assert_eq!(long.block.lines.len(), 800);
+        assert_eq!(patch_view("diff --git a/x b/x\n+one\n").notice, None);
     }
     #[test]
     fn native_queue_rows_carry_shared_search_and_epic_progress() -> Result<(), Box<dyn std::error::Error>> {

@@ -10,7 +10,7 @@ internal struct EventDetailSheet: View {
 
     @State private var showRawJson = false
     @State private var prInfo: FfiHostPr?
-    @State private var prDiff: String?
+    @State private var prDiff: LoadedDiff?
     @State private var loadingDiff = false
     @State private var diffError: String?
     @State private var showDiff = false
@@ -271,7 +271,8 @@ internal struct EventDetailSheet: View {
                 } else if let diffError {
                     Text(diffError).ui(12, .regular, look).foregroundStyle(look.palette.red)
                 } else if let prDiff {
-                    DiffViewer(diffText: prDiff)
+                    DiffViewer(diff: prDiff, link: model.forgeLink(
+                        .diff, repo: event.repo, number: prNum, url: prInfo?.url))
                 }
             }
         }
@@ -293,7 +294,7 @@ internal struct EventDetailSheet: View {
         Task {
             defer { loadingDiff = false }
             do {
-                prDiff = try await model.fetchPrDiff(repo: event.repo, number: prNum)
+                prDiff = await LoadedDiff.parse(try await model.fetchPrDiff(repo: event.repo, number: prNum))
             } catch {
                 diffError = error.localizedDescription
             }

@@ -58,6 +58,8 @@ pub(crate) fn launch(config: LaunchConfig) -> Result<(), String> {
     Ok(())
 }
 
+const MIN_WINDOW: gpui::Size<gpui::Pixels> = size(px(480.), px(400.));
+
 pub(super) fn main_window_options(size: gpui::Size<gpui::Pixels>, cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))),
@@ -65,6 +67,7 @@ pub(super) fn main_window_options(size: gpui::Size<gpui::Pixels>, cx: &App) -> W
             title: Some("Drover".into()),
             ..TitlebarOptions::default()
         }),
+        window_min_size: Some(MIN_WINDOW),
         ..WindowOptions::default()
     }
 }

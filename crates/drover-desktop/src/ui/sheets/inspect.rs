@@ -235,7 +235,7 @@ impl Ui<'_> {
         let diff = || match (&state.diff_error, &state.diff) {
             _ if state.diff_loading => self.muted("loading diff…", 11.0),
             (Some(err), _) => self.failed(err, 11.0),
-            (_, Some(diff)) => self.diff(diff),
+            (_, Some(diff)) => self.diff(diff, &state.event.repo, number),
             _ => self.muted("empty diff", 11.0),
         };
         col(6.0)

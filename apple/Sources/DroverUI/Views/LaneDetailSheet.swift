@@ -195,7 +195,7 @@ struct LaneDetailSheet: View {
             guard generation == request, !Task.isCancelled, current != nil else { return }
             if res.tail != tailText {
                 let value = res.tail
-                let parsed = await Task.detached { activityBlocks(raw: value, lane: true, diff: false) }.value
+                let parsed = await Task.detached { activityBlocks(raw: value, lane: true) }.value
                 guard generation == request, !Task.isCancelled else { return }
                 tailText = value
                 blocks = parsed

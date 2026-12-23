@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Show a pull request diff's full totals on every client. Web, desktop and Apple now draw the first 800 lines, say how
+  much is shown beside the totals and link to the full diff. Copy still takes all of it (#116).
 - Add `v0.x.y` milestone releases beside `build-<sha7>`, with this changelog's section as the notes. The newest one is
   marked Latest. `Drover.app` keeps updating itself from `build-<sha7>` releases and ignores `v*` ones.
 - Add iOS push alerts while the app is closed, Home and Lock Screen widgets, and a Live Activity you can pin from the

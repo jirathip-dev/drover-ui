@@ -82,6 +82,7 @@ pub(super) fn row(a: App, e: &EventRecord, ts: i64) -> AnyView {
 pub(super) fn diff(a: App, repo: String, num: u64) -> AnyView {
     let patch = RwSignal::new(None::<Result<String, String>>);
     let busy = RwSignal::new(false);
+    let full = a.read_untracked(|s| forge_url(s, ForgeItem::Diff, &repo, num, None));
     let load = move |_| {
         if busy.get_untracked() {
             return;
@@ -97,10 +98,7 @@ pub(super) fn diff(a: App, repo: String, num: u64) -> AnyView {
     view!{<button class="link" on:click=load disabled=move||busy.get()>{icon(Icon::Pull)}{format!("Load PR #{num} diff")}</button>
         {move||patch.with(|data|match data{
             Some(Ok(text)) if text.is_empty()=>empty("No changes"),
-            Some(Ok(text))=>{
-                let stats=model::diff_stats(text);
-                view!{<small>{format!("{} files · +{} −{}",stats.files,stats.additions,stats.deletions)}</small>{rich::patch(a,text)}}.into_any()
-            }
+            Some(Ok(text))=>rich::patch(a,text,&full),
             Some(Err(message))=>empty(message),
             None=>().into_any(),
         })}
@@ -113,6 +111,8 @@ pub(super) fn detail(a: App, seq: i64) -> AnyView {
     let (title, summary, t) = model::event_summary(&e);
     let raw = serde_json::to_string_pretty(&e).unwrap_or_default();
     let repo = e.repo.clone();
+    let pull = model::event_pr_number(&e);
+    let full = a.read_untracked(|s| forge_url(s, ForgeItem::Diff, &repo, pull.unwrap_or_default(), None));
     let fields = e.data.as_object().into_iter().flatten();
     let payload = fields
         .filter(|(k, _)| !matches!(k.as_str(), "summary" | "title"))
@@ -122,7 +122,7 @@ pub(super) fn detail(a: App, seq: i64) -> AnyView {
                 str::to_owned,
             );
             let output = if key == "diff" {
-                rich::patch(a, &text)
+                rich::patch(a, &text, &full)
             } else if value.is_string() {
                 rich::text(a, &text, key == "tail")
             } else {
@@ -135,7 +135,7 @@ pub(super) fn detail(a: App, seq: i64) -> AnyView {
     let issue = e
         .issue
         .map(|n| opens(a, Sheet::Issue(repo.clone(), n), format!("Issue #{n}")));
-    let link_pr = model::event_pr_number(&e).map(|n| pr_information(a, &repo, n));
+    let link_pr = pull.map(|n| pr_information(a, &repo, n));
     view!{<h3 class=tone(t)>{title}</h3><div class="meta">{format!("{} · {} · Event #{seq}",e.actor,fmt::day_bucket(e.ts))}</div>
         {rich::text(a,&summary,false)}<div class="actions">
         {issue}{lane}

@@ -1,6 +1,6 @@
 import {createRequire} from 'node:module';
 import {mkdirSync} from 'node:fs';
-import {mock,domain,output} from './mock-board.mjs';
+import {mock,domain,output,largePatch} from './mock-board.mjs';
 import assert from 'node:assert/strict';
 const playwright=createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE||'playwright-core');
 const mode=process.argv[2]||'chromium';
@@ -57,6 +57,24 @@ const phases=async()=>{
   assert.equal((await motion(signal))[0],'none');
   await page.emulateMedia({reducedMotion:'no-preference'});
   entry.stage=lane.role='fix';await tick();await wait(row.locator('.wave.moving'));
+};
+const largeDiff=async()=>{
+  await page.evaluate(()=>{navigator.clipboard.writeText=async text=>{window.copied=text;};});
+  state.patch=largePatch;const opened=Date.now();
+  await click(/Load PR/,modal);await wait(modal.locator('.patch-notice'));
+  await page.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));
+  assert(Date.now()-opened<2500,'a large diff must not freeze the page');
+  assert.equal(await modal.locator('.patch-totals').innerText(),'100 files · +9500 −100');
+  assert.match(await modal.locator('.patch-notice').innerText(),/^Showing 8 of 100 files, 800 of 10000 lines · Open full diff$/);
+  assert.match(await modal.getByRole('link',{name:'Open full diff'}).getAttribute('href'),/\/pulls\/14\/files$/);
+  const card=modal.locator('.codeblock').filter({has:page.locator('.patch-totals')}),source=card.locator('.source');
+  assert.equal(await source.locator('>div').count(),800);
+  await modal.locator('.patch-totals').evaluate(el=>el.scrollIntoView({block:'center'}));await snap('large-patch');
+  const end=await source.evaluate(el=>{el.scrollLeft=el.scrollWidth;const row=el.querySelector('.add').lastElementChild.getBoundingClientRect(),box=el.getBoundingClientRect();
+    return {scrolled:el.scrollLeft,inside:row.right<=box.right+1&&box.right<=innerWidth+1};});
+  assert(end.scrolled>0&&end.inside,'the end of a long line must scroll into view');
+  await click('Copy',card);await page.waitForFunction(size=>window.copied?.length===size,largePatch.length);
+  delete state.patch;
 };
 const actions=async()=>{
   state.board.issues[0].body += '\n\n1. **Bold _inside_**\n   - [x] Done\n\n|Client|Result|\n|:--|--:|\n|Web|~~Fail~~|\n\n[Unsafe](javascript:alert(1))';
@@ -149,6 +167,7 @@ const actions=async()=>{
   await fold('Technical details');
   await wait(modal.getByText('rust/tests' ,{exact:true}));
   await click(/Load PR/,modal);await wait(modal.locator('.add'));await snap('issue-patch');
+  assert.equal(await modal.locator('.patch-notice').count(),0);await largeDiff();
   await fold('Queue actions');await modal.locator('.blockers input').fill('2,3');await tick();
   assert.equal(await modal.locator('.blockers input').inputValue(),'2,3');
   await outside();assert.match(state.dialogs.at(-1),/Discard/);

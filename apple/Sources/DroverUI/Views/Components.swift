@@ -325,35 +325,44 @@ private struct Repositories: View {
 
 internal struct DiffViewer: View {
     @Environment(\.look) private var look
-    let diffText: String
-
-    private var parsed: ParsedDiff { ParsedDiff.parse(diffText) }
+    let diff: LoadedDiff
+    let link: URL?
 
     internal var body: some View {
-        let diff = parsed
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                Text("\(diff.filesChanged) file(s)")
-                    .mono(11, .semibold)
-                    .foregroundStyle(look.palette.mute)
-                Text("+\(diff.additions)")
-                    .mono(11, .bold)
-                    .foregroundStyle(look.palette.green)
-                Text("-\(diff.deletions)")
-                    .mono(11, .bold)
-                    .foregroundStyle(look.palette.red)
-                Spacer()
-                Button("Copy") { Clipboard.copy(diffText) }
-                    .font(.system(size: 11, weight: .semibold))
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                FieldLine {
+                    Text(diff.patch.totals).foregroundStyle(look.palette.mute)
+                    if let notice = diff.patch.notice {
+                        Text(notice).foregroundStyle(look.palette.amber)
+                        if let link { Link("Open full diff", destination: link).foregroundStyle(look.palette.link) }
+                    }
+                }
+                .font(.system(.caption, design: .monospaced).weight(.semibold))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(diff.raw) }
+                    .font(.caption)
                     .foregroundStyle(look.palette.link)
                     .buttonStyle(.plain)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .overlay(alignment: .bottom) { RowRule() }
 
-            ActivityText(blocks: activityBlocks(raw: diffText, lane: false, diff: true))
+            ActivitySource(block: diff.patch.block)
         }
+        .padding(.vertical, 4)
+        .background(look.palette.card, in: .rect(cornerRadius: 9))
+        .textSelection(.enabled)
+    }
+}
+
+/// A pull request diff parsed once by the shared core, off the main actor.
+internal struct LoadedDiff: Sendable {
+    let raw: String
+    let patch: FfiPatch
+
+    static func parse(_ raw: String) async -> LoadedDiff {
+        await Task.detached { LoadedDiff(raw: raw, patch: patchView(raw: raw)) }.value
     }
 }
 

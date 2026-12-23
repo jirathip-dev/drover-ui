@@ -1,6 +1,6 @@
 use super::DroverApp;
 use super::style::{Layout, Ui, between, col, hsla, row, wrap_row};
-use crate::model::controller::{ActiveSheet, LaneTailState};
+use crate::model::controller::{ActiveSheet, LaneTailState, LoadedDiff};
 use crate::model::fmt::Tone;
 use crate::model::theme::Palette;
 use drover_client::icons::Icon;
@@ -9,7 +9,7 @@ use drover_presentation::{fleet, run::TailFollow};
 use gpui::prelude::*;
 use gpui::{
     ClipboardItem, Context, Div, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveText, ScrollEvent,
-    ScrollHandle, SharedString, Stateful, StrikethroughStyle, StyledText, TextStyle, UnderlineStyle, div, px,
+    ScrollHandle, SharedString, Stateful, StrikethroughStyle, StyledText, TextRun, TextStyle, UnderlineStyle, div, px,
 };
 use std::{collections::HashSet, time::Duration};
 
@@ -375,25 +375,28 @@ impl Ui<'_> {
             .child(div().w_full().id("table").overflow_x_scroll().child(table))
     }
 
-    pub(super) fn diff(self, raw: &str) -> Div {
-        let stats = drover_presentation::board::diff_stats(raw);
-        let summary = format!("{} files · +{} −{}", stats.files, stats.additions, stats.deletions);
-        let lines = transcript::diff(raw).lines;
-        let shown = lines.iter().take(500);
+    pub(super) fn diff(self, diff: &LoadedDiff, repo: &str, number: u64) -> Div {
+        let summary = diff.patch.summary;
+        let notice = summary.notice().map(|text| self.toned(text, 12., Tone::Warn));
+        let full = notice.as_ref().and_then(|_| self.s.full_diff_url(repo, number));
+        let full = full.map(|url| {
+            self.btn("full-diff", "Open full diff", Tone::Accent, move |_, cx| {
+                cx.open_url(&url);
+            })
+        });
+        let heading = wrap_row(8.)
+            .fill()
+            .child(self.muted(summary.totals(), 12.))
+            .children(notice)
+            .children(full);
+        let lines = diff.patch.block.lines.iter();
         col(2.)
             .bg(hsla(self.p.card))
             .rounded(px(8.))
             .p(px(10.))
             .text_size(px(12.))
-            .child(
-                between(8.)
-                    .child(self.muted(summary, 12.))
-                    .child(self.copy("copy-diff", raw)),
-            )
-            .children(shown.map(|line| styled_line(0, line, "diff", self.p).font_family("Menlo")))
-            .children(
-                (lines.len() > 500).then(|| self.muted("First 500 lines shown. Copy includes the full diff.", 12.)),
-            )
+            .child(between(8.).child(heading).child(self.copy("copy-diff", &diff.raw)))
+            .children(lines.map(|line| styled_line(0, line, "diff", self.p).font_family("Menlo")))
     }
 }
 
@@ -471,8 +474,7 @@ struct Paragraph {
 }
 
 impl Paragraph {
-    fn words(&mut self, base: &TextStyle) -> StyledText {
-        let text = std::mem::take(&mut self.text);
+    fn runs(&mut self, base: &TextStyle) -> Vec<TextRun> {
         let mut runs: Vec<_> = self
             .highlights
             .drain(..)
@@ -485,9 +487,14 @@ impl Paragraph {
             })
             .collect();
         if runs.is_empty() {
-            runs.push(base.to_run(text.len()));
+            runs.push(base.to_run(self.text.len()));
         }
-        StyledText::new(text).with_runs(runs)
+        runs
+    }
+
+    fn words(&mut self, base: &TextStyle) -> StyledText {
+        let runs = self.runs(base);
+        StyledText::new(std::mem::take(&mut self.text)).with_runs(runs)
     }
 }
 
@@ -523,6 +530,7 @@ fn ink(key: &str, p: &Palette, base: Hsla) -> Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn text_of(raw: &str, lane: bool) -> Vec<String> {
         let palette = crate::model::theme::SchemeId::CleanLight.palette();
@@ -537,6 +545,30 @@ mod tests {
                 text
             })
             .collect()
+    }
+
+    #[test]
+    fn long_diff_lines_wrap_inside_the_smallest_window() {
+        let shaper = gpui::WindowTextSystem::new(Arc::new(gpui::TextSystem::new(Arc::new(gpui::NoopTextSystem))));
+        let palette = crate::model::theme::SchemeId::CleanLight.palette();
+        let base = TextStyle::default();
+        assert_eq!(base.white_space, gpui::WhiteSpace::Normal);
+        let width = crate::ui::MIN_WINDOW.width - px(120.);
+        let long = format!(
+            "diff --git a/x.rs b/x.rs\n+let x = \"{}\"; {}",
+            "x".repeat(400),
+            "word ".repeat(80)
+        );
+        for line in transcript::patch(&long).block.lines {
+            let mut paragraph = paragraph(0, &line, &palette, hsla(palette.fg));
+            let runs = paragraph.runs(&base);
+            let text: SharedString = paragraph.text.clone().into();
+            let rows = shaper
+                .shape_text(text.clone(), px(12.), &runs, Some(width), None)
+                .unwrap();
+            assert_eq!(rows.first().unwrap().wrap_boundaries.is_empty(), !text.starts_with('+'));
+            assert!(rows.iter().all(|row| row.size(px(18.)).width <= width), "{text}");
+        }
     }
 
     #[test]

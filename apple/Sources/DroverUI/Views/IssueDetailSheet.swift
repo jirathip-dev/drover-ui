@@ -8,7 +8,7 @@ internal struct IssueDetailSheet: View {
     let model: BoardModel
 
     @State private var blockersText: String
-    @State private var prDiffText: String?
+    @State private var prDiff: LoadedDiff?
     @State private var prLoading = false
     @State private var prError: String?
     @State private var showDiff = false
@@ -83,7 +83,7 @@ internal struct IssueDetailSheet: View {
             .onChange(of: liveEntry.blockedBy) {
                 if !edited { loadBlockers() }
             }
-            .onChange(of: liveEntry.prNumber) { prDiffText = nil; showDiff = false; prError = nil }
+            .onChange(of: liveEntry.prNumber) { prDiff = nil; showDiff = false; prError = nil }
             .modifier(SheetEdits(dirty: edited, pending: busy, label: "Done", model: model))
             .boardSheet(item: $lane, model: model) { LaneDetailSheet(lane: $0, model: model) }
             .boardSheet(isPresented: $requests, model: model) { RequestsSheet(model: model) }
@@ -311,7 +311,7 @@ internal struct IssueDetailSheet: View {
                         showDiff = false
                     } else {
                         showDiff = true
-                        if prDiffText == nil { loadDiff(prNumber: prNumber) }
+                        if prDiff == nil { loadDiff(prNumber: prNumber) }
                     }
                 }
                 .font(.system(size: 12, weight: .semibold))
@@ -325,8 +325,9 @@ internal struct IssueDetailSheet: View {
                         .mono(12)
                 } else if let err = prError {
                     Text(err).ui(12, .regular, look).foregroundStyle(look.palette.red)
-                } else if let diff = prDiffText {
-                    DiffViewer(diffText: diff)
+                } else if let prDiff {
+                    DiffViewer(diff: prDiff, link: model.forgeLink(
+                        .diff, repo: liveEntry.repo, number: prNumber, url: liveEntry.prUrl))
                 }
             }
         }
@@ -339,8 +340,8 @@ internal struct IssueDetailSheet: View {
         Task {
             defer { prLoading = false }
             do {
-                let diff = try await model.fetchPrDiff(repo: liveEntry.repo, number: prNumber)
-                if liveEntry.prNumber == prNumber { prDiffText = diff }
+                let diff = await LoadedDiff.parse(try await model.fetchPrDiff(repo: liveEntry.repo, number: prNumber))
+                if liveEntry.prNumber == prNumber { prDiff = diff }
             } catch {
                 prError = error.localizedDescription
             }

@@ -33,11 +33,11 @@ use crate::model::config::{
 };
 use crate::model::controller::{
     ASK_SNOOZE_SECS, ActiveSheet, BacklogSheetState, EventSheetState, InputTarget, IssueDiff, JOB_RUN_HOLD_TIMEOUT,
-    LightboxState, Mutation, NewIssueState, QueueFilter, ToastPlace, UiState,
+    LightboxState, LoadedDiff, Mutation, NewIssueState, QueueFilter, ToastPlace, UiState,
 };
 use crate::model::fmt::board::{
     DiffLineKind, EventFilter, IssueSheetActions, LaneGroup, QueueSegment, StepState, classify_diff_lines,
-    classify_lane, diff_stats, event_lane_name, event_matches_filter, event_pr_number, event_sha, event_summary,
+    classify_lane, event_lane_name, event_matches_filter, event_pr_number, event_sha, event_summary,
     filter_backlog_issues, group_lanes, group_queue_segments, issue_sheet_actions, issue_verdicts,
     partition_queue_sections, pick_queue_entry, queue_map_by_key, queue_ranks, recent_done_items, workflow_steps,
 };
@@ -403,7 +403,7 @@ fn events_diff_and_transcript_helpers() {
     let diff = "diff --git a/a.rs b/a.rs\n@@ -1 +1 @@\n-old\n+new\n ctx\n";
     let classified = classify_diff_lines(diff);
     assert_eq!(classified[3], (DiffLineKind::Add, "+new"));
-    let ds = diff_stats(diff);
+    let ds = transcript::patch(diff).summary.total;
     assert_eq!((ds.files, ds.additions, ds.deletions), (1, 1, 1));
 
     let kinds = |tail| transcript::parse(tail, true).iter().map(|b| b.kind).collect::<Vec<_>>();
@@ -1232,7 +1232,7 @@ fn pr_diff_classifier_is_hunk_aware_for_plusplus_and_minusminus() {
     assert_eq!(rows[10], (DiffLineKind::Add, "+++"));
     assert_eq!(rows[11], (DiffLineKind::Context, " SELECT 1;"));
 
-    let stats = diff_stats(diff);
+    let stats = transcript::patch(diff).summary.total;
     assert_eq!((stats.files, stats.additions, stats.deletions), (1, 3, 3));
 }
 
@@ -2228,7 +2228,7 @@ fn multi_file_plain_diff_u_classifies_second_file_headers_as_meta() {
             (DiffLineKind::Add, "+added"),
         ]
     );
-    let stats = diff_stats(diff);
+    let stats = transcript::patch(diff).summary.total;
     assert_eq!((stats.files, stats.additions, stats.deletions), (2, 2, 1));
 }
 
@@ -5503,7 +5503,7 @@ fn verify_reopened_event_and_issue(ui: &mut UiState) {
         &ui.sheet,
         Some(ActiveSheet::Event(ev))
             if ev.pr.as_ref().map(|p| p.title.as_str()) == Some("fresh PR")
-                && ev.diff.as_deref() == Some("+fresh diff")
+                && ev.diff.as_ref().map(|d| d.raw.as_str()) == Some("+fresh diff")
     ));
 
     let gen1 = ui.open_issue_sheet_for("drover-ui", 50);
@@ -5791,7 +5791,7 @@ async fn verify_reversed_event_pr_and_diff(
         &ui.sheet,
         Some(ActiveSheet::Event(ev))
             if ev.pr.as_ref().map(|p| p.title.as_str()) == Some("fresh-pr")
-                && ev.diff.as_deref() == Some("+fresh-diff")
+                && ev.diff.as_ref().map(|d| d.raw.as_str()) == Some("+fresh-diff")
     ));
 }
 
@@ -6161,9 +6161,38 @@ fn issue_under_requests_receives_history_and_diff() {
         &ui.sheet,
         Some(ActiveSheet::Issue(s)) if s.extra_events.len() == 1
             && s.extra_events_error.as_deref() == Some("partial history")
-            && matches!(&s.diff, Some(IssueDiff { response: Some(Ok(diff)), .. }) if diff == "+late")
+            && matches!(&s.diff, Some(IssueDiff { response: Some(Ok(diff)), .. }) if diff.raw == "+late")
     ));
     assert_ne!(ui.open_sheet(ActiveSheet::Requests), child);
+}
+
+#[test]
+fn a_large_diff_shows_full_totals_a_notice_and_a_link() {
+    let mut ui = UiState::default();
+    ui.prefs.server_url = "http://mini.example.com:7780".to_owned();
+    ui.board.snapshot.status =
+        serde_json::from_value(json!({"now": 1, "repos": [{"name": "drover-ui", "provider": "anvil"}]})).ok();
+    assert!(ui.board.snapshot.status.is_some());
+    let id = open_test_event_sheet(&mut ui, 42);
+    let file = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,1 +1,98 @@\n--- old\n".to_owned() + &"+++ new\n".repeat(98);
+    let raw = file.repeat(100);
+    assert!(ui.handle_event_diff_loaded(id, 42, Ok(raw.clone())));
+    let Some(ActiveSheet::Event(sheet)) = &ui.sheet else {
+        panic!("event sheet is missing");
+    };
+    let diff = sheet.diff.as_ref().unwrap();
+    assert_eq!(diff.raw, raw);
+    assert_eq!(diff.patch.summary.totals(), "100 files · +9800 −100");
+    assert_eq!(
+        diff.patch.summary.notice().as_deref(),
+        Some("Showing 8 of 100 files, 800 of 10300 lines")
+    );
+    assert_eq!(diff.patch.block.lines.len(), 800);
+    assert_eq!(
+        ui.full_diff_url("drover-ui", 99).as_deref(),
+        Some("https://mini.example.com:3443/drover-ui/pulls/99/files")
+    );
+    assert_eq!(LoadedDiff::from(file).patch.summary.notice(), None);
 }
 
 #[test]
@@ -6180,7 +6209,7 @@ fn nested_event_receives_responses_before_and_after_back() {
         &ui.sheet,
         Some(ActiveSheet::Event(ev)) if !ev.pr_loading && !ev.diff_loading
             && ev.pr.as_ref().is_some_and(|pr| pr.title == "late PR")
-            && ev.diff.as_deref() == Some("+late")
+            && ev.diff.as_ref().map(|d| d.raw.as_str()) == Some("+late")
     ));
     ui.dismiss();
     assert!(!ui.handle_event_pr_loaded(id, 42, Ok(None)));

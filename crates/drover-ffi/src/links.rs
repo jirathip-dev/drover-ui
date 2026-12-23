@@ -110,9 +110,10 @@ pub type FfiForgeItem = ForgeItem;
 pub enum FfiForgeItem {
     Issue,
     Pull,
+    Diff,
 }
 
-/// Browser URL for an issue or PR, mapping Anvil API and loopback URLs onto the Anvil UI reachable from `page_host`.
+/// Browser URL for an issue, a PR or its full diff, mapping Anvil API and loopback URLs onto the Anvil UI reachable from `page_host`.
 #[uniffi::export]
 #[must_use]
 #[expect(clippy::too_many_arguments, reason = "flat FFI signature mirrors ForgeLink fields")]

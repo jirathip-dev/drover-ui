@@ -566,9 +566,57 @@ pub fn classify_diff_lines(diff: &str) -> Vec<(DiffLineKind, &str)> {
         .collect()
 }
 
-#[must_use]
-pub fn diff_stats(diff: &str) -> DiffStats {
-    let lines = classify_diff_lines(diff);
+/// Lines of a patch every client draws before it points at the forge for the rest.
+pub const DIFF_LINE_LIMIT: usize = 800;
+
+/// Totals of a whole patch beside the part of it a client draws.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiffSummary {
+    pub total: DiffStats,
+    pub files_shown: usize,
+    pub lines: usize,
+    pub lines_shown: usize,
+}
+
+impl DiffSummary {
+    pub(super) fn new(rows: &[(DiffLineKind, &str)]) -> Self {
+        let lines_shown = rows.len().min(DIFF_LINE_LIMIT);
+        Self {
+            total: diff_stats(rows),
+            files_shown: diff_stats(rows.split_at(lines_shown).0).files,
+            lines: rows.len(),
+            lines_shown,
+        }
+    }
+
+    /// Header text for the whole patch, whatever part of it is drawn.
+    #[must_use]
+    pub fn totals(&self) -> String {
+        let DiffStats {
+            files,
+            additions,
+            deletions,
+        } = self.total;
+        let noun = if files == 1 { "file" } else { "files" };
+        format!("{files} {noun} · +{additions} −{deletions}")
+    }
+
+    /// What a shortened patch leaves out, or `None` when every line is drawn.
+    #[must_use]
+    pub fn notice(&self) -> Option<String> {
+        let lines = format!("{} of {} lines", self.lines_shown, self.lines);
+        let files = format!("{} of {} files", self.files_shown, self.total.files);
+        (self.lines_shown < self.lines).then(|| {
+            if self.files_shown < self.total.files {
+                format!("Showing {files}, {lines}")
+            } else {
+                format!("Showing {lines}")
+            }
+        })
+    }
+}
+
+fn diff_stats(lines: &[(DiffLineKind, &str)]) -> DiffStats {
     let count = |kind| lines.iter().filter(|(k, _)| *k == kind).count();
     let new_files = lines
         .iter()

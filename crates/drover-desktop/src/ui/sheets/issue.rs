@@ -175,7 +175,7 @@ impl Ui<'_> {
         let content = diff.map(|diff| match &diff.response {
             None => self.muted("Loading diff…", 12.),
             Some(Err(message)) => self.failed(message, 12.),
-            Some(Ok(raw)) => self.diff(raw),
+            Some(Ok(diff)) => self.diff(diff, &sheet.repo, number),
         });
         col(6.).child(between(6.).child(title).child(toggle)).children(content)
     }

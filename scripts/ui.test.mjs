@@ -55,6 +55,7 @@ test('synthetic renderer inputs cover every tab and bounded history',()=>{
   assert(previous.every(e=>e.seq<1100));
   assert.equal(boardResponse(state,'/lanes/test/tail').tail,output);
   assert.equal(boardResponse(state,'/repos/atlas/prs/1/diff').diff,patch);
+  assert.equal(boardResponse({board,patch:'large'},'/repos/atlas/prs/1/diff').diff,'large');
   assert.deepEqual(board.queue[1].blocked_by,[1,50]);
   assert.equal(board.recent_done[0].issue,50);
 });

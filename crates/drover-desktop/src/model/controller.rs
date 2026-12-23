@@ -8,7 +8,9 @@ use drover_client::{
 };
 use drover_presentation::{
     fleet::{self, PullRow},
+    forge::{self, ForgeItem},
     run::RunBinding,
+    transcript::{self, Patch, safe_link},
 };
 
 use crate::model::backend::BackendEvent;
@@ -99,7 +101,20 @@ pub(crate) struct IssueSheetState {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct IssueDiff {
     pub number: u64,
-    pub response: Option<Result<String, String>>,
+    pub response: Option<Result<LoadedDiff, String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LoadedDiff {
+    pub raw: String,
+    pub patch: Box<Patch>,
+}
+
+impl From<String> for LoadedDiff {
+    fn from(raw: String) -> Self {
+        let patch = transcript::patch(&raw).into();
+        Self { raw, patch }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -136,7 +151,7 @@ pub(crate) struct EventSheetState {
     pub pr_error: Option<String>,
     pub diff_expanded: bool,
     pub diff_loading: bool,
-    pub diff: Option<String>,
+    pub diff: Option<LoadedDiff>,
     pub diff_error: Option<String>,
     pub raw_json_expanded: bool,
 }
@@ -439,6 +454,20 @@ impl UiState {
 
     pub(crate) fn effective_server_url(&self) -> &str {
         self.overrides.server_url.as_deref().unwrap_or(&self.prefs.server_url)
+    }
+
+    pub(crate) fn full_diff_url(&self, repo: &str, number: u64) -> Option<String> {
+        let host = forge::host_of(self.effective_server_url());
+        let board = &self.board.snapshot;
+        safe_link(&forge::board_item_url(
+            board,
+            ForgeItem::Diff,
+            repo,
+            number,
+            None,
+            "",
+            host,
+        ))
     }
 
     pub(crate) fn token_for_url(&self, url: &str) -> Option<&str> {
@@ -1421,7 +1450,7 @@ impl UiState {
     pub(crate) fn handle_event_diff_loaded(&mut self, sheet_id: u64, seq: i64, result: Result<String, String>) -> bool {
         self.event_sheet_mut(sheet_id, seq).is_some_and(|ev| {
             apply_load(&mut ev.diff_loading, &mut ev.diff_error, result, |diff| {
-                ev.diff = Some(diff);
+                ev.diff = Some(diff.into());
             })
         })
     }
@@ -1436,7 +1465,7 @@ impl UiState {
             return false;
         };
         let diff = s.diff.as_mut().filter(|d| d.number == number);
-        diff.map(|diff| diff.response = Some(result)).is_some()
+        diff.map(|diff| diff.response = Some(result.map(Into::into))).is_some()
     }
 
     pub(crate) fn handle_issue_events_loaded(

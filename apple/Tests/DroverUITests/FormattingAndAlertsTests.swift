@@ -63,7 +63,7 @@ final class RecordingNotificationDispatcher: NotificationDispatcher, @unchecked 
     }
 }
 
-@Test func formattingComputesAgesCountdownsPaceBlockersAndDiffStats() {
+@Test func formattingComputesAgesCountdownsPaceAndBlockers() {
     let now: Int64 = 1_797_753_600
     #expect(Formatting.relativeAge(from: now - 42, now: now) == "42s")
     #expect(Formatting.relativeAge(from: now - 300, now: now) == "5m")
@@ -80,11 +80,6 @@ final class RecordingNotificationDispatcher: NotificationDispatcher, @unchecked 
     #expect(Formatting.formatBytes(512) == "512 B")
     #expect(Formatting.formatBytes(642_000_000).contains("MB"))
     #expect(Formatting.parseBlockers("#49, 50 49 #51", excluding: 51) == [49, 50])
-
-    let diff = ParsedDiff.parse(FixtureData.samplePrDiff)
-    #expect(diff.filesChanged == 1)
-    #expect(diff.additions > 0)
-    #expect(diff.deletions == 0)
 }
 
 @Test func eventAndAskParsersExtractStructuredFields() {
@@ -517,30 +512,6 @@ func makeAccountGroup(provider: String, name: String, limited: Bool) -> FfiAccou
     )
     #expect(dispatcher.delivered().last?.id == "drover-ev-1")
     #expect(coordinator.seenEventSeqCount == 1)
-}
-
-@Test func parsedDiffCountsRemovedSqlCommentsAndAddedPlusLinesInsideHunks() {
-    let diff = """
-        diff --git a/schema.sql b/schema.sql
-        index 1111111..2222222 100644
-        --- a/schema.sql
-        +++ b/schema.sql
-        @@ -1,4 +1,4 @@
-         BEGIN;
-        --- drop legacy index
-        -DROP INDEX old_idx;
-        +++ create new index
-        +CREATE INDEX new_idx ON items(id);
-         COMMIT;
-        """
-    let parsed = ParsedDiff.parse(diff)
-    #expect(parsed.filesChanged == 1)
-    #expect(parsed.deletions == 2)
-    #expect(parsed.additions == 2)
-    #expect(parsed.lines.first(where: { $0.text == "--- a/schema.sql" })?.kind == .meta)
-    #expect(parsed.lines.first(where: { $0.text == "+++ b/schema.sql" })?.kind == .meta)
-    #expect(parsed.lines.first(where: { $0.text == "--- drop legacy index" })?.kind == .removed)
-    #expect(parsed.lines.first(where: { $0.text == "+++ create new index" })?.kind == .added)
 }
 
 @Test func jsonNumbersZeroAndOneAreNotMisreadAsBooleansInEventsGatesOrOpsToasts() {
