@@ -2,11 +2,15 @@ pub(crate) mod backend;
 pub(crate) mod config;
 pub(crate) mod controller;
 pub(crate) mod fmt;
+pub(crate) mod login_item;
+pub(crate) mod menubar;
 pub(crate) use drover_desktop_assets::keys;
 pub(crate) use drover_desktop_assets::theme;
 pub(crate) use drover_updater as updater;
 
 #[cfg(test)]
 mod bug_tests;
+#[cfg(test)]
+mod menubar_tests;
 #[cfg(test)]
 mod tests;

@@ -50,7 +50,7 @@ impl DroverApp {
         cx.spawn(async move |weak, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(4)).await;
-                let keep = weak.update(cx, |this, _| {
+                let keep = weak.update(cx, |this, cx| {
                     if this.ui.current_sheet_id() != Some(sheet_id) {
                         return this.ui.is_sheet_open(sheet_id);
                     }
@@ -58,6 +58,7 @@ impl DroverApp {
                         return false;
                     };
                     if !lt.loading
+                        && super::menubar::is_main_open(cx)
                         && this
                             .activity
                             .tick

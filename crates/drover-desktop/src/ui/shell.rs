@@ -10,6 +10,7 @@ use crate::model::fmt::{
 };
 use crate::model::updater::UpdateState;
 
+use super::DroverApp;
 use super::style::{Layout, Ui, between, col, glyph, hsla, row, txt, wrap_row};
 
 impl Ui<'_> {
@@ -25,12 +26,7 @@ impl Ui<'_> {
             app.ui.open_sheet(ActiveSheet::limits());
         });
         let asks = self.s.board.open_asks().len();
-        let refresh = self.tool("hdr-refresh", Icon::Refresh, "Refresh", |app, _| {
-            if !app.ui.loading {
-                app.ui.loading = true;
-                app.backend.refresh();
-            }
-        });
+        let refresh = self.tool("hdr-refresh", Icon::Refresh, "Refresh", DroverApp::refresh_board);
         let actions = row(6.0)
             .children(self.update_pill())
             .children(self.setup_badge())
@@ -104,7 +100,7 @@ impl Ui<'_> {
     }
 
     pub(super) fn requests_sheet(self) -> Div {
-        let open = self.s.board.open_asks();
+        let open = self.s.asks_in_view_order();
         if open.is_empty() {
             return div().child(self.empty("No open requests"));
         }
@@ -156,6 +152,9 @@ impl Ui<'_> {
             .pl(px(12.))
             .border_l_2()
             .border_color(self.tint(Tone::Warn).opacity(0.8))
+            .when(self.s.focused_ask.as_ref() == Some(id), |card| {
+                card.bg(self.tint(Tone::Warn).opacity(0.08))
+            })
             .child(self.ask_header(ask))
             .child(self.rich_text(format!("ask-{id}"), &ask.question))
             .child(actions)

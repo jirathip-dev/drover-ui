@@ -2,6 +2,7 @@ mod activity;
 mod events;
 mod jobs;
 mod lanes;
+mod menubar;
 mod queue;
 mod queue_links;
 mod sheets;
@@ -25,7 +26,7 @@ use crate::model::controller::{ActiveSheet, InputTarget, UiState};
 use crate::model::fmt::board::event_pr_number;
 use crate::model::fmt::{Tone, now_unix_secs};
 use crate::model::keys::{KeyAction, KeyContext, KeyInput, apply_paste_text, apply_text_key, map_key};
-use crate::model::theme::SchemeId;
+use crate::model::theme::{Palette, SchemeId};
 use crate::model::updater::{
     AvailableUpdate, BuildInfo, NO_UPDATE_CHECK_ENV, acknowledge_startup_if_pending, recover_interrupted_swaps,
     running_app_bundle_path, should_run_startup_update_check,
@@ -37,23 +38,10 @@ pub(crate) fn launch(config: LaunchConfig) -> Result<(), String> {
     let client_cfg = config.client_config();
     let backend = DesktopBackend::connect(client_cfg, config.cache_path.clone(), config.saved_prefs.done_hours)?;
     let platform = Rc::new(gpui_platform_macos::MacPlatform::new(false));
-    Application::with_platform(platform).run(move |cx: &mut App| {
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-
-        let bounds = Bounds::centered(None, size(px(1180.0), px(820.0)), cx);
-        let opts = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Drover".into()),
-                ..TitlebarOptions::default()
-            }),
-            ..WindowOptions::default()
-        };
+    let application = Application::with_platform(platform);
+    application.on_reopen(menubar::open_main);
+    application.run(move |cx: &mut App| {
+        cx.on_window_closed(menubar::window_closed).detach();
         let mut ui_state = UiState::new(
             config.saved_prefs.clone(),
             config.overrides.clone(),
@@ -63,15 +51,22 @@ pub(crate) fn launch(config: LaunchConfig) -> Result<(), String> {
         if let Some(warn) = config.startup_warning() {
             ui_state.show_toast(warn, Tone::Warn);
         }
-        let prefs_path = config.prefs_path.clone();
-        let prefs_can_persist = config.prefs_can_persist;
-        cx.open_window(opts, move |window, cx| {
-            cx.new(|cx| DroverApp::new(ui_state, backend, prefs_path, prefs_can_persist, window, cx))
-        })
-        .detach_and_log_err(cx);
-        cx.activate(true);
+        let app = cx.new(|cx| DroverApp::new(ui_state, backend, config.prefs_path, config.prefs_can_persist, cx));
+        menubar::install(app, cx);
+        menubar::open_main(cx);
     });
     Ok(())
+}
+
+pub(super) fn main_window_options(size: gpui::Size<gpui::Pixels>, cx: &App) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Drover".into()),
+            ..TitlebarOptions::default()
+        }),
+        ..WindowOptions::default()
+    }
 }
 
 pub(crate) struct DroverApp {
@@ -79,6 +74,7 @@ pub(crate) struct DroverApp {
     backend: DesktopBackend,
     prefs_path: Option<PathBuf>,
     prefs_can_persist: bool,
+    window_size: gpui::Size<gpui::Pixels>,
     focus_handle: FocusHandle,
     snooze_timer: Option<Task<()>>,
     last_snapshot: Option<std::time::Instant>,
@@ -92,18 +88,8 @@ impl DroverApp {
         backend: DesktopBackend,
         prefs_path: Option<PathBuf>,
         prefs_can_persist: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let focus_handle = cx.focus_handle();
-        window.focus(&focus_handle, cx);
-        sync_motion(cx);
-        cx.observe_window_activation(window, |_, window, cx| {
-            if window.is_window_active() {
-                sync_motion(cx);
-            }
-        })
-        .detach();
         if let Some(mut rx) = backend.take_event_receiver() {
             cx.spawn(async move |weak, cx| {
                 while let Some(ev) = rx.recv().await
@@ -139,7 +125,8 @@ impl DroverApp {
             backend,
             prefs_path,
             prefs_can_persist,
-            focus_handle,
+            window_size: size(px(1180.0), px(820.0)),
+            focus_handle: cx.focus_handle(),
             snooze_timer: None,
             last_snapshot: None,
             stale_timer: None,
@@ -150,6 +137,27 @@ impl DroverApp {
             drop(recover_interrupted_swaps(bundle));
         }
         app
+    }
+
+    fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        sync_motion(cx);
+        cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                sync_motion(cx);
+            }
+        })
+        .detach();
+        cx.observe_window_bounds(window, |this, window, _| this.window_size = window.viewport_size())
+            .detach();
+    }
+
+    fn refresh_board(&mut self, cx: &mut Context<Self>) {
+        if !self.ui.loading {
+            self.ui.loading = true;
+            self.backend.refresh();
+            cx.notify();
+        }
     }
 
     fn select_tab_view(&mut self, tab: Tab) {
@@ -344,6 +352,18 @@ impl DroverApp {
         }
     }
 
+    fn window_palette(&self, window: &Window) -> Palette {
+        let light = matches!(
+            window.appearance(),
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        );
+        if self.ui.prefs.scheme == SchemeId::System && light {
+            SchemeId::CleanLight.palette()
+        } else {
+            self.ui.palette()
+        }
+    }
+
     fn fresh(&self) -> bool {
         let b = &self.ui.board;
         b.connection == drover_client::ConnectionState::Live
@@ -455,14 +475,7 @@ impl DroverApp {
 impl Render for DroverApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.reclaim_tail();
-        let light = matches!(
-            window.appearance(),
-            WindowAppearance::Light | WindowAppearance::VibrantLight
-        );
-        let palette = match self.ui.prefs.scheme {
-            SchemeId::System if light => SchemeId::CleanLight.palette(),
-            _ => self.ui.palette(),
-        };
+        let palette = self.window_palette(window);
         let ui = Ui {
             app: self,
             s: &self.ui,

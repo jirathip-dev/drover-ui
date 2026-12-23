@@ -45,6 +45,7 @@ pub(crate) struct Prefs {
     pub repos_expanded: bool,
     pub epic_group: bool,
     pub jobs_paused_expanded: bool,
+    pub hide_dock_when_closed: bool,
     /// Maximum number of events retained when paginating older history (`0` disables the ceiling).
     pub max_paginated_events: usize,
 }
@@ -61,6 +62,7 @@ impl Default for Prefs {
             repos_expanded: false,
             epic_group: true,
             jobs_paused_expanded: false,
+            hide_dock_when_closed: false,
             max_paginated_events: DEFAULT_MAX_PAGINATED_EVENTS,
         }
     }
@@ -224,7 +226,8 @@ fn parse_prefs_object(map: &mut serde_json::Map<String, serde_json::Value>) -> (
         )+};
     }
     read!(server_url, actor, scheme, tab, done_hours, done_expanded);
-    read!(repos_expanded, epic_group, jobs_paused_expanded, max_paginated_events);
+    read!(repos_expanded, epic_group, jobs_paused_expanded);
+    read!(hide_dock_when_closed, max_paginated_events);
     prefs.sanitize();
     (prefs, invalid)
 }

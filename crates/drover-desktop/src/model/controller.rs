@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use drover_client::{
-    BoardState, DEFAULT_EVENTS_LIMIT, EventRecord, FleetIssue, HostIssue, HostPr, IssueCreateRequest, IssueStage,
-    JobInfo, LaneInfo, QueueEntry, RecentDoneItem, RepoStatus, SetupSnapshot, merge_events,
+    AskRecord, BoardState, DEFAULT_EVENTS_LIMIT, EventRecord, FleetIssue, HostIssue, HostPr, IssueCreateRequest,
+    IssueStage, JobInfo, LaneInfo, QueueEntry, RecentDoneItem, RepoStatus, SetupSnapshot, merge_events,
 };
 use drover_presentation::{
     fleet::{self, PullRow},
@@ -295,6 +295,7 @@ pub(crate) struct UiState {
     pub ask_drafts: HashMap<String, String>,
     pub ask_feedback_open: HashSet<String>,
     pub ask_submitting: HashSet<String>,
+    pub focused_ask: Option<String>,
     pub all_graph: bool,
     pub hide_repo_graph: bool,
     pub focused_node: Option<String>,
@@ -1016,6 +1017,52 @@ impl UiState {
         true
     }
 
+    pub(crate) fn yields_to_menu_bar(&mut self) -> bool {
+        let parent_edited = self.sheet_parents.iter().any(|(_, sheet)| self.is_sheet_edited(sheet));
+        if self.submitted() || self.has_edits() || parent_edited {
+            self.show_toast("Finish or close this sheet first", Tone::Warn);
+            return false;
+        }
+        self.lightbox = None;
+        true
+    }
+
+    pub(crate) fn open_ask(&mut self, ask_id: &str) -> bool {
+        if !self.yields_to_menu_bar() {
+            return false;
+        }
+        self.snoozed_asks.remove(ask_id);
+        self.open_sheet(ActiveSheet::Requests);
+        if self.is_ask_open(ask_id) {
+            self.focused_ask = Some(ask_id.to_owned());
+        } else {
+            self.show_toast("That request was already answered", Tone::Muted);
+        }
+        true
+    }
+
+    pub(crate) fn open_requests(&mut self) {
+        if self.yields_to_menu_bar() {
+            self.open_sheet(ActiveSheet::Requests);
+        }
+    }
+
+    pub(crate) fn open_lanes(&mut self) {
+        if self.yields_to_menu_bar() {
+            while self.sheet.is_some() {
+                self.close_sheet();
+            }
+            self.select_tab(Tab::Lanes);
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn asks_in_view_order(&self) -> Vec<&AskRecord> {
+        let mut asks = self.board.open_asks();
+        asks.sort_by_key(|ask| self.focused_ask.as_deref() != Some(ask.id.as_str()));
+        asks
+    }
+
     pub(crate) fn open_lane_tail(&mut self, name: String) -> u64 {
         let run = RunBinding::bind(&self.board.snapshot.lanes, &name);
         self.open_sheet(ActiveSheet::LaneTail(LaneTailState {
@@ -1480,6 +1527,7 @@ impl UiState {
             }
         }
         self.sheet = Some(sheet);
+        self.focused_ask = None;
         self.confirm_discard = false;
         self.clear_input();
         self.sheet_id
@@ -1532,21 +1580,25 @@ impl UiState {
     }
 
     pub(crate) fn has_edits(&self) -> bool {
-        match &self.sheet {
-            Some(ActiveSheet::NewIssue(form)) => {
+        self.sheet.as_ref().is_some_and(|sheet| self.is_sheet_edited(sheet))
+    }
+
+    fn is_sheet_edited(&self, sheet: &ActiveSheet) -> bool {
+        match sheet {
+            ActiveSheet::NewIssue(form) => {
                 !form.body.is_empty()
                     || !form.title.is_empty()
                     || !form.labels.is_empty()
                     || form.enqueue
                     || form.repo != self.default_repo().unwrap_or_default()
             }
-            Some(ActiveSheet::Settings(s)) => {
+            ActiveSheet::Settings(s) => {
                 s.url != self.effective_server_url()
                     || s.actor != self.effective_actor()
                     || s.clear_token
                     || !s.token.is_empty()
             }
-            Some(ActiveSheet::Issue(s)) => s.blockers_input != s.original_blockers,
+            ActiveSheet::Issue(s) => s.blockers_input != s.original_blockers,
             _ => false,
         }
     }
