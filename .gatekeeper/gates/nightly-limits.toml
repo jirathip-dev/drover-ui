@@ -1,5 +1,5 @@
-about = "nightly.yml installs the pinned mutants tools and its timeout leaves room for the rust/mutants cap, and its cron starts early enough in the UTC day that a late Sunday start still runs that gate"
-fix = "Raise timeout-minutes in .github/workflows/nightly.yml or [budgets] \"rust/mutants\" above cap_secs, keep the cron daily and no later than 04:00 UTC, and keep cargo-mutants and cargo-nextest pinned there"
+about = "nightly.yml installs the pinned mutants tools and its timeout leaves room for the rust/mutants cap, and its cron starts early enough in the UTC day that a late Sunday start still runs that gate, and its scheduled run checks out staging"
+fix = "Raise timeout-minutes in .github/workflows/nightly.yml or [budgets] \"rust/mutants\" above cap_secs, keep the cron daily and no later than 04:00 UTC, and keep cargo-mutants and cargo-nextest pinned there, and keep the checkout ref that names staging for a scheduled run"
 budget_secs = 10
 setup = ["node"]
 paths = [".gatekeeper/config.toml", ".github/workflows/nightly.yml", "scripts/check-nightly.mjs"]

@@ -10,6 +10,10 @@
 | `main` | `build-<sha7>` | release, kept |
 | `staging` | `build-staging-<sha7>` | prerelease, pruned after 14 days |
 
+GitHub reads the `workflow_run` definition of `release.yml` from the default branch, whichever branch `ci` ran on. The
+commit and branch to publish come from the `ci` run, so both rows hold with `staging` or `main` as the default. With
+`main` as the default, an edit to `release.yml` takes effect for `staging` builds only after it is promoted.
+
 The tags match drover's own release line, so a drover-ui build can roll out beside a drover build.
 
 ## Install

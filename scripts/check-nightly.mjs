@@ -34,4 +34,11 @@ for (const cron of crons) {
 for (const tool of ['cargo-mutants', 'cargo-nextest']) {
   assert(new RegExp(`tool: .*\\b${tool}@\\d+\\.\\d+\\.\\d+`).test(workflow), `nightly.yml does not install a pinned ${tool}`);
 }
-console.log(`nightly: ${timeout} s job, ${cap} s mutants cap, cron ${crons.join(', ')} UTC, pinned tools`);
+const checkouts = [...workflow.matchAll(/^      - uses: actions\/checkout@.*\n((?: {8,}.*\n)*)/gm)].map((found) => found[1]);
+assert.equal(checkouts.length, 1, 'nightly.yml needs exactly one checkout');
+assert(
+  checkouts[0].includes("\n          ref: ${{ github.event_name == 'schedule' && 'refs/heads/staging' || '' }}\n"),
+  'nightly.yml checkout does not name staging for a scheduled run, so it tests whatever the default branch is',
+);
+assert(workflow.includes('GITHUB_STEP_SUMMARY'), 'nightly.yml does not print the tested branch and commit in the job summary');
+console.log(`nightly: ${timeout} s job, ${cap} s mutants cap, cron ${crons.join(', ')} UTC on staging, pinned tools`);
