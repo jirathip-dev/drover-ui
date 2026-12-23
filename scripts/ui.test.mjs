@@ -172,6 +172,26 @@ test('release jobs keep milestones off the skipped publish chain',()=>{
     assert.match(workflow,new RegExp('\\n  '+job+':\\n    needs: .*\\n    if: \\$\\{\\{ !cancelled\\(\\) && needs\\.'),job);
   }
 });
+test('every macOS packaging job selects Xcode first',()=>{
+  const jobs=read('.github/workflows/release.yml','utf8').split(/\n(?=  [\w-]+:\n)/).filter(job=>job.includes('bash scripts/package-macos-app.sh'));
+  assert.equal(jobs.length,2);
+  for(const job of jobs) assert.match(job,/- name: Select Xcode\n[\s\S]*DEVELOPER_DIR=[\s\S]*bash scripts\/package-macos-app\.sh/);
+});
+test('Drover.app ships a light and dark icon',{skip:process.platform==='darwin'?false:'needs macOS'},t=>{
+  const dir=scratch(t),binary=join(dir,'drover-desktop'),out=join(dir,'out');
+  write(binary,'#!/bin/sh\n',{mode:0o755});
+  const env=Object.fromEntries(Object.entries(process.env).filter(([name])=>!/^(MACOS_CERT|ASC)_/.test(name)));
+  const packed=run('bash',['scripts/package-macos-app.sh','--binary',binary,'--tag','build-test','--version','0.1.0','--out-dir',out],{env});
+  assert.equal(packed.status,0,packed.stderr);
+  assert.equal(run('tar',['-xzf',join(out,'Drover-build-test-aarch64.app.tar.gz'),'-C',dir]).status,0);
+  const contents=join(dir,'Drover.app','Contents');
+  const plist=JSON.parse(run('plutil',['-convert','json','-o','-',join(contents,'Info.plist')]).stdout);
+  assert.equal(plist.CFBundleIconFile,'Drover');
+  assert.equal(plist.CFBundleIconName,'AppIcon');
+  assert.equal(read(join(contents,'Resources','Drover.icns')).subarray(0,4).toString(),'icns');
+  const catalog=run('xcrun',['assetutil','--info',join(contents,'Resources','Assets.car')]).stdout;
+  for(const appearance of ['NSAppearanceNameAqua','NSAppearanceNameDarkAqua']) assert.match(catalog,new RegExp('"'+appearance+'"'));
+});
 const gnuTar=/GNU tar/.test(run('tar',['--version']).stdout);
 test('the web archive is complete and the same bytes for one commit',{skip:gnuTar?false:'needs GNU tar'},t=>{
   const dir=scratch(t);

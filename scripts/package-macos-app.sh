@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Bundles a compiled drover-desktop binary into Drover.app (with Info.plist and horse Drover.icns),
+# Bundles a compiled drover-desktop binary into Drover.app (with Info.plist, plus Drover.icns
+# and the light/dark AppIcon in Assets.car from scripts/macos-app-icon.sh),
 # optionally signs with Developer ID (MACOS_CERT_P12 / MACOS_CERT_PASSWORD) and notarizes +
 # staples with App Store Connect API credentials (ASC_KEY_ID / ASC_ISSUER_ID / ASC_KEY_P8),
 # and emits:
@@ -12,7 +13,6 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-icon_png="$root/apple/App/Drover/Assets.xcassets/AppIcon.appiconset/icon-1024.png"
 binary=""
 tag=""
 version="0.1.0"
@@ -30,7 +30,7 @@ while (($#)); do
         --out-dir) out_dir="${2:?--out-dir needs a directory}"; shift ;;
         --bundle-id) bundle_id="${2:?--bundle-id needs a bundle identifier}"; shift ;;
         --require-signing) require_signing="true" ;;
-        -h | --help) sed -n '2,12p' "$0"; exit 0 ;;
+        -h | --help) sed -n '2,13p' "$0"; exit 0 ;;
         *) echo "package-macos-app.sh: unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -58,10 +58,6 @@ if [[ "$require_signing" == "true" ]]; then
 fi
 if [[ ! -f "$binary" ]]; then
     echo "package-macos-app.sh: binary not found: $binary" >&2
-    exit 1
-fi
-if [[ ! -f "$icon_png" ]]; then
-    echo "package-macos-app.sh: horse icon source not found: $icon_png" >&2
     exit 1
 fi
 
@@ -97,16 +93,8 @@ cp "$binary" "$app/Contents/MacOS/drover-desktop"
 chmod 755 "$app/Contents/MacOS/drover-desktop"
 printf 'APPL????' > "$app/Contents/PkgInfo"
 
-echo "==> Generating horse Drover.icns"
-iconset="$tmp/Drover.iconset"
-mkdir -p "$iconset"
-for size in 16 32 128 256 512; do
-    double=$((size * 2))
-    sips -z "$size" "$size" "$icon_png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
-    sips -z "$double" "$double" "$icon_png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-cp "$root/dist/favicon-light.png" "$iconset/icon_16x16.png"
-iconutil -c icns "$iconset" -o "$app/Contents/Resources/Drover.icns"
+echo "==> Generating Drover.icns and the light/dark AppIcon"
+bash "$root/scripts/macos-app-icon.sh" "$app/Contents/Resources"
 
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -121,6 +109,8 @@ cat > "$app/Contents/Info.plist" <<EOF
 	<string>drover-desktop</string>
 	<key>CFBundleIconFile</key>
 	<string>Drover</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>${bundle_id}</string>
 	<key>CFBundleInfoDictionaryVersion</key>

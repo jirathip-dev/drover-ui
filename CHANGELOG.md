@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Give `Drover.app` a dark Dock and Finder icon that follows the system appearance on macOS 26 and later. Older macOS
+  versions keep the light icon (#122).
 - Show plain error text on Apple instead of the raw Swift `FfiError` value, and "Offline — unable to reach server" when
   the device has no network. Apple and desktop now retry a read once when its connection drops mid-reply (#121).
 - Show a pull request diff's full totals on every client. Web, desktop and Apple now draw the first 800 lines, say how

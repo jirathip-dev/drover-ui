@@ -385,6 +385,19 @@ jobs:
             *"${DROVER_BUILD_SHA:0:7}"*) ;;
             *) echo "unexpected --version output: $said" >&2; exit 1 ;;
           esac
+      - name: Select Xcode
+        # scripts/macos-app-icon.sh compiles the light/dark Icon Composer AppIcon, which needs
+        # Xcode 26+ actool; pick the newest installed Xcode, as testflight.yml does.
+        run: |
+          shopt -s nullglob
+          candidates=(/Applications/Xcode_*.app /Applications/Xcode.app)
+          if [ "${#candidates[@]}" -eq 0 ]; then
+            echo "::error::no Xcode installed on ${RUNNER_NAME:-runner}"
+            exit 1
+          fi
+          xcode=$(printf '%s\n' "${candidates[@]}" | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version
       - name: Package, sign, and notarize Drover.app + DMG
         env:
           REPO: ${{ github.repository }}
@@ -530,6 +543,19 @@ jobs:
             *"${DROVER_BUILD_SHA:0:7}"*) ;;
             *) echo "unexpected --version output: $said" >&2; exit 1 ;;
           esac
+      - name: Select Xcode
+        # scripts/macos-app-icon.sh compiles the light/dark Icon Composer AppIcon, which needs
+        # Xcode 26+ actool; pick the newest installed Xcode, as testflight.yml does.
+        run: |
+          shopt -s nullglob
+          candidates=(/Applications/Xcode_*.app /Applications/Xcode.app)
+          if [ "${#candidates[@]}" -eq 0 ]; then
+            echo "::error::no Xcode installed on ${RUNNER_NAME:-runner}"
+            exit 1
+          fi
+          xcode=$(printf '%s\n' "${candidates[@]}" | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version
       - name: Package unsigned Drover.app + DMG
         env:
           TAG: ${{ needs.macos-meta.outputs.tag }}

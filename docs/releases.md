@@ -75,6 +75,11 @@ packages `Drover.app` with `scripts/package-macos-app.sh` (Developer ID signed v
 - Merged `SHA256SUMS` (via `scripts/merge-release-checksums.sh`)
 - For a milestone, `drover-ui-dist.tar.gz` (on a `build-<sha7>` release it is already there)
 
+`scripts/macos-app-icon.sh` writes the app icon: `Assets.car` holds the light and dark `AppIcon` that macOS 26 and later
+switch with the system appearance, and `Drover.icns` is the light fallback for macOS 14 and 15. It needs Xcode 26 or
+newer, so both macOS jobs select the newest installed Xcode before packaging. Packaging fails if either appearance is
+missing.
+
 Prerelease tags and manual dispatches targeting non-`main` refs compile in the read-only `macos-unsigned-build` job
 without release environments, write permissions, or secrets, and publish validated prerelease artifacts from trusted
 workflow code in `macos-unsigned-publish`.
