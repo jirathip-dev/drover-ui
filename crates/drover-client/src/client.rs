@@ -781,17 +781,23 @@ pub fn is_plain_file_name(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', '\0'])
 }
 
+const fn is_unreserved_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~')
+}
+
+fn percent_escape(b: u8) -> [char; 3] {
+    let hex = |n: u8| char::from_digit(u32::from(n), 16).map_or('0', |c| c.to_ascii_uppercase());
+    ['%', hex(b >> 4), hex(b & 0xF)]
+}
+
 fn percent_encode_segment(segment: &str) -> String {
-    let hex = |n: u8| char::from_digit(u32::from(n), 16).map(|c| c.to_ascii_uppercase());
     segment
         .bytes()
         .fold(String::with_capacity(segment.len()), |mut out, b| {
-            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            if is_unreserved_byte(b) {
                 out.push(char::from(b));
             } else {
-                out.push('%');
-                out.extend(hex(b >> 4));
-                out.extend(hex(b & 0xF));
+                out.extend(percent_escape(b));
             }
             out
         })
@@ -890,75 +896,8 @@ fn truncate_chars(text: &str, max_bytes: usize) -> String {
 }
 
 #[cfg(kani)]
-mod kani_proofs {
-    use super::*;
-
-    #[kani::proof]
-    #[kani::unwind(8)]
-    fn verify_safe_segment_blocks_traversal_and_injection() {
-        let bytes: [u8; 6] = kani::any();
-        let len: usize = kani::any();
-        kani::assume(len <= bytes.len());
-        let slice = &bytes[..len];
-
-        if is_valid_segment_bytes(slice) {
-            assert!(!slice.is_empty());
-            assert_ne!(slice[0], b'.');
-            for &b in slice {
-                assert!(b < 128);
-                assert!(b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
-                assert!(!matches!(b, b'/' | b'\\' | b'?' | b'#' | b'%' | b' '));
-                assert!(!b.is_ascii_control());
-            }
-        } else {
-            let valid = !slice.is_empty()
-                && slice[0] != b'.'
-                && slice
-                    .iter()
-                    .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
-            assert!(!valid);
-        }
-    }
-
-    #[kani::proof]
-    fn verify_optional_endpoint_absent_only_silences_unsupported_statuses() {
-        let err = crate::error::any_client_error();
-        let absent = is_optional_endpoint_absent(&err);
-        match &err {
-            ClientError::Http { status, .. } => {
-                assert_eq!(absent, matches!(*status, 404 | 405 | 501));
-                if matches!(*status, 401 | 403 | 429 | 500 | 502 | 503) {
-                    assert!(!absent);
-                }
-            }
-            _ => {
-                assert!(!absent);
-            }
-        }
-    }
-
-    #[kani::proof]
-    #[kani::unwind(10)]
-    fn verify_truncate_chars_utf8_prefix_bound() {
-        let choice: u8 = kani::any();
-        kani::assume(choice < 4);
-        let sample = match choice {
-            0 => "abcdef",
-            1 => "a\u{00E9}b\u{00E9}",
-            2 => "\u{2713}ok\u{2713}",
-            _ => "\u{1F680}x\u{1F680}",
-        };
-        let max_bytes: usize = kani::any();
-        kani::assume(max_bytes <= 16);
-
-        let out = truncate_chars(sample, max_bytes);
-        assert!(out.len() <= max_bytes);
-        assert!(sample.starts_with(&out));
-        if sample.len() <= max_bytes {
-            assert_eq!(out, sample);
-        }
-    }
-}
+#[path = "client_kani.rs"]
+mod kani_proofs;
 
 #[cfg(test)]
 mod tests {

@@ -305,37 +305,20 @@ impl BoardState {
     /// Returns the ordered issue numbers actively queued for `repo` (excluding merged/closed entries, sorted by `position`).
     #[must_use]
     pub fn repo_queue_order(&self, repo: &str) -> Vec<u64> {
-        let mut items: Vec<&QueueEntry> = self
+        let active = self
             .snapshot
             .queue
             .iter()
-            .filter(|item| item.repo == repo && !item.stage.is_terminal())
+            .filter(|item| is_active_in(item, repo))
+            .map(|item| (item.position, item.issue))
             .collect();
-        items.sort_by_key(|item| (item.position, item.issue));
-        let mut order = Vec::with_capacity(items.len());
-        for item in items {
-            if !order.contains(&item.issue) {
-                order.push(item.issue);
-            }
-        }
-        order
+        unique_issues_by_position(active)
     }
 
     /// Computes a new active queue order for `repo` with `issue` moved to the front. Returns an empty `Vec` if `issue` is not actively queued in `repo` (for example merged or closed).
     #[must_use]
     pub fn move_to_top_order(&self, repo: &str, issue: u64) -> Vec<u64> {
-        let current = self.repo_queue_order(repo);
-        if !current.contains(&issue) {
-            return Vec::new();
-        }
-        let mut order = Vec::with_capacity(current.len());
-        order.push(issue);
-        for num in current {
-            if num != issue {
-                order.push(num);
-            }
-        }
-        order
+        promote_issue(&self.repo_queue_order(repo), issue)
     }
 
     fn apply_snapshot(&mut self, mut snapshot: BoardSnapshot) -> StateChange {
@@ -499,6 +482,35 @@ impl BoardState {
     }
 }
 
+fn is_active_in(item: &QueueEntry, repo: &str) -> bool {
+    item.repo == repo && !item.stage.is_terminal()
+}
+
+fn unique_issues_by_position(mut entries: Vec<(i64, u64)>) -> Vec<u64> {
+    entries.sort_unstable();
+    let mut order = Vec::with_capacity(entries.len());
+    for (_, issue) in entries {
+        if !order.contains(&issue) {
+            order.push(issue);
+        }
+    }
+    order
+}
+
+fn promote_issue(current: &[u64], issue: u64) -> Vec<u64> {
+    if !current.contains(&issue) {
+        return Vec::new();
+    }
+    let mut order = Vec::with_capacity(current.len());
+    order.push(issue);
+    for &num in current {
+        if num != issue {
+            order.push(num);
+        }
+    }
+    order
+}
+
 fn newest_first_unique(events: &[EventRecord]) -> Vec<&EventRecord> {
     let mut ordered: Vec<&EventRecord> = events.iter().rev().collect();
     ordered.sort_by_key(|ev| std::cmp::Reverse(ev.seq));
@@ -506,7 +518,11 @@ fn newest_first_unique(events: &[EventRecord]) -> Vec<&EventRecord> {
     ordered
 }
 
-fn merge_descending_bounded(existing: &[&EventRecord], incoming: &[&EventRecord], limit: usize) -> Vec<EventRecord> {
+fn merge_descending_bounded<'a>(
+    existing: &[&'a EventRecord],
+    incoming: &[&'a EventRecord],
+    limit: usize,
+) -> Vec<&'a EventRecord> {
     let cap = existing.len().saturating_add(incoming.len()).min(limit);
     let mut out = Vec::with_capacity(cap);
     let (mut a, mut b) = (existing, incoming);
@@ -514,25 +530,25 @@ fn merge_descending_bounded(existing: &[&EventRecord], incoming: &[&EventRecord]
         match (a.split_first(), b.split_first()) {
             (Some((ea, ra)), Some((eb, rb))) => match ea.seq.cmp(&eb.seq) {
                 std::cmp::Ordering::Greater => {
-                    out.push((*ea).clone());
+                    out.push(*ea);
                     a = ra;
                 }
                 std::cmp::Ordering::Less => {
-                    out.push((*eb).clone());
+                    out.push(*eb);
                     b = rb;
                 }
                 std::cmp::Ordering::Equal => {
-                    out.push((*eb).clone());
+                    out.push(*eb);
                     a = ra;
                     b = rb;
                 }
             },
             (Some((ea, ra)), None) => {
-                out.push((*ea).clone());
+                out.push(*ea);
                 a = ra;
             }
             (None, Some((eb, rb))) => {
-                out.push((*eb).clone());
+                out.push(*eb);
                 b = rb;
             }
             (None, None) => break,
@@ -555,6 +571,9 @@ pub fn merge_events_bounded(existing: &[EventRecord], incoming: &[EventRecord], 
         &newest_first_unique(incoming),
         max_events.max(1),
     )
+    .into_iter()
+    .cloned()
+    .collect()
 }
 
 fn event_seq_bounds(events: &[EventRecord]) -> Option<(i64, i64)> {

@@ -221,3 +221,105 @@ fn verify_queue_removed_ignores_terminal_items() {
         assert!(!retained);
     }
 }
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn verify_newest_first_unique_is_strictly_descending_and_complete() {
+    let seqs: [i64; 3] = kani::any();
+    let events = [make_event(seqs[0]), make_event(seqs[1]), make_event(seqs[2])];
+
+    let ordered = newest_first_unique(&events);
+    for pair in ordered.windows(2) {
+        assert!(pair[0].seq > pair[1].seq);
+    }
+    for seq in seqs {
+        assert!(ordered.iter().any(|ev| ev.seq == seq));
+    }
+    for ev in &ordered {
+        assert!(seqs.contains(&ev.seq));
+    }
+    std::mem::forget(events);
+}
+
+fn assert_merged(events: &[EventRecord; 3], limit: usize) {
+    let [a0, a1, b0] = events;
+    let merged = merge_descending_bounded(&[a0, a1], &[b0], limit);
+    let unique = if b0.seq == a0.seq || b0.seq == a1.seq { 2 } else { 3 };
+    assert_eq!(merged.len(), limit.min(unique));
+    for pair in merged.windows(2) {
+        assert!(pair[0].seq > pair[1].seq);
+    }
+    if let Some(newest) = merged.first() {
+        assert_eq!(newest.seq, a0.seq.max(b0.seq));
+    }
+    for ev in &merged {
+        assert!(events.iter().any(|source| source.seq == ev.seq));
+    }
+}
+
+fn assert_merge_law(limit: usize) {
+    let (a0, a1, b0): (i64, i64, i64) = (kani::any(), kani::any(), kani::any());
+    kani::assume(a0 > a1);
+    let events = [make_event(a0), make_event(a1), make_event(b0)];
+    assert_merged(&events, limit);
+    std::mem::forget(events);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn verify_merge_descending_bounded_truncates_to_newest() {
+    assert_merge_law(0);
+    assert_merge_law(1);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn verify_merge_descending_bounded_truncates_to_newest_two() {
+    assert_merge_law(2);
+}
+
+#[kani::proof]
+#[kani::unwind(4)]
+fn verify_unique_issues_by_position_sorts_and_dedupes() {
+    let (p0, p1): (i64, i64) = (kani::any(), kani::any());
+    let (i0, i1): (u64, u64) = (kani::any(), kani::any());
+
+    let order = unique_issues_by_position(vec![(p0, i0), (p1, i1)]);
+    let first = if (p0, i0) <= (p1, i1) { i0 } else { i1 };
+    assert_eq!(order[0], first);
+    if i0 == i1 {
+        assert_eq!(order.len(), 1);
+    } else {
+        assert_eq!(order.len(), 2);
+        assert_eq!(order[1], if first == i0 { i1 } else { i0 });
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(4)]
+fn verify_promote_issue_moves_target_first() {
+    let current: [u64; 2] = kani::any();
+    kani::assume(current[0] != current[1]);
+
+    let moved = promote_issue(&current, current[1]);
+    assert!(moved.len() == 2 && moved[0] == current[1] && moved[1] == current[0]);
+}
+
+#[kani::proof]
+#[kani::unwind(4)]
+fn verify_promote_issue_ignores_unqueued_target() {
+    let current: [u64; 2] = kani::any();
+    let target: u64 = kani::any();
+    kani::assume(current[0] != target && current[1] != target);
+    assert!(promote_issue(&current, target).is_empty());
+}
+
+#[kani::proof]
+#[kani::unwind(3)]
+fn verify_queue_order_only_admits_active_entries_of_the_repo() {
+    let stage = any_issue_stage();
+    let entry = make_queue_entry("r", kani::any(), kani::any(), stage);
+    assert_eq!(is_active_in(&entry, "r"), !stage.is_terminal());
+    assert!(!is_active_in(&entry, "q"));
+    std::mem::forget(entry);
+}

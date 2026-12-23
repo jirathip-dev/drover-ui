@@ -205,31 +205,8 @@ pub(crate) fn parse_tx_id(raw: &str) -> Option<(u32, u64)> {
 }
 
 #[cfg(kani)]
-mod kani_proofs {
-    use super::*;
-
-    #[kani::proof]
-    #[kani::unwind(8)]
-    fn verify_parse_tx_id_strict_canonical_format() {
-        let bytes: [u8; 6] = kani::any();
-        let len: usize = kani::any();
-        kani::assume(len <= bytes.len());
-        let slice = &bytes[..len];
-        if is_canonical_decimal_bytes(slice) {
-            assert!(!slice.is_empty());
-            for &b in slice {
-                assert!(b.is_ascii_digit());
-            }
-            if slice.len() > 1 {
-                assert_ne!(slice[0], b'0');
-            }
-        } else {
-            let canonical =
-                !slice.is_empty() && slice.iter().all(u8::is_ascii_digit) && (slice.len() == 1 || slice[0] != b'0');
-            assert!(!canonical);
-        }
-    }
-}
+#[path = "updater_swap_kani.rs"]
+mod kani_proofs;
 
 #[must_use]
 pub(crate) fn generate_ack_token(tx_id: &str) -> String {

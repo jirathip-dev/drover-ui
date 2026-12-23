@@ -27,58 +27,8 @@ pub(crate) const fn normalize_done_hours(hours: u64) -> u64 {
 }
 
 #[cfg(kani)]
-mod kani_proofs {
-    use super::*;
-
-    #[kani::proof]
-    fn verify_normalize_done_hours_idempotent_and_closed() {
-        let hours: u64 = kani::any();
-        let norm = normalize_done_hours(hours);
-        assert!(matches!(norm, 24 | 72 | 168));
-        assert_eq!(normalize_done_hours(norm), norm);
-        if matches!(hours, 24 | 72 | 168) {
-            assert_eq!(norm, hours);
-        }
-    }
-
-    fn pick(choice: u8, fallback: &str) -> String {
-        match choice {
-            0 => String::new(),
-            1 => " ".to_owned(),
-            _ => fallback.to_owned(),
-        }
-    }
-
-    #[kani::proof]
-    #[kani::unwind(24)]
-    fn verify_prefs_sanitize_restores_defaults_and_is_idempotent() {
-        let url_choice: u8 = kani::any();
-        let actor_choice: u8 = kani::any();
-        let mut prefs = Prefs {
-            server_url: pick(url_choice, "http://h:1"),
-            actor: pick(actor_choice, "me"),
-            done_hours: kani::any(),
-            ..Prefs::default()
-        };
-        prefs.sanitize();
-        assert!(!prefs.server_url.trim().is_empty());
-        assert!(!prefs.actor.trim().is_empty());
-        if url_choice < 2 {
-            assert_eq!(prefs.server_url, DEFAULT_SERVER_URL);
-        } else {
-            assert_eq!(prefs.server_url, "http://h:1");
-        }
-        if actor_choice < 2 {
-            assert_eq!(prefs.actor, DEFAULT_ACTOR);
-        } else {
-            assert_eq!(prefs.actor, "me");
-        }
-        assert!(matches!(prefs.done_hours, 24 | 72 | 168));
-        let once = prefs.clone();
-        prefs.sanitize();
-        assert_eq!(prefs, once);
-    }
-}
+#[path = "config_kani.rs"]
+mod kani_proofs;
 
 #[allow(
     clippy::struct_excessive_bools,
