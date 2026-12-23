@@ -9,6 +9,7 @@ pub mod presentation;
 pub mod push;
 pub mod sse;
 pub mod stream;
+pub mod toast;
 
 mod runtime;
 

@@ -32,6 +32,18 @@ export function checkAdapters(read = source) {
   assert.equal(swift.match(/\.sheet\(|(?<![\w.])sheet\((item|isPresented)|\.fullScreenCover\(/g)?.length,2,"Swift sheets must use boardSheet");
   assert.equal(sheets.match(/\.modifier\(SheetNotice\(model: model\)\)/g)?.length,2,"Swift sheets must show notices");
   assert(clients.get(desktop).includes("self.toast(ToastPlace::Sheet)"),"GPUI sheets must show notices");
+  const model=read("apple/Sources/DroverUI/Model/BoardModel.swift");
+  for (const dir of [web, desktop]) {
+    for (const use of ["ToastSlot", ".expire(", ".recover(", "ToastCause::BoardRead"]) {
+      assert(clients.get(dir).includes(use),dir+" toasts must use "+use);
+    }
+  }
+  for (const use of ["toastTimeoutMs(", "toastClearsOnRecovery(", "cause: .boardRead"]) {
+    assert(model.includes(use),"Swift toasts must use "+use);
+  }
+  assert.match(swift,/dismissTarget: CGFloat = 44\b[\s\S]*?width: Self\.dismissTarget, height: Self\.dismissTarget\)\s*\.contentShape\(Rectangle\(\)\)/,"Swift toast dismiss target");
+  assert.match(css,/\.toast>button\{pointer-events:auto;/,"Web toast button must receive clicks");
+  assert.match(css,/@media\(max-width:780px\)\{[^@]*\.toast>button\{min-width:44px;min-height:44px\}/,"Web toast dismiss target");
   const constants=read(rust);
   const {space,activity}=design;
   for(const [name, property, expected] of [

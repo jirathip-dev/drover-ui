@@ -72,11 +72,20 @@ internal struct ConnectionBadge: View {
     }
 }
 
-/// Compact floating toast banner.
+/// Compact floating toast banner, dismissed by its button or an upward swipe.
 internal struct ToastBanner: View {
+    /// Smallest side of the dismiss button's tap area.
+    static let dismissTarget: CGFloat = 44
+
     @Environment(\.look) private var look
+    @GestureState private var lift: CGFloat = 0
     let notice: ToastNotice
     let onDismiss: () -> Void
+
+    /// Whether a finished drag was a deliberate upward swipe.
+    static func dismisses(_ drag: CGSize) -> Bool {
+        drag.height <= -20 && abs(drag.height) > abs(drag.width)
+    }
 
     internal var body: some View {
         let tint = notice.tone.color(in: look.palette)
@@ -86,21 +95,30 @@ internal struct ToastBanner: View {
                 .ui(13, .medium, look)
                 .foregroundStyle(look.palette.foreground)
                 .lineLimit(2)
+                .padding(.vertical, 10)
             Spacer(minLength: 4)
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(look.palette.mute)
+                    .frame(width: Self.dismissTarget, height: Self.dismissTarget)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Dismiss notice")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.leading, 14)
         .surface(look, radius: 14)
         .overlay(
             RoundedRectangle(cornerRadius: look.radius(14))
                 .strokeBorder(tint.opacity(0.45), lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .offset(y: lift)
+        .gesture(
+            DragGesture(minimumDistance: 10)
+                .updating($lift) { drag, lift, _ in lift = min(drag.translation.height, 0) }
+                .onEnded { if Self.dismisses($0.translation) { onDismiss() } }
         )
     }
 }

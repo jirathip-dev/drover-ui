@@ -1,7 +1,7 @@
 use super::{
-    App, BTreeSet, BoardSnapshot, ForgeItem, Icon, Sheet, api, confirm, contains, empty, fleet, fmt, forge_url, icon,
-    link, listen, load, model, opens, ops, pref, pressed, pull_tag, rhythm, rich, rows_or, save, selected, short_sha,
-    tone,
+    App, BTreeSet, BoardSnapshot, ForgeItem, Icon, Sheet, Tone, api, confirm, contains, empty, fleet, fmt, forge_url,
+    icon, link, listen, load, model, opens, ops, pref, pressed, pull_tag, rhythm, rich, rows_or, save, selected,
+    short_sha, tone,
 };
 use drover_client::{FleetIssue, LaneInfo, QueueAddRequest, QueueEntry};
 use drover_presentation::rails::{self, QueueLine, RailRow, Stroke};
@@ -333,7 +333,7 @@ fn adopt(a: App, repo: String, issue: u64, pr: u64) {
     let linkable = |p: fleet::PullRow| p.repo == repo && p.number == pr && p.link_target() == Some(issue);
     let eligible = a.read_untracked(|s| fleet::pull_rows(s).into_iter().any(linkable));
     if !eligible {
-        a.message("This issue is tracked, held, or no longer open");
+        a.message("This issue is tracked, held, or no longer open", Tone::Warn);
         return;
     }
     if !confirm(&format!("Link PR #{pr} to {repo}#{issue} in the queue?")) {

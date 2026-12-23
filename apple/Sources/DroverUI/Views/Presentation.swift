@@ -9,6 +9,21 @@ enum Metrics {
     static let cycleMilliseconds: Double = 900
 }
 
+extension Tone {
+    /// The same tone for the shared Rust view rules.
+    var shared: FfiTone {
+        switch self {
+        case .neutral: .muted
+        case .good: .ok
+        case .warn: .warn
+        case .bad: .bad
+        case .accent: .accent
+        case .purple: .purple
+        case .cyan: .cyan
+        }
+    }
+}
+
 extension FfiTone {
     func color(_ palette: Palette) -> Color {
         switch self {

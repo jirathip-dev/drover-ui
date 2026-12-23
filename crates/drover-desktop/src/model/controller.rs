@@ -10,6 +10,7 @@ use drover_presentation::{
     fleet::{self, PullRow},
     forge::{self, ForgeItem},
     run::RunBinding,
+    toast::{Toast, ToastCause, ToastSlot},
     transcript::{self, Patch, safe_link},
 };
 
@@ -69,12 +70,6 @@ pub(crate) enum QueueFilter {
 pub(crate) enum ToastPlace {
     Board,
     Sheet,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ToastBanner {
-    pub message: String,
-    pub tone: Tone,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -337,7 +332,8 @@ pub(crate) struct UiState {
     all_repos_events_fallback_limit: usize,
     /// Older events loaded while `repo_filter` is non-empty, kept separate from the all-repos `board.snapshot.events` so filtered pagination never leaves cross-repo holes.
     pub repo_older_events: Vec<EventRecord>,
-    pub toast: Option<ToastBanner>,
+    pub toast: ToastSlot,
+    timed_toast: Option<u64>,
     pub sheet: Option<ActiveSheet>,
     pub sheet_id: u64,
     last_sheet_id: u64,
@@ -726,6 +722,7 @@ impl UiState {
             }
         }
         self.board = next;
+        self.toast.recover(&self.board);
         if let Some(ActiveSheet::NewIssue(form)) = &self.sheet
             && !form.submitting
             && form.repo.is_empty()
@@ -863,7 +860,7 @@ impl UiState {
                     self.end_of_events(true, resp.cap_reached);
                 }
             }
-            Err(err) => self.show_toast(format!("load older failed: {err}"), Tone::Bad),
+            Err(err) => self.show_read_failure(format!("load older failed: {err}")),
         }
     }
 
@@ -925,7 +922,8 @@ impl UiState {
             overrides: std::mem::take(&mut self.overrides),
             credential: self.credential.take(),
             job_run_hold_timeout: self.job_run_hold_timeout,
-            toast: self.toast.take(),
+            toast: std::mem::take(&mut self.toast),
+            timed_toast: self.timed_toast,
             last_sheet_id: self.last_sheet_id,
             lightbox_id: self.lightbox_id,
             update: std::mem::take(&mut self.update),
@@ -974,7 +972,7 @@ impl UiState {
         match res {
             Ok(_) if applied => self.show_toast("setup gaps refreshed", Tone::Ok),
             Ok(_) => {}
-            Err(err) => self.show_toast(format!("setup refresh failed: {err}"), Tone::Bad),
+            Err(err) => self.show_read_failure(format!("setup refresh failed: {err}")),
         }
     }
 
@@ -1672,17 +1670,26 @@ impl UiState {
     }
 
     pub(crate) fn show_toast(&mut self, message: impl Into<String>, tone: Tone) {
-        let message = message.into();
-        self.toast = Some(ToastBanner { message, tone });
+        self.toast.show(message, tone, ToastCause::Notice);
     }
 
-    pub(crate) fn toast_at(&self, place: ToastPlace) -> Option<&ToastBanner> {
+    fn show_read_failure(&mut self, message: String) {
+        self.toast.show(message, Tone::Bad, ToastCause::BoardRead);
+    }
+
+    pub(crate) fn next_toast_timer(&mut self) -> Option<(u64, Duration)> {
+        let toast = self.toast.current()?;
+        let armed = self.timed_toast.replace(toast.id) == Some(toast.id);
+        (!armed).then(|| (toast.id, toast.timeout()))
+    }
+
+    pub(crate) fn toast_at(&self, place: ToastPlace) -> Option<&Toast> {
         let visible = if self.sheet.is_some() {
             ToastPlace::Sheet
         } else {
             ToastPlace::Board
         };
-        self.toast.as_ref().filter(|_| place == visible)
+        self.toast.current().filter(|_| place == visible)
     }
 
     pub(crate) fn snooze_ask(&mut self, ask_id: &str, now_sec: i64) {

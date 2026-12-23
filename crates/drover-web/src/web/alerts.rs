@@ -1,4 +1,4 @@
-use super::{App, Duration, api, empty, spawn_local};
+use super::{App, Duration, Tone, api, empty, spawn_local};
 use js_sys::{Promise, Reflect, Uint8Array};
 use leptos::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
@@ -180,7 +180,7 @@ pub(super) fn control(a: App) -> AnyView {
                 disable().await.map(|()| State::Off)
             };
             if let Err(msg) = result {
-                a.message(msg);
+                a.message(msg, Tone::Bad);
             }
             st.set(result.unwrap_or_else(State::Error));
         });

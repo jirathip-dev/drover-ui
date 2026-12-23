@@ -43,6 +43,8 @@ token use. The captures need visual review for layout, clipping, text, and tap t
   Confirm that outside click, Escape and native swipe affect just the top layer. Protect edits and
   in-flight requests. Check that returning restores the previous filter and selection.
   Linking an existing PR requires confirmation and must not take an issue from an active lane.
+- Check that a toast leaves by itself, that its dismiss button works on the board and inside a sheet, and that swiping
+  up dismisses it on Apple.
 - Check event groups, search, paging, detail, raw payload, PR diff, failed and empty states.
   A PR diff over the shared line limit shows whole-diff totals, how much is drawn and a link to the rest beside them.
   The end of a long line stays reachable on a phone and in the smallest desktop window.

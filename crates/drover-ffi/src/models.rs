@@ -24,6 +24,19 @@ macro_rules! ffi_unit_enum {
 }
 
 ffi_unit_enum! { FfiTone from drover_presentation::Tone { Ok, Warn, Bad, Accent, Purple, Cyan, Muted } }
+impl From<FfiTone> for drover_presentation::Tone {
+    fn from(tone: FfiTone) -> Self {
+        match tone {
+            FfiTone::Ok => Self::Ok,
+            FfiTone::Warn => Self::Warn,
+            FfiTone::Bad => Self::Bad,
+            FfiTone::Accent => Self::Accent,
+            FfiTone::Purple => Self::Purple,
+            FfiTone::Cyan => Self::Cyan,
+            FfiTone::Muted => Self::Muted,
+        }
+    }
+}
 ffi_unit_enum! { FfiStroke from drover_presentation::rails::Stroke { Through, Up, Down, Fork } }
 ffi_unit_enum! { FfiWorkflowStateKind from drover_presentation::board::StepState { Done,Active,Fail,Todo } }
 ffi_unit_enum! { FfiIcon from drover_client::icons::Icon { Pull,

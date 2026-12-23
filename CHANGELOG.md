@@ -14,6 +14,9 @@ All notable changes to this project are documented here. The format follows
   the device has no network. Apple and desktop now retry a read once when its connection drops mid-reply (#121).
 - Show a pull request diff's full totals on every client. Web, desktop and Apple now draw the first 800 lines, say how
   much is shown beside the totals and link to the full diff. Copy still takes all of it (#116).
+- Toasts now dismiss themselves on every client: 4 seconds for confirmations, 7 for warnings and errors. A newer toast
+  always gets its full time. A live refresh clears an earlier refresh or connection error. The web board has a dismiss
+  button, and on Apple the button is larger and swiping up works too (#120).
 - Add `v0.x.y` milestone releases beside `build-<sha7>`, with this changelog's section as the notes. The newest one is
   marked Latest. `Drover.app` keeps updating itself from `build-<sha7>` releases and ignores `v*` ones.
 - Add iOS push alerts while the app is closed, Home and Lock Screen widgets, and a Live Activity you can pin from the

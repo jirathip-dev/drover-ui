@@ -747,19 +747,19 @@ fn ask_draft_survives_failed_answer_and_clears_on_success() {
         Some("keep spacing tight")
     );
     assert!(ui.ask_feedback_open.contains("ask-1"));
-    assert_eq!(ui.toast.as_ref().map(|t| t.tone), Some(Tone::Bad));
+    assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Bad));
 
     assert!(ui.begin_ask_answer("ask-1"));
     assert!(ui.finish_ask_answer("ask-1", Ok(())));
     assert!(!ui.ask_drafts.contains_key("ask-1"));
     assert!(!ui.ask_feedback_open.contains("ask-1"));
-    assert_eq!(ui.toast.as_ref().map(|t| t.tone), Some(Tone::Ok));
+    assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Ok));
 }
 
 #[test]
 fn a_failed_answer_shows_inside_the_open_requests_sheet() {
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
-    let shown = |ui: &UiState, place| ui.toast_at(place).map(|t| (t.message.clone(), t.tone));
+    let shown = |ui: &UiState, place| ui.toast_at(place).map(|t| (t.text.clone(), t.tone));
     ui.open_sheet(ActiveSheet::Requests);
     assert!(ui.begin_ask_answer("ask-1"));
     assert!(!ui.finish_ask_answer("ask-1", Err("answer failed: timeout".to_owned())));
@@ -1686,7 +1686,7 @@ fn new_issue_submit_blocks_duplicates_while_in_flight_and_retries_after_error() 
         let (done_sheet, first_res) = recv_issue_create(&mut rx, "first IssueCreateFinished").await;
         assert!(!ui.finish_new_issue_submit(done_sheet, first_res));
         assert_eq!(post_count.load(Ordering::SeqCst), 1);
-        assert_eq!(ui.toast.as_ref().map(|t| t.tone), Some(Tone::Bad));
+        assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Bad));
         match &ui.sheet {
             Some(ActiveSheet::NewIssue(form)) => {
                 assert!(!form.submitting);
@@ -1701,7 +1701,7 @@ fn new_issue_submit_blocks_duplicates_while_in_flight_and_retries_after_error() 
         assert!(ui.finish_new_issue_submit(done_sheet2, second_res));
         assert_eq!(post_count.load(Ordering::SeqCst), 2);
         assert!(ui.sheet.is_none());
-        assert_eq!(ui.toast.as_ref().map(|t| t.tone), Some(Tone::Ok));
+        assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Ok));
     });
 }
 
@@ -2022,7 +2022,7 @@ fn backlog_enqueue_failure_rolls_back_row_for_retry_and_run_job_error_includes_r
         backend.queue_add("drover-ui".to_owned(), 55, "desktop".to_owned(), None);
         let first = recv_queue_add(&mut rx, "first QueueAddFinished").await;
         assert!(!ui.finish_queue_add(&first.0, first.1, first.2, first.3));
-        assert_eq!(ui.toast.as_ref().map(|t| t.tone), Some(Tone::Bad));
+        assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Bad));
         let Some(ActiveSheet::Backlog(bl)) = &ui.sheet else {
             panic!("expected Backlog sheet to stay open");
         };
@@ -2675,7 +2675,7 @@ fn refresh_setup_preserves_in_flight_board_refresh_while_keeping_fresh_gaps() {
         assert!(wait_for_setup_refreshed(&mut rx, &mut ui).await);
         assert_eq!(first_setup_gap_id(&ui.board), Some("fresh-gap"));
         assert_eq!(
-            ui.toast.as_ref().map(|t| t.message.as_str()),
+            ui.toast.current().map(|t| t.text.as_str()),
             Some("setup gaps refreshed")
         );
 
@@ -2741,7 +2741,7 @@ fn slow_refresh_setup_cannot_overwrite_newer_board_refresh_setup() {
             filter: SetupFilter::All,
             busy: true,
         });
-        ui.toast = None;
+        ui.toast.dismiss();
 
         backend.refresh_setup(Some(sheet_id));
         tokio::time::timeout(Duration::from_secs(15), slow_entered.notified())
@@ -2766,7 +2766,7 @@ fn slow_refresh_setup_cannot_overwrite_newer_board_refresh_setup() {
         );
         assert_eq!(first_setup_gap_id(&ui.board), Some("newer-board-gap"));
         assert!(
-            ui.toast.is_none(),
+            ui.toast.current().is_none(),
             "discarded stale refresh_setup must not display 'setup gaps refreshed' toast"
         );
         assert!(matches!(ui.sheet, Some(ActiveSheet::Setup { busy: false, .. })));
@@ -4994,7 +4994,7 @@ fn new_issue_validates_repo_across_reconnect() {
     }
     assert!(!ui.can_submit_new_issue(new_issue_form(&ui)));
     assert!(ui.begin_new_issue_submit().is_none());
-    assert_eq!(ui.toast.as_ref().map(|t| t.tone), Some(Tone::Warn));
+    assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Warn));
 
     ui.apply_board_update(board_with_repos(&["beta"]));
     assert_eq!(new_issue_form(&ui).repo, "beta");
@@ -5002,9 +5002,9 @@ fn new_issue_validates_repo_across_reconnect() {
 
     new_issue_form_mut(&mut ui).repo = "alpha".to_owned();
     assert!(!ui.can_submit_new_issue(new_issue_form(&ui)));
-    ui.toast = None;
+    ui.toast.dismiss();
     assert!(ui.begin_new_issue_submit().is_none());
-    assert_eq!(ui.toast.as_ref().map(|t| t.tone), Some(Tone::Warn));
+    assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Warn));
 
     ui.set_repo_filter("alpha");
     assert_eq!(ui.default_repo().as_deref(), Some("beta"));
@@ -5381,7 +5381,7 @@ fn lane_sheet_asks_for_renewed_confirmation_after_a_state_change() {
         lt.kill_confirm = true;
     }
     assert!(ui.review_lane_tail_change());
-    assert!(ui.toast.as_ref().is_some_and(|t| t.message.contains("blocked")));
+    assert!(ui.toast.current().is_some_and(|t| t.text.contains("blocked")));
     assert!(matches!(&ui.sheet, Some(ActiveSheet::LaneTail(lt)) if !lt.kill_confirm
         && lt.run.controllable_as_seen(&ui.board.snapshot.lanes)));
     assert!(!ui.review_lane_tail_change());

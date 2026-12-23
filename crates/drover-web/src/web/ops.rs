@@ -1,6 +1,6 @@
 use super::{
-    App, BoardSnapshot, ClientError, Duration, Icon, Sheet, activity, api, clipboard, confirm, contains, empty, events,
-    fleet, fmt, icon, icons, queue, rich, rows_or, section, spawn_local, tone,
+    App, BoardSnapshot, ClientError, Duration, Icon, Sheet, Tone, activity, api, clipboard, confirm, contains, empty,
+    events, fleet, fmt, icon, icons, queue, rich, rows_or, section, spawn_local, tone,
 };
 use drover_client::{AccountInfo, JobInfo, OpsRepoRequest, StatusSnapshot};
 use drover_presentation::ops as jobs;
@@ -167,10 +167,10 @@ fn run_op(a: App, label: &'static str, summary: &'static str) {
         a.request.set(false);
         match result {
             Ok(data) => {
-                a.message(&fmt::ops_summary(label, &data));
+                a.message(&fmt::ops_summary(label, &data), Tone::Ok);
                 a.refresh();
             }
-            Err(e) => a.message(&e.to_string()),
+            Err(e) => a.message(&e.to_string(), Tone::Bad),
         }
     });
 }
@@ -184,16 +184,16 @@ fn start_job(a: App, repo: String, name: String) {
     spawn_local(async move {
         let result = api().job_run(&repo, &name, true).await;
         a.submitting.update(|n| *n = n.saturating_sub(1));
-        let (message, requested) = match result {
-            Ok(_) => ("Job requested".to_owned(), true),
-            Err(ClientError::Http { status: 409, .. }) => ("Job already running".to_owned(), true),
+        let (message, tone, requested) = match result {
+            Ok(_) => ("Job requested".to_owned(), Tone::Ok, true),
+            Err(ClientError::Http { status: 409, .. }) => ("Job already running".to_owned(), Tone::Warn, true),
             Err(ClientError::Http {
                 status: 404 | 405 | 501,
                 ..
-            }) => ("This server cannot start individual jobs".to_owned(), false),
-            Err(e) => (e.to_string(), false),
+            }) => ("This server cannot start individual jobs".to_owned(), Tone::Warn, false),
+            Err(e) => (e.to_string(), Tone::Bad, false),
         };
-        a.message(&message);
+        a.message(&message, tone);
         let clear = move || {
             a.jobs.update(|v| v.retain(|k| *k != key));
             a.refresh();

@@ -127,6 +127,19 @@ fallback label (`Approve and continue`, `Park issue`). `Revise` returns `None` f
 Approval asks need non-empty revision feedback and format it through `approval_choice`. Other asks send
 the trimmed reply, or nothing when it is blank.
 
+## [`crates/drover-presentation/src/toast.rs`](../crates/drover-presentation/src/toast.rs)
+
+**`ToastSlot`**
+
+Every client shows one toast. Warnings and errors stay 7 seconds, everything else 4. A timer carries the id of the
+toast it was started for, so it can never dismiss a newer one, even with the same text.
+
+**`ToastCause`**
+
+`BoardRead` marks a failed refresh, stream, setup scan or older-events page. The next board that is live, fresh and
+error-free clears it. `Notice` covers everything else, including a failed action: a recovered connection does not
+carry the action out, so its message stays for its full time.
+
 ## [`crates/drover-presentation/src/fleet.rs`](../crates/drover-presentation/src/fleet.rs)
 
 **`Dependencies`**

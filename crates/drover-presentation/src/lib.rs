@@ -6,6 +6,7 @@ mod highlight;
 pub mod ops;
 pub mod rails;
 pub use drover_protocol::{epic_of, run};
+pub mod toast;
 pub mod transcript;
 pub mod work;
 

@@ -1,6 +1,6 @@
 use super::{
-    App, BoardSnapshot, ForgeItem, Icon, Sheet, activity, api, clipboard, confirm, contains, empty, every, fleet, fmt,
-    forge_url, icon, link, model, pressed, rich, rows_or, section, spawn_local, tone,
+    App, BoardSnapshot, ForgeItem, Icon, Sheet, Tone, activity, api, clipboard, confirm, contains, empty, every, fleet,
+    fmt, forge_url, icon, link, model, pressed, rich, rows_or, section, spawn_local, tone,
 };
 use drover_client::LaneInfo;
 use drover_presentation::run::{RunBinding, TailFollow};
@@ -215,7 +215,7 @@ fn stop(a: App, t: Tail, kill: bool) {
     if let Some(notice) = t.run.with_value(RunBinding::unconfirmed_notice) {
         t.run.update_value(RunBinding::acknowledge);
         t.fetch();
-        a.message(&notice);
+        a.message(&notice, Tone::Warn);
         return;
     }
     let name = t.name();

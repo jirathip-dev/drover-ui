@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use drover_client::{BoardSnapshot, BoardState, ClientError, ConnectionState, DroverClient, LiveStream, ReducerAction};
 use drover_presentation::forge::{self, ForgeItem};
+use drover_presentation::toast::{ToastCause, ToastSlot};
 use drover_presentation::{self as fmt, Tone, board as model, fleet};
 use leptos::{ev, leptos_dom::helpers::IntervalHandle, prelude::*, task::spawn_local};
 use wasm_bindgen::JsCast;
@@ -59,7 +60,7 @@ struct AppState {
     repo: RwSignal<String>,
     query: RwSignal<String>,
     sheets: RwSignal<Vec<Sheet>>,
-    notice: RwSignal<String>,
+    notice: RwSignal<ToastSlot>,
     error: RwSignal<String>,
     refreshing: RwSignal<bool>,
     pending: RwSignal<bool>,
@@ -194,7 +195,13 @@ fn section(heading: impl IntoView + 'static, rows: Vec<AnyView>) -> Option<AnyVi
     (!rows.is_empty()).then(|| view! {<section>{heading}{rows}</section>}.into_any())
 }
 fn toast(a: App) -> impl IntoView {
-    move || (!a.notice.with(String::is_empty)).then(|| view! {<div role="status" class="toast">{a.notice.get()}</div>})
+    let text = move || a.notice.with(|slot| slot.current().map(|toast| toast.text.clone()));
+    move || {
+        text().map(|text| {
+            view! {<div class="toast"><span role="status">{text}</span>
+            <button aria-label="Dismiss notice" on:click=move|_|a.edit_toast(ToastSlot::dismiss)>"×"</button></div>}
+        })
+    }
 }
 fn pref(key: &'static str, default: bool) -> RwSignal<bool> {
     let value = RwSignal::new(match load(key).as_str() {
@@ -214,10 +221,10 @@ fn clipboard(a: App, text: &str) {
         if let Some(promise) = copied
             && wasm_bindgen_futures::JsFuture::from(promise).await.is_ok()
         {
-            a.message("Copied");
+            a.message("Copied", Tone::Ok);
         } else {
             drop(window().prompt_with_message_and_default("Copy this text", &text));
-            a.message("Clipboard unavailable. Copy the selected text.");
+            a.message("Clipboard unavailable. Copy the selected text.", Tone::Warn);
         }
     });
 }
@@ -266,7 +273,7 @@ impl AppState {
             return true;
         }
         if self.request.get_untracked() || self.submitting.get_untracked() != 0 {
-            self.message("Waiting for the current action to finish");
+            self.message("Waiting for the current action to finish", Tone::Muted);
             return false;
         }
         !self.dirty.get_untracked() || confirm("Discard unsaved changes?")
@@ -305,22 +312,28 @@ impl AppState {
         }
         self.turn(|open| open.push(sheet));
     }
-    fn message(&'static self, msg: &str) {
-        let text = msg.to_owned();
-        self.notice.set(text.clone());
-        let expire = move || {
-            if self.notice.get_untracked() == text {
-                self.notice.set(String::new());
-            }
-        };
-        set_timeout(expire, Duration::from_secs(5));
+    fn message(&'static self, text: &str, tone: Tone) {
+        self.show_toast(text, tone, ToastCause::Notice);
+    }
+    fn read_failed(&'static self, error: &ClientError) {
+        self.show_toast(&error.to_string(), Tone::Bad, ToastCause::BoardRead);
+    }
+    fn show_toast(&'static self, text: &str, tone: Tone, cause: ToastCause) {
+        let shown = self.notice.try_update(|slot| slot.show(text, tone, cause));
+        if let Some(id) = shown {
+            let expire = move || self.edit_toast(|slot| slot.expire(id));
+            set_timeout(expire, fmt::toast::toast_timeout(tone));
+        }
+    }
+    fn edit_toast(&self, edit: impl FnOnce(&mut ToastSlot) -> bool) {
+        self.notice.try_maybe_update(|slot| (edit(slot), ()));
     }
     fn action<F, T>(&'static self, future: F, caption: &'static str, close: bool)
     where
         F: Future<Output = Result<T, ClientError>> + 'static,
     {
         if self.request.get_untracked() {
-            self.message("Another action is still running");
+            self.message("Another action is still running", Tone::Warn);
             return;
         }
         self.error.set(String::new());
@@ -334,12 +347,12 @@ impl AppState {
                     if close && self.session.get_untracked() == token {
                         self.back();
                     }
-                    self.message(caption);
+                    self.message(caption, Tone::Ok);
                     self.refresh();
                 }
                 Err(e) => {
                     self.error.set(e.to_string());
-                    self.message(&e.to_string());
+                    self.message(&e.to_string(), Tone::Bad);
                 }
             }
         });
@@ -375,6 +388,8 @@ impl AppState {
         if previous != self.generation() {
             self.older.set(true);
         }
+        self.board
+            .with_untracked(|board| self.edit_toast(|slot| slot.recover(board)));
         self.fresh_at.set(now());
     }
     fn refresh(&'static self) {

@@ -33,7 +33,7 @@ fn move_top(a: App, target: Target) {
     });
     ordered.sort_unstable();
     if !ordered.iter().any(|(_, i)| *i == n) {
-        a.message("Issue left the queue");
+        a.message("Issue left the queue", Tone::Warn);
         return;
     }
     let others = ordered.into_iter().map(|(_, i)| i).filter(|i| *i != n);

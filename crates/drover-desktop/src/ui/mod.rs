@@ -80,6 +80,7 @@ pub(crate) struct DroverApp {
     window_size: gpui::Size<gpui::Pixels>,
     focus_handle: FocusHandle,
     snooze_timer: Option<Task<()>>,
+    toast_timer: Option<Task<()>>,
     last_snapshot: Option<std::time::Instant>,
     stale_timer: Option<Task<()>>,
     activity: activity::Activity,
@@ -123,7 +124,8 @@ impl DroverApp {
         ) {
             backend.check_for_updates(true);
         }
-        let app = Self {
+        cx.observe_self(Self::time_toast).detach();
+        let mut app = Self {
             ui,
             backend,
             prefs_path,
@@ -131,6 +133,7 @@ impl DroverApp {
             window_size: size(px(1180.0), px(820.0)),
             focus_handle: cx.focus_handle(),
             snooze_timer: None,
+            toast_timer: None,
             last_snapshot: None,
             stale_timer: None,
             activity: activity::Activity::default(),
@@ -139,6 +142,7 @@ impl DroverApp {
             drop(acknowledge_startup_if_pending(bundle));
             drop(recover_interrupted_swaps(bundle));
         }
+        app.time_toast(cx);
         app
     }
 
@@ -185,6 +189,20 @@ impl DroverApp {
                 }
             })
         });
+    }
+
+    fn time_toast(&mut self, cx: &mut Context<Self>) {
+        let Some((id, timeout)) = self.ui.next_toast_timer() else {
+            return;
+        };
+        self.toast_timer = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(timeout).await;
+            drop(weak.update(cx, |this, cx| {
+                if this.ui.toast.expire(id) {
+                    cx.notify();
+                }
+            }));
+        }));
     }
 
     fn next_snooze_expiry(&mut self) -> Option<Duration> {

@@ -5,13 +5,12 @@ import SwiftUI
 
 /// Lightweight toast notification displayed above the board and inside every open sheet.
 public struct ToastNotice: Equatable, Sendable {
+    /// Differs for every toast, even when the text repeats.
+    public let id: UInt64
     public let text: String
     public let tone: Tone
-
-    public init(text: String, tone: Tone = .neutral) {
-        self.text = text
-        self.tone = tone
-    }
+    /// Tells the shared Rust rule whether a recovered board makes this toast stale.
+    public let cause: FfiToastCause
 }
 
 /// Identifies an attached ask image open in the pinch-to-zoom lightbox.
@@ -105,6 +104,9 @@ public final class BoardModel {
     public private(set) var isLoadingOlderEvents: Bool = false
     public private(set) var busyIDs: Set<String> = []
     public private(set) var toast: ToastNotice?
+    private var lastToastID: UInt64 = 0
+    private var toastTimer: Task<Void, Never>?
+    private let toastSleep: @Sendable (Duration) async throws -> Void
     public private(set) var serverURL: String?
 
     public var selectedTab: BoardTab = .queue
@@ -231,6 +233,7 @@ public final class BoardModel {
         initialTab: BoardTab = .queue,
         reconnectBaseDelay: Duration = .seconds(2),
         reconnectSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        toastSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         maxRetainedEvents: Int = BoardModel.defaultMaxRetainedEvents,
         maxPagedEvents: Int = BoardModel.defaultMaxPagedEvents,
         serviceFactory: @escaping @Sendable (FfiServerConfig) throws -> any BoardService = {
@@ -248,6 +251,7 @@ public final class BoardModel {
         self.actorName = actorName
         self.reconnectBaseDelay = reconnectBaseDelay
         self.reconnectSleep = reconnectSleep
+        self.toastSleep = toastSleep
         self.maxRetainedEvents = max(1, maxRetainedEvents)
         self.maxPagedEvents = max(1, maxPagedEvents)
         self.notifications.setMaxSeenEventSeqs(min(self.notifications.maxSeenEventSeqs, self.maxRetainedEvents))
@@ -326,7 +330,7 @@ public final class BoardModel {
                         actorName: actorName,
                         initialTab: initialTab
                     )
-                    model.toast = ToastNotice(text: "Invalid saved server URL: \(url)", tone: .bad)
+                    model.showToast("Invalid saved server URL: \(url)", tone: .bad)
                 }
             } else {
                 model = BoardModel(
@@ -571,6 +575,7 @@ public final class BoardModel {
         {
             selectedJob = latest
         }
+        clearRecoveredToast()
         shareFleet()
         return true
     }
@@ -735,7 +740,7 @@ public final class BoardModel {
                 self?.handleStreamFinished(generation: gen, streamToken: token)
             }
         } catch {
-            showToast(error.localizedDescription, tone: .bad)
+            showToast(error.localizedDescription, tone: .bad, cause: .boardRead)
             if wantsLiveStream, Self.shouldAutoReconnect(after: error as? FfiError) {
                 scheduleReconnect(for: captured, generation: gen)
             }
@@ -771,7 +776,7 @@ public final class BoardModel {
         case .end(let err):
             clearEndedStream(generation: gen, streamToken: token, error: err)
             if let err {
-                showToast("Stream ended: \(err.localizedDescription)", tone: .bad)
+                showToast("Stream ended: \(err.localizedDescription)", tone: .bad, cause: .boardRead)
             }
         }
     }
@@ -940,7 +945,7 @@ public final class BoardModel {
             guard isCurrentConnection(captured, generation: gen), refreshToken == reqToken else { return }
             let windowMatches = preferences.doneWindow.rawValue == requestedDoneHours
             if windowMatches {
-                showToast(error.localizedDescription, tone: .bad)
+                showToast(error.localizedDescription, tone: .bad, cause: .boardRead)
             }
             if wantsLiveStream, subscription == nil {
                 boardState = FfiBoardState(
@@ -1553,7 +1558,7 @@ public final class BoardModel {
             guard isCurrentConnection(captured, generation: gen),
                 inFlightOlderEvents?.token == requestToken
             else { return }
-            showToast(error.localizedDescription, tone: .bad)
+            showToast(error.localizedDescription, tone: .bad, cause: .boardRead)
         }
     }
 
@@ -1625,11 +1630,33 @@ public final class BoardModel {
     }
 
     public func dismissToast() {
+        toastTimer?.cancel()
+        toastTimer = nil
         toast = nil
     }
 
-    public func showToast(_ text: String, tone: Tone = .neutral) {
-        toast = ToastNotice(text: text, tone: tone)
+    /// Shows a toast for the shared timeout of its tone, replacing the current one and its timer.
+    public func showToast(_ text: String, tone: Tone = .neutral, cause: FfiToastCause = .notice) {
+        toastTimer?.cancel()
+        lastToastID &+= 1
+        let id = lastToastID
+        toast = ToastNotice(id: id, text: text, tone: tone, cause: cause)
+        let timeout = Duration.milliseconds(toastTimeoutMs(tone: tone.shared))
+        let sleep = toastSleep
+        toastTimer = Task { [weak self] in
+            guard (try? await sleep(timeout)) != nil, !Task.isCancelled, self?.toast?.id == id else { return }
+            self?.dismissToast()
+        }
+    }
+
+    private func clearRecoveredToast() {
+        guard let toast,
+            toastClearsOnRecovery(
+                cause: toast.cause, connection: boardState.connection, stale: boardState.stale,
+                failed: boardState.lastError != nil
+            )
+        else { return }
+        dismissToast()
     }
 
     private func performBusy(_ id: String, generation gen: UInt64, work: () async throws -> Void) async {

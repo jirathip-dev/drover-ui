@@ -59,7 +59,7 @@ fn more(a: App) {
                 let outcome = b.apply_older_events_page(&events, DEFAULT_MAX_PAGINATED_EVENTS);
                 a.older.set(!outcome.exhausted && events.len() >= 100);
             }),
-            Err(e) => a.message(&e.to_string()),
+            Err(e) => a.read_failed(&e),
         }
     });
 }

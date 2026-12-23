@@ -332,11 +332,7 @@ fn menu_bar_ask_opens_first_in_requests() {
 
     assert!(ui.open_ask("missing"));
     assert_eq!(ui.focused_ask, None);
-    assert!(
-        ui.toast
-            .as_ref()
-            .is_some_and(|t| t.message.contains("already answered"))
-    );
+    assert!(ui.toast.current().is_some_and(|t| t.text.contains("already answered")));
 }
 
 #[test]
@@ -352,7 +348,7 @@ fn menu_bar_navigation_never_drops_unsaved_edits() {
     ui.open_lanes();
     assert_eq!(ui.sheet, draft);
     assert_eq!(ui.prefs.tab, Tab::Queue);
-    assert!(ui.toast.is_some());
+    assert!(ui.toast.current().is_some());
 
     ui.sheet = None;
     ui.sheet_parents = draft.map(|sheet| (1, sheet)).into_iter().collect();

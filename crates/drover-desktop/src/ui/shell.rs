@@ -86,7 +86,9 @@ impl Ui<'_> {
 
     pub(super) fn toast(self, place: ToastPlace) -> Option<Div> {
         let toast = self.s.toast_at(place)?;
-        let dismiss = self.btn("toast-dismiss", "×", Tone::Muted, |app, _| app.ui.toast = None);
+        let dismiss = self.btn("toast-dismiss", "×", Tone::Muted, |app, _| {
+            app.ui.toast.dismiss();
+        });
         Some(
             between(8.0)
                 .w_full()
@@ -94,7 +96,7 @@ impl Ui<'_> {
                 .bg(hsla(self.p.card))
                 .border_b_1()
                 .border_color(self.tint(toast.tone))
-                .child(self.toned(toast.message.clone(), 12.0, toast.tone).fill())
+                .child(self.toned(toast.text.clone(), 12.0, toast.tone).fill())
                 .child(dismiss),
         )
     }

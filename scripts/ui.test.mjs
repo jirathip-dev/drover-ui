@@ -73,6 +73,12 @@ test("adapters reject appearance and behavioral drift",()=>{
     ["Views/JobsSheet.swift",".boardSheet(item: $model.selectedJob, model: model)",".sheet(item: $model.selectedJob)",/must use boardSheet/],
     ["Views/BoardSheet.swift","content().modifier(SheetNotice(model: model))","content()",/Swift sheets must show notices/],
     ["ui/sheets.rs","self.toast(ToastPlace::Sheet)","self.toast(ToastPlace::Board)",/GPUI sheets must show notices/],
+    ["Model/BoardModel.swift","toastClearsOnRecovery(","localRule(",/Swift toasts must use toastClearsOnRecovery/],
+    ["Model/BoardModel.swift","toastTimeoutMs(","localTimeout(",/Swift toasts must use toastTimeoutMs/],
+    ["Views/Components.swift","dismissTarget: CGFloat = 44","dismissTarget: CGFloat = 20",/Swift toast dismiss target/],
+    ["ui/mod.rs",".expire(id)",".dismiss()",/toasts must use \.expire/],
+    ["src/web/mod.rs",".recover(",".local(",/toasts must use \.recover/],
+    ["dist/board.css",".toast>button{pointer-events:auto;",".toast>button{",/must receive clicks/],
     ["web/queue.rs","work::queue_status(","local_queue(",/work::queue_status/],
     ["src/web/sheets/issue.rs","work::checks(","other_checks(",/work::checks/],
     ["ui/shell.rs","use ",'.child("drover")\nuse ',/repeats the launcher/]

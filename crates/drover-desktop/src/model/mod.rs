@@ -14,3 +14,5 @@ mod bug_tests;
 mod menubar_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod toast_tests;

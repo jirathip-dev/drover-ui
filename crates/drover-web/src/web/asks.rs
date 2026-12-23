@@ -1,4 +1,4 @@
-use super::{App, BTreeMap, Icon, ReducerAction, api, fmt, icon, now, rich, save, selected};
+use super::{App, BTreeMap, Icon, ReducerAction, Tone, api, fmt, icon, now, rich, save, selected};
 use drover_client::AskRecord;
 use leptos::prelude::*;
 
@@ -15,11 +15,11 @@ fn postpone(a: App, id: &str) {
 }
 fn answer(a: App, id: String, value: String) {
     if value.trim().is_empty() {
-        a.message("Enter a reply first");
+        a.message("Enter a reply first", Tone::Warn);
         return;
     }
     if !a.board.with_untracked(|b| b.open_asks().iter().any(|x| x.id == id)) {
-        a.message("This request has already been answered");
+        a.message("This request has already been answered", Tone::Muted);
         return;
     }
     a.action(
@@ -59,8 +59,8 @@ fn card(a: App, ask: &AskRecord) -> AnyView {
     let question = ask.clone();
     let send = move |_| match fmt::resolve_ask_text_reply(Some(&question), &draft(&question.id)) {
         Ok(Some(text)) => answer(a, question.id.clone(), text),
-        Ok(None) => a.message("Write a reply first"),
-        Err(message) => a.message(message),
+        Ok(None) => a.message("Write a reply first", Tone::Warn),
+        Err(message) => a.message(message, Tone::Warn),
     };
     view!{<article class="ask"><div class="between"><strong class="warn">{icon(Icon::Alert)}" Needs you"</strong>
         <small>{ask.repo.clone()}{ask.issue.map(|n|format!(" #{n}"))}" · "{ask.id.clone()}</small></div>

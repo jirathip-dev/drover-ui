@@ -297,6 +297,51 @@ const actions=async()=>{
   await tick();await wait(modal);await close();await wait(button(/Update available/));
   assert.deepEqual(state.errors,[]);
 };
-try{await actions();console.log('ok',mode,width);}
+const toasts=async()=>{
+  const view=await browser.newPage({viewport:{width,height:mobile?844:900},isMobile:mobile,hasTouch:mobile,deviceScaleFactor:1});
+  view.setDefaultTimeout(3000);
+  const start=Date.now();
+  await view.clock.install({time:start});await view.clock.pauseAt(start+1000);
+  const s=await mock(view);
+  s.accept=true;
+  await view.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async()=>{}}}));
+  await view.goto(domain+'/#events');
+  const open=view.locator('dialog[open]'),run=ms=>view.clock.runFor(ms);
+  const toast=(text,root=view)=>root.locator('.toast').filter({hasText:text}).last();
+  const shown=async(text,root)=>{for(let i=0;i<40&&!await toast(text,root).count();i++){await run(1);await view.waitForTimeout(5);}await wait(toast(text,root));};
+  const gone=async()=>{assert.equal(await view.locator('.toast').count(),0,'the toast should be gone');};
+  const stays=async(ms,text)=>{await run(ms-60);await wait(toast(text));await run(120);await gone();};
+  const settle=async()=>{for(let i=0;i<20;i++){await run(1);await view.waitForTimeout(5);}};
+  const live=async()=>{await view.evaluate(()=>window.mockStream.dispatchEvent(new Event('update')));await settle();};
+  for(let i=0;i<40&&!await view.locator('main .item').count();i++){await run(5);await view.waitForTimeout(10);}
+  await view.locator('main .item').first().click();
+  await open.getByText('Raw JSON',{exact:true}).click();
+  const copy=open.getByRole('button',{name:'Copy JSON'});
+  await copy.click();await shown('Copied',open);
+  await stays(4000,'Copied');
+  await copy.click();await shown('Copied',open);await run(3000);
+  await copy.click();await settle();await run(3000);
+  await wait(toast('Copied'));await run(1200);await gone();
+  await copy.click();await shown('Copied',open);
+  const dismiss=toast('Copied',open).getByRole('button',{name:'Dismiss notice'});
+  const box=await dismiss.boundingBox();
+  if(mobile)assert(box.width>=44&&box.height>=44,'dismiss target '+box.width+'x'+box.height);
+  await view.mouse.click(box.x+box.width-2,box.y+box.height/2);await gone();await wait(open);
+  await open.getByRole('button',{name:'Close'}).click();
+  const older=view.getByRole('button',{name:'Load earlier events'});
+  s.fail.add('/events');
+  await older.click();await shown('Synthetic failure');await settle();
+  await stays(7000,'Synthetic failure');
+  await older.click();await shown('Synthetic failure');
+  await live();await wait(toast('Synthetic failure'));
+  s.fail.clear();await live();await gone();
+  await view.getByRole('button',{name:'Lanes',exact:true}).first().click();
+  s.fail.add('/drive');
+  await view.getByRole('button',{name:'Drive now'}).click();await shown('Synthetic failure');
+  await live();await wait(toast('Synthetic failure'));
+  assert.deepEqual(s.errors,[]);
+  await view.close();
+};
+try{if(process.argv[4]!=='toasts')await actions();await toasts();console.log('ok',mode,width);}
 catch(err){console.log(String(err.stack||err).slice(0,1400),state.errors.slice(0,2),state.requests.slice(-11),(await page.locator('body').innerText()).slice(0,560));process.exitCode=1;}
 finally{await browser.close();}

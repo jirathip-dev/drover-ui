@@ -58,9 +58,10 @@ pub(super) fn install(app: Entity<DroverApp>, cx: &mut App) {
     let tray = match tray {
         Ok(tray) => Some(tray),
         Err(err) => {
-            app.update(cx, |app, _| {
+            app.update(cx, |app, cx| {
                 app.ui
                     .show_toast(format!("menu bar item unavailable: {err}"), Tone::Warn);
+                cx.notify();
             });
             None
         }
