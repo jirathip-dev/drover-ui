@@ -83,6 +83,106 @@ test("adapters reject appearance and behavioral drift",()=>{
     }),message,suffix);
   }
 });
+
+import {spawnSync} from 'node:child_process';
+import {mkdtempSync,mkdirSync,rmSync,writeFileSync as write} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+const scratch=t=>{
+  const dir=mkdtempSync(join(tmpdir(),'drover-release-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  return dir;
+};
+const run=(cmd,args,options={})=>spawnSync(cmd,args,{encoding:'utf8',...options});
+const releaseTree=(dir,version,changelog)=>{
+  write(join(dir,'Cargo.toml'),'[workspace.package]\nversion = "'+version+'"\n\n[workspace.dependencies]\nversion = "9.9.9"\n');
+  write(join(dir,'CHANGELOG.md'),changelog);
+};
+test('a milestone needs its own changelog section and crate version',t=>{
+  const dir=scratch(t),notes=join(dir,'notes.md');
+  const log='# Changelog\n\n## [Unreleased]\n\n- Next\n\n## [0.2.0] - 2027-01-02\n\n### Added\n\n- Two\n\n## [0.2.0-rc.1]\n\n- Candidate\n\n## [0.1.0]\n\n[0.1.0]: https://example.com\n';
+  const check=(tag,version)=>{
+    releaseTree(dir,version,log);
+    return run('bash',['scripts/check-milestone.sh','--tag',tag,'--source-dir',dir,'--notes-out',notes]);
+  };
+  const ok=check('v0.2.0','0.2.0');
+  assert.equal(ok.status,0,ok.stderr);
+  assert.equal(read(notes,'utf8'),'### Added\n\n- Two\n');
+  for(const [tag,version,message] of [
+    ['v0.2.0','0.1.0',/does not match the crate version 0\.1\.0/],
+    ['v0.3.0','0.3.0',/no notes under "## \[0\.3\.0\]"/],
+    ['v0.1.0','0.1.0',/no notes under/],
+    ['v0.2','0.2',/must be vX\.Y\.Z/]
+  ]){
+    const refused=check(tag,version);
+    assert.equal(refused.status,1,tag);
+    assert.match(refused.stderr,message);
+  }
+});
+test('the highest milestone holds Latest over builds',t=>{
+  const dir=scratch(t);
+  write(join(dir,'gh'),'#!/bin/sh\n[ -z "$FAIL" ] || exit 1\nprintf "%s" "$RELEASES"\n',{mode:0o755});
+  const latest=(tag,releases,FAIL='')=>run('bash',['scripts/release-latest.sh','--repo','example/repo','--tag',tag],
+    {env:{...process.env,PATH:dir+':'+process.env.PATH,RELEASES:releases.join('\n'),FAIL}});
+  for(const [tag,releases,expected] of [
+    ['build-abc1234',[],'true'],
+    ['build-abc1234',['build-1111111'],'true'],
+    ['build-abc1234',['build-1111111','v0.1.0'],'false'],
+    ['v0.1.0',['build-1111111'],'true'],
+    ['v0.10.0',['v0.9.0','v0.2.1'],'true'],
+    ['v0.9.1',['v0.10.0','v0.9.0'],'false'],
+    ['v0.10.0',['v0.10.0','v0.9.0'],'true']
+  ]) assert.equal(latest(tag,releases).stdout.trim(),expected,tag+' beside '+releases);
+  assert.notEqual(latest('v0.1.0',[],'1').status,0,'a failed release listing must stop the release');
+});
+test('release metadata refuses a milestone tag that is not on main',t=>{
+  const dir=scratch(t),origin=join(dir,'origin'),clone=join(dir,'clone'),output=join(dir,'output');
+  const workflow=read('.github/workflows/release.yml','utf8');
+  const [,body]=workflow.match(/id: meta\n[\s\S]*?run: \|\n((?: {10}.*\n|\n)+)/);
+  const script=body.replace(/^ {10}/gm,'');
+  const git=(cwd,...args)=>{
+    const out=run('git',['-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgsign=false',...args],{cwd});
+    assert.equal(out.status,0,out.stderr);
+  };
+  mkdirSync(origin);
+  git(origin,'init','-q','-b','main');
+  releaseTree(origin,'0.2.0','');
+  git(origin,'add','.');git(origin,'commit','-qm','one');git(origin,'tag','v0.2.0');
+  git(origin,'commit','-qm','two','--allow-empty');
+  git(origin,'checkout','-qb','side');git(origin,'commit','-qm','side','--allow-empty');git(origin,'tag','v0.3.0');
+  git(dir,'clone','-q',origin,clone);
+  const meta=tag=>{
+    git(clone,'checkout','-q',tag);
+    write(output,'');
+    return run('bash',['-c',script],{cwd:clone,env:{...process.env,GITHUB_OUTPUT:output,EVENT_NAME:'push',REF_TYPE:'tag',REF_NAME:tag,INPUT_REF:''}});
+  };
+  const accepted=meta('v0.2.0');
+  assert.equal(accepted.status,0,accepted.stderr);
+  assert.match(read(output,'utf8'),/^tag=v0\.2\.0\nversion=0\.2\.0\nprerelease=false\n[\s\S]*^trusted_release=true$/m);
+  const refused=meta('v0.3.0');
+  assert.equal(refused.status,1);
+  assert.match(refused.stderr,/must be an ancestor of origin\/main/);
+  assert.equal(read(output,'utf8'),'');
+});
+test('release jobs keep milestones off the skipped publish chain',()=>{
+  const workflow=read('.github/workflows/release.yml','utf8');
+  for(const job of ['macos','homebrew-tap','macos-unsigned-build','macos-unsigned-publish']){
+    assert.match(workflow,new RegExp('\\n  '+job+':\\n    needs: .*\\n    if: \\$\\{\\{ !cancelled\\(\\) && needs\\.'),job);
+  }
+});
+const gnuTar=/GNU tar/.test(run('tar',['--version']).stdout);
+test('the web archive is complete and the same bytes for one commit',{skip:gnuTar?false:'needs GNU tar'},t=>{
+  const dir=scratch(t);
+  const pack=name=>{
+    const out=join(dir,name);
+    const packed=run('bash',['scripts/package-web-dist.sh','--source-dir','.','--out-dir',out]);
+    assert.equal(packed.status,0,packed.stderr);
+    assert.match(run('tar',['-tzf',join(out,'drover-ui-dist.tar.gz')]).stdout,/^dist\/index\.html$/m);
+    return read(join(out,'SHA256SUMS.web'),'utf8');
+  };
+  assert.equal(pack('first'),pack('second'));
+});
 test('a failed TestFlight run names a signing cause only when Apple reported one',()=>{
   const source=read('scripts/testflight.sh','utf8').match(/^explain\(\) \{\n[\s\S]*?^\}$/m)[0];
   const explain=log=>execFileSync('bash',['-c',

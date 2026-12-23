@@ -9,6 +9,9 @@ name: release
 # Manual dispatches on non-main branches, prerelease tags, or arbitrary commit SHAs compile in the read-only
 # `macos-unsigned-build` job (zero write permissions or secrets) and publish validated prerelease artifacts from
 # trusted workflow code in `macos-unsigned-publish`.
+# #115: a vX.Y.Z tag on main is a milestone. `macos-meta` refuses it unless the crate version and a CHANGELOG.md section
+# match, and packs its web archive; `macos` then publishes every asset at once with that section as the notes. The
+# newest milestone holds Latest, so build-<sha7> takes it only while no milestone exists.
 on:
   workflow_run:
     workflows: [ci]
@@ -51,14 +54,7 @@ jobs:
           ref: ${{ env.SHA }}
       - name: package
         run: |
-          for asset in index.html drover_web.js drover_web_bg.wasm board.css build-id.txt; do
-            test -s "dist/$asset" || { echo "Missing browser asset $asset"; exit 1; }
-          done
-          # dist/ unpacks as dist/, ready for `drover serve --ui-dir <dir>/dist`; fixed owner and mtime keep it
-          # reproducible for one commit.
-          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git log -1 --format=%ct)" \
-            -cf - dist | gzip -n > drover-ui-dist.tar.gz
-          sha256sum drover-ui-dist.tar.gz > SHA256SUMS.web
+          bash scripts/package-web-dist.sh --source-dir . --out-dir .
           cp SHA256SUMS.web SHA256SUMS
           cat SHA256SUMS
       - name: publish
@@ -75,8 +71,14 @@ jobs:
             cat SHA256SUMS
             gh release upload "$tag" -R "$REPO" --clobber drover-ui-dist.tar.gz SHA256SUMS
           else
+            if [ -n "$pre" ]; then
+              kind=--prerelease
+            else
+              latest=$(bash scripts/release-latest.sh --repo "$REPO" --tag "$tag")
+              kind="--latest=$latest"
+            fi
             gh release create "$tag" -R "$REPO" --target "$SHA" --title "$tag" --notes "drover-ui $BRANCH @ $SHA" \
-              ${pre:+"--prerelease"} drover-ui-dist.tar.gz SHA256SUMS
+              "$kind" drover-ui-dist.tar.gz SHA256SUMS
           fi
       - name: prune staging prereleases over 14 days old
         if: env.BRANCH == 'staging'
@@ -284,10 +286,33 @@ jobs:
             echo "trusted_release=$trusted_release"
           } >> "$GITHUB_OUTPUT"
           echo "Resolved macOS release: tag=$tag version=$version sha=$sha ts=$commit_timestamp prerelease=$prerelease trusted_release=$trusted_release require_existing_web=$require_existing_web"
+      - name: Check milestone and pack its notes and web assets
+        if: steps.meta.outputs.trusted_release == 'true' && startsWith(steps.meta.outputs.tag, 'v')
+        env:
+          SHA: ${{ steps.meta.outputs.sha }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/milestone-source"
+          git worktree add --detach "$source_dir" "$SHA"
+          mkdir -p milestone-assets
+          bash scripts/check-milestone.sh --tag "$TAG" --source-dir "$source_dir" --notes-out milestone-assets/notes.md
+          bash scripts/package-web-dist.sh --source-dir "$source_dir" --out-dir milestone-assets
+          cat milestone-assets/notes.md milestone-assets/SHA256SUMS.web
+      - name: Upload milestone notes and web assets
+        if: steps.meta.outputs.trusted_release == 'true' && startsWith(steps.meta.outputs.tag, 'v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: milestone-${{ steps.meta.outputs.sha }}
+          path: milestone-assets/
+          if-no-files-found: error
+          retention-days: 1
 
+  # `publish` is skipped for tags and dispatches, and a skip carries down the whole `needs` chain, so every job below
+  # opts out with !cancelled() and checks its direct needs itself.
   macos:
     needs: [macos-meta]
-    if: needs.macos-meta.outputs.trusted_release == 'true'
+    if: ${{ !cancelled() && needs.macos-meta.result == 'success' && needs.macos-meta.outputs.trusted_release == 'true' }}
     environment: release
     runs-on: macos-latest
     timeout-minutes: 60
@@ -383,6 +408,12 @@ jobs:
             args+=(--require-signing)
           fi
           bash scripts/package-macos-app.sh "${args[@]}"
+      - name: Download milestone notes and web assets
+        if: startsWith(needs.macos-meta.outputs.tag, 'v')
+        uses: actions/download-artifact@v4
+        with:
+          name: milestone-${{ needs.macos-meta.outputs.sha }}
+          path: milestone-assets
       - name: Publish macOS assets and merged SHA256SUMS
         id: publish
         env:
@@ -399,21 +430,30 @@ jobs:
             echo "::error::failed to read valid SHA256 for $dmg" >&2
             exit 1
           fi
+          assets=("release-assets/$dmg" "release-assets/$tarball" "$merged")
+          new_sums="release-assets/SHA256SUMS.macos"
+          if [[ "$TAG" == v* ]]; then
+            assets+=(milestone-assets/drover-ui-dist.tar.gz)
+            new_sums="release-assets/SHA256SUMS.new"
+            cat milestone-assets/SHA256SUMS.web release-assets/SHA256SUMS.macos > "$new_sums"
+            latest=$(bash scripts/release-latest.sh --repo "$REPO" --tag "$TAG")
+          fi
           bash scripts/merge-release-checksums.sh \
             --repo "$REPO" \
             --tag "$TAG" \
-            --new-sums release-assets/SHA256SUMS.macos \
+            --new-sums "$new_sums" \
             --out "$merged" \
             --allow-missing-release
           cat "$merged"
 
           if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
-            gh release upload "$TAG" -R "$REPO" --clobber \
-              "release-assets/$dmg" "release-assets/$tarball" "$merged"
+            gh release upload "$TAG" -R "$REPO" --clobber "${assets[@]}"
+            if [[ "$TAG" == v* ]]; then
+              gh release edit "$TAG" -R "$REPO" --notes-file milestone-assets/notes.md --latest="$latest"
+            fi
           elif [[ "$TAG" == v* ]]; then
-            gh release create "$TAG" -R "$REPO" --target "$SHA" --title "$TAG" \
-              --notes "drover-ui $TAG ($SHA)" \
-              "release-assets/$dmg" "release-assets/$tarball" "$merged"
+            gh release create "$TAG" -R "$REPO" --verify-tag --target "$SHA" --title "$TAG" \
+              --notes-file milestone-assets/notes.md --latest="$latest" "${assets[@]}"
           else
             echo "::error::Refusing to create a new stable release $TAG without web assets" >&2
             exit 1
@@ -422,7 +462,7 @@ jobs:
 
   homebrew-tap:
     needs: [macos-meta, macos]
-    if: needs.macos-meta.outputs.trusted_release == 'true' && github.repository == 'jirathip-dev/drover-ui'
+    if: ${{ !cancelled() && needs.macos.result == 'success' && needs.macos-meta.outputs.trusted_release == 'true' && github.repository == 'jirathip-dev/drover-ui' }}
     environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -457,7 +497,7 @@ jobs:
 
   macos-unsigned-build:
     needs: [macos-meta]
-    if: needs.macos-meta.outputs.trusted_release != 'true' && needs.macos-meta.outputs.prerelease == 'true'
+    if: ${{ !cancelled() && needs.macos-meta.result == 'success' && needs.macos-meta.outputs.trusted_release != 'true' && needs.macos-meta.outputs.prerelease == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 60
     # Untrusted / prerelease builds compile in a strictly read-only job with zero secrets or write tokens.
@@ -514,7 +554,7 @@ jobs:
 
   macos-unsigned-publish:
     needs: [macos-meta, macos-unsigned-build]
-    if: needs.macos-meta.outputs.trusted_release != 'true' && needs.macos-meta.outputs.prerelease == 'true'
+    if: ${{ !cancelled() && needs.macos-unsigned-build.result == 'success' && needs.macos-meta.outputs.trusted_release != 'true' && needs.macos-meta.outputs.prerelease == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Runs exclusively trusted workflow code (never checks out the untrusted commit) to validate

@@ -299,6 +299,57 @@ fn select_latest_desktop_release_skips_drafts_prereleases_and_web_only() {
     assert_eq!(selected.target_commitish.as_deref(), Some("ddddddd"));
 }
 
+#[tokio::test]
+async fn check_for_update_ignores_milestone_releases() {
+    let release = |tag: &str, sha: &str| {
+        let asset =
+            |name: String| serde_json::json!({ "name": name, "browser_download_url": "https://example.invalid/a" });
+        serde_json::json!({
+            "tag_name": tag,
+            "target_commitish": sha,
+            "assets": [asset(macos_app_asset_name(tag)), asset(SHA256SUMS_ASSET.to_owned())]
+        })
+    };
+    let milestone = release("v0.9.0", "9999999");
+    let build = release("build-9999999", "9999999");
+    let cases = [
+        (vec![milestone.clone()], None),
+        (vec![milestone, build], Some("build-9999999")),
+    ];
+    for (releases, expected) in cases {
+        let app = Router::new()
+            .route(
+                "/repos/jirathip-dev/drover-ui/releases",
+                get(move || async move { axum::Json(releases) }),
+            )
+            .route(
+                "/repos/jirathip-dev/drover-ui/compare/{spec}",
+                get(mock_compare_handler),
+            );
+        let api_base = spawn_router(app).await;
+        for running in ["build-1234567", "v0.1.0"] {
+            let cfg = UpdaterConfig {
+                api_base: api_base.clone(),
+                repo: "jirathip-dev/drover-ui".to_owned(),
+                current: BuildInfo {
+                    version: "0.1.0".to_owned(),
+                    commit_sha: Some("1234567".to_owned()),
+                    build_tag: Some(running.to_owned()),
+                    commit_timestamp: None,
+                },
+            };
+            let found = match check_for_update(&cfg).await.expect("check succeeds") {
+                CheckOutcome::Available(update) => Some(update.tag),
+                CheckOutcome::UpToDate { latest_tag } => {
+                    assert_eq!(latest_tag, None, "running={running}");
+                    None
+                }
+            };
+            assert_eq!(found.as_deref(), expected, "running={running}");
+        }
+    }
+}
+
 #[test]
 fn sha256sums_parsing_and_verification() {
     let payload = b"drover-bundle-payload";

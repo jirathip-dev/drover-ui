@@ -255,7 +255,7 @@ pub struct AvailableUpdate {
 pub(crate) fn collect_desktop_releases(releases: &[GitHubRelease]) -> Vec<AvailableUpdate> {
     releases
         .iter()
-        .filter(|rel| !rel.draft && !rel.prerelease)
+        .filter(|rel| !rel.draft && !rel.prerelease && extract_build_sha(&rel.tag_name).is_some())
         .filter_map(|rel| {
             let asset_url = |name: &str| {
                 let asset = rel.assets.iter().find(|asset| asset.name == name)?;
@@ -566,7 +566,7 @@ async fn fetch_commit_relation(
     ))
 }
 
-/// Queries GitHub Releases (paging until a verified newer macOS desktop release is found) and compares candidates against `cfg.current` using commit ancestry and semver ordering.
+/// Queries `build-<sha7>` GitHub Releases (paging until a verified newer macOS desktop release is found, ignoring `v*` milestones) and compares candidates against `cfg.current` using commit ancestry and semver ordering.
 pub async fn check_for_update(cfg: &UpdaterConfig) -> Result<CheckOutcome, String> {
     let client = http_client(|builder| builder.timeout(CHECK_TIMEOUT))?;
     let repo_url = format!("{}/repos/{}", cfg.api_base.trim_end_matches('/'), cfg.repo);

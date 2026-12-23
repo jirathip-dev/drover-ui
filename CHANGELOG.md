@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Add `v0.x.y` milestone releases beside `build-<sha7>`, with this changelog's section as the notes. The newest one is
+  marked Latest. `Drover.app` keeps updating itself from `build-<sha7>` releases and ignores `v*` ones.
 - Add iOS push alerts while the app is closed, Home and Lock Screen widgets, and a Live Activity you can pin from the
   board. Settings shows alerts as on only after iOS, Apple and the server have all accepted the device (#113).
 - Add a macOS menu bar item to `Drover.app` with a badge for offline, health alerts and open asks. Its popover shows

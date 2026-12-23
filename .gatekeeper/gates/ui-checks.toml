@@ -2,5 +2,5 @@ about = "WASM compile, release integrity, UI behavior, native appearance, access
 fix = "Regenerate design tokens with node scripts/design.mjs --write, rebuild with scripts/build-web.sh and run node scripts/check-ui.mjs"
 budget_secs = 240
 setup = ["node", "rust"]
-paths = ["design/**", "dist/**", "scripts/**", "apple/Sources/**", "crates/drover-web/**", "crates/drover-desktop/src/**", "crates/drover-client/**", "crates/drover-protocol/**", "crates/drover-presentation/**", "crates/drover-ffi/src/**", "Cargo.toml", "Cargo.lock", ".drover/**"]
+paths = ["design/**", "dist/**", "scripts/**", ".github/workflows/release.yml", "apple/Sources/**", "crates/drover-web/**", "crates/drover-desktop/src/**", "crates/drover-client/**", "crates/drover-protocol/**", "crates/drover-presentation/**", "crates/drover-ffi/src/**", "Cargo.toml", "Cargo.lock", ".drover/**"]
 run = "node scripts/check-ui.mjs && node --test scripts/ui.test.mjs && cargo clippy --locked --target wasm32-unknown-unknown -p drover-web -- -D warnings && cargo nextest run --locked -p drover-client --test client --no-tests=fail parity::"
