@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { design } from "./design.mjs";
 
-const rust = "crates/drover-client/src/presentation/fleet.rs";
+const rust = "crates/drover-presentation/src/fleet.rs";
 const desktop = "crates/drover-desktop/src/";
 const apple = "apple/Sources/DroverUI/Views/";
 const web = "crates/drover-web/src/";
@@ -42,7 +42,7 @@ export function checkAdapters(read = source) {
     assert.equal(Number(constants.match(literal(name))?.[1]),expected,"Rust "+name);
     assert.equal(Number(swift.match(literal(property))?.[1]),expected,"Swift "+property);
     if (name==="BAR_CYCLE_MS") {
-      assert(read("crates/drover-client/src/presentation/work.rs").includes("fleet::BAR_CYCLE_MS"),"Shared wave cycle");
+      assert(read("crates/drover-presentation/src/work.rs").includes("fleet::BAR_CYCLE_MS"),"Shared wave cycle");
       assert(clients.get(desktop).includes("from_millis(phase.cycle_ms)"),"Unused GPUI wave cycle");
     } else assert(clients.get(desktop).includes("fleet::"+name), "Unused GPUI "+name);
     assert(swift.includes("Metrics."+property), "Unused Swift "+property);

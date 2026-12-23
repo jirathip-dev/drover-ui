@@ -20,9 +20,9 @@ use crate::models::{
     FleetIssue, HealthResponse, HostIssue, HostPr, IssueCreateRequest, JobInfo, JobsWire, LaneActionResult,
     LaneControlRequest, LaneInfo, LaneTail, OkResult, OpsRepoRequest, PrDiff, QueueAddRequest, QueueBlockersRequest,
     QueueEntry, QueueParkRequest, QueueParkResult, QueueRemoveResult, QueueReorderRequest, QueueResponse, QueueWire,
-    RepoPauseRequest, RepoStatus, SetupSnapshot, StatusSnapshot,
+    RepoPauseRequest, RepoStatus, SetupSnapshot, StatusSnapshot, is_plain_file_name,
 };
-use crate::presentation::run::RunBinding;
+use crate::run::RunBinding;
 use crate::state::BoardSnapshot;
 
 const API_PREFIX: &str = "/api/v1";
@@ -442,7 +442,7 @@ impl DroverClient {
     }
 
     async fn closed_epic_issues(&self, open: &[FleetIssue], now: i64) -> Vec<FleetIssue> {
-        if !open.iter().any(|i| crate::presentation::epic_of(&i.labels).is_some()) {
+        if !open.iter().any(|i| crate::epic_of(&i.labels).is_some()) {
             self.closed_epics.store(None);
             return Vec::new();
         }
@@ -453,9 +453,7 @@ impl DroverClient {
             Ok(all) => {
                 let closed = all
                     .into_iter()
-                    .filter(|i| {
-                        i.state.eq_ignore_ascii_case("closed") && crate::presentation::epic_of(&i.labels).is_some()
-                    })
+                    .filter(|i| i.state.eq_ignore_ascii_case("closed") && crate::epic_of(&i.labels).is_some())
                     .collect::<Vec<_>>();
                 self.closed_epics.store(Some((now, closed.clone())));
                 closed
@@ -775,12 +773,6 @@ impl ClosedEpics {
     }
 }
 
-/// True for a file name Drover serves as an ask image: non-empty, not hidden, and free of path separators and NUL.
-#[must_use]
-pub fn is_plain_file_name(name: &str) -> bool {
-    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', '\0'])
-}
-
 const fn is_unreserved_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~')
 }
@@ -902,6 +894,20 @@ mod kani_proofs;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ask_image_paths_encode_plain_names_and_refuse_the_rest() {
+        assert_eq!(
+            ask_image_path("a1", "a b.png").as_deref(),
+            Some("/asks/a1/images/a%20b.png")
+        );
+        assert_eq!(
+            ask_image_path("a1", "é#?.png").as_deref(),
+            Some("/asks/a1/images/%C3%A9%23%3F.png")
+        );
+        assert_eq!(ask_image_path("a1", ".env"), None);
+        assert_eq!(ask_image_path("../x", "a.png"), None);
+    }
 
     #[test]
     fn validates_base_urls_and_path_segments() {

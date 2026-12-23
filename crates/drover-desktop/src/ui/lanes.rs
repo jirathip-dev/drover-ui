@@ -1,7 +1,5 @@
-use drover_client::{
-    icons::Icon,
-    presentation::fleet::{self, LaneRow},
-};
+use drover_client::icons::Icon;
+use drover_presentation::fleet::{self, LaneRow};
 
 use drover_client::LaneInfo;
 use gpui::prelude::*;

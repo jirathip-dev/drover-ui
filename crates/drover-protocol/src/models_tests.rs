@@ -95,19 +95,28 @@ fn ask_images_decode_to_servable_basenames() {
         ask.images,
         ["home.png", "diff.jpg", "plain.webp", "a b.png", "หน้าแรก.png"]
     );
-    assert_eq!(
-        crate::client::ask_image_path("a1", "a b.png").as_deref(),
-        Some("/asks/a1/images/a%20b.png")
-    );
-    assert_eq!(
-        crate::client::ask_image_path("a1", "é#?.png").as_deref(),
-        Some("/asks/a1/images/%C3%A9%23%3F.png")
-    );
-    assert_eq!(crate::client::ask_image_path("a1", ".env"), None);
-    assert_eq!(crate::client::ask_image_path("../x", "a.png"), None);
     let again: AskRecord = serde_json::from_value(serde_json::to_value(&ask).unwrap()).unwrap();
     assert_eq!(again.images, ask.images);
     let null: AskRecord =
         serde_json::from_value(serde_json::json!({"id": "a", "repo": "r", "question": "?", "images": null})).unwrap();
     assert_eq!(null.images, Vec::<String>::new());
+}
+
+#[test]
+fn queue_wire_keeps_every_field_from_wrapped_and_bare_payloads() {
+    let item = serde_json::json!({"repo": "r", "issue": 7, "position": 1, "stage": "impl"});
+    let wrapped: QueueWire = serde_json::from_value(serde_json::json!({
+        "items": [item], "recent_done": [{"repo": "r", "issue": 6}], "done_hours": 48
+    }))
+    .unwrap();
+    let queue = QueueResponse::from(wrapped);
+    assert_eq!(queue.items.iter().map(|q| q.issue).collect::<Vec<_>>(), [7]);
+    assert_eq!(queue.recent_done.iter().map(|d| d.issue).collect::<Vec<_>>(), [6]);
+    assert_eq!(queue.done_hours, Some(48));
+
+    let bare: QueueWire = serde_json::from_value(serde_json::json!([item])).unwrap();
+    let queue = QueueResponse::from(bare);
+    assert_eq!(queue.items.iter().map(|q| q.issue).collect::<Vec<_>>(), [7]);
+    assert_eq!(queue.recent_done, []);
+    assert_eq!(queue.done_hours, None);
 }

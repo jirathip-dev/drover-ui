@@ -71,11 +71,11 @@ and events.
 
 - `ClientError::Cache::message` — Cache failure description.
 
-## [`crates/drover-client/src/models.rs`](../crates/drover-client/src/models.rs)
+## [`crates/drover-protocol/src/models.rs`](../crates/drover-protocol/src/models.rs)
 
 - `IssueStage::Unknown` — Forward-compatible fallback for stages introduced by newer Drover servers.
 
-## [`crates/drover-client/src/presentation.rs`](../crates/drover-client/src/presentation.rs)
+## [`crates/drover-presentation/src/lib.rs`](../crates/drover-presentation/src/lib.rs)
 
 **`approval_choice`**
 
@@ -88,7 +88,7 @@ fallback label (`Approve and continue`, `Park issue`). `Revise` returns `None` f
 Approval asks need non-empty revision feedback and format it through `approval_choice`. Other asks send
 the trimmed reply, or nothing when it is blank.
 
-## [`crates/drover-client/src/presentation/fleet.rs`](../crates/drover-client/src/presentation/fleet.rs)
+## [`crates/drover-presentation/src/fleet.rs`](../crates/drover-presentation/src/fleet.rs)
 
 **`Dependencies`**
 
@@ -101,17 +101,17 @@ Edges are scoped by repository: the same issue number in two repos never shares 
 
 ## Shared board presentation
 
-- [Queue and lane state](../crates/drover-client/src/presentation/work.rs) supplies phase icons,
+- [Queue and lane state](../crates/drover-presentation/src/work.rs) supplies phase icons,
   colours, motion and the highest-priority reason. Gate elapsed time requires a matching start
   for the current head. Clients also suppress animation on stale data and for Reduce Motion.
-- [Rails](../crates/drover-client/src/presentation/rails.rs) consumes the ordered visible keys
+- [Rails](../crates/drover-presentation/src/rails.rs) consumes the ordered visible keys
   and active edges. Hidden endpoints have no connection. Non-issue rows reserve their place
   for lines that cross sections. The Apple bridge exposes the same layout through `queueRails`.
-- [Markdown](../crates/drover-client/src/presentation/transcript/markdown.rs) produces typed
+- [Markdown](../crates/drover-presentation/src/transcript/markdown.rs) produces typed
   blocks and styled text for the renderers. HTML is inert, images stay links, and only safe
   web destinations are actionable. Literal output, patch and JSON views preserve source text.
 
-## [`crates/drover-client/src/sse.rs`](../crates/drover-client/src/sse.rs)
+## [`crates/drover-protocol/src/sse.rs`](../crates/drover-protocol/src/sse.rs)
 
 - `SseEvent::Update` — Drover's standard `event: update` notification (`data: init` or `data: tick`).
 
@@ -127,7 +127,7 @@ Edges are scoped by repository: the same issue number in two repos never shares 
 
 - `SseEvent::Other::id` — Optional `id:` carried by the stream.
 
-## [`crates/drover-client/src/state.rs`](../crates/drover-client/src/state.rs)
+## [`crates/drover-protocol/src/state.rs`](../crates/drover-protocol/src/state.rs)
 
 - `ReducerAction::CacheLoaded` — Hydrates initial state from the offline snapshot cache. Marks `BoardState::stale` true.
 

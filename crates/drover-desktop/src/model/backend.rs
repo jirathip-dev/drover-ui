@@ -637,7 +637,7 @@ impl DesktopBackend {
 
     pub(crate) fn lane_control(
         &self,
-        run: drover_client::presentation::run::RunBinding,
+        run: drover_presentation::run::RunBinding,
         kill: bool,
         actor: String,
         close_sheet_id: Option<u64>,

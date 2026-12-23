@@ -7,13 +7,11 @@ use crate::model::{
     fmt::Tone,
     theme::Palette,
 };
-use drover_client::{
-    icons::Icon,
-    presentation::{
-        fleet,
-        run::TailFollow,
-        transcript::{self, Block, Line, Span},
-    },
+use drover_client::icons::Icon;
+use drover_presentation::{
+    fleet,
+    run::TailFollow,
+    transcript::{self, Block, Line, Span},
 };
 use gpui::prelude::*;
 use gpui::{
@@ -544,7 +542,7 @@ fn ink(key: &str, p: &Palette, base: Hsla) -> Hsla {
 }
 
 pub(super) fn diff(raw: &str, p: &Palette, cx: &Context<DroverApp>) -> Div {
-    let stats = drover_client::presentation::board::diff_stats(raw);
+    let stats = drover_presentation::board::diff_stats(raw);
     let mut changes = col(2.)
         .bg(hsla(p.card))
         .rounded(px(8.))

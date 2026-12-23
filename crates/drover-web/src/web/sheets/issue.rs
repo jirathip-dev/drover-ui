@@ -2,10 +2,8 @@ use super::{
     App, BoardSnapshot, ForgeItem, Icon, IssueStage, QueueEntry, Sheet, api, confirm, enqueue, events, fleet, fmt,
     forge_url, icon, link, model, queue, rich, spawn_local, tone,
 };
-use drover_client::{
-    EventsQuery,
-    presentation::{Tone, work},
-};
+use drover_client::EventsQuery;
+use drover_presentation::{Tone, work};
 use leptos::prelude::*;
 
 fn move_top(a: App, repo: String, n: u64) {

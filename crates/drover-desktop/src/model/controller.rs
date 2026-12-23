@@ -129,7 +129,7 @@ pub(crate) struct EventSheetState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LaneTailState {
     pub name: String,
-    pub run: drover_client::presentation::run::RunBinding,
+    pub run: drover_presentation::run::RunBinding,
     pub loading: bool,
     pub tail: Option<String>,
     pub error: Option<String>,
@@ -272,7 +272,7 @@ pub(crate) struct UiState {
     pub focused_node: Option<String>,
     pub summary_open: bool,
     pub pulls_open: bool,
-    pub confirm_ready: Option<drover_client::presentation::fleet::PullRow>,
+    pub confirm_ready: Option<drover_presentation::fleet::PullRow>,
     pub ready_pending: HashSet<(String, u64)>,
     pub confirm_link: Option<(String, u64, u64)>,
     pub epic_collapsed: HashSet<String>,
@@ -908,7 +908,7 @@ impl UiState {
     }
 
     pub(crate) fn open_lane_tail(&mut self, name: String) -> u64 {
-        let run = drover_client::presentation::run::RunBinding::bind(&self.board.snapshot.lanes, &name);
+        let run = drover_presentation::run::RunBinding::bind(&self.board.snapshot.lanes, &name);
         self.open_sheet(ActiveSheet::LaneTail(LaneTailState {
             name,
             run,

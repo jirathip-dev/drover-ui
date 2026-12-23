@@ -936,3 +936,32 @@ fn merge_events_keeps_the_last_duplicate_and_incoming_over_existing() {
     let bounded = merge_events_bounded(&existing, &incoming, 0);
     assert_eq!(bounded.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![3]);
 }
+
+#[test]
+fn snapshots_keep_prior_setup_and_jobs_only_when_the_new_fetch_failed() {
+    let setup = |repos: usize| SetupSnapshot {
+        repos: vec![serde_json::from_value(serde_json::json!({"repo": "r"})).unwrap(); repos],
+    };
+    let failed = || Some("fetch failed".to_owned());
+    let cases = [
+        (None, failed(), Some(1)),
+        (None, None, None),
+        (Some(2), failed(), Some(2)),
+        (Some(2), None, Some(2)),
+    ];
+    for (incoming, error, kept) in cases {
+        let mut state = BoardState::default();
+        state.snapshot.setup = Some(setup(1));
+        state.snapshot.jobs = Some(vec![JobInfo::default()]);
+        state.reduce(ReducerAction::SnapshotReceived(BoardSnapshot {
+            setup: incoming.map(setup),
+            setup_error: error.clone(),
+            jobs: incoming.map(|n| vec![JobInfo::default(); n]),
+            jobs_error: error.clone(),
+            ..BoardSnapshot::default()
+        }));
+        let at = format!("incoming {incoming:?}, error {error:?}");
+        assert_eq!(state.snapshot.setup.map(|s| s.repos.len()), kept, "{at}: setup");
+        assert_eq!(state.snapshot.jobs.map(|j| j.len()), kept, "{at}: jobs");
+    }
+}

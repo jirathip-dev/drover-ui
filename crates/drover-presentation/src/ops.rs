@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::{EventRecord, FleetIssue, JobInfo, JobMetric, JobOpenIssue, LaneInfo, RepoStatus, SetupGap, SetupSnapshot};
+use drover_protocol::{
+    EventRecord, FleetIssue, JobInfo, JobMetric, JobOpenIssue, LaneInfo, RepoStatus, SetupGap, SetupSnapshot,
+};
 use serde_json::Value;
 
 use super::{Tone, fmt_compact_dur};

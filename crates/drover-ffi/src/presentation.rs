@@ -1,7 +1,7 @@
 use crate::FfiError;
 use crate::models::{FfiAskRecord, FfiIcon, FfiTone};
-use drover_client::presentation::{board, fleet, transcript, work};
 use drover_client::{AskRecord, BoardSnapshot, LaneInfo, QueueEntry};
+use drover_presentation::{board, fleet, transcript, work};
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiPresentation {
@@ -45,7 +45,7 @@ pub fn queue_rails(
             dependent: e.dependent,
         })
         .collect::<Vec<_>>();
-    drover_client::presentation::rails::layout(keys, &edges, focus.as_deref(), compact)
+    drover_presentation::rails::layout(keys, &edges, focus.as_deref(), compact)
         .into_iter()
         .map(Into::into)
         .collect()
@@ -313,7 +313,7 @@ fn ask_record(ask: FfiAskRecord) -> AskRecord {
 #[uniffi::export]
 #[must_use]
 pub fn ask_buttons(ask: FfiAskRecord) -> Vec<FfiAskButton> {
-    drover_client::presentation::ask_buttons(&ask_record(ask))
+    drover_presentation::ask_buttons(&ask_record(ask))
         .into_iter()
         .map(|pick| FfiAskButton {
             label: pick.label,
@@ -325,15 +325,13 @@ pub fn ask_buttons(ask: FfiAskRecord) -> Vec<FfiAskButton> {
 #[uniffi::export]
 #[must_use]
 pub fn ask_is_approval(ask: FfiAskRecord) -> bool {
-    drover_client::presentation::is_approval_ask(&ask_record(ask))
+    drover_presentation::is_approval_ask(&ask_record(ask))
 }
 /// Resolves a typed reply with the shared revision prefix, or `None` when there is nothing to send.
 #[uniffi::export]
 pub fn ask_text_answer(ask: FfiAskRecord, draft: &str) -> Result<Option<String>, FfiError> {
-    drover_client::presentation::resolve_ask_text_reply(Some(&ask_record(ask)), draft).map_err(|message| {
-        FfiError::Local {
-            message: message.to_owned(),
-        }
+    drover_presentation::resolve_ask_text_reply(Some(&ask_record(ask)), draft).map_err(|message| FfiError::Local {
+        message: message.to_owned(),
     })
 }
 
@@ -443,7 +441,7 @@ mod tests {
     }
     #[test]
     fn apple_ask_payloads_match_web_and_desktop() -> Result<(), FfiError> {
-        use drover_client::presentation::{
+        use drover_presentation::{
             ApprovalVerb, approval_choice, approval_extra_options, ask_option_picks, resolve_ask_text_reply,
         };
         let approval = ask(

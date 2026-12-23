@@ -1,9 +1,6 @@
 use super::super::activity::{copy, rich_text};
-use drover_client::{
-    QueueEntry,
-    icons::Icon,
-    presentation::{board::VerdictEntry, fleet, work},
-};
+use drover_client::{QueueEntry, icons::Icon};
+use drover_presentation::{board::VerdictEntry, fleet, work};
 use gpui::prelude::*;
 use gpui::{Context, Div, div, px};
 

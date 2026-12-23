@@ -801,7 +801,7 @@ impl Render for DroverApp {
 }
 
 fn snapshot_lifetime() -> Duration {
-    Duration::from_secs(u64::try_from(drover_client::presentation::fleet::STALE_SECONDS).unwrap_or_default())
+    Duration::from_secs(u64::try_from(drover_presentation::fleet::STALE_SECONDS).unwrap_or_default())
 }
 fn sync_motion(cx: &mut Context<DroverApp>) {
     let read = cx.background_executor().spawn(async {

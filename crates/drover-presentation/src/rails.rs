@@ -4,7 +4,7 @@ use super::board::{
     QueueSegment, RankedQueueEntry, epic_progress, epic_progress_label, group_queue_segments, partition_queue_sections,
 };
 use super::{Tone, fleet::Edge, queue_key};
-use crate::BoardSnapshot;
+use drover_protocol::BoardSnapshot;
 
 /// A section or collapsed epic consumes vertical space but cannot be an endpoint.
 pub enum QueueLine<'a> {

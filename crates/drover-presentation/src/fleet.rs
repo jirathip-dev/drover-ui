@@ -1,7 +1,7 @@
 use super::board::{LaneGroup, classify_lane, pick_queue_entry};
 use super::{Tone, fmt_bytes, fmt_tok_s, queue_key};
-use crate::icons::{self, Icon};
-use crate::{BoardSnapshot, IssueStage, LaneInfo, QueueEntry, RecentDoneItem, RepoStatus};
+use drover_protocol::icons::{self, Icon};
+use drover_protocol::{BoardSnapshot, IssueStage, LaneInfo, QueueEntry, RecentDoneItem, RepoStatus};
 
 /// A feed can stay open even while snapshot refreshes fail.
 pub const STALE_SECONDS: i64 = 45;
@@ -578,7 +578,7 @@ mod tests {
             waiting: Some("in-flight cap reached".into()),
             ..QueueEntry::default()
         };
-        s.recent_done.push(crate::RecentDoneItem {
+        s.recent_done.push(drover_protocol::RecentDoneItem {
             repo: "app".into(),
             issue: 50,
             title: None,
@@ -617,7 +617,7 @@ mod tests {
     #[test]
     fn scheduler_blockers_survive_completed_history() {
         let mut s = BoardSnapshot::default();
-        s.recent_done.push(crate::RecentDoneItem {
+        s.recent_done.push(drover_protocol::RecentDoneItem {
             repo: "app".into(),
             issue: 50,
             title: None,
@@ -653,7 +653,7 @@ mod tests {
     }
     #[test]
     fn merged_issue_details_fall_back_to_the_done_record() -> Result<(), serde_json::Error> {
-        let s: BoardSnapshot = serde_json::from_str(include_str!("../../../../design/board.json"))?;
+        let s: BoardSnapshot = serde_json::from_str(include_str!("../../../design/board.json"))?;
         assert_eq!(issue_title(&s, "atlas", 50), "Align the last refresh");
         assert_eq!(issue_pr(&s, "atlas", 50), Some(69));
         assert_eq!(done_record(&s, "atlas", 50).map(|d| d.pr_number), Some(Some(69)));

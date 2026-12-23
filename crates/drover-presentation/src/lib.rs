@@ -5,11 +5,11 @@ pub mod gates;
 pub mod highlight;
 pub mod ops;
 pub mod rails;
-pub mod run;
+pub use drover_protocol::{epic_of, run};
 pub mod transcript;
 pub mod work;
 
-use crate::{AccountInfo, AccountSummary, AskRecord, UsageWindow};
+use drover_protocol::{AccountInfo, AccountSummary, AskRecord, UsageWindow};
 use serde_json::Value;
 
 /// Tone used to color status indicators, quota bars, and badges.
@@ -287,21 +287,6 @@ pub fn parse_labels(raw: &str) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .collect()
-}
-
-/// Extracts the `epic:<slug>` label value from an issue's labels, if present (case-insensitive prefix).
-#[must_use]
-pub fn epic_of(labels: &[String]) -> Option<&str> {
-    for label in labels {
-        let trimmed = label.trim();
-        if trimmed.len() >= 5 && trimmed.is_char_boundary(5) && trimmed[..5].eq_ignore_ascii_case("epic:") {
-            let slug = trimmed[5..].trim();
-            if !slug.is_empty() {
-                return Some(slug);
-            }
-        }
-    }
-    None
 }
 
 /// True when an ask is a design/architect approval card (`Approve` / `Request revisions` / `Park` workflow).

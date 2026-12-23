@@ -4,7 +4,7 @@ mod bug_classes;
 mod client_faults;
 mod mock;
 mod parity;
-#[path = "../src/sim.rs"]
+#[path = "../../drover-protocol/src/sim.rs"]
 #[allow(dead_code, reason = "shared harness: each test target uses a subset")]
 mod sim;
 mod stream_faults;
@@ -36,10 +36,9 @@ async fn snapshots_count_closed_epic_members_and_refetch_them_at_most_once_a_min
         first.closed_epic_issues.iter().map(|i| i.number).collect::<Vec<_>>(),
         [40]
     );
-    let progress =
-        drover_client::presentation::board::epic_progress(&first.issues, &first.closed_epic_issues, &first.queue);
+    let progress = drover_presentation::board::epic_progress(&first.issues, &first.closed_epic_issues, &first.queue);
     assert_eq!(
-        drover_client::presentation::board::epic_progress_label(&progress, "wave", 1),
+        drover_presentation::board::epic_progress_label(&progress, "wave", 1),
         "1/2 merged"
     );
     let again = client.fetch_board_snapshot(24, 10).await.unwrap();
@@ -52,7 +51,7 @@ async fn bound_lane_control_refuses_a_replacement_run() {
     let (url, mock_state) = mock::start_mock().await;
     let client = DroverClient::new(ClientConfig::new(&url)).unwrap();
     let lanes = client.lanes(None).await.unwrap();
-    let run = drover_client::presentation::run::RunBinding::bind(&lanes, "drv-drover-ui-49-impl");
+    let run = drover_presentation::run::RunBinding::bind(&lanes, "drv-drover-ui-49-impl");
     *mock_state.lane_role.lock().await = Some("review".into());
     let refused = client.lane_control_bound(&run, true, Some("ui")).await.unwrap_err();
     assert!(matches!(refused, ClientError::Local { .. }), "{refused:?}");
@@ -1315,7 +1314,7 @@ async fn concurrent_refreshes_commit_offline_cache_in_delivery_order() {
     })
     .await
     .unwrap();
-    let early_commit = tokio::time::timeout(Duration::from_millis(200), async {
+    let early_commit = tokio::time::timeout(Duration::from_millis(80), async {
         while cache.load(&scope).unwrap().map(|s| s.fetched_at) != Some(1_700_000_200) {
             tokio::task::yield_now().await;
         }

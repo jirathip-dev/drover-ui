@@ -2,7 +2,8 @@ use super::{
     App, BoardSnapshot, ClientError, Duration, Icon, Sheet, activity, api, clipboard, confirm, contains, empty, events,
     fmt, icon, icons, queue, rich, spawn_local, tone,
 };
-use drover_client::{AccountInfo, JobInfo, OpsRepoRequest, StatusSnapshot, presentation::ops as jobs};
+use drover_client::{AccountInfo, JobInfo, OpsRepoRequest, StatusSnapshot};
+use drover_presentation::ops as jobs;
 use leptos::prelude::*;
 
 pub(super) fn spark(values: &[f64]) -> AnyView {
@@ -251,7 +252,7 @@ fn job_row(a: App, s: &BoardSnapshot, job: &JobInfo) -> AnyView {
     };
     let fresh = status.is_running
         && !job.repo_paused
-        && drover_client::presentation::fleet::job_moving(s, status.active_lane.as_deref(), a.recent());
+        && drover_presentation::fleet::job_moving(s, status.active_lane.as_deref(), a.recent());
     let expanded = a.sheet.with_untracked(|sheet| matches!(sheet, Some(Sheet::Job(..))));
     view!{<div class="split item"><button class="stretch" disabled=expanded on:click=move|_|a.show(Sheet::Job(repo.clone(),name.clone()))>
     <span class="between"><b>{job.job.clone()}</b><span class=tone(status.tone)>{activity(fresh)}{status.status}</span></span>

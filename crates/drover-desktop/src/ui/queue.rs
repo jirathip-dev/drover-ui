@@ -1,8 +1,9 @@
-use drover_client::presentation::rails::{self, QueueLine};
-use drover_client::presentation::work;
+use drover_presentation::rails::{self, QueueLine};
+use drover_presentation::work;
 use std::collections::HashSet;
 
-use drover_client::{FleetIssue, QueueEntry, RecentDoneItem, RepoStatus, icons::Icon, presentation::fleet};
+use drover_client::{FleetIssue, QueueEntry, RecentDoneItem, RepoStatus, icons::Icon};
+use drover_presentation::fleet;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, div, px};
 
@@ -154,7 +155,7 @@ pub(super) fn render_view_sheet(app: &DroverApp, palette: &Palette, cx: &mut Con
 }
 
 pub(super) fn has_work(app: &DroverApp, r: &RepoStatus) -> bool {
-    drover_client::presentation::fleet::has_work(&app.ui.board.snapshot, r)
+    drover_presentation::fleet::has_work(&app.ui.board.snapshot, r)
 }
 
 fn add_selected_repo_actions(

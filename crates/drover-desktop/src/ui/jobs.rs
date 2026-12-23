@@ -208,11 +208,7 @@ fn render_job_row(
             app.fresh()
                 && !job.repo_paused
                 && eff.is_running
-                && drover_client::presentation::fleet::job_moving(
-                    &app.ui.board.snapshot,
-                    eff.active_lane.as_deref(),
-                    true,
-                ),
+                && drover_presentation::fleet::job_moving(&app.ui.board.snapshot, eff.active_lane.as_deref(), true),
             palette,
             cx,
         ))

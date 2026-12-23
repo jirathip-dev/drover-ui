@@ -1,10 +1,8 @@
-use drover_client::{
-    BoardSnapshot,
-    presentation::{
-        Tone,
-        board::{self, EventFilter},
-        fleet, transcript,
-    },
+use drover_client::BoardSnapshot;
+use drover_presentation::{
+    Tone,
+    board::{self, EventFilter},
+    fleet, transcript,
 };
 use std::error::Error;
 
@@ -183,7 +181,7 @@ fn spike_requires_explicit_opt_in() {
 
 #[test]
 fn rail_follows_visible_rows_across_headers_and_ignores_hidden_and_completed_issues() -> Result<(), Box<dyn Error>> {
-    use drover_client::presentation::rails::{self, QueueLine};
+    use drover_presentation::rails::{self, QueueLine};
     let s = board()?;
     let edges = fleet::edges(&s, "");
     let render = |only, fold| {
@@ -217,7 +215,7 @@ fn rail_follows_visible_rows_across_headers_and_ignores_hidden_and_completed_iss
 
 #[test]
 fn branching_reverse_and_parallel_chains_reuse_tracks_without_crossing_repositories() {
-    use drover_client::presentation::rails::{self, Stroke};
+    use drover_presentation::rails::{self, Stroke};
     let keys = ["a#1", "b#1", "a#2", "b#2", "a#3", "a#4", "a#4"].map(String::from);
     let edge = |repo: &str, prerequisite, dependent| fleet::Edge {
         repo: repo.into(),
@@ -259,7 +257,7 @@ fn branching_reverse_and_parallel_chains_reuse_tracks_without_crossing_repositor
 
 #[test]
 fn dense_rails_keep_independent_branches_apart_and_promote_a_selected_edge() -> Result<(), Box<dyn Error>> {
-    use drover_client::presentation::rails::{self, Stroke};
+    use drover_presentation::rails::{self, Stroke};
     let keys = (1..=60).map(|n| format!("a#{n}")).collect::<Vec<_>>();
     let edges = (1..=30)
         .map(|n| fleet::Edge {
@@ -293,7 +291,7 @@ fn dense_rails_keep_independent_branches_apart_and_promote_a_selected_edge() -> 
 
 #[test]
 fn only_fresh_confirmed_work_moves_and_elapsed_time_follows_the_head() -> Result<(), Box<dyn Error>> {
-    use drover_client::presentation::work::{self, Rhythm};
+    use drover_presentation::work::{self, Rhythm};
     let mut s = board()?;
     let fix = board::pick_queue_entry(&s.queue, "atlas", 1).ok_or("missing fix")?;
     let active = work::queue_status(&s, fix, false, true);

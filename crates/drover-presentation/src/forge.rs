@@ -1,4 +1,4 @@
-use crate::state::BoardSnapshot;
+use drover_protocol::state::BoardSnapshot;
 
 const ANVIL_UI_PORT: u16 = 3443;
 const ANVIL_API_PORT: u16 = 7781;

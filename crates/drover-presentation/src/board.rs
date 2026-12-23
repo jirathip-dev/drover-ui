@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::{
+use drover_protocol::{
     AskRecord, EventRecord, FleetIssue, HostIssue, IssueStage, LaneInfo, QueueEntry, RecentDoneItem, StatusSnapshot,
 };
 use serde_json::Value;
@@ -645,7 +645,7 @@ impl EventFilter {
 
 #[must_use]
 pub fn event_matches_filter(ev: &EventRecord, filter: EventFilter) -> bool {
-    crate::event_in_group(
+    drover_protocol::event_in_group(
         &ev.kind,
         ev.data.get("body").and_then(Value::as_str).unwrap_or_default(),
         filter.label(),
@@ -987,7 +987,7 @@ pub fn queue_search_text(q: &QueueEntry, labels: &[String]) -> String {
         ""
     };
     let ids = q.blocked_by.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
-    let blockers = crate::presentation::parse_blockers(&format!("{ids} {noted}"), q.issue);
+    let blockers = crate::parse_blockers(&format!("{ids} {noted}"), q.issue);
     let blocked = if blockers.is_empty() {
         String::new()
     } else {

@@ -456,25 +456,25 @@ fn law_l1_chunk_split_invariance_property_over_limits_and_generated_streams() {
         b":\n:\r\n:\rdata: a\n\n",
         b"a:\xff\xff\xff\n\ndata: ok\n\n",
     ];
-    for &limit in &[0, 1, 2, 4, 8, 9, 12, 16, 32, MAX_FRAME] {
-        for sample in corpus {
-            assert_partition_invariance_with_limit(sample, limit);
-        }
-    }
-
     let mut seed = 0x1a01_0087_dead_beef_u64;
     let streams: Vec<Vec<u8>> = (0..160).map(|_| generate_sse_stream(&mut seed)).collect();
+    let mut cases: Vec<(&[u8], usize)> = Vec::new();
+    for limit in [0, 1, 2, 4, 8, 9, 12, 16, 32, MAX_FRAME] {
+        cases.extend(corpus.iter().map(|&sample| (sample, limit)));
+    }
+    for stream in &streams {
+        cases.extend([0, 1, 4, 8, 16].map(|limit| (stream.as_slice(), limit)));
+    }
+    assert_eq!(cases.len(), 10 * corpus.len() + 5 * 160);
     let workers = std::thread::available_parallelism()
         .map_or(4, std::num::NonZeroUsize::get)
         .clamp(1, 8);
-    let chunk_len = streams.len().div_ceil(workers);
+    let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
-        for batch in streams.chunks(chunk_len) {
-            scope.spawn(move || {
-                for stream in batch {
-                    for &limit in &[0, 1, 4, 8, 16] {
-                        assert_partition_invariance_with_limit(stream, limit);
-                    }
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(&(payload, limit)) = cases.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    assert_partition_invariance_with_limit(payload, limit);
                 }
             });
         }

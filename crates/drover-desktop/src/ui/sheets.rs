@@ -141,7 +141,7 @@ pub(crate) fn render_active_sheet(app: &DroverApp, palette: &Palette, cx: &mut C
                         .flex_1()
                         .min_h(px(0.))
                         .when(!log, gpui::StatefulInteractiveElement::overflow_y_scroll)
-                        .p(px(drover_client::presentation::fleet::SHEET_SPACE))
+                        .p(px(drover_presentation::fleet::SHEET_SPACE))
                         .child(body),
                 ),
         ),

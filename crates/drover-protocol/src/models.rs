@@ -1,7 +1,8 @@
 mod jobs;
 mod requests;
 
-pub(crate) use jobs::JobsWire;
+#[doc(hidden)]
+pub use jobs::JobsWire;
 pub use jobs::{JobInfo, JobMetric, JobOpenIssue, JobRecord};
 pub use requests::{
     AskAnswerRequest, AskCreateRequest, DriveRequest, EventsQuery, IssueCreateRequest, LaneControlRequest,
@@ -219,7 +220,8 @@ pub struct QueueResponse {
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
-pub(crate) enum QueueWire {
+#[doc(hidden)]
+pub enum QueueWire {
     Wrapped {
         #[serde(default)]
         items: Vec<QueueEntry>,
@@ -308,9 +310,15 @@ wire_struct! {
     }
 }
 
+/// True for a file name Drover serves as an ask image: non-empty, not hidden, and free of path separators and NUL.
+#[must_use]
+pub fn is_plain_file_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', '\0'])
+}
+
 fn attachment_name(path: &str) -> Option<String> {
     let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
-    crate::client::is_plain_file_name(name).then(|| name.to_owned())
+    is_plain_file_name(name).then(|| name.to_owned())
 }
 
 fn attachment_names<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<String>, D::Error> {

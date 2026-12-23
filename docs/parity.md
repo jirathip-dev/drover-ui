@@ -1,7 +1,7 @@
 # Client parity
 
 Drover web, GPUI and the Apple apps use the same typed snapshot. Change user-visible rules in
-`crates/drover-client/src/presentation` before editing a renderer. The web client reads Rust
+`crates/drover-presentation/src` before editing a renderer. The web client reads Rust
 directly. The Apple app reads the same rows, dependency edges, PRs and parsed activity through
 `drover-ffi`. Use `design/board.json` and `design/output.txt` for reviews. These files contain
 only synthetic identifiers.

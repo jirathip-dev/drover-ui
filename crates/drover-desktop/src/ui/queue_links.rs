@@ -3,11 +3,9 @@ use super::{
     style::{bracket_btn, btn, col, disclosure_heading, fg_bold, glyph, hsla, muted, row, tone_hsla, toned, wrap_row},
 };
 use crate::model::{fmt::Tone, theme::Palette};
-use drover_client::presentation::rails::{RailRow, Stroke, Track};
-use drover_client::{
-    icons::Icon,
-    presentation::fleet::{self, PullRow},
-};
+use drover_client::icons::Icon;
+use drover_presentation::fleet::{self, PullRow};
+use drover_presentation::rails::{RailRow, Stroke, Track};
 use gpui::{AnyElement, Bounds, Context, Div, PathBuilder, Pixels, canvas, div, point, prelude::*, px};
 
 fn path(bounds: Bounds<Pixels>, track: Track) -> Option<gpui::Path> {

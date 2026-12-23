@@ -128,7 +128,7 @@ impl JobInfo {
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
-pub(crate) enum JobsWire {
+pub enum JobsWire {
     Wrapped { jobs: Vec<JobInfo> },
     Bare(Vec<JobInfo>),
 }

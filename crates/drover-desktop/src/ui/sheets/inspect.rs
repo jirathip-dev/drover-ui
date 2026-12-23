@@ -219,7 +219,7 @@ fn render_event_meta_and_actions(
     let mut actions = wrap_row(6.0)
         .child(pill(
             ev.kind.replace('-', " "),
-            tone_hsla(palette, drover_client::presentation::board::event_tone(&ev.kind)),
+            tone_hsla(palette, drover_presentation::board::event_tone(&ev.kind)),
         ))
         .child(pill(ev.repo.clone(), hsla(palette.cyan)))
         .child(muted(format!("#{} · {}", ev.seq, fmt_age(ev.ts, now)), 11.0, palette));
@@ -417,7 +417,7 @@ pub(crate) fn render_lane_tail_sheet(
     let lane = app.ui.lane_tail_run();
     let mut stack = col(10.).h_full().min_h(px(0.0));
     if let Some(l) = lane {
-        let item = drover_client::presentation::fleet::lane_row(&app.ui.board.snapshot, l, app.fresh());
+        let item = drover_presentation::fleet::lane_row(&app.ui.board.snapshot, l, app.fresh());
         stack = stack.child(super::super::lanes::lane_summary(l, &item, true, palette, cx).flex_shrink_0());
     } else {
         stack = stack.child(fg_bold(state.name.clone(), 14., palette));

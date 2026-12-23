@@ -1,8 +1,5 @@
-use drover_client::{
-    EventRecord,
-    icons::Icon,
-    presentation::board::{event_pr_number, event_sha},
-};
+use drover_client::{EventRecord, icons::Icon};
+use drover_presentation::board::{event_pr_number, event_sha};
 use gpui::prelude::*;
 use gpui::{Context, Div, div, px};
 

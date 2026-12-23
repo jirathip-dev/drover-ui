@@ -1,10 +1,8 @@
 use drover_client::StatusSnapshot;
-use drover_client::{
-    icons::{self, Icon},
-    presentation::{
-        fleet,
-        work::{self, Phase, Rhythm},
-    },
+use drover_client::icons::{self, Icon};
+use drover_presentation::{
+    fleet,
+    work::{self, Phase, Rhythm},
 };
 use gpui::prelude::*;
 use gpui::{Animation, AnimationExt, AnyElement, Div, FontWeight, Hsla, SharedString, div, px, relative, rgba};

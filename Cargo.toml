@@ -3,6 +3,8 @@ resolver = "3"
 members = [
     "crates/drover-sha256",
     "crates/drover-desktop-assets",
+    "crates/drover-protocol",
+    "crates/drover-presentation",
     "crates/drover-client",
     "crates/drover-updater",
     "crates/drover-ffi",
@@ -32,6 +34,8 @@ leptos = { version = "=0.8.23", features = ["csr"] }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "=0.4.80"
 web-sys = { version = "=0.3.107", default-features = false }
+drover-protocol = { path = "crates/drover-protocol" }
+drover-presentation = { path = "crates/drover-presentation" }
 drover-client = { path = "crates/drover-client" }
 drover-updater = { path = "crates/drover-updater" }
 # Native macOS GPUI desktop UI framework (target-gated in drover-desktop so Linux CI stays headless).

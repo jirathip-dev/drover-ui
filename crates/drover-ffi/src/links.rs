@@ -1,7 +1,7 @@
 use crate::models::FfiLaneInfo;
 use drover_client::LaneInfo;
-use drover_client::presentation::forge::{ForgeItem, ForgeLink, forge_item_url};
-use drover_client::presentation::run::{RunBinding, RunPhase};
+use drover_presentation::forge::{ForgeItem, ForgeLink, forge_item_url};
+use drover_presentation::run::{RunBinding, RunPhase};
 
 /// Lane run a Swift view or control is bound to; see [`RunBinding`].
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

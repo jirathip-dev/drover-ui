@@ -18,12 +18,12 @@ paths = [
     "crates/drover-client/src/cache.rs",
     "crates/drover-client/src/client.rs",
     "crates/drover-client/src/error.rs",
-    "crates/drover-client/src/icons.rs",
-    "crates/drover-client/src/models.rs",
-    "crates/drover-client/src/models/**",
-    "crates/drover-client/src/sse.rs",
-    "crates/drover-client/src/state.rs",
     "crates/drover-client/src/stream.rs",
+    "crates/drover-protocol/src/icons.rs",
+    "crates/drover-protocol/src/models.rs",
+    "crates/drover-protocol/src/models/**",
+    "crates/drover-protocol/src/sse.rs",
+    "crates/drover-protocol/src/state.rs",
     "crates/drover-ffi/src/**",
 ]
 cap_secs = 18000
@@ -33,6 +33,8 @@ cap_secs = 18000
 
 [rust.exported]
 "crates/drover-sha256/src/**" = "public SHA-256 API re-exported by drover-client and consumed by drover-updater"
+"crates/drover-protocol/src/**" = "public wire models, SSE parser and board reducer re-exported by drover-client"
+"crates/drover-presentation/src/**" = "public view rules consumed by drover-web, drover-ffi and drover-desktop"
 "crates/drover-client/src/**" = "public library API consumed by drover-ffi and wave 2 drover-desktop"
 "crates/drover-ffi/src/**" = "UniFFI 0.33 exports consumed from Swift 6 in wave 3 apple/"
 

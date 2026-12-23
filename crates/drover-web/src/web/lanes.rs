@@ -3,7 +3,7 @@ use super::{
     fmt, forge_url, icon, link, model, rich, selected, spawn_local, tone,
 };
 use drover_client::LaneInfo;
-use drover_client::presentation::run::{RunBinding, TailFollow};
+use drover_presentation::run::{RunBinding, TailFollow};
 use fmt::board::LaneGroup;
 use leptos::prelude::*;
 fn metadata(row: &fleet::LaneRow, url: &str, expanded: bool) -> AnyView {

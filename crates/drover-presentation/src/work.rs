@@ -1,5 +1,5 @@
 use super::{Tone, fleet, gates};
-use crate::{BoardSnapshot, EventRecord, IssueStage, LaneInfo, QueueEntry, icons::Icon};
+use drover_protocol::{BoardSnapshot, EventRecord, IssueStage, LaneInfo, QueueEntry, icons::Icon};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Rhythm {
