@@ -93,7 +93,7 @@ brew install --cask jirathip-dev/tap/drover
 ```
 
 `Drover.app` includes a pure-Rust Zed-style self-updater (zero Sparkle / Objective-C dependencies) that checks
-`build-<sha7>` GitHub Releases, ignoring `v*` milestones (verifying commit ancestry / semver ordering so downgrades are refused), verifies `SHA256SUMS` and Developer
+`build-<sha7>` GitHub Releases, newest `published_at` first and ignoring `v*` milestones (verifying commit ancestry / semver ordering so downgrades are refused), verifies `SHA256SUMS` and Developer
 ID code signatures + bundle identifier (failing closed), swaps `Drover.app` under a cross-process lock with verified
 installation paths, retains the backup until the replacement instance acknowledges startup (rolling back and reporting
 restoration failures if launch or initialization fails), and safely recovers interrupted swaps. Set

@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Offer the newest published desktop build in `Drover.app`'s updater. It could pick an older one because GitHub does not
+  list same-day releases in publish order (#123).
 - Give `Drover.app` a dark Dock and Finder icon that follows the system appearance on macOS 26 and later. Older macOS
   versions keep the light icon (#122).
 - Show plain error text on Apple instead of the raw Swift `FfiError` value, and "Offline — unable to reach server" when

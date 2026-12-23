@@ -81,6 +81,8 @@ fn make_release(tag: &str, commitish: &str, draft: bool, prerelease: bool, asset
         draft,
         prerelease,
         html_url: format!("https://example.invalid/{tag}"),
+        published_at: None,
+        created_at: None,
         assets: assets
             .iter()
             .map(|name| ReleaseAsset {
@@ -297,6 +299,76 @@ fn select_latest_desktop_release_skips_drafts_prereleases_and_web_only() {
     assert_eq!(selected.tag, "build-ddddddd");
     assert_eq!(selected.asset_name, "Drover-build-ddddddd-aarch64.app.tar.gz");
     assert_eq!(selected.target_commitish.as_deref(), Some("ddddddd"));
+}
+
+fn release_at(tag: &str, published_at: Option<&str>, created_at: Option<&str>) -> GitHubRelease {
+    let asset = macos_app_asset_name(tag);
+    GitHubRelease {
+        published_at: published_at.map(str::to_owned),
+        created_at: created_at.map(str::to_owned),
+        ..make_release(tag, "main", false, false, &[&asset, SHA256SUMS_ASSET])
+    }
+}
+
+fn collected_tags(releases: &[GitHubRelease]) -> Vec<String> {
+    collect_desktop_releases(releases)
+        .into_iter()
+        .map(|update| update.tag)
+        .collect()
+}
+
+#[test]
+fn select_latest_desktop_release_prefers_newest_published_at_over_api_order() {
+    let releases = [
+        release_at("build-fffffff", Some("2026-12-23T00:06:00Z"), None),
+        release_at("build-bbbbbbb", Some("2026-12-23T06:30:00Z"), None),
+        release_at("build-aaaaaaa", Some("2026-12-23T07:30:00Z"), None),
+    ];
+    assert_eq!(
+        collected_tags(&releases),
+        ["build-aaaaaaa", "build-bbbbbbb", "build-fffffff"]
+    );
+}
+
+#[test]
+fn select_latest_desktop_release_skips_newest_web_only_regardless_of_api_order() {
+    let web_only = GitHubRelease {
+        published_at: Some("2026-12-23T08:00:00Z".to_owned()),
+        ..make_release(
+            "build-ccccccc",
+            "main",
+            false,
+            false,
+            &["drover-ui-dist.tar.gz", SHA256SUMS_ASSET],
+        )
+    };
+    let older = release_at("build-fffffff", Some("2026-12-23T00:06:00Z"), None);
+    let newer = release_at("build-aaaaaaa", Some("2026-12-23T07:30:00Z"), None);
+    for releases in [
+        [web_only.clone(), older.clone(), newer.clone()],
+        [older.clone(), newer.clone(), web_only.clone()],
+        [newer, web_only, older],
+    ] {
+        assert_eq!(collected_tags(&releases), ["build-aaaaaaa", "build-fffffff"]);
+    }
+}
+
+#[test]
+fn desktop_release_order_falls_back_to_created_at_and_breaks_ties_by_tag() {
+    let mut releases = [
+        release_at("build-0000000", None, None),
+        release_at(
+            "build-1111111",
+            Some("2026-12-23T06:00:00Z"),
+            Some("2026-12-23T09:00:00Z"),
+        ),
+        release_at("build-2222222", None, Some("2026-12-23T07:00:00Z")),
+        release_at("build-3333333", Some("2026-12-23T06:00:00Z"), None),
+    ];
+    let expected = ["build-2222222", "build-3333333", "build-1111111", "build-0000000"];
+    assert_eq!(collected_tags(&releases), expected);
+    releases.reverse();
+    assert_eq!(collected_tags(&releases), expected);
 }
 
 #[tokio::test]
@@ -750,6 +822,7 @@ async fn paginated_releases_handler(Query(q): Query<PageQuery>) -> impl IntoResp
             "draft": false,
             "prerelease": false,
             "html_url": "https://example.invalid/old-late",
+            "published_at": "2026-12-23T09:00:00Z",
             "assets": [
                 {
                     "name": "Drover-build-0001111-aarch64.app.tar.gz",
@@ -767,6 +840,7 @@ async fn paginated_releases_handler(Query(q): Query<PageQuery>) -> impl IntoResp
             "draft": false,
             "prerelease": false,
             "html_url": "https://example.invalid/p2",
+            "published_at": "2026-12-23T08:00:00Z",
             "assets": [
                 {
                     "name": "Drover-build-9999999-aarch64.app.tar.gz",
@@ -855,6 +929,61 @@ async fn check_for_update_pages_releases_and_rejects_older_candidates() {
             latest_tag: Some("build-0001111".to_owned())
         }
     );
+}
+
+async fn misordered_pages_handler(Query(q): Query<PageQuery>) -> impl IntoResponse {
+    let release = |tag: &str, published_at: &str| {
+        let asset =
+            |name: String| serde_json::json!({ "name": name, "browser_download_url": "https://example.invalid/a" });
+        serde_json::json!({
+            "tag_name": tag,
+            "target_commitish": "main",
+            "published_at": published_at,
+            "assets": [asset(macos_app_asset_name(tag)), asset(SHA256SUMS_ASSET.to_owned())]
+        })
+    };
+    let mut headers = HeaderMap::new();
+    if q.page.unwrap_or(1) > 1 {
+        return (
+            headers,
+            axum::Json(vec![release("build-aaaaaaa", "2026-12-23T07:30:00Z")]),
+        );
+    }
+    headers.insert(
+        "link",
+        HeaderValue::from_static(r#"<http://127.0.0.1/page=2>; rel="next""#),
+    );
+    (
+        headers,
+        axum::Json(vec![release("build-fffffff", "2026-12-23T00:06:00Z")]),
+    )
+}
+
+#[tokio::test]
+async fn check_for_update_orders_candidates_across_pages() {
+    let app = Router::new()
+        .route("/repos/jirathip-dev/drover-ui/releases", get(misordered_pages_handler))
+        .route(
+            "/repos/jirathip-dev/drover-ui/compare/{spec}",
+            get(|| async { axum::Json(serde_json::json!({ "status": "ahead", "ahead_by": 1, "behind_by": 0 })) }),
+        );
+    let api_base = spawn_router(app).await;
+    for running in ["1234567", "fffffff"] {
+        let cfg = UpdaterConfig {
+            api_base: api_base.clone(),
+            repo: "jirathip-dev/drover-ui".to_owned(),
+            current: BuildInfo {
+                version: "0.1.0".to_owned(),
+                commit_sha: Some(running.to_owned()),
+                build_tag: Some(format!("build-{running}")),
+                commit_timestamp: None,
+            },
+        };
+        match check_for_update(&cfg).await.expect("check succeeds") {
+            CheckOutcome::Available(update) => assert_eq!(update.tag, "build-aaaaaaa", "running={running}"),
+            other @ CheckOutcome::UpToDate { .. } => panic!("running={running}: expected Available, got {other:?}"),
+        }
+    }
 }
 
 fn asset_download_router(tarball_bytes: Vec<u8>, good_sums: String, bad_sums: String) -> Router {

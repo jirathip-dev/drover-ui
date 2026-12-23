@@ -28,8 +28,8 @@ pub const NO_UPDATE_CHECK_ENV: &str = "DROVER_NO_UPDATE_CHECK";
 
 const MIN_SHA_PREFIX: usize = 7;
 const TEAM_ID_LEN: usize = 10;
-const RELEASES_PAGE_SIZE: usize = 30;
-const MAX_RELEASE_PAGES: usize = 5;
+const RELEASES_PAGE_SIZE: usize = 100;
+const MAX_RELEASE_PAGES: usize = 2;
 const MAX_COMPARE_CHECKS: usize = 5;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -238,7 +238,18 @@ pub(crate) struct GitHubRelease {
     #[serde(default)]
     pub html_url: String,
     #[serde(default)]
+    pub published_at: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
     pub assets: Vec<ReleaseAsset>,
+}
+
+impl GitHubRelease {
+    fn recency_key(&self) -> (Option<&str>, &str) {
+        let released_at = self.published_at.as_deref().or(self.created_at.as_deref());
+        (released_at, &self.tag_name)
+    }
 }
 
 /// Metadata for a downloadable macOS desktop update.
@@ -253,9 +264,13 @@ pub struct AvailableUpdate {
 }
 
 pub(crate) fn collect_desktop_releases(releases: &[GitHubRelease]) -> Vec<AvailableUpdate> {
-    releases
+    let mut eligible: Vec<&GitHubRelease> = releases
         .iter()
         .filter(|rel| !rel.draft && !rel.prerelease && extract_build_sha(&rel.tag_name).is_some())
+        .collect();
+    eligible.sort_by(|a, b| b.recency_key().cmp(&a.recency_key()));
+    eligible
+        .into_iter()
         .filter_map(|rel| {
             let asset_url = |name: &str| {
                 let asset = rel.assets.iter().find(|asset| asset.name == name)?;
@@ -566,35 +581,40 @@ async fn fetch_commit_relation(
     ))
 }
 
-/// Queries `build-<sha7>` GitHub Releases (paging until a verified newer macOS desktop release is found, ignoring `v*` milestones) and compares candidates against `cfg.current` using commit ancestry and semver ordering.
+async fn fetch_releases(client: &reqwest::Client, repo_url: &str) -> Result<Vec<GitHubRelease>, String> {
+    let mut releases = Vec::new();
+    for page in 1..=MAX_RELEASE_PAGES {
+        let url = format!("{repo_url}/releases?per_page={RELEASES_PAGE_SIZE}&page={page}");
+        let resp = send_github(client, &url, "release check failed").await?;
+        let has_next = has_next_page_link(resp.headers());
+        let batch: Vec<GitHubRelease> = read_github_json(resp, "Releases", "releases").await?;
+        let last_page = batch.is_empty() || (!has_next && batch.len() < RELEASES_PAGE_SIZE);
+        releases.extend(batch);
+        if last_page {
+            break;
+        }
+    }
+    Ok(releases)
+}
+
+/// Queries recent `build-<sha7>` GitHub Releases (ignoring `v*` milestones) and compares macOS desktop candidates, newest `published_at` first, against `cfg.current` using commit ancestry and semver ordering.
 pub async fn check_for_update(cfg: &UpdaterConfig) -> Result<CheckOutcome, String> {
     let client = http_client(|builder| builder.timeout(CHECK_TIMEOUT))?;
     let repo_url = format!("{}/repos/{}", cfg.api_base.trim_end_matches('/'), cfg.repo);
-    let mut latest_tag: Option<String> = None;
-    let mut compared_count = 0usize;
+    let candidates = collect_desktop_releases(&fetch_releases(&client, &repo_url).await?);
+    let latest_tag = candidates.first().map(|candidate| candidate.tag.clone());
 
-    'pages: for page in 1..=MAX_RELEASE_PAGES {
-        let url = format!("{repo_url}/releases?per_page={RELEASES_PAGE_SIZE}&page={page}");
-        let resp = send_github(&client, &url, "release check failed").await?;
-        let has_next = has_next_page_link(resp.headers());
-        let releases: Vec<GitHubRelease> = read_github_json(resp, "Releases", "releases").await?;
-        for candidate in collect_desktop_releases(&releases) {
-            latest_tag.get_or_insert_with(|| candidate.tag.clone());
-            let (tag, commitish) = (&candidate.tag, candidate.target_commitish.as_deref());
-            if is_exact_build_match(&cfg.current, tag, commitish) || compared_count >= MAX_COMPARE_CHECKS {
-                break 'pages;
-            }
-            compared_count += 1;
-            let relation = match &cfg.current.commit_sha {
-                Some(sha) => fetch_commit_relation(&client, &repo_url, sha, &candidate).await?,
-                None => None,
-            };
-            if compare_release(&cfg.current, tag, commitish, relation, None) == UpdateComparison::UpdateAvailable {
-                return Ok(CheckOutcome::Available(candidate));
-            }
-        }
-        if releases.is_empty() || (!has_next && releases.len() < RELEASES_PAGE_SIZE) {
+    for candidate in candidates.into_iter().take(MAX_COMPARE_CHECKS) {
+        let (tag, commitish) = (&candidate.tag, candidate.target_commitish.as_deref());
+        if is_exact_build_match(&cfg.current, tag, commitish) {
             break;
+        }
+        let relation = match &cfg.current.commit_sha {
+            Some(sha) => fetch_commit_relation(&client, &repo_url, sha, &candidate).await?,
+            None => None,
+        };
+        if compare_release(&cfg.current, tag, commitish, relation, None) == UpdateComparison::UpdateAvailable {
+            return Ok(CheckOutcome::Available(candidate));
         }
     }
     Ok(CheckOutcome::UpToDate { latest_tag })
