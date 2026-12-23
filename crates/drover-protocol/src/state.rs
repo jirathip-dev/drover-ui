@@ -30,14 +30,12 @@ pub struct BoardSnapshot {
     pub stats: Option<DashboardStats>,
     pub queue: Vec<QueueEntry>,
     pub recent_done: Vec<RecentDoneItem>,
-    #[serde(default = "default_done_hours")]
     pub done_hours: u64,
     pub lanes: Vec<LaneInfo>,
     pub asks: Vec<AskRecord>,
     pub events: Vec<EventRecord>,
     pub issues: Vec<FleetIssue>,
     /// Closed issues carrying an `epic:` label, counted toward each epic's merged progress.
-    #[serde(default)]
     pub closed_epic_issues: Vec<FleetIssue>,
     pub setup: Option<SetupSnapshot>,
     /// Transient fetch error from `GET /api/v1/setup` (`None` on success or `404`/`405`/`501` unsupported). When `Some`, [`BoardState::reduce`] preserves any previously loaded `setup` instead of clearing it.
@@ -47,10 +45,6 @@ pub struct BoardSnapshot {
     /// Transient fetch error from `GET /api/v1/jobs` (`None` on success or `404`/`405`/`501` unsupported). When `Some`, [`BoardState::reduce`] preserves any previously loaded `jobs` instead of clearing it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jobs_error: Option<String>,
-}
-
-const fn default_done_hours() -> u64 {
-    DEFAULT_DONE_HOURS
 }
 
 impl Default for BoardSnapshot {
@@ -84,15 +78,11 @@ pub const DEFAULT_MAX_PAGINATED_EVENTS: usize = 10_000;
 /// Default maximum number of live events retained by [`fold_live_events`] (`5_000`).
 pub const DEFAULT_MAX_RETAINED_EVENTS: usize = 5_000;
 
-const fn default_max_events() -> usize {
-    DEFAULT_MAX_EVENTS
-}
-
 /// Reduced client state driven by HTTP snapshots, SSE stream events, cache loads, and optimistic mutations.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct BoardState {
     /// Monotonically increasing revision incremented on every state mutation so async UI listeners can reject older snapshots.
-    #[serde(default)]
     pub revision: u64,
     pub connection: ConnectionState,
     pub snapshot: BoardSnapshot,
@@ -104,10 +94,8 @@ pub struct BoardState {
     pub sse_reconnects: u64,
     pub last_event_id: Option<String>,
     /// Maximum number of merged events retained in [`BoardSnapshot::events`] (`0` disables trimming).
-    #[serde(default = "default_max_events")]
     pub max_events: usize,
     /// Monotonic generation bumped whenever [`BoardSnapshot::events`] history is replaced (cache load, sequence gap, backwards reset, or empty/non-empty reset).
-    #[serde(default)]
     pub events_history_gen: u64,
 }
 
@@ -154,7 +142,9 @@ pub struct StateChange {
 }
 
 impl StateChange {
-    const fn only_changed(changed: bool) -> Self {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn only_changed(changed: bool) -> Self {
         Self {
             changed,
             connection_changed: false,
@@ -190,7 +180,7 @@ impl BoardState {
     pub fn set_max_events(&mut self, max_events: usize) {
         self.max_events = max_events;
         if self.trim_events() {
-            self.revision = self.revision.saturating_add(1);
+            self.bump_revision();
         }
     }
 
@@ -216,36 +206,30 @@ impl BoardState {
     pub fn apply_older_events_page(&mut self, page: &[EventRecord], max_ceiling: usize) -> EventsPageOutcome {
         if page.is_empty() {
             return EventsPageOutcome {
-                changed: false,
                 retained: self.snapshot.events.len(),
                 exhausted: true,
-                cap_reached: false,
+                ..EventsPageOutcome::default()
             };
         }
-        let mut merged = merge_events(&self.snapshot.events, page);
-        let ceiling = if self.max_events == 0 || max_ceiling == 0 {
-            None
+        let capped = self.max_events > 0 && max_ceiling > 0;
+        let ceiling = if capped {
+            max_ceiling.max(self.max_events)
         } else {
-            Some(max_ceiling.max(self.max_events))
+            usize::MAX
         };
-        if let Some(limit) = ceiling {
-            merged.truncate(limit);
-        }
-        if self.max_events > 0 {
-            self.max_events = self.max_events.max(merged.len());
-        }
-        let changed = merged != self.snapshot.events;
-        self.snapshot.events = merged;
+        let changed = self.merge_page(page, ceiling);
         if changed {
-            self.revision = self.revision.saturating_add(1);
+            self.bump_revision();
         }
         let retained = self.snapshot.events.len();
-        let hit_ceiling = ceiling.is_some_and(|limit| retained >= limit);
+        if self.max_events > 0 {
+            self.max_events = self.max_events.max(retained);
+        }
         EventsPageOutcome {
             changed,
             retained,
-            exhausted: !changed || hit_ceiling,
-            cap_reached: hit_ceiling,
+            exhausted: !changed || retained >= ceiling,
+            cap_reached: retained >= ceiling,
         }
     }
 
@@ -262,13 +246,7 @@ impl BoardState {
             }
             ReducerAction::SnapshotReceived(snapshot) => self.apply_snapshot(snapshot),
             ReducerAction::EventsPageLoaded(page) => {
-                let mut merged = merge_events(&self.snapshot.events, &page);
-                if self.max_events > 0 {
-                    merged.truncate(self.max_events);
-                }
-                let changed = merged != self.snapshot.events;
-                self.snapshot.events = merged;
-                StateChange::only_changed(changed)
+                StateChange::only_changed(self.merge_page(&page, self.event_limit()))
             }
             ReducerAction::ConnectionChanged(next) => self.apply_connection(next),
             ReducerAction::SseEventReceived(event) => self.apply_sse_event(&event),
@@ -285,7 +263,7 @@ impl BoardState {
             ReducerAction::ErrorCleared => StateChange::only_changed(self.last_error.take().is_some()),
         };
         if change.changed {
-            self.revision = self.revision.saturating_add(1);
+            self.bump_revision();
         }
         change
     }
@@ -321,6 +299,25 @@ impl BoardState {
         promote_issue(&self.repo_queue_order(repo), issue)
     }
 
+    const fn bump_revision(&mut self) {
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    const fn event_limit(&self) -> usize {
+        if self.max_events == 0 {
+            usize::MAX
+        } else {
+            self.max_events
+        }
+    }
+
+    fn merge_page(&mut self, page: &[EventRecord], limit: usize) -> bool {
+        let merged = merge_events_bounded(&self.snapshot.events, page, limit);
+        let changed = merged != self.snapshot.events;
+        self.snapshot.events = merged;
+        changed
+    }
+
     fn apply_snapshot(&mut self, mut snapshot: BoardSnapshot) -> StateChange {
         let (folded, history_replaced) = fold_live_events_checked(&self.snapshot.events, &snapshot.events);
         snapshot.events = folded;
@@ -342,12 +339,9 @@ impl BoardState {
     }
 
     fn trim_events(&mut self) -> bool {
-        if self.max_events > 0 && self.snapshot.events.len() > self.max_events {
-            self.snapshot.events.truncate(self.max_events);
-            true
-        } else {
-            false
-        }
+        let before = self.snapshot.events.len();
+        self.snapshot.events.truncate(self.event_limit());
+        self.snapshot.events.len() != before
     }
 
     fn apply_connection(&mut self, next: ConnectionState) -> StateChange {
@@ -355,131 +349,95 @@ impl BoardState {
             return StateChange::default();
         }
         self.connection = next;
-        match next {
-            ConnectionState::Reconnecting => {
-                self.stale = true;
-                self.sse_reconnects = self.sse_reconnects.saturating_add(1);
-            }
-            ConnectionState::Offline | ConnectionState::Disconnected => {
-                self.stale = true;
-            }
-            ConnectionState::Live => {
-                self.refresh_needed = true;
-            }
-            ConnectionState::Connecting => {}
+        self.stale |= !matches!(next, ConnectionState::Live | ConnectionState::Connecting);
+        self.refresh_needed |= next == ConnectionState::Live;
+        if next == ConnectionState::Reconnecting {
+            self.sse_reconnects = self.sse_reconnects.saturating_add(1);
         }
         StateChange {
             changed: true,
             connection_changed: true,
-            should_refresh: next == ConnectionState::Live && self.refresh_needed,
+            should_refresh: next == ConnectionState::Live,
         }
     }
 
     fn apply_sse_event(&mut self, event: &SseEvent) -> StateChange {
         let (id, is_update) = match event {
-            SseEvent::Update { id, .. } => (id.as_str(), true),
-            SseEvent::Other { id, .. } => (id.as_str(), false),
+            SseEvent::Update { id, .. } => (id, true),
+            SseEvent::Other { id, .. } => (id, false),
         };
-        let mut changed = false;
-        if !id.is_empty() && self.last_event_id.as_deref() != Some(id) {
-            self.last_event_id = Some(id.to_owned());
-            changed = true;
+        let new_id = !id.is_empty() && self.last_event_id.as_ref() != Some(id);
+        if new_id {
+            self.last_event_id = Some(id.clone());
         }
-        if is_update {
-            self.refresh_needed = true;
-            changed = true;
-        }
+        self.refresh_needed |= is_update;
         StateChange {
-            changed,
+            changed: new_id || is_update,
             connection_changed: false,
             should_refresh: is_update,
         }
     }
 
     fn apply_ask_answered(&mut self, answered: &AskRecord) -> StateChange {
-        let mut changed = false;
+        let same = |ask: &AskRecord| ask.id == answered.id;
         if answered.is_open() {
-            for ask in &mut self.snapshot.asks {
-                if ask.id == answered.id {
-                    *ask = answered.clone();
-                    changed = true;
-                }
-            }
-        } else {
-            let before = self.snapshot.asks.len();
-            self.snapshot.asks.retain(|ask| ask.id != answered.id);
-            changed = self.snapshot.asks.len() != before;
-            if let Some(status) = &mut self.snapshot.status {
-                let open_before = status.open_asks.len();
-                status.open_asks.retain(|ask| ask.id != answered.id);
-                changed |= status.open_asks.len() != open_before;
-            }
+            let changed = update_where(&mut self.snapshot.asks, same, |ask| *ask = answered.clone());
+            return StateChange::only_changed(changed);
         }
-        StateChange::only_changed(changed)
+        let listed = remove_where(&mut self.snapshot.asks, same);
+        let status = self.snapshot.status.as_mut();
+        let counted = status.is_some_and(|status| remove_where(&mut status.open_asks, same));
+        StateChange::only_changed(listed || counted)
     }
 
     fn apply_repo_pause(&mut self, updated: &RepoStatus) -> StateChange {
-        let mut changed = false;
-        if let Some(status) = &mut self.snapshot.status {
-            for repo in &mut status.repos {
-                if repo.name == updated.name {
-                    *repo = updated.clone();
-                    changed = true;
-                }
-            }
-        }
-        StateChange::only_changed(changed)
+        let same = |repo: &RepoStatus| repo.name == updated.name;
+        let status = self.snapshot.status.as_mut();
+        StateChange::only_changed(
+            status.is_some_and(|status| update_where(&mut status.repos, same, |repo| *repo = updated.clone())),
+        )
     }
 
     fn apply_queue_removed(&mut self, repo: &str, issue: u64) -> StateChange {
-        let before = self.snapshot.queue.len();
-        self.snapshot
-            .queue
-            .retain(|item| should_retain_queue_item(item, repo, issue));
-        StateChange::only_changed(self.snapshot.queue.len() != before)
+        let gone = |item: &QueueEntry| !should_retain_queue_item(item, repo, issue);
+        StateChange::only_changed(remove_where(&mut self.snapshot.queue, gone))
     }
 
     fn apply_queue_parked(&mut self, repo: &str, issue: u64, parked: bool) -> StateChange {
-        let mut changed = false;
-        for item in &mut self.snapshot.queue {
-            if item.repo == repo && item.issue == issue && !item.stage.is_terminal() {
-                let target = if parked { IssueStage::Parked } else { IssueStage::Queued };
-                if item.stage != target {
-                    item.stage = target;
-                    changed = true;
-                }
-            }
-        }
-        StateChange::only_changed(changed)
+        let target = if parked { IssueStage::Parked } else { IssueStage::Queued };
+        let moves = |item: &QueueEntry| !should_retain_queue_item(item, repo, issue) && item.stage != target;
+        StateChange::only_changed(update_where(&mut self.snapshot.queue, moves, |item| {
+            item.stage = target;
+        }))
     }
 
     fn apply_queue_reordered(&mut self, repo: &str, order: &[u64]) -> StateChange {
-        let positions: HashMap<u64, i64> = order
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, &issue)| i64::try_from(idx).ok().map(|pos| (issue, pos)))
-            .collect();
+        let positions: HashMap<u64, i64> = order.iter().copied().zip(0..).collect();
         let mut changed = false;
         for item in &mut self.snapshot.queue {
             if item.repo == repo
                 && !item.stage.is_terminal()
-                && let Some(&pos) = positions.get(&item.issue)
-                && item.position != pos
+                && let Some(&position) = positions.get(&item.issue)
             {
-                item.position = pos;
-                changed = true;
+                changed |= item.position != position;
+                item.position = position;
             }
         }
         if changed {
-            self.snapshot.queue.sort_by(|a, b| {
-                a.repo
-                    .cmp(&b.repo)
-                    .then(a.position.cmp(&b.position))
-                    .then(a.issue.cmp(&b.issue))
-            });
+            let queue = &mut self.snapshot.queue;
+            queue.sort_by(|a, b| (&a.repo, a.position, a.issue).cmp(&(&b.repo, b.position, b.issue)));
         }
         StateChange::only_changed(changed)
     }
+}
+
+fn update_where<T>(items: &mut [T], wanted: impl Fn(&T) -> bool, mut apply: impl FnMut(&mut T)) -> bool {
+    let mut changed = false;
+    for item in items.iter_mut().filter(|item| wanted(item)) {
+        apply(item);
+        changed = true;
+    }
+    changed
 }
 
 fn is_active_in(item: &QueueEntry, repo: &str) -> bool {
@@ -516,6 +474,12 @@ fn newest_first_unique(events: &[EventRecord]) -> Vec<&EventRecord> {
     ordered.sort_by_key(|ev| std::cmp::Reverse(ev.seq));
     ordered.dedup_by_key(|ev| ev.seq);
     ordered
+}
+
+fn remove_where<T>(items: &mut Vec<T>, gone: impl Fn(&T) -> bool) -> bool {
+    let before = items.len();
+    items.retain(|item| !gone(item));
+    items.len() != before
 }
 
 fn merge_descending_bounded<'a>(
@@ -577,54 +541,29 @@ pub fn merge_events_bounded(existing: &[EventRecord], incoming: &[EventRecord], 
 }
 
 fn event_seq_bounds(events: &[EventRecord]) -> Option<(i64, i64)> {
-    let first = events.first()?.seq;
-    let (mut min_seq, mut max_seq) = (first, first);
-    for ev in events.iter().skip(1) {
-        min_seq = min_seq.min(ev.seq);
-        max_seq = max_seq.max(ev.seq);
-    }
-    Some((min_seq, max_seq))
+    let seqs = || events.iter().map(|event| event.seq);
+    Some((seqs().min()?, seqs().max()?))
 }
 
 const fn should_replace_live_history(newest_existing: i64, oldest_fresh: i64, newest_fresh: i64) -> bool {
     oldest_fresh > newest_existing.saturating_add(1) || newest_fresh < newest_existing
 }
 
-fn fold_live_events_checked_bounded(
-    existing: &[EventRecord],
-    fresh: &[EventRecord],
-    max_events: usize,
-) -> (Vec<EventRecord>, bool) {
+fn fold_live_events_checked(existing: &[EventRecord], fresh: &[EventRecord]) -> (Vec<EventRecord>, bool) {
     let Some((oldest_fresh, newest_fresh)) = event_seq_bounds(fresh) else {
         return (Vec::new(), !existing.is_empty());
     };
-    let Some((_, newest_existing)) = event_seq_bounds(existing) else {
-        return (merge_events_bounded(&[], fresh, max_events), true);
-    };
-    if should_replace_live_history(newest_existing, oldest_fresh, newest_fresh) {
-        return (merge_events_bounded(&[], fresh, max_events), true);
-    }
-    (merge_events_bounded(existing, fresh, max_events), false)
-}
-
-fn fold_live_events_checked(existing: &[EventRecord], fresh: &[EventRecord]) -> (Vec<EventRecord>, bool) {
-    fold_live_events_checked_bounded(existing, fresh, usize::MAX)
-}
-
-/// Folds a fresh live window into an existing logbook, discarding stale history if a sequence gap, rewind (including overlapping rewinds), or empty reset occurred, and retaining at most `max_events` newest events.
-#[must_use]
-pub fn fold_live_events_bounded(
-    existing: &[EventRecord],
-    fresh: &[EventRecord],
-    max_events: usize,
-) -> Vec<EventRecord> {
-    fold_live_events_checked_bounded(existing, fresh, max_events).0
+    let replaced = event_seq_bounds(existing)
+        .is_none_or(|(_, newest)| should_replace_live_history(newest, oldest_fresh, newest_fresh));
+    (merge_events(if replaced { &[] } else { existing }, fresh), replaced)
 }
 
 /// Folds a fresh live window into an existing logbook, discarding stale history if a sequence gap, rewind, or empty reset occurred, capped at [`DEFAULT_MAX_RETAINED_EVENTS`].
 #[must_use]
 pub fn fold_live_events(existing: &[EventRecord], fresh: &[EventRecord]) -> Vec<EventRecord> {
-    fold_live_events_bounded(existing, fresh, DEFAULT_MAX_RETAINED_EVENTS)
+    let mut folded = fold_live_events_checked(existing, fresh).0;
+    folded.truncate(DEFAULT_MAX_RETAINED_EVENTS);
+    folded
 }
 
 #[cfg(kani)]

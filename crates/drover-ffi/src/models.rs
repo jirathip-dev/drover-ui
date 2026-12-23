@@ -1,12 +1,12 @@
 use drover_client::models::{
-    AccountInfo, AccountSummary, AskRecord, DashboardStats, DriveReport, EventRecord, ExternalPrInfo, FleetIssue,
-    HealthResponse, HeavyHolder, HeavySlots, HostIssue, HostPr, IssueStage, JobMetric, JobOpenIssue, JobRecord,
-    LaneActionResult, LaneInfo, LaneTail, QueueEntry, QueueParkResult, QueueResponse, RecentDoneItem,
-    RepoSetupSnapshot, RepoStatus, SetupGap, SetupSnapshot, StatusSnapshot, UsageWindow,
+    AccountInfo, AccountSummary, DashboardStats, DriveReport, EventRecord, ExternalPrInfo, FleetIssue, HealthResponse,
+    HeavyHolder, HeavySlots, HostIssue, HostPr, IssueStage, JobInfo, JobMetric, JobOpenIssue, LaneActionResult,
+    LaneInfo, LaneTail, QueueEntry, QueueParkResult, QueueResponse, RecentDoneItem, RepoSetupSnapshot, RepoStatus,
+    SetupGap, SetupSnapshot, StatusSnapshot, UsageWindow,
 };
-use drover_client::{BoardSnapshot, BoardState, ConnectionState, SseEvent};
+use drover_client::{BoardSnapshot, BoardState, ConnectionState};
 
-fn to_u64(value: usize) -> u64 {
+pub(crate) fn to_u64(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
@@ -55,13 +55,13 @@ macro_rules! ffi_field {
         $v.$f.into()
     };
     ($v:ident, $f:ident, => u64) => {
-        to_u64($v.$f)
+        $crate::models::to_u64($v.$f)
     };
     ($v:ident, $f:ident, => vec) => {
         $v.$f.into_iter().map(Into::into).collect()
     };
     ($v:ident, $f:ident, => vec_u64) => {
-        $v.$f.into_iter().map(to_u64).collect()
+        $v.$f.into_iter().map($crate::models::to_u64).collect()
     };
     ($v:ident, $f:ident, => opt) => {
         $v.$f.map(Into::into)
@@ -124,19 +124,12 @@ pub struct FfiServerConfig {
 }
 
 /// Decoded event from `/api/v1/stream`.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub type FfiStreamEvent = drover_client::SseEvent;
+
+#[uniffi::remote(Enum)]
 pub enum FfiStreamEvent {
     Update { reason: String, id: String },
     Other { event: String, data: String, id: String },
-}
-
-impl From<SseEvent> for FfiStreamEvent {
-    fn from(v: SseEvent) -> Self {
-        match v {
-            SseEvent::Update { reason, id } => Self::Update { reason, id },
-            SseEvent::Other { event, data, id } => Self::Other { event, data, id },
-        }
-    }
 }
 
 ffi_unit_enum! {
@@ -239,12 +232,23 @@ ffi_record! {
     FfiLaneActionResult from LaneActionResult { ok: bool, name: String, action: String }
 }
 
-ffi_record! {
-    FfiAskRecord from AskRecord {
-        id: String, repo: String, issue: Option<u64>, kind: String, question: String,
-        options: Vec<String>, status: String, answer: Option<String>, answered_by: Option<String>,
-        created_at: i64, answered_at: Option<i64>, images: Vec<String>,
-    }
+/// One owner ask card.
+pub type FfiAskRecord = drover_client::AskRecord;
+
+#[uniffi::remote(Record)]
+pub struct FfiAskRecord {
+    pub id: String,
+    pub repo: String,
+    pub issue: Option<u64>,
+    pub kind: String,
+    pub question: String,
+    pub options: Vec<String>,
+    pub status: String,
+    pub answer: Option<String>,
+    pub answered_by: Option<String>,
+    pub created_at: i64,
+    pub answered_at: Option<i64>,
+    pub images: Vec<String>,
 }
 
 ffi_record! {
@@ -306,7 +310,7 @@ ffi_record! {
     FfiStatusSnapshot from StatusSnapshot {
         now: i64, heavy: FfiHeavySlots => into, heavy_in_flight: u64 => u64, heavy_cap: u64 => u64,
         repos: Vec<FfiRepoStatus> => vec, active_lanes: Vec<FfiLaneInfo> => vec,
-        open_asks: Vec<FfiAskRecord> => vec, recent_events: Vec<FfiEventRecord> => vec,
+        open_asks: Vec<FfiAskRecord>, recent_events: Vec<FfiEventRecord> => vec,
         recent_done: Vec<FfiRecentDone> => vec, accounts: Vec<FfiAccountSummary> => vec,
     }
 }
@@ -395,7 +399,7 @@ ffi_record! {
         clippy::struct_excessive_bools,
         reason = "UniFFI record mirrors Drover /api/v1/jobs boolean fields"
     )]
-    FfiJobRecord from |v: JobRecord| pre {
+    FfiJobRecord from |v: JobInfo| pre {
         let open_issue = v.parsed_open_issue().map(Into::into);
     } {
         repo: String, job: String, kind: String, builtin: bool, ratchet: bool, enabled: bool,
@@ -413,7 +417,7 @@ ffi_record! {
     FfiBoardSnapshot from |v: BoardSnapshot| pre { let presentation = Some(crate::presentation::FfiPresentation::from(&v)); } {
         fetched_at: i64, status: Option<FfiStatusSnapshot> => opt, stats: Option<FfiDashboardStats> => opt,
         queue: Vec<FfiQueueEntry> => vec, recent_done: Vec<FfiRecentDone> => vec, done_hours: u64,
-        lanes: Vec<FfiLaneInfo> => vec, asks: Vec<FfiAskRecord> => vec, events: Vec<FfiEventRecord> => vec,
+        lanes: Vec<FfiLaneInfo> => vec, asks: Vec<FfiAskRecord>, events: Vec<FfiEventRecord> => vec,
         issues: Vec<FfiFleetIssue> => vec, setup: Option<FfiSetupSnapshot> => opt,
         jobs: Option<Vec<FfiJobRecord>> => opt_vec,
         #[uniffi(default = None)] presentation: Option<crate::presentation::FfiPresentation> = presentation,

@@ -1,7 +1,9 @@
 use drover_client::ClientError;
 
 /// Why a `drover-ffi` call failed.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub type FfiError = ClientError;
+
+#[uniffi::remote(Error)]
 pub enum FfiError {
     Http { status: u16, message: String },
     Network { message: String, offline: bool },
@@ -9,35 +11,6 @@ pub enum FfiError {
     BadUrl { url: String },
     Local { message: String },
     Cache { message: String },
-}
-
-impl std::fmt::Display for FfiError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::BadUrl { url } => write!(f, "bad URL: {url}"),
-            Self::Http { status, message } if message.is_empty() => write!(f, "HTTP {status}"),
-            Self::Http { message, .. }
-            | Self::Network { message, .. }
-            | Self::Decode { message }
-            | Self::Local { message }
-            | Self::Cache { message } => f.write_str(message),
-        }
-    }
-}
-
-impl std::error::Error for FfiError {}
-
-impl From<ClientError> for FfiError {
-    fn from(err: ClientError) -> Self {
-        match err {
-            ClientError::Http { status, message } => Self::Http { status, message },
-            ClientError::Network { message, offline } => Self::Network { message, offline },
-            ClientError::Decode { message } => Self::Decode { message },
-            ClientError::BadUrl { url } => Self::BadUrl { url },
-            ClientError::Local { message } => Self::Local { message },
-            ClientError::Cache { message } => Self::Cache { message },
-        }
-    }
 }
 
 #[cfg(test)]

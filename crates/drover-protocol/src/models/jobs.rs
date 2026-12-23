@@ -36,93 +36,59 @@ fn value_to_finite_f64(val: &Value) -> Option<f64> {
 }
 
 /// Linked open issue on a scheduled or ratchet job.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobOpenIssue {
     pub number: u64,
-    #[serde(default)]
     pub title: String,
-    #[serde(default)]
     pub url: String,
 }
 
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "mirrors Drover's flat JobInfo REST JSON contract"
-)]
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-/// One scheduled or ratchet job returned by `GET /api/v1/jobs`.
-pub struct JobInfo {
-    pub repo: String,
-    pub job: String,
-    #[serde(default)]
-    pub kind: String,
-    #[serde(default)]
-    pub ratchet: bool,
-    #[serde(default)]
-    pub builtin: bool,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub repo_paused: bool,
-    #[serde(default)]
-    pub interval_secs: u64,
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub active_lane: Option<String>,
-    #[serde(default)]
-    pub last_run_at: Option<i64>,
-    #[serde(default)]
-    pub next_run_at: Option<i64>,
-    #[serde(default)]
-    pub due: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub skip_reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub summary: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_summary: Option<String>,
-    #[serde(
-        default,
-        alias = "last_output",
-        alias = "tail",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub last_tail: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(default)]
-    pub open_issue: Option<Value>,
-    #[serde(default)]
-    pub metrics: Vec<JobMetric>,
+wire_struct! {
+    #[allow(clippy::struct_excessive_bools, reason = "mirrors Drover's flat JobInfo REST JSON contract")]
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    /// One scheduled or ratchet job returned by `GET /api/v1/jobs`.
+    pub struct JobInfo {
+        @req pub repo: String,
+        @req pub job: String,
+        pub kind: String,
+        pub ratchet: bool,
+        pub builtin: bool,
+        #[serde(default = "default_true")]
+        @req pub enabled: bool,
+        pub repo_paused: bool,
+        pub interval_secs: u64,
+        pub status: String,
+        pub active_lane: Option<String>,
+        pub last_run_at: Option<i64>,
+        pub next_run_at: Option<i64>,
+        pub due: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub skip_reason: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub summary: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub last_summary: Option<String>,
+        #[serde(alias = "last_output", alias = "tail", skip_serializing_if = "Option::is_none")]
+        pub last_tail: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub error: Option<String>,
+        pub open_issue: Option<Value>,
+        pub metrics: Vec<JobMetric>,
+    }
 }
-
-/// Backwards-compatible alias for [`JobInfo`].
-pub type JobRecord = JobInfo;
 
 impl JobInfo {
     /// Extracts linked open issue metadata from [`Self::open_issue`] (positive issue number or `{ number|issue, title?, url? }`).
     #[must_use]
     pub fn parsed_open_issue(&self) -> Option<JobOpenIssue> {
-        let val = self.open_issue.as_ref()?;
-        match val {
-            Value::Number(num) => num.as_u64().filter(|&n| n > 0).map(|number| JobOpenIssue {
-                number,
-                title: String::new(),
-                url: String::new(),
-            }),
-            Value::Object(map) => {
-                let number = map
-                    .get("number")
-                    .or_else(|| map.get("issue"))
-                    .and_then(Value::as_u64)
-                    .filter(|&n| n > 0)?;
-                let title = map.get("title").and_then(Value::as_str).map_or_default(str::to_owned);
-                let url = map.get("url").and_then(Value::as_str).map_or_default(str::to_owned);
-                Some(JobOpenIssue { number, title, url })
-            }
-            _ => None,
-        }
+        let issue = self.open_issue.as_ref()?;
+        let number = issue.get("number").or_else(|| issue.get("issue")).unwrap_or(issue);
+        let text = |key| issue.get(key).and_then(Value::as_str).map_or_default(str::to_owned);
+        Some(JobOpenIssue {
+            number: number.as_u64().filter(|&n| n > 0)?,
+            title: text("title"),
+            url: text("url"),
+        })
     }
 }
 
@@ -145,25 +111,10 @@ const fn default_true() -> bool {
     true
 }
 
-fn deserialize_metric_history<'de, D>(deserializer: D) -> Result<Vec<f64>, D::Error>
-where
-    D: Deserializer<'de>,
-{
+fn deserialize_metric_history<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f64>, D::Error> {
     let raw = Option::<Vec<Value>>::deserialize(deserializer)?.unwrap_or_default();
-    let mut out = Vec::with_capacity(raw.len());
-    for entry in raw {
-        let parsed = match entry {
-            Value::Number(n) => n.as_f64(),
-            Value::Object(map) => map.get("value").and_then(Value::as_f64),
-            _ => None,
-        };
-        if let Some(val) = parsed
-            && val.is_finite()
-        {
-            out.push(val);
-        }
-    }
-    Ok(out)
+    let samples = raw.iter().map(|entry| entry.get("value").unwrap_or(entry));
+    Ok(samples.filter_map(Value::as_f64).filter(|n| n.is_finite()).collect())
 }
 
 #[cfg(test)]

@@ -1,3 +1,4 @@
+use super::filled;
 use drover_protocol::state::BoardSnapshot;
 
 const ANVIL_UI_PORT: u16 = 3443;
@@ -31,14 +32,10 @@ pub struct ForgeLink<'a> {
 }
 
 fn strip_scheme(raw: &str) -> Option<&str> {
-    let lower = raw.get(..8).unwrap_or(raw).to_ascii_lowercase();
-    if lower.starts_with("https://") {
-        raw.get(8..)
-    } else if lower.starts_with("http://") {
-        raw.get(7..)
-    } else {
-        None
-    }
+    ["https://", "http://"].iter().find_map(|scheme| {
+        let (head, rest) = raw.split_at_checked(scheme.len())?;
+        head.eq_ignore_ascii_case(scheme).then_some(rest)
+    })
 }
 
 fn host_of(raw: &str) -> &str {
@@ -60,11 +57,9 @@ fn has_port(raw: &str, port: u16) -> bool {
 fn loopback(host: &str) -> bool {
     let h = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
     let number = |o: &str| !o.is_empty() && o.bytes().all(|b| b.is_ascii_digit());
-    let octets: Vec<&str> = h.split('.').collect();
-    h == "localhost"
-        || h == "0.0.0.0"
-        || h == "::1"
-        || matches!(octets.as_slice(), ["127", rest @ ..] if rest.len() == 3 && rest.iter().all(|o| number(o)))
+    matches!(h.as_str(), "localhost" | "0.0.0.0" | "::1")
+        || h.strip_prefix("127.")
+            .is_some_and(|rest| rest.split('.').count() == 3 && rest.split('.').all(number))
 }
 
 fn domain(host: &str, name: &str) -> bool {
@@ -72,27 +67,25 @@ fn domain(host: &str, name: &str) -> bool {
     h == name || h.ends_with(&format!(".{name}"))
 }
 
+const PULL_SEGMENTS: [&str; 3] = ["/pulls/", "/pull/", "/merge_requests/"];
+const ISSUE_SEGMENTS: [&str; 1] = ["/issues/"];
+
 fn item_number<'a>(raw: &'a str, segments: &[&str]) -> Option<(usize, u64, &'a str)> {
-    let mut hits: Vec<(usize, u64, &str)> = segments
+    segments
         .iter()
-        .flat_map(|seg| {
-            raw.match_indices(seg).filter_map(move |(at, m)| {
-                let tail = &raw[at + m.len()..];
-                let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
-                let rest = &tail[digits..];
-                let n = tail[..digits].parse().ok()?;
-                Some((at, n, rest))
-            })
+        .flat_map(|segment| raw.match_indices(segment))
+        .filter_map(|(at, segment)| {
+            let tail = &raw[at + segment.len()..];
+            let (digits, rest) = tail.split_at(tail.bytes().take_while(u8::is_ascii_digit).count());
+            Some((at, digits.parse().ok()?, rest))
         })
-        .collect();
-    hits.sort_by_key(|h| h.0);
-    hits.into_iter().next()
+        .min_by_key(|(at, ..)| *at)
 }
 
 fn same_item(raw: &str, kind: ForgeItem, num: u64) -> bool {
     let segments: &[&str] = match kind {
-        ForgeItem::Pull => &["/pulls/", "/pull/", "/merge_requests/"],
-        ForgeItem::Issue => &["/issues/"],
+        ForgeItem::Pull => &PULL_SEGMENTS,
+        ForgeItem::Issue => &ISSUE_SEGMENTS,
     };
     item_number(&raw.to_ascii_lowercase(), segments)
         .filter(|(_, _, rest)| matches!(rest.chars().next(), None | Some('/' | '?' | '#')))
@@ -101,14 +94,12 @@ fn same_item(raw: &str, kind: ForgeItem, num: u64) -> bool {
 
 fn strip_item_tail(clean: &str) -> &str {
     let lower = clean.to_ascii_lowercase();
-    let cut = item_number(&lower, &["/issues/", "/pulls/", "/pull/", "/merge_requests/"])
-        .filter(|(_, _, rest)| rest.is_empty() || rest.starts_with('/'))
-        .map(|(at, _, _)| at);
-    let Some(at) = cut else {
-        return clean;
-    };
-    let head = &clean[..at];
-    head.strip_suffix("/-").unwrap_or(head)
+    match item_number(&lower, &[ISSUE_SEGMENTS.as_slice(), &PULL_SEGMENTS].concat()) {
+        Some((at, _, rest)) if rest.is_empty() || rest.starts_with('/') => {
+            clean[..at].strip_suffix("/-").unwrap_or(&clean[..at])
+        }
+        _ => clean,
+    }
 }
 
 fn clean_url(raw: &str) -> &str {
@@ -128,21 +119,18 @@ fn encode(name: &str) -> String {
 }
 
 fn decode(seg: &str) -> String {
-    let bytes = seg.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while let Some(&byte) = bytes.get(i) {
-        let hex = seg.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok());
-        match (byte, hex) {
-            (b'%', Some(v)) => {
-                out.push(v);
-                i += 3;
-            }
-            (b, _) => {
-                out.push(b);
-                i += 1;
-            }
-        }
+    let mut out = Vec::with_capacity(seg.len());
+    let mut rest = seg.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        let at = seg.len() - tail.len();
+        let hex = seg.get(at..at + 2).filter(|_| byte == b'%');
+        let escaped = hex.and_then(|h| u8::from_str_radix(h, 16).ok());
+        out.push(escaped.unwrap_or(byte));
+        rest = if escaped.is_some() {
+            tail.get(2..).unwrap_or_default()
+        } else {
+            tail
+        };
     }
     String::from_utf8_lossy(&out).into_owned()
 }
@@ -153,6 +141,13 @@ fn repo_segment(raw: &str, marker: &str) -> Option<String> {
     Some(decode(seg)).filter(|s| !s.is_empty())
 }
 
+fn item_page(raw: &str, kind: ForgeItem, num: u64, path: &str) -> String {
+    if same_item(raw, kind, num) {
+        return raw.to_owned();
+    }
+    format!("{}/{path}/{num}", strip_item_tail(clean_url(raw)))
+}
+
 fn other_forge(raw: &str, kind: ForgeItem, num: u64, provider: &str, host: &str) -> String {
     let github = provider == "github" || (provider.is_empty() && domain(host, "github.com"));
     let gitlab = provider == "gitlab"
@@ -160,16 +155,13 @@ fn other_forge(raw: &str, kind: ForgeItem, num: u64, provider: &str, host: &str)
             && (domain(host, "gitlab.com")
                 || host.to_ascii_lowercase().starts_with("gitlab.")
                 || raw.to_ascii_lowercase().contains("/merge_requests/")));
-    if same_item(raw, kind, num) {
-        return raw.to_owned();
-    }
-    let seg = match (gitlab, github, kind) {
+    let path = match (gitlab, github, kind) {
         (true, _, ForgeItem::Pull) => "-/merge_requests",
         (true, _, ForgeItem::Issue) => "-/issues",
         (false, true, ForgeItem::Pull) => "pull",
         _ => kind.path(),
     };
-    format!("{}/{seg}/{num}", strip_item_tail(clean_url(raw)))
+    item_page(raw, kind, num, path)
 }
 
 /// Browser URL for issue or PR `num`: maps Anvil API and loopback URLs onto the Anvil UI, honouring `base`.
@@ -193,43 +185,24 @@ pub fn forge_item_url(kind: ForgeItem, repo: &str, num: u64, link: ForgeLink<'_>
             String::new()
         };
     }
-    if !has_base && http && !api && !host.is_empty() && !loopback(host) {
-        if same_item(raw, kind, num) {
-            return raw.to_owned();
-        }
-        return format!("{}/{}/{num}", strip_item_tail(clean_url(raw)), kind.path());
+    let remote = !host.is_empty() && !loopback(host);
+    if !has_base && http && !api && remote {
+        return item_page(raw, kind, num, kind.path());
     }
     let name = repo_segment(raw, ANVIL_API_PATH)
         .or_else(|| repo_segment(raw, &format!(":{ANVIL_UI_PORT}/")))
-        .or_else(|| {
-            link.slug
-                .rsplit('/')
-                .next()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        })
+        .or_else(|| filled(link.slug.rsplit('/').next()).map(str::to_owned))
         .unwrap_or_else(|| repo.to_owned());
     if name.is_empty() {
         return String::new();
     }
-    let path = format!("/{}/{}/{num}", encode(&name), kind.path());
-    if has_base {
-        return format!("{base}{path}");
-    }
-    let page = link.page_host.trim();
-    let h = if !host.is_empty() && !loopback(host) {
-        host
-    } else if page.is_empty() {
-        "localhost"
-    } else {
-        page
+    let page = filled(Some(link.page_host.trim())).unwrap_or("localhost");
+    let origin = match if remote { host } else { page } {
+        _ if has_base => base.to_owned(),
+        host if host.contains(':') && !host.starts_with('[') => format!("https://[{host}]:{ANVIL_UI_PORT}"),
+        host => format!("https://{host}:{ANVIL_UI_PORT}"),
     };
-    let h = if h.contains(':') && !h.starts_with('[') {
-        format!("[{h}]")
-    } else {
-        h.to_owned()
-    };
-    format!("https://{h}:{ANVIL_UI_PORT}{path}")
+    format!("{origin}/{}/{}/{num}", encode(&name), kind.path())
 }
 
 /// [`forge_item_url`] for a repo on the board, falling back to the repo's `web_url` and provider.
@@ -243,7 +216,7 @@ pub fn board_item_url(
     base: &str,
     page_host: &str,
 ) -> String {
-    let status = s.status.iter().flat_map(|st| &st.repos).find(|r| r.name == repo);
+    let status = super::fleet::repos(s).find(|r| r.name == repo);
     let url = url
         .filter(|u| !u.trim().is_empty())
         .or_else(|| status.map(|r| r.web_url.as_str()))

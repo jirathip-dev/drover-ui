@@ -31,7 +31,7 @@ export function checkAdapters(read = source) {
   const sheets=read(apple+"BoardSheet.swift");
   assert.equal(swift.match(/\.sheet\(|(?<![\w.])sheet\((item|isPresented)|\.fullScreenCover\(/g)?.length,2,"Swift sheets must use boardSheet");
   assert.equal(sheets.match(/\.modifier\(SheetNotice\(model: model\)\)/g)?.length,2,"Swift sheets must show notices");
-  assert(clients.get(desktop).includes("ToastPlace::Sheet, palette"),"GPUI sheets must show notices");
+  assert(clients.get(desktop).includes("self.toast(ToastPlace::Sheet)"),"GPUI sheets must show notices");
   const constants=read(rust);
   const {space,activity}=design;
   for(const [name, property, expected] of [

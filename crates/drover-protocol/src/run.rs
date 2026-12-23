@@ -29,7 +29,7 @@ fn running(lane: &LaneInfo) -> bool {
     lane.is_live() && lane.exit.is_none()
 }
 
-fn differs<T: PartialEq>(a: Option<&T>, b: Option<&T>) -> bool {
+fn differs<T: PartialEq + ?Sized>(a: Option<&T>, b: Option<&T>) -> bool {
     a.zip(b).is_some_and(|(x, y)| x != y)
 }
 
@@ -59,11 +59,10 @@ impl RunBinding {
             RunPhase::Missing | RunPhase::Replaced => return true,
             RunPhase::Seen => {}
         }
-        let cwd = |v: &str| Some(v.to_owned()).filter(|c| !c.is_empty());
         differs(self.repo.as_ref(), lane.repo.as_ref())
             || differs(self.issue.as_ref(), lane.issue.as_ref())
             || differs(self.role.as_ref(), lane.role.as_ref())
-            || differs(cwd(&self.cwd).as_ref(), cwd(&lane.cwd).as_ref())
+            || (!self.cwd.is_empty() && !lane.cwd.is_empty() && self.cwd != lane.cwd)
             || (self.ended && running(lane))
             || (differs(self.since.as_ref(), lane.since.as_ref())
                 && (lane.state == self.state || lane.state == "starting"))

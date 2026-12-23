@@ -16,6 +16,7 @@ use drover_client::{
     FleetIssue, HostIssue, HostPr, IssueCreateRequest, IssueStage, JobInfo, JobMetric, LaneInfo, QueueEntry,
     RecentDoneItem, ReducerAction, RepoSetupSnapshot, RepoStatus, SetupGap, SetupSnapshot, UsageWindow,
 };
+use drover_presentation::{fleet, transcript};
 use futures_util::stream;
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -32,14 +33,13 @@ use crate::model::config::{
 };
 use crate::model::controller::{
     ASK_SNOOZE_SECS, ActiveSheet, BacklogSheetState, EventSheetState, InputTarget, IssueDiff, JOB_RUN_HOLD_TIMEOUT,
-    LightboxState, NewIssueState, QueueFilter, ToastPlace, UiState,
+    LightboxState, Mutation, NewIssueState, QueueFilter, ToastPlace, UiState,
 };
 use crate::model::fmt::board::{
-    DiffLineKind, EventFilter, IssueSheetActions, LaneGroup, QueueSegment, StepState, TranscriptLine,
-    classify_diff_lines, classify_lane, diff_stats, event_lane_name, event_matches_filter, event_pr_number, event_sha,
-    event_summary, filter_backlog_issues, group_lanes, group_queue_segments, issue_sheet_actions, issue_verdicts,
-    lane_telemetry_tags, parse_lane_transcript, partition_queue_sections, pick_queue_entry, queue_map_by_key,
-    queue_ranks, recent_done_items, workflow_steps,
+    DiffLineKind, EventFilter, IssueSheetActions, LaneGroup, QueueSegment, StepState, classify_diff_lines,
+    classify_lane, diff_stats, event_lane_name, event_matches_filter, event_pr_number, event_sha, event_summary,
+    filter_backlog_issues, group_lanes, group_queue_segments, issue_sheet_actions, issue_verdicts,
+    partition_queue_sections, pick_queue_entry, queue_map_by_key, queue_ranks, recent_done_items, workflow_steps,
 };
 use crate::model::fmt::ops::{
     SetupFilter, effective_job_status, group_jobs_by_repo, job_events_for, job_open_issue, job_timing, job_tone_tag,
@@ -321,9 +321,13 @@ fn board_lanes_and_workflow_helpers() {
     assert_eq!(classify_lane(&lane, Some(&q), false), LaneGroup::Gate);
     let grouped = group_lanes(std::slice::from_ref(&lane), std::slice::from_ref(&q), &[]);
     assert_eq!(grouped.gate.len(), 1);
-    let tags = lane_telemetry_tags(&lane, Some(&q), now);
-    assert!(tags.iter().any(|t| t == "45 tok/s"));
-    assert!(tags.iter().any(|t| t == "PR #99"));
+    let snapshot = BoardSnapshot {
+        queue: vec![q.clone()],
+        ..BoardSnapshot::default()
+    };
+    let tags = fleet::lane_row(&snapshot, &lane, true).details;
+    assert!(tags.iter().any(|t| t.label == "45 tok/s"));
+    assert!(tags.iter().any(|t| t.label == "PR #99"));
 
     let steps = workflow_steps(&q);
     assert_eq!(steps[4].id, "review");
@@ -402,15 +406,12 @@ fn events_diff_and_transcript_helpers() {
     let ds = diff_stats(diff);
     assert_eq!((ds.files, ds.additions, ds.deletions), (1, 1, 1));
 
-    let inline = parse_lane_transcript("```foo``` is a flag\n[tool] ls (completed)");
-    assert!(matches!(
-        inline.as_slice(),
-        [TranscriptLine::Text(_), TranscriptLine::Tool { .. }]
-    ));
-    let transcript = parse_lane_transcript("# Plan\n[tool] cargo test (completed)\n```\nlet x = 1;\n```\nok");
-    assert!(matches!(transcript[0], TranscriptLine::Heading(_)));
-    assert!(matches!(transcript[1], TranscriptLine::Tool { .. }));
-    assert!(matches!(transcript[2], TranscriptLine::Code(_)));
+    let kinds = |tail| transcript::parse(tail, true).iter().map(|b| b.kind).collect::<Vec<_>>();
+    assert_eq!(kinds("```foo``` is a flag\n[tool] ls (completed)"), ["text", "tool"]);
+    assert_eq!(
+        kinds("# Plan\n[tool] cargo test (completed)\n```\nlet x = 1;\n```\nok"),
+        ["heading", "tool", "code", "text"]
+    );
 }
 
 #[test]
@@ -637,7 +638,11 @@ async fn verify_command_responses(rx: &mut UnboundedReceiver<SessionEvent>) {
                 }) => seen[2] = pr.number == 99,
                 Some(BackendEvent::EventDiffLoaded { result: Ok(d), .. }) => seen[3] = d.contains("+hello"),
                 Some(BackendEvent::AskImageLoaded { result: Ok(b), .. }) => seen[4] = b.starts_with(b"\x89PNG"),
-                Some(BackendEvent::FleetOpFinished { tone: Tone::Ok, .. }) => seen[5] = true,
+                Some(BackendEvent::MutationFinished {
+                    mutation: Mutation::FleetOp(_),
+                    tone: Tone::Ok,
+                    ..
+                }) => seen[5] = true,
                 Some(BackendEvent::JobRunFinished { tone: Tone::Ok, .. }) => seen[6] = true,
                 Some(_) => {}
                 None => break,
@@ -1505,7 +1510,11 @@ async fn wait_for_park_and_post_park_snapshot(
                     }
                     ui.apply_board_update(*st);
                 }
-                BackendEvent::IssueActionFinished { tone: Tone::Ok, .. } => saw_feedback = true,
+                BackendEvent::MutationFinished {
+                    mutation: Mutation::Issue(..),
+                    tone: Tone::Ok,
+                    ..
+                } => saw_feedback = true,
                 _ => {}
             }
         }
@@ -2458,7 +2467,12 @@ fn queue_and_lane_mutations_guard_against_double_clicks_and_release_on_finish() 
     assert!(ui.begin_issue_action("drover-ui", 50));
     assert!(ui.is_issue_action_busy("drover-ui", 50));
     assert!(!ui.begin_issue_action("drover-ui", 50));
-    ui.finish_issue_action("drover-ui", 50, "park failed", Tone::Bad, None);
+    ui.finish_mutation(
+        &Mutation::Issue("drover-ui".to_owned(), 50),
+        "park failed".to_owned(),
+        Tone::Bad,
+        None,
+    );
     assert!(!ui.is_issue_action_busy("drover-ui", 50));
     assert!(ui.begin_issue_action("drover-ui", 50));
 
@@ -2466,7 +2480,12 @@ fn queue_and_lane_mutations_guard_against_double_clicks_and_release_on_finish() 
     assert!(ui.begin_lane_action("drv-ui-50"));
     assert!(ui.is_lane_action_busy("drv-ui-50"));
     assert!(!ui.begin_lane_action("drv-ui-50"));
-    ui.finish_lane_action("drv-ui-50", "stopped lane drv-ui-50", Tone::Ok, None);
+    ui.finish_mutation(
+        &Mutation::Lane("drv-ui-50".to_owned()),
+        "stopped lane drv-ui-50".to_owned(),
+        Tone::Ok,
+        None,
+    );
     assert!(!ui.is_lane_action_busy("drv-ui-50"));
     assert!(ui.begin_lane_action("drv-ui-50"));
 
@@ -3135,12 +3154,11 @@ async fn wait_for_job_run_finished(
                 job,
                 message,
                 tone,
-                keep_running,
                 hold_id,
             } = msg.event
             {
-                ui.finish_job_run(&repo, &job, message, tone, keep_running, hold_id);
-                return (tone, keep_running, hold_id);
+                ui.finish_job_run(&repo, &job, message, tone, hold_id);
+                return (tone, hold_id.is_some(), hold_id);
             }
         }
         panic!("channel closed before JobRunFinished");
@@ -3409,7 +3427,7 @@ fn job_run_hold_expiry_ignores_stale_hold_ids_and_respects_deadline() {
     ui.apply_board_update(board);
 
     assert!(ui.begin_job_run("drover-ui", "perf"));
-    ui.finish_job_run("drover-ui", "perf", "started", Tone::Ok, true, Some(7));
+    ui.finish_job_run("drover-ui", "perf", "started".to_owned(), Tone::Ok, Some(7));
     assert!(ui.is_job_running("drover-ui", "perf"));
 
     assert!(!ui.expire_job_run_hold("drover-ui", "perf", 6));
@@ -3430,6 +3448,26 @@ fn job_run_hold_expiry_ignores_stale_hold_ids_and_respects_deadline() {
     assert!(ui.begin_job_run("drover-ui", "perf"));
     assert!(!ui.expire_job_run_hold("drover-ui", "perf", 7));
     assert!(ui.is_job_running("drover-ui", "perf"));
+}
+
+async fn wait_for_fleet_op(rx: &mut UnboundedReceiver<SessionEvent>, target: &str) -> (String, Tone) {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while let Some(msg) = rx.recv().await {
+            if let BackendEvent::MutationFinished {
+                mutation: Mutation::FleetOp(op_id),
+                message,
+                tone,
+                ..
+            } = msg.event
+                && op_id == target
+            {
+                return (message, tone);
+            }
+        }
+        panic!("channel closed before {target} finished");
+    })
+    .await
+    .expect("fleet op finished")
 }
 
 #[test]
@@ -3455,20 +3493,9 @@ fn unknown_fleet_op_is_rejected_without_triggering_run_due() {
 
     rt.block_on(async {
         backend.run_fleet_op("unknown-op".to_owned(), "unknown".to_owned(), None);
-        tokio::time::timeout(Duration::from_secs(15), async {
-            while let Some(msg) = rx.recv().await {
-                if let BackendEvent::FleetOpFinished { op_id, message, tone } = msg.event
-                    && op_id == "unknown-op"
-                {
-                    assert_eq!(tone, Tone::Bad);
-                    assert!(message.contains("unknown fleet op"));
-                    return;
-                }
-            }
-            panic!("channel closed before unknown FleetOpFinished");
-        })
-        .await
-        .expect("unknown FleetOpFinished");
+        let (message, tone) = wait_for_fleet_op(&mut rx, "unknown-op").await;
+        assert_eq!(tone, Tone::Bad);
+        assert!(message.contains("unknown fleet op"));
         assert_eq!(
             jobs_run_hits.load(Ordering::SeqCst),
             0,
@@ -3476,19 +3503,8 @@ fn unknown_fleet_op_is_rejected_without_triggering_run_due() {
         );
 
         backend.run_fleet_op("run-due".to_owned(), "run due".to_owned(), None);
-        tokio::time::timeout(Duration::from_secs(15), async {
-            while let Some(msg) = rx.recv().await {
-                if let BackendEvent::FleetOpFinished { op_id, tone, .. } = msg.event
-                    && op_id == "run-due"
-                {
-                    assert_eq!(tone, Tone::Ok);
-                    return;
-                }
-            }
-            panic!("channel closed before run-due FleetOpFinished");
-        })
-        .await
-        .expect("run-due FleetOpFinished");
+        let (_, tone) = wait_for_fleet_op(&mut rx, "run-due").await;
+        assert_eq!(tone, Tone::Ok);
         assert_eq!(jobs_run_hits.load(Ordering::SeqCst), 1);
     });
 }
@@ -3523,10 +3539,16 @@ fn drive_guard_blocks_repeat_clicks_until_drive_finished_or_reconnect() {
         backend.drive(None);
         tokio::time::timeout(Duration::from_secs(15), async {
             while let Some(msg) = rx.recv().await {
-                if let BackendEvent::DriveFinished { message, tone } = msg.event {
+                if let BackendEvent::MutationFinished {
+                    mutation: Mutation::Drive,
+                    message,
+                    tone,
+                    ..
+                } = msg.event
+                {
                     assert_eq!(tone, Tone::Ok);
                     assert!(message.contains("1 actions"));
-                    ui.finish_drive(message, tone);
+                    ui.finish_mutation(&Mutation::Drive, message, tone, None);
                     return;
                 }
             }
@@ -4446,16 +4468,15 @@ async fn wait_for_issue_action(
 ) -> Tone {
     tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
-            if let BackendEvent::IssueActionFinished {
-                repo,
-                issue,
+            if let BackendEvent::MutationFinished {
+                mutation: mutation @ Mutation::Issue(_, issue),
                 message,
                 tone,
                 close_sheet,
             } = msg.event
                 && issue == target_issue
             {
-                ui.finish_issue_action(&repo, issue, message, tone, close_sheet);
+                ui.finish_mutation(&mutation, message, tone, close_sheet);
                 return tone;
             }
         }

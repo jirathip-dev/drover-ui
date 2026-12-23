@@ -4,7 +4,7 @@ use std::time::Duration;
 use drover_client::{BoardSnapshot, BoardState, ClientError, ConnectionState, DroverClient, LiveStream, ReducerAction};
 use drover_presentation::forge::{self, ForgeItem};
 use drover_presentation::{self as fmt, Tone, board as model, fleet};
-use leptos::{ev, prelude::*, task::spawn_local};
+use leptos::{ev, leptos_dom::helpers::IntervalHandle, prelude::*, task::spawn_local};
 use wasm_bindgen::JsCast;
 
 use crate::preferences::{Tab, hours, scheme};
@@ -37,8 +37,8 @@ enum Sheet {
     Job(String, String),
 }
 
-#[derive(Clone, Copy)]
-struct Options {
+#[derive(Default)]
+struct AppState {
     snoozed: RwSignal<BTreeMap<String, i64>>,
     snooze_minutes: RwSignal<u32>,
     appearance: RwSignal<String>,
@@ -54,17 +54,11 @@ struct Options {
     new_build: RwSignal<bool>,
     build_ids: RwSignal<[Option<String>; 3]>,
     drafts: RwSignal<BTreeMap<String, String>>,
-}
-
-#[derive(Clone, Copy)]
-struct App {
-    options: StoredValue<Options>,
     board: RwSignal<BoardState>,
     tab: RwSignal<Tab>,
     repo: RwSignal<String>,
     query: RwSignal<String>,
-    sheet: RwSignal<Option<Sheet>>,
-    stack: RwSignal<Vec<Sheet>>,
+    sheets: RwSignal<Vec<Sheet>>,
     notice: RwSignal<String>,
     error: RwSignal<String>,
     refreshing: RwSignal<bool>,
@@ -75,6 +69,8 @@ struct App {
     hours: RwSignal<u64>,
     session: RwSignal<u64>,
 }
+type App = &'static AppState;
+
 fn storage() -> Option<web_sys::Storage> {
     window().local_storage().ok().flatten()
 }
@@ -93,31 +89,39 @@ fn forge_url(s: &BoardSnapshot, kind: ForgeItem, repo: &str, n: u64, url: Option
     forge::board_item_url(s, kind, repo, n, url, &load("anvilUi"), &host)
 }
 fn now() -> i64 {
-    js_sys::Date::new_0()
-        .get_time()
-        .div_euclid(1000.0)
-        .to_string()
-        .parse()
-        .unwrap_or_default()
+    let seconds = js_sys::Date::now().div_euclid(1000.0);
+    seconds.to_string().parse().unwrap_or_default()
+}
+fn hash() -> String {
+    window().location().hash().unwrap_or_default()
 }
 fn confirm(question: &str) -> bool {
     window().confirm_with_message(question).unwrap_or_default()
 }
-fn focus(id: &str) {
-    if let Some(el) = document()
-        .get_element_by_id(id)
-        .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
-    {
-        drop(el.focus());
-    }
+fn html(element: Option<web_sys::Element>) -> Option<web_sys::HtmlElement> {
+    element?.dyn_into().ok()
 }
 fn writing() -> bool {
     document().active_element().is_some_and(|e| {
         e.closest("input,textarea,select,[contenteditable]")
-            .ok()
-            .flatten()
-            .is_some()
+            .is_ok_and(|field| field.is_some())
     })
+}
+fn every(secs: u64, tick: impl Fn() + 'static) {
+    let visible = move || {
+        if !document().hidden() {
+            tick();
+        }
+    };
+    let timer = set_interval_with_handle(visible, Duration::from_secs(secs)).ok();
+    on_cleanup(move || timer.iter().for_each(IntervalHandle::clear));
+}
+fn listen<E: ev::EventDescriptor + 'static>(event: E, act: impl Fn(E::EventType) + 'static)
+where
+    E::EventType: JsCast,
+{
+    let listener = window_event_listener(event, act);
+    on_cleanup(move || listener.remove());
 }
 fn tone(t: Tone) -> &'static str {
     match t {
@@ -163,35 +167,57 @@ fn selected(a: bool) -> &'static str {
 fn contains(s: &str, filter: &str) -> bool {
     filter.is_empty() || s.to_lowercase().contains(&filter.to_lowercase())
 }
+fn pressed(
+    label: impl IntoView + 'static,
+    on: impl Fn() -> bool + Send + Sync + 'static,
+    act: impl Fn() + 'static,
+) -> AnyView {
+    view! {<button aria-pressed=move||selected(on()) on:click=move|_|act()>{label}</button>}.into_any()
+}
+fn opens(a: App, sheet: Sheet, label: impl IntoView + 'static) -> AnyView {
+    view! {<button on:click=move|_|a.show(sheet.clone())>{label}</button>}.into_any()
+}
+fn pull_tag(number: u64) -> AnyView {
+    view! {<span class="link">{icon(Icon::Pull)}{format!("PR #{number}")}</span>}.into_any()
+}
+fn short_sha(sha: &str) -> AnyView {
+    view! {<code>{sha.chars().take(8).collect::<String>()}</code>}.into_any()
+}
+fn rows_or(rows: Vec<AnyView>, message: &str) -> AnyView {
+    if rows.is_empty() {
+        empty(message)
+    } else {
+        rows.into_any()
+    }
+}
+fn section(heading: impl IntoView + 'static, rows: Vec<AnyView>) -> Option<AnyView> {
+    (!rows.is_empty()).then(|| view! {<section>{heading}{rows}</section>}.into_any())
+}
+fn toast(a: App) -> impl IntoView {
+    move || (!a.notice.with(String::is_empty)).then(|| view! {<div role="status" class="toast">{a.notice.get()}</div>})
+}
 fn pref(key: &'static str, default: bool) -> RwSignal<bool> {
-    let initial = match load(key).as_str() {
+    let value = RwSignal::new(match load(key).as_str() {
         "1" => true,
         "0" => false,
         _ => default,
-    };
-    let value = RwSignal::new(initial);
+    });
     Effect::new(move |_| save(key, if value.get() { "1" } else { "0" }));
     value
 }
-fn manual_copy(app: App, text: &str) {
-    drop(window().prompt_with_message_and_default("Copy this text", text));
-    app.message("Clipboard unavailable. Copy the selected text.");
-}
-fn clipboard(app: App, text: &str) {
+fn clipboard(a: App, text: &str) {
     let navigator = window().navigator();
-    let supported =
-        js_sys::Reflect::get(&navigator, &"clipboard".into()).is_ok_and(|v| !v.is_undefined() && !v.is_null());
-    if !supported {
-        manual_copy(app, text);
-        return;
-    }
-    let promise = navigator.clipboard().write_text(text);
+    let supported = js_sys::Reflect::get(&navigator, &"clipboard".into()).is_ok_and(|v| v.is_truthy());
+    let copied = supported.then(|| navigator.clipboard().write_text(text));
     let text = text.to_owned();
     spawn_local(async move {
-        if wasm_bindgen_futures::JsFuture::from(promise).await.is_ok() {
-            app.message("Copied");
+        if let Some(promise) = copied
+            && wasm_bindgen_futures::JsFuture::from(promise).await.is_ok()
+        {
+            a.message("Copied");
         } else {
-            manual_copy(app, &text);
+            drop(window().prompt_with_message_and_default("Copy this text", &text));
+            a.message("Clipboard unavailable. Copy the selected text.");
         }
     });
 }
@@ -199,80 +225,70 @@ fn api() -> DroverClient {
     DroverClient::default()
 }
 
-impl App {
-    fn options(self) -> Options {
-        self.options.get_value()
-    }
-    fn new() -> Self {
-        let hash = window().location().hash().unwrap_or_default();
-        let saved_tab = load("tab");
-        let route = if hash.is_empty() { &saved_tab } else { &hash };
+impl AppState {
+    fn new() -> App {
+        let (hash, saved) = (hash(), load("tab"));
+        let route = if hash.is_empty() { &saved } else { &hash };
         let tab = Tab::select(route);
         let jobs = Tab::opens_jobs(route);
         if jobs {
             normalize_jobs_route();
             save("tab", tab.id());
         }
-        Self {
-            board: RwSignal::new(BoardState::default()),
-            options: StoredValue::new(Options {
-                snoozed: RwSignal::new(serde_json::from_str(&load("ask-snooze")).unwrap_or_default()),
-                snooze_minutes: RwSignal::new(load("snooze-mins").parse::<u32>().unwrap_or(15).clamp(1, 1440)),
-                appearance: RwSignal::new(scheme(&load("scheme")).to_string()),
-                gallery: RwSignal::new(None),
-                older: RwSignal::new(true),
-                page_busy: RwSignal::new(false),
-                jobs: RwSignal::new(HashSet::new()),
-                submitting: RwSignal::new(0),
-                dirty: RwSignal::new(false),
-                jobs_query: RwSignal::new(String::new()),
-                queued_only: RwSignal::new(false),
-                epics: pref("epic-group", false),
-                new_build: RwSignal::new(false),
-                build_ids: RwSignal::new([None, None, None]),
-                drafts: RwSignal::new(BTreeMap::new()),
-            }),
+        Box::leak(Box::new(Self {
+            snoozed: RwSignal::new(serde_json::from_str(&load("ask-snooze")).unwrap_or_default()),
+            snooze_minutes: RwSignal::new(load("snooze-mins").parse::<u32>().unwrap_or(15).clamp(1, 1440)),
+            appearance: RwSignal::new(scheme(&load("scheme")).to_string()),
+            older: RwSignal::new(true),
+            epics: pref("epic-group", false),
             tab: RwSignal::new(tab),
-            repo: RwSignal::new(String::new()),
-            query: RwSignal::new(String::new()),
-            sheet: RwSignal::new(jobs.then_some(Sheet::Jobs)),
-            stack: RwSignal::new(Vec::new()),
-            notice: RwSignal::new(String::new()),
-            error: RwSignal::new(String::new()),
-            refreshing: RwSignal::new(false),
-            pending: RwSignal::new(false),
-            request: RwSignal::new(false),
-            fresh_at: RwSignal::new(0),
+            sheets: RwSignal::new(jobs.then_some(Sheet::Jobs).into_iter().collect()),
             clock: RwSignal::new(now()),
             hours: RwSignal::new(hours(&load("done-hours"))),
-            session: RwSignal::new(0),
-        }
+            ..Self::default()
+        }))
     }
-    fn read<T>(self, f: impl FnOnce(&BoardSnapshot) -> T) -> T {
+    fn read<T>(&self, f: impl FnOnce(&BoardSnapshot) -> T) -> T {
         self.board.with(|state| f(&state.snapshot))
     }
-    fn recent(self) -> bool {
-        self.clock.get().saturating_sub(self.fresh_at.get()) <= fleet::STALE_SECONDS
-            && self
-                .board
-                .with(|b| b.connection == ConnectionState::Live && !b.stale && b.last_error.is_none())
+    fn read_untracked<T>(&self, f: impl FnOnce(&BoardSnapshot) -> T) -> T {
+        self.board.with_untracked(|state| f(&state.snapshot))
     }
-    fn can_leave(self) -> bool {
-        if self.sheet.with_untracked(Option::is_none) {
+    fn generation(&self) -> u64 {
+        self.board.with_untracked(|b| b.events_history_gen)
+    }
+    fn recent(&self) -> bool {
+        let live = |b: &BoardState| b.connection == ConnectionState::Live && !b.stale && b.last_error.is_none();
+        self.clock.get().saturating_sub(self.fresh_at.get()) <= fleet::STALE_SECONDS && self.board.with(live)
+    }
+    fn can_leave(&'static self) -> bool {
+        if self.sheets.with_untracked(Vec::is_empty) {
             return true;
         }
-        if self.request.get_untracked() || self.options().submitting.get_untracked() != 0 {
+        if self.request.get_untracked() || self.submitting.get_untracked() != 0 {
             self.message("Waiting for the current action to finish");
             return false;
         }
-        !self.options().dirty.get_untracked() || confirm("Discard unsaved changes?")
+        !self.dirty.get_untracked() || confirm("Discard unsaved changes?")
     }
-    fn dismiss(self) {
+    fn dismiss(&'static self) {
         if self.can_leave() {
-            sheets::back(self);
+            self.back();
         }
     }
-    fn open_jobs(self) {
+    fn turn(&self, change: impl FnOnce(&mut Vec<Sheet>)) {
+        self.dirty.set(false);
+        self.session.update(|v| *v = v.wrapping_add(1));
+        self.error.set(String::new());
+        self.sheets.update(change);
+    }
+    fn back(&self) {
+        self.turn(|open| drop(open.pop()));
+    }
+    fn close(&self) {
+        self.turn(Vec::clear);
+    }
+    fn open_jobs(&'static self) {
         if self.tab.get_untracked() != Tab::Queue {
             self.navigate(Tab::Queue);
         }
@@ -280,43 +296,26 @@ impl App {
             self.show(Sheet::Jobs);
         }
     }
-    fn show(self, sheet: Sheet) {
-        if self.sheet.with_untracked(|v| v.as_ref() == Some(&sheet)) || !self.can_leave() {
+    fn show(&'static self, sheet: Sheet) {
+        if self.sheets.with_untracked(|open| open.last() == Some(&sheet)) || !self.can_leave() {
             return;
         }
         if sheet == Sheet::Jobs {
-            self.options().jobs_query.set(String::new());
+            self.jobs_query.set(String::new());
         }
-        self.options().dirty.set(false);
-        self.session.update(|v| *v = v.wrapping_add(1));
-        self.error.set(String::new());
-        if let Some(current) = self.sheet.get_untracked()
-            && current != sheet
-        {
-            self.stack.update(|h| h.push(current));
-        }
-        self.sheet.set(Some(sheet));
+        self.turn(|open| open.push(sheet));
     }
-    fn close(self) {
-        self.options().dirty.set(false);
-        self.session.update(|v| *v = v.wrapping_add(1));
-        self.stack.set(Vec::new());
-        self.sheet.set(None);
-        self.error.set(String::new());
-    }
-    fn message(self, msg: &str) {
+    fn message(&'static self, msg: &str) {
         let text = msg.to_owned();
         self.notice.set(text.clone());
-        set_timeout(
-            move || {
-                if self.notice.get_untracked() == text {
-                    self.notice.set(String::new());
-                }
-            },
-            Duration::from_secs(5),
-        );
+        let expire = move || {
+            if self.notice.get_untracked() == text {
+                self.notice.set(String::new());
+            }
+        };
+        set_timeout(expire, Duration::from_secs(5));
     }
-    fn action<F, T>(self, future: F, caption: &'static str, close: bool)
+    fn action<F, T>(&'static self, future: F, caption: &'static str, close: bool)
     where
         F: Future<Output = Result<T, ClientError>> + 'static,
     {
@@ -333,7 +332,7 @@ impl App {
             match result {
                 Ok(_) => {
                     if close && self.session.get_untracked() == token {
-                        sheets::back(self);
+                        self.back();
                     }
                     self.message(caption);
                     self.refresh();
@@ -345,28 +344,40 @@ impl App {
             }
         });
     }
-    fn navigate(self, tab: Tab) {
+    fn navigate(&'static self, tab: Tab) {
         if !self.can_leave() {
             drop(window().location().set_hash(self.tab.get_untracked().id()));
             return;
         }
-        if self.sheet.get_untracked().is_some() {
-            self.close();
-        }
+        self.close();
         self.tab.set(tab);
         self.query.set(String::new());
         save("tab", tab.id());
-        if window().location().hash().unwrap_or_default().trim_start_matches('#') != tab.id() {
+        if hash().trim_start_matches('#') != tab.id() {
             drop(window().location().set_hash(tab.id()));
         }
         window().scroll_to_with_x_and_y(0., 0.);
     }
-    fn connection(self, next: ConnectionState) {
+    fn reduce(&self, action: ReducerAction) {
         self.board.update(|b| {
-            b.reduce(ReducerAction::ConnectionChanged(next));
+            b.reduce(action);
         });
     }
-    fn refresh(self) {
+    fn connection(&self, next: ConnectionState) {
+        self.reduce(ReducerAction::ConnectionChanged(next));
+    }
+    fn receive(&'static self, snap: BoardSnapshot, header: Option<&str>) {
+        let status = snap.status.as_ref().and_then(|s| s.ui_build.as_ref()?.as_str());
+        build::observe(self, 0, header);
+        build::observe(self, 1, status);
+        let previous = self.generation();
+        self.reduce(ReducerAction::SnapshotReceived(snap));
+        if previous != self.generation() {
+            self.older.set(true);
+        }
+        self.fresh_at.set(now());
+    }
+    fn refresh(&'static self) {
         if self.refreshing.get_untracked() {
             self.pending.set(true);
             return;
@@ -378,48 +389,28 @@ impl App {
             let result = client.fetch_board_snapshot(lookback, 250).await;
             if self.hours.get_untracked() == lookback {
                 match result {
-                    Ok(snap) => {
-                        let status_id = snap
-                            .status
-                            .as_ref()
-                            .and_then(|s| s.ui_build.as_ref())
-                            .and_then(serde_json::Value::as_str);
-                        build::observe(self, 0, client.build_header().as_deref());
-                        build::observe(self, 1, status_id);
-                        let previous = self.board.with_untracked(|b| b.events_history_gen);
-                        self.board.update(|b| {
-                            b.reduce(ReducerAction::SnapshotReceived(snap));
-                        });
-                        if previous != self.board.with_untracked(|b| b.events_history_gen) {
-                            self.options().older.set(true);
-                        }
-                        self.fresh_at.set(now());
+                    Ok(snap) => self.receive(snap, client.build_header().as_deref()),
+                    Err(error) => {
+                        self.board.update(|b| b.stale = true);
+                        self.reduce(ReducerAction::ErrorOccurred(error.to_string()));
                     }
-                    Err(error) => self.board.update(|b| {
-                        b.stale = true;
-                        b.reduce(ReducerAction::ErrorOccurred(error.to_string()));
-                    }),
                 }
             }
             self.refreshing.set(false);
-            if self.pending.get_untracked() {
-                self.pending.set(false);
+            if self.pending.try_update(std::mem::take).unwrap_or_default() {
                 self.refresh();
             }
         });
     }
-    fn select_repo(self, name: &str) {
-        if !self.can_leave() {
-            return;
-        }
-        self.repo.set(name.to_owned());
-        self.query.set(String::new());
-        if self.sheet.get_untracked().is_some() {
+    fn select_repo(&'static self, name: &str) {
+        if self.can_leave() {
+            self.repo.set(name.to_owned());
+            self.query.set(String::new());
             self.close();
         }
     }
-    fn switch_image(self, direction: isize) {
-        self.options().gallery.update(|g| {
+    fn switch_image(&self, direction: isize) {
+        self.gallery.update(|g| {
             if let Some((images, index)) = g
                 && !images.is_empty()
             {
@@ -445,22 +436,10 @@ fn start_live(a: App) {
     let stream = StoredValue::new_local(stream);
     on_cleanup(move || stream.dispose());
     a.refresh();
-    let timer = set_interval_with_handle(
-        move || {
-            if document().hidden() {
-                return;
-            }
-            a.clock.set(now());
-            if now().saturating_sub(a.fresh_at.get_untracked()) >= 20 {
-                a.refresh();
-            }
-        },
-        Duration::from_secs(5),
-    )
-    .ok();
-    on_cleanup(move || {
-        if let Some(handle) = timer {
-            handle.clear();
+    every(5, move || {
+        a.clock.set(now());
+        if now().saturating_sub(a.fresh_at.get_untracked()) >= 20 {
+            a.refresh();
         }
     });
     register_shortcuts(a);
@@ -471,62 +450,38 @@ fn normalize_jobs_route() {
     }
 }
 fn register_shortcuts(a: App) {
-    let routing = window_event_listener(ev::hashchange, move |_| {
-        let hash = window().location().hash().unwrap_or_default();
+    listen(ev::hashchange, move |_| {
+        let hash = hash();
         if Tab::opens_jobs(&hash) {
             normalize_jobs_route();
             a.open_jobs();
-            return;
-        }
-        let tab = Tab::select(&hash);
-        if a.tab.get_untracked() != tab {
-            a.navigate(tab);
+        } else if a.tab.get_untracked() != Tab::select(&hash) {
+            a.navigate(Tab::select(&hash));
         }
     });
-    let front = window_event_listener(ev::focus, move |_| a.refresh());
-    let keys = window_event_listener(ev::keydown, move |e| {
+    listen(ev::focus, move |_| a.refresh());
+    listen(ev::keydown, move |e| {
         if e.meta_key() || e.ctrl_key() || e.alt_key() || e.is_composing() {
             return;
         }
-        let key = e.key();
-        if a.options().gallery.with_untracked(Option::is_some) {
-            match key.as_str() {
-                "ArrowLeft" => a.switch_image(-1),
-                "ArrowRight" => a.switch_image(1),
-                "Escape" => a.options().gallery.set(None),
-                _ => return,
-            }
-        } else if key == "Escape" && a.sheet.with_untracked(Option::is_some) {
-            a.dismiss();
-        } else if key == "Escape" && writing() {
-            if let Some(el) = document()
-                .active_element()
-                .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
-            {
-                drop(el.blur());
-            }
-        } else if writing() || a.sheet.with_untracked(Option::is_some) {
-            return;
-        } else if key == "/" {
-            focus("search");
-        } else if key == "4" {
-            a.open_jobs();
-        } else if let Some(tab) = key
-            .parse::<usize>()
-            .ok()
-            .and_then(|i| i.checked_sub(1))
-            .and_then(|i| Tab::ALL.get(i))
-        {
-            a.navigate(*tab);
-        } else {
-            return;
+        let gallery = a.gallery.with_untracked(Option::is_some);
+        let sheet = !a.sheets.with_untracked(Vec::is_empty);
+        match e.key().as_str() {
+            "ArrowLeft" if gallery => a.switch_image(-1),
+            "ArrowRight" if gallery => a.switch_image(1),
+            "Escape" if gallery => a.gallery.set(None),
+            _ if gallery => return,
+            "Escape" if sheet => a.dismiss(),
+            "Escape" if writing() => drop(html(document().active_element()).map(|el| el.blur())),
+            _ if sheet || writing() => return,
+            "/" => drop(html(document().get_element_by_id("search")).map(|el| el.focus())),
+            "1" => a.navigate(Tab::Queue),
+            "2" => a.navigate(Tab::Events),
+            "3" => a.navigate(Tab::Lanes),
+            "4" => a.open_jobs(),
+            _ => return,
         }
         e.prevent_default();
-    });
-    on_cleanup(move || {
-        keys.remove();
-        front.remove();
-        routing.remove();
     });
 }
 
@@ -535,9 +490,18 @@ fn search(a: App) -> impl IntoView {
 }
 
 fn filters(a: App) -> impl IntoView {
+    let name = move || {
+        a.repo.with(|v| {
+            if v.is_empty() {
+                "All repos".to_owned()
+            } else {
+                v.clone()
+            }
+        })
+    };
     view! {<button class="repo-select" on:click=move|_|a.show(Sheet::Repos)
-        aria-label=move||format!("Select repository · {}",a.repo.with(|v|if v.is_empty(){"All repos".into()}else{v.clone()}))>
-        <span>{move||a.repo.with(|v|if v.is_empty(){"All repos".into()}else{v.clone()})}</span>" ▾"
+        aria-label=move||format!("Select repository · {}",name())>
+        <span>{name}</span>" ▾"
     </button>}
 }
 
@@ -562,7 +526,16 @@ fn readiness(a: App) -> impl IntoView {
 
 fn navigation(a: App) -> impl IntoView {
     let item = move |tab: Tab| {
-        view! {<button aria-pressed=move||selected(a.tab.get()==tab) on:click=move|_|a.navigate(tab)>{icon(match tab{Tab::Queue=>Icon::Queue,Tab::Events=>Icon::Events,Tab::Lanes=>Icon::Lanes})}{tab.title()}</button>}
+        let glyph = match tab {
+            Tab::Queue => Icon::Queue,
+            Tab::Events => Icon::Events,
+            Tab::Lanes => Icon::Lanes,
+        };
+        pressed(
+            (icon(glyph), tab.title()),
+            move || a.tab.get() == tab,
+            move || a.navigate(tab),
+        )
     };
     view! {<header>
         <h1>{move||a.tab.get().title()}</h1>
@@ -579,11 +552,11 @@ fn navigation(a: App) -> impl IntoView {
 }
 
 pub fn app() -> impl IntoView {
-    let a = App::new();
+    let a = AppState::new();
     start_live(a);
     build::listen(a);
     Effect::new(move |_| {
-        let theme = a.options().appearance.get();
+        let theme = a.appearance.get();
         save("scheme", &theme);
         if let Some(root) = document().document_element() {
             drop(root.set_attribute("data-theme", &theme));
@@ -593,7 +566,7 @@ pub fn app() -> impl IntoView {
         {navigation(a)}
         <main>
         {move||a.board.with(|b|b.last_error.clone()).map(|msg|view!{<div role="alert" class="warn">{msg}" "<button on:click=move|_|a.refresh()>"Retry"</button></div>})}
-        {move||a.options().new_build.get().then(||view!{<button on:click=move|_|drop(window().location().reload())>"Update available · Reload"</button>})}
+        {move||a.new_build.get().then(||view!{<button on:click=move|_|drop(window().location().reload())>"Update available · Reload"</button>})}
 
         {move||a.board.with(|b|b.snapshot.status.is_none()&&b.last_error.is_none()).then(||empty("Loading fleet…"))}
         {move||(a.tab.get()!=Tab::Queue).then(||view!{
@@ -605,7 +578,7 @@ pub fn app() -> impl IntoView {
         </main>
         {sheets::container(a)}
         {asks::gallery(a)}
-        {move||(!a.notice.with(String::is_empty)).then(||view!{<div role="status" class="toast">{a.notice.get()}</div>})}
+        {toast(a)}
     }
 }
 

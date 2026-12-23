@@ -11,11 +11,8 @@ impl Tab {
         matches!(value.trim_start_matches('#'), "jobs" | "ops")
     }
     pub fn select(value: &str) -> Self {
-        match value.trim_start_matches('#') {
-            "events" => Self::Events,
-            "lanes" => Self::Lanes,
-            _ => Self::Queue,
-        }
+        let id = value.trim_start_matches('#');
+        Self::ALL.into_iter().find(|tab| tab.id() == id).unwrap_or_default()
     }
     pub const fn id(self) -> &'static str {
         match self {

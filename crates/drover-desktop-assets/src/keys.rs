@@ -1,11 +1,7 @@
 use crate::Tab;
 
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "four orthogonal UI focus predicates match the Web keyAction context"
-)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 /// Context passed into [`map_key`] describing the active modal/input state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct KeyContext {
     pub typing: bool,
     pub lightbox_open: bool,
@@ -39,32 +35,23 @@ pub enum KeyAction {
 #[must_use]
 pub fn map_key(input: KeyInput<'_>, ctx: KeyContext) -> Option<KeyAction> {
     if input.key.eq_ignore_ascii_case("escape") {
-        if ctx.lightbox_open {
-            return Some(KeyAction::CloseLightbox);
-        }
-        if ctx.sheet_open {
-            return Some(KeyAction::CloseSheet);
-        }
-        return ctx.typing.then_some(KeyAction::BlurInput);
+        return if ctx.lightbox_open {
+            Some(KeyAction::CloseLightbox)
+        } else if ctx.sheet_open {
+            Some(KeyAction::CloseSheet)
+        } else {
+            ctx.typing.then_some(KeyAction::BlurInput)
+        };
     }
 
     if ctx.typing || input.ctrl || input.alt || input.meta {
         return None;
     }
 
-    if ctx.lightbox_open {
-        return match input.key {
-            "left" | "ArrowLeft" => Some(KeyAction::LightboxPrev),
-            "right" | "ArrowRight" => Some(KeyAction::LightboxNext),
-            _ => None,
-        };
-    }
-
-    if ctx.sheet_open {
-        return None;
-    }
-
     match input.key {
+        "left" | "ArrowLeft" if ctx.lightbox_open => Some(KeyAction::LightboxPrev),
+        "right" | "ArrowRight" if ctx.lightbox_open => Some(KeyAction::LightboxNext),
+        _ if ctx.lightbox_open || ctx.sheet_open => None,
         "1" => Some(KeyAction::SwitchTab(Tab::Queue)),
         "2" => Some(KeyAction::SwitchTab(Tab::Events)),
         "3" => Some(KeyAction::SwitchTab(Tab::Lanes)),
@@ -85,59 +72,39 @@ pub fn apply_text_key(
     multiline: bool,
 ) -> bool {
     if key.eq_ignore_ascii_case("backspace") {
+        let before = buf.len();
         if meta {
-            if !buf.is_empty() {
-                buf.clear();
-                return true;
-            }
-            return false;
+            buf.clear();
+        } else {
+            buf.pop();
         }
-        return buf.pop().is_some();
+        return buf.len() != before;
     }
-    if key.eq_ignore_ascii_case("enter") && multiline && !meta && !ctrl {
-        buf.push('\n');
-        return true;
+    let typed = if key.eq_ignore_ascii_case("enter") && multiline {
+        Some("\n")
+    } else {
+        key_char.filter(|text| !text.is_empty() && !text.contains(char::is_control))
+    };
+    match typed {
+        Some(text) if !meta && !ctrl => buf.push_str(text),
+        _ => return false,
     }
-    if !meta
-        && !ctrl
-        && let Some(ch) = key_char
-        && !ch.is_empty()
-        && ch.chars().all(|c| !c.is_control())
-    {
-        buf.push_str(ch);
-        return true;
-    }
-    false
+    true
 }
 
 /// Appends clipboard text into an active text field, normalizing line endings for multiline fields and stripping outer newlines / control characters for single-line fields (such as bearer tokens).
 pub fn apply_paste_text(buf: &mut String, text: &str, multiline: bool) -> bool {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-    let cleaned: String = if multiline {
-        normalized
-            .chars()
-            .filter(|&c| !c.is_control() || c == '\n' || c == '\t')
-            .collect()
+    let cleaned = if multiline {
+        normalized.replace(|c: char| c.is_control() && c != '\n' && c != '\t', "")
     } else {
         normalized
             .trim_matches('\n')
-            .chars()
-            .filter_map(|c| {
-                if c == '\n' {
-                    Some(' ')
-                } else if !c.is_control() {
-                    Some(c)
-                } else {
-                    None
-                }
-            })
-            .collect()
+            .replace('\n', " ")
+            .replace(char::is_control, "")
     };
-    if cleaned.is_empty() {
-        return false;
-    }
     buf.push_str(&cleaned);
-    true
+    !cleaned.is_empty()
 }
 
 #[cfg(kani)]

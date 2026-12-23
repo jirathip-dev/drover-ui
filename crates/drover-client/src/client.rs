@@ -1,29 +1,29 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::{Arc, Mutex, PoisonError};
-#[cfg(not(target_arch = "wasm32"))]
-use std::time::Duration;
-
-#[cfg(not(target_arch = "wasm32"))]
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::Value;
-#[cfg(not(target_arch = "wasm32"))]
-use tokio::sync::watch;
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::cache::CacheScope;
+use crate::epic_of;
 use crate::error::ClientError;
 use crate::models::{
-    AskAnswerRequest, AskCreateRequest, AskRecord, DashboardStats, DriveReport, DriveRequest, EventRecord, EventsQuery,
-    FleetIssue, HealthResponse, HostIssue, HostPr, IssueCreateRequest, JobInfo, JobsWire, LaneActionResult,
-    LaneControlRequest, LaneInfo, LaneTail, OkResult, OpsRepoRequest, PrDiff, QueueAddRequest, QueueBlockersRequest,
-    QueueEntry, QueueParkRequest, QueueParkResult, QueueRemoveResult, QueueReorderRequest, QueueResponse, QueueWire,
-    RepoPauseRequest, RepoStatus, SetupSnapshot, StatusSnapshot, is_plain_file_name,
+    AskRecord, DashboardStats, DriveReport, EventRecord, EventsQuery, FleetIssue, HealthResponse, HostIssue, HostPr,
+    IssueCreateRequest, JobInfo, JobsWire, LaneActionResult, LaneInfo, LaneTail, OkResult, OpsRepoRequest, PrDiff,
+    QueueAddRequest, QueueEntry, QueueParkResult, QueueRemoveResult, QueueResponse, QueueWire, RepoStatus,
+    SetupSnapshot, StatusSnapshot, is_plain_file_name,
 };
 use crate::run::RunBinding;
 use crate::state::BoardSnapshot;
+
+#[cfg(target_arch = "wasm32")]
+#[path = "http_wasm.rs"]
+mod transport;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "http_native.rs"]
+mod transport;
+use transport::Method;
+#[cfg(not(target_arch = "wasm32"))]
+pub use transport::{ClientConfig, DroverClient, same_server_origin, server_origin};
+#[cfg(target_arch = "wasm32")]
+pub use transport::{DroverClient, LiveStream};
 
 const API_PREFIX: &str = "/api/v1";
 
@@ -40,190 +40,19 @@ const MAX_BODY: usize = 8 << 20;
 
 const MAX_ERROR_TEXT: usize = 512;
 
-/// Configuration for [`DroverClient`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg(not(target_arch = "wasm32"))]
-pub struct ClientConfig {
-    /// Base URL of the Drover server (e.g. `http://127.0.0.1:7780` or `https://drover.example.ts.net`).
-    pub base_url: String,
-    /// Optional bearer token sent via `Authorization: Bearer <token>`.
-    pub bearer_token: Option<String>,
-    /// Delay between SSE reconnect attempts in milliseconds (clamped to [`MIN_RETRY_MS`]).
-    pub retry_ms: u64,
-    /// Per-request timeout and SSE read-stall timeout in seconds.
-    pub timeout_secs: u64,
+const CLOSED_EPICS_SECS: i64 = 60;
+
+type ClosedEpics = Arc<Mutex<Option<(i64, Vec<FleetIssue>)>>>;
+
+type Query<'a> = &'a [(&'a str, Option<String>)];
+
+#[derive(Serialize)]
+struct WriteBody<'a> {
+    #[serde(flatten)]
+    fields: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    actor: Option<&'a str>,
 }
-
-#[cfg(not(target_arch = "wasm32"))]
-impl ClientConfig {
-    /// Creates a configuration targeting `base_url` with sensible defaults.
-    #[must_use]
-    pub fn new(base_url: impl Into<String>) -> Self {
-        Self {
-            base_url: base_url.into(),
-            bearer_token: None,
-            retry_ms: DEFAULT_RETRY_MS,
-            timeout_secs: DEFAULT_TIMEOUT_SECS,
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug)]
-struct AuthState {
-    token: Option<String>,
-    epoch: u64,
-}
-
-/// Async typed client for one Drover server.
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Debug)]
-pub struct DroverClient {
-    http: reqwest::Client,
-    base_url: String,
-    auth: Arc<Mutex<AuthState>>,
-    auth_tx: Arc<watch::Sender<u64>>,
-    refresh_seq: Arc<AtomicU64>,
-    committed_refresh: Arc<AtomicU64>,
-    retry_delay: Duration,
-    timeout: Duration,
-    max_body: usize,
-    closed_epics: ClosedEpics,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl DroverClient {
-    /// Validates `config` and builds a reusable [`DroverClient`].
-    pub fn new(config: ClientConfig) -> Result<Self, ClientError> {
-        let base_url = validate_base_url(&config.base_url)?;
-        let timeout_secs = config.timeout_secs.max(1);
-        let timeout = Duration::from_secs(timeout_secs);
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10).min(timeout))
-            .read_timeout(timeout)
-            .build()?;
-        let (auth_tx, _auth_rx) = watch::channel(0_u64);
-        Ok(Self {
-            http,
-            base_url,
-            auth: Arc::new(Mutex::new(AuthState {
-                token: config.bearer_token,
-                epoch: 0,
-            })),
-            auth_tx: Arc::new(auth_tx),
-            refresh_seq: Arc::new(AtomicU64::new(0)),
-            committed_refresh: Arc::new(AtomicU64::new(0)),
-            retry_delay: Duration::from_millis(config.retry_ms.max(MIN_RETRY_MS)),
-            timeout,
-            max_body: MAX_BODY,
-            closed_epics: ClosedEpics::default(),
-        })
-    }
-
-    /// Returns the normalized server base URL (without trailing slash).
-    #[must_use]
-    pub fn base_url(&self) -> &str {
-        &self.base_url
-    }
-
-    /// Returns the configured SSE reconnect delay (at least [`MIN_RETRY_MS`]).
-    #[must_use]
-    pub const fn retry_delay(&self) -> Duration {
-        self.retry_delay
-    }
-
-    /// Returns the currently configured bearer token, if any.
-    #[must_use]
-    pub fn bearer_token(&self) -> Option<String> {
-        self.auth.lock().unwrap_or_else(PoisonError::into_inner).token.clone()
-    }
-
-    /// Returns the monotonic credential epoch, incremented whenever [`Self::set_bearer_token`] changes the token.
-    #[must_use]
-    pub fn auth_epoch(&self) -> u64 {
-        self.auth.lock().unwrap_or_else(PoisonError::into_inner).epoch
-    }
-
-    /// Replaces the bearer token used on subsequent HTTP and SSE requests.
-    pub fn set_bearer_token(&self, token: Option<String>) {
-        let mut auth = self.auth.lock().unwrap_or_else(PoisonError::into_inner);
-        if auth.token == token {
-            return;
-        }
-        auth.token = token;
-        auth.epoch = auth.epoch.wrapping_add(1);
-        self.invalidate_refreshes();
-        self.auth_tx.send_replace(auth.epoch);
-    }
-
-    pub(crate) fn subscribe_auth_epoch(&self) -> watch::Receiver<u64> {
-        self.auth_tx.subscribe()
-    }
-
-    /// Acquires the next monotonic refresh sequence number shared across manual and SSE-triggered board refreshes.
-    #[must_use]
-    pub fn next_refresh_seq(&self) -> u64 {
-        self.refresh_seq.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
-    }
-
-    /// Invalidates any in-flight board refreshes started before this call.
-    pub fn invalidate_refreshes(&self) {
-        let barrier = self.refresh_seq.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
-        self.committed_refresh.fetch_max(barrier, Ordering::SeqCst);
-    }
-
-    /// Records `seq` as the newest refresh whose snapshot reached in-memory state; call under the state mutex right after reducing it.
-    pub fn mark_refresh_committed(&self, seq: u64) {
-        self.committed_refresh.fetch_max(seq, Ordering::SeqCst);
-    }
-
-    /// Returns `true` if `seq` is the newest refresh committed to memory, no invalidation followed it, and the credential/server `scope` is unchanged.
-    #[must_use]
-    pub fn is_latest_committed_refresh(&self, seq: u64, scope: &CacheScope) -> bool {
-        self.committed_refresh.load(Ordering::SeqCst) == seq && self.cache_scope() == *scope
-    }
-
-    /// Returns `true` if `seq` is still the latest refresh sequence and the credential/server `scope` is unchanged.
-    #[must_use]
-    pub fn is_current_refresh(&self, seq: u64, scope: &CacheScope) -> bool {
-        self.refresh_seq.load(Ordering::SeqCst) == seq && self.cache_scope() == *scope
-    }
-
-    /// Returns the offline cache identity scope for the normalized base URL and current bearer token.
-    #[must_use]
-    pub fn cache_scope(&self) -> CacheScope {
-        let token = self.bearer_token();
-        CacheScope::new(&self.base_url, token.as_deref())
-    }
-
-    /// Overrides the maximum response body size in bytes (useful for tests or memory-constrained hosts).
-    #[must_use]
-    pub const fn with_max_body(mut self, max_body: usize) -> Self {
-        self.max_body = max_body;
-        self
-    }
-
-    pub(crate) fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
-        let mut req = self
-            .http
-            .request(method, format!("{}{API_PREFIX}{path}", self.base_url));
-        if let Some(token) = self.bearer_token() {
-            req = req.header(AUTHORIZATION, format!("Bearer {token}"));
-        }
-        req
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-#[path = "http_wasm.rs"]
-mod browser;
-#[cfg(target_arch = "wasm32")]
-use browser::Method;
-#[cfg(target_arch = "wasm32")]
-pub use browser::{DroverClient, LiveStream};
-#[cfg(not(target_arch = "wasm32"))]
-use reqwest::Method;
 
 impl DroverClient {
     /// `GET /api/v1/health`.
@@ -233,9 +62,7 @@ impl DroverClient {
 
     /// `GET /api/v1/status` (with optional `done_hours` lookback).
     pub async fn status(&self, done_hours: Option<u64>) -> Result<StatusSnapshot, ClientError> {
-        let hours = done_hours.map(|h| h.to_string());
-        let q: Vec<_> = hours.as_deref().map(|h| ("done_hours", h)).into_iter().collect();
-        self.get_json("/status", &q).await
+        self.get_json("/status", &[("done_hours", text(done_hours))]).await
     }
 
     /// `GET /api/v1/stats`.
@@ -250,37 +77,30 @@ impl DroverClient {
         all: bool,
         done_hours: Option<u64>,
     ) -> Result<QueueResponse, ClientError> {
-        let hours = done_hours.map(|h| h.to_string());
-        let mut q = Vec::new();
-        if let Some(r) = repo {
-            q.push(("repo", r));
-        }
-        if all {
-            q.push(("all", "true"));
-        }
-        if let Some(h) = hours.as_deref() {
-            q.push(("done_hours", h));
-        }
-        let wire: QueueWire = self.get_json("/queue", &q).await?;
+        let query = [
+            ("repo", text(repo)),
+            ("all", text(all.then_some(true))),
+            ("done_hours", text(done_hours)),
+        ];
+        let wire: QueueWire = self.get_json("/queue", &query).await?;
         Ok(wire.into())
     }
 
     /// `GET /api/v1/lanes`.
     pub async fn lanes(&self, repo: Option<&str>) -> Result<Vec<LaneInfo>, ClientError> {
-        self.get_repo_json("/lanes", repo).await
+        self.get_json("/lanes", &[("repo", text(repo))]).await
     }
 
     /// `GET /api/v1/lanes/{name}/tail`.
     pub async fn lane_tail(&self, name: &str, lines: Option<usize>) -> Result<LaneTail, ClientError> {
-        let seg = safe_segment(name, "/lanes")?;
-        let count = lines.map(|n| n.to_string());
-        let q: Vec<_> = count.as_deref().map(|n| ("lines", n)).into_iter().collect();
-        self.get_json(&format!("/lanes/{seg}/tail"), &q).await
+        let path = segment_path("/lanes", name, "/tail")?;
+        self.get_json(&path, &[("lines", text(lines))]).await
     }
 
     /// `GET /api/v1/asks`.
     pub async fn asks(&self, repo: Option<&str>, open: bool) -> Result<Vec<AskRecord>, ClientError> {
-        self.get_open_repo_json("/asks", repo, open).await
+        let query = [("open", text(Some(open))), ("repo", text(repo))];
+        self.get_json("/asks", &query).await
     }
 
     /// `GET /api/v1/asks/{id}/images/{name}` returning raw image bytes.
@@ -293,57 +113,42 @@ impl DroverClient {
 
     /// `GET /api/v1/events`.
     pub async fn events(&self, query: &EventsQuery) -> Result<Vec<EventRecord>, ClientError> {
-        let limit = query.limit.map(|n| n.to_string());
-        let before = query.before_seq.map(|n| n.to_string());
-        let kinds = (!query.kinds.is_empty()).then(|| query.kinds.join(","));
-        let mut q = Vec::new();
-        if let Some(r) = query.repo.as_deref() {
-            q.push(("repo", r));
-        }
-        if let Some(l) = limit.as_deref() {
-            q.push(("limit", l));
-        }
-        if let Some(b) = before.as_deref() {
-            q.push(("before_seq", b));
-        }
-        if let Some(k) = kinds.as_deref() {
-            q.push(("kind", k));
-        }
-        self.get_json("/events", &q).await
+        let query = [
+            ("repo", query.repo.clone()),
+            ("limit", text(query.limit)),
+            ("before_seq", text(query.before_seq)),
+            ("kind", (!query.kinds.is_empty()).then(|| query.kinds.join(","))),
+        ];
+        self.get_json("/events", &query).await
     }
 
     /// `GET /api/v1/issues`.
     pub async fn issues(&self, repo: Option<&str>, open: bool) -> Result<Vec<FleetIssue>, ClientError> {
-        self.get_open_repo_json("/issues", repo, open).await
+        let query = [("open", text(Some(open))), ("repo", text(repo))];
+        self.get_json("/issues", &query).await
     }
 
     /// `GET /api/v1/repos/{repo}/issues`.
     pub async fn repo_issues(&self, repo: &str) -> Result<Vec<HostIssue>, ClientError> {
-        let seg = safe_segment(repo, "/repos")?;
-        self.get_json(&format!("/repos/{seg}/issues"), &[]).await
+        self.get_json(&segment_path("/repos", repo, "/issues")?, &[]).await
     }
 
     /// `GET /api/v1/repos/{repo}/prs`.
     pub async fn repo_prs(&self, repo: &str, open: bool) -> Result<Vec<HostPr>, ClientError> {
-        let seg = safe_segment(repo, "/repos")?;
-        self.get_json(&format!("/repos/{seg}/prs"), &[("open", bool_str(open))])
-            .await
+        let path = segment_path("/repos", repo, "/prs")?;
+        self.get_json(&path, &[("open", text(Some(open)))]).await
     }
 
     /// `GET /api/v1/repos/{repo}/prs/{number}/diff`.
     pub async fn pr_diff(&self, repo: &str, number: u64) -> Result<PrDiff, ClientError> {
-        let seg = safe_segment(repo, "/repos")?;
-        self.get_json(&format!("/repos/{seg}/prs/{number}/diff"), &[]).await
+        let path = segment_path("/repos", repo, &format!("/prs/{number}/diff"))?;
+        self.get_json(&path, &[]).await
     }
 
     /// Mark an untracked pull request ready for review.
     pub async fn mark_pr_ready(&self, repo: &str, number: u64) -> Result<Value, ClientError> {
-        let repo = safe_segment(repo, "/repos")?;
-        self.post_json(
-            &format!("/repos/{repo}/pulls/{number}/ready"),
-            &serde_json::json!({"actor":"ui"}),
-        )
-        .await
+        let path = segment_path("/repos", repo, &format!("/pulls/{number}/ready"))?;
+        self.post_json(&path, &json!({"actor":"ui"})).await
     }
 
     /// Fetch the browser push public key and delivery status.
@@ -360,24 +165,19 @@ impl DroverClient {
 
     /// `GET /api/v1/setup`.
     pub async fn setup(&self, repo: Option<&str>) -> Result<SetupSnapshot, ClientError> {
-        self.get_repo_json("/setup", repo).await
+        self.get_json("/setup", &[("repo", text(repo))]).await
     }
 
     /// `GET /api/v1/jobs`, normalized whether the server returns a bare array or `{ jobs: [...] }`.
     pub async fn jobs(&self, repo: Option<&str>) -> Result<Vec<JobInfo>, ClientError> {
-        let wire: JobsWire = self.get_repo_json("/jobs", repo).await?;
+        let wire: JobsWire = self.get_json("/jobs", &[("repo", text(repo))]).await?;
         Ok(wire.into())
     }
 
     /// `POST /api/v1/jobs/{repo}/{job}/run`.
     pub async fn job_run(&self, repo: &str, job: &str, force: bool) -> Result<Value, ClientError> {
-        let repo_seg = safe_segment(repo, "/jobs")?;
-        let job_seg = safe_segment(job, &format!("/jobs/{repo_seg}"))?;
-        self.post_json(
-            &format!("/jobs/{repo_seg}/{job_seg}/run"),
-            &serde_json::json!({ "force": force }),
-        )
-        .await
+        let path = segment_path(&segment_path("/jobs", repo, "")?, job, "/run")?;
+        self.post_json(&path, &json!({ "force": force })).await
     }
 
     /// Fetches a full [`BoardSnapshot`] concurrently across Drover's core read endpoints.
@@ -386,13 +186,11 @@ impl DroverClient {
         done_hours: u64,
         events_limit: usize,
     ) -> Result<BoardSnapshot, ClientError> {
-        self.fetch_board_snapshot_reserving_setup(done_hours, events_limit, || ())
-            .await
-            .map(|(snapshot, ())| snapshot)
+        let fetched = self.fetch_board_reserving_setup(done_hours, events_limit, || ());
+        fetched.await.map(|(snapshot, ())| snapshot)
     }
 
-    /// Fetches a full [`BoardSnapshot`] like [`Self::fetch_board_snapshot`], calling `reserve_setup` only after the core endpoints succeed and right before `/setup` is issued, and returns its token alongside the snapshot.
-    pub async fn fetch_board_snapshot_reserving_setup<R>(
+    pub(crate) async fn fetch_board_reserving_setup<R>(
         &self,
         done_hours: u64,
         events_limit: usize,
@@ -402,7 +200,7 @@ impl DroverClient {
             limit: Some(events_limit),
             ..EventsQuery::default()
         };
-        let (status, dashboard_stats, queue_res, lanes, asks, events, issues) = tokio::try_join!(
+        let (status, dashboard, queue, lanes, asks, events, issues) = tokio::try_join!(
             self.status(Some(done_hours)),
             self.stats(),
             self.queue(None, false, Some(done_hours)),
@@ -413,21 +211,21 @@ impl DroverClient {
         )?;
         let closed_epic_issues = self.closed_epic_issues(&issues, status.now).await;
         let setup_token = reserve_setup();
-        let (setup_res, jobs_res) = tokio::join!(self.setup(None), self.jobs(None));
-        let (setup, setup_error) = soft_optional_endpoint(setup_res);
-        let (jobs, jobs_error) = soft_optional_endpoint(jobs_res);
-        let recent_done = if queue_res.recent_done.is_empty() {
+        let (setup, jobs) = tokio::join!(self.setup(None), self.jobs(None));
+        let (setup, setup_error) = soft_optional_endpoint(setup);
+        let (jobs, jobs_error) = soft_optional_endpoint(jobs);
+        let recent_done = if queue.recent_done.is_empty() {
             status.recent_done.clone()
         } else {
-            queue_res.recent_done
+            queue.recent_done
         };
         let snapshot = BoardSnapshot {
             fetched_at: status.now,
             status: Some(status),
-            stats: Some(dashboard_stats),
-            queue: queue_res.items,
+            stats: Some(dashboard),
+            queue: queue.items,
             recent_done,
-            done_hours: queue_res.done_hours.unwrap_or(done_hours),
+            done_hours: queue.done_hours.unwrap_or(done_hours),
             lanes,
             asks,
             events,
@@ -441,40 +239,32 @@ impl DroverClient {
         Ok((snapshot, setup_token))
     }
 
+    fn cached_epics(&self) -> MutexGuard<'_, Option<(i64, Vec<FleetIssue>)>> {
+        self.closed_epics.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     async fn closed_epic_issues(&self, open: &[FleetIssue], now: i64) -> Vec<FleetIssue> {
-        if !open.iter().any(|i| crate::epic_of(&i.labels).is_some()) {
-            self.closed_epics.store(None);
+        if !open.iter().any(|issue| epic_of(&issue.labels).is_some()) {
+            *self.cached_epics() = None;
             return Vec::new();
         }
-        if let Some(cached) = self.closed_epics.fresh(now) {
-            return cached;
+        if let Some((at, cached)) = &*self.cached_epics()
+            && (0..CLOSED_EPICS_SECS).contains(&now.saturating_sub(*at))
+        {
+            return cached.clone();
         }
-        match self.issues(None, false).await {
-            Ok(all) => {
-                let closed = all
-                    .into_iter()
-                    .filter(|i| i.state.eq_ignore_ascii_case("closed") && crate::epic_of(&i.labels).is_some())
-                    .collect::<Vec<_>>();
-                self.closed_epics.store(Some((now, closed.clone())));
-                closed
-            }
-            Err(_) => self.closed_epics.last(),
-        }
+        let Ok(mut closed) = self.issues(None, false).await else {
+            return self.cached_epics().clone().unwrap_or_default().1;
+        };
+        closed.retain(|issue| issue.state.eq_ignore_ascii_case("closed") && epic_of(&issue.labels).is_some());
+        *self.cached_epics() = Some((now, closed.clone()));
+        closed
     }
 
     /// `POST /api/v1/asks/{id}/answer`.
     pub async fn answer_ask(&self, id: &str, choice: &str, actor: Option<&str>) -> Result<AskRecord, ClientError> {
-        let seg = safe_segment(id, "/asks")?;
-        let body = AskAnswerRequest {
-            choice: choice.to_owned(),
-            actor: actor.map(str::to_owned),
-        };
-        self.post_json(&format!("/asks/{seg}/answer"), &body).await
-    }
-
-    /// `POST /api/v1/asks`.
-    pub async fn create_ask(&self, request: &AskCreateRequest) -> Result<AskRecord, ClientError> {
-        self.post_json("/asks", request).await
+        let path = segment_path("/asks", id, "/answer")?;
+        self.write(&path, json!({ "choice": choice }), actor).await
     }
 
     /// `POST /api/v1/queue`.
@@ -484,19 +274,14 @@ impl DroverClient {
 
     /// `DELETE /api/v1/queue/{repo}/{issue}`.
     pub async fn queue_remove(&self, repo: &str, issue: u64) -> Result<QueueRemoveResult, ClientError> {
-        let seg = safe_segment(repo, "/queue")?;
-        self.send_json(Method::DELETE, &format!("/queue/{seg}/{issue}"), &[], None)
-            .await
+        let path = segment_path("/queue", repo, &format!("/{issue}"))?;
+        self.send_json(Method::DELETE, &path, &[], None).await
     }
 
     /// `POST /api/v1/queue/{repo}/reorder`.
     pub async fn queue_reorder(&self, repo: &str, order: &[u64], actor: Option<&str>) -> Result<OkResult, ClientError> {
-        let seg = safe_segment(repo, "/queue")?;
-        let body = QueueReorderRequest {
-            order: order.to_vec(),
-            actor: actor.map(str::to_owned),
-        };
-        self.post_json(&format!("/queue/{seg}/reorder"), &body).await
+        let path = segment_path("/queue", repo, "/reorder")?;
+        self.write(&path, json!({ "order": order }), actor).await
     }
 
     /// `POST /api/v1/queue/{repo}/{issue}/blockers`.
@@ -507,12 +292,8 @@ impl DroverClient {
         blockers: &[u64],
         actor: Option<&str>,
     ) -> Result<OkResult, ClientError> {
-        let seg = safe_segment(repo, "/queue")?;
-        let body = QueueBlockersRequest {
-            blockers: blockers.to_vec(),
-            actor: actor.map(str::to_owned),
-        };
-        self.post_json(&format!("/queue/{seg}/{issue}/blockers"), &body).await
+        let path = segment_path("/queue", repo, &format!("/{issue}/blockers"))?;
+        self.write(&path, json!({ "blockers": blockers }), actor).await
     }
 
     /// `POST /api/v1/queue/{repo}/{issue}/park`.
@@ -523,36 +304,20 @@ impl DroverClient {
         parked: bool,
         actor: Option<&str>,
     ) -> Result<QueueParkResult, ClientError> {
-        let seg = safe_segment(repo, "/queue")?;
-        let body = QueueParkRequest {
-            parked,
-            actor: actor.map(str::to_owned),
-        };
-        self.post_json(&format!("/queue/{seg}/{issue}/park"), &body).await
+        let path = segment_path("/queue", repo, &format!("/{issue}/park"))?;
+        self.write(&path, json!({ "parked": parked }), actor).await
     }
 
     /// `POST /api/v1/lanes/{name}/stop`.
     pub async fn lane_stop(&self, name: &str, actor: Option<&str>) -> Result<LaneActionResult, ClientError> {
-        let seg = safe_segment(name, "/lanes")?;
-        self.post_json(
-            &format!("/lanes/{seg}/stop"),
-            &LaneControlRequest {
-                actor: actor.map(str::to_owned),
-            },
-        )
-        .await
+        self.write(&segment_path("/lanes", name, "/stop")?, json!({}), actor)
+            .await
     }
 
     /// `POST /api/v1/lanes/{name}/kill`.
     pub async fn lane_kill(&self, name: &str, actor: Option<&str>) -> Result<LaneActionResult, ClientError> {
-        let seg = safe_segment(name, "/lanes")?;
-        self.post_json(
-            &format!("/lanes/{seg}/kill"),
-            &LaneControlRequest {
-                actor: actor.map(str::to_owned),
-            },
-        )
-        .await
+        self.write(&segment_path("/lanes", name, "/kill")?, json!({}), actor)
+            .await
     }
 
     /// Re-reads `/api/v1/lanes` and sends stop or kill only while the bound run still owns the lane name.
@@ -582,34 +347,24 @@ impl DroverClient {
         paused: bool,
         actor: Option<&str>,
     ) -> Result<RepoStatus, ClientError> {
-        let seg = safe_segment(repo, "/repos")?;
-        let body = RepoPauseRequest {
-            paused,
-            actor: actor.map(str::to_owned),
-        };
-        self.post_json(&format!("/repos/{seg}/pause"), &body).await
+        let path = segment_path("/repos", repo, "/pause")?;
+        self.write(&path, json!({ "paused": paused }), actor).await
     }
 
     /// `POST /api/v1/drive`.
     pub async fn drive(&self, repo: Option<&str>) -> Result<Vec<DriveReport>, ClientError> {
-        self.post_json(
-            "/drive",
-            &DriveRequest {
-                repo: repo.map(str::to_owned),
-            },
-        )
-        .await
+        let body = repo.map_or_else(|| json!({}), |repo| json!({ "repo": repo }));
+        self.post_json("/drive", &body).await
     }
 
     /// `POST /api/v1/repos/{repo}/issues`.
     pub async fn create_issue(&self, repo: &str, request: &IssueCreateRequest) -> Result<HostIssue, ClientError> {
-        let seg = safe_segment(repo, "/repos")?;
-        self.post_json(&format!("/repos/{seg}/issues"), request).await
+        self.post_json(&segment_path("/repos", repo, "/issues")?, request).await
     }
 
     /// `POST /api/v1/ops/housekeep`.
     pub async fn ops_housekeep(&self) -> Result<Value, ClientError> {
-        self.post_json("/ops/housekeep", &serde_json::json!({})).await
+        self.post_json("/ops/housekeep", &json!({})).await
     }
 
     /// `POST /api/v1/ops/mirror-sync`.
@@ -627,55 +382,6 @@ impl DroverClient {
         self.post_json("/ops/jobs-run", request).await
     }
 
-    /// Alias for [`Self::job_run`]: `POST /api/v1/jobs/{repo}/{job}/run`.
-    pub async fn run_job(&self, repo: &str, job: &str, force: bool) -> Result<Value, ClientError> {
-        self.job_run(repo, job, force).await
-    }
-
-    async fn get_repo_json<T: DeserializeOwned>(&self, path: &str, repo: Option<&str>) -> Result<T, ClientError> {
-        let q: Vec<_> = repo.map(|r| ("repo", r)).into_iter().collect();
-        self.get_json(path, &q).await
-    }
-
-    async fn get_open_repo_json<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        repo: Option<&str>,
-        open: bool,
-    ) -> Result<T, ClientError> {
-        let mut q = vec![("open", bool_str(open))];
-        if let Some(r) = repo {
-            q.push(("repo", r));
-        }
-        self.get_json(path, &q).await
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    async fn send_bytes(
-        &self,
-        method: Method,
-        path: &str,
-        query: &[(&str, &str)],
-        body: Option<Vec<u8>>,
-    ) -> Result<Vec<u8>, ClientError> {
-        let mut url = reqwest::Url::parse(&format!("{}{API_PREFIX}{path}", self.base_url))
-            .map_err(|_| ClientError::BadUrl { url: path.to_owned() })?;
-        if !query.is_empty() {
-            let mut pairs = url.query_pairs_mut();
-            for &(k, v) in query {
-                pairs.append_pair(k, v);
-            }
-        }
-        let mut req = self.http.request(method, url).timeout(self.timeout);
-        if let Some(token) = self.bearer_token() {
-            req = req.header(AUTHORIZATION, format!("Bearer {token}"));
-        }
-        if let Some(payload) = body {
-            req = req.header(CONTENT_TYPE, "application/json").body(payload);
-        }
-        read_checked_body(req.send().await?, self.max_body).await
-    }
-
     async fn send_json<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -687,90 +393,36 @@ impl DroverClient {
         Ok(serde_json::from_slice(&bytes)?)
     }
 
-    async fn get_json<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T, ClientError> {
-        self.send_json(Method::GET, path, query, None).await
+    async fn get_json<T: DeserializeOwned>(&self, path: &str, query: Query<'_>) -> Result<T, ClientError> {
+        let given = query.iter().filter_map(|(key, value)| Some((*key, value.as_deref()?)));
+        self.send_json(Method::GET, path, &given.collect::<Vec<_>>(), None)
+            .await
     }
 
-    async fn post_json<B: Serialize + ?Sized, T: DeserializeOwned>(
-        &self,
-        path: &str,
-        body: &B,
-    ) -> Result<T, ClientError> {
+    async fn post_json<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T, ClientError> {
         let payload = serde_json::to_vec(body).map_err(|err| ClientError::Local {
             message: format!("encode request body: {err}"),
         })?;
         self.send_json(Method::POST, path, &[], Some(payload)).await
     }
-}
 
-const fn bool_str(value: bool) -> &'static str {
-    if value { "true" } else { "false" }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn parse_base_url(raw: &str) -> Result<reqwest::Url, ClientError> {
-    let bad = || ClientError::BadUrl { url: raw.to_owned() };
-    let parsed = reqwest::Url::parse(raw).map_err(|_| bad())?;
-    let forbidden = parsed.query().is_some()
-        || parsed.fragment().is_some()
-        || !parsed.username().is_empty()
-        || parsed.password().is_some();
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() || forbidden {
-        return Err(bad());
+    async fn write<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        fields: Value,
+        actor: Option<&str>,
+    ) -> Result<T, ClientError> {
+        self.post_json(path, &WriteBody { fields, actor }).await
     }
-    Ok(parsed)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn validate_base_url(raw: &str) -> Result<String, ClientError> {
-    parse_base_url(raw)?;
-    Ok(raw.trim_end_matches('/').to_owned())
-}
-
-/// Returns the canonical `scheme://host[:port]` origin for a valid `http`/`https` Drover server URL.
-#[must_use]
-#[cfg(not(target_arch = "wasm32"))]
-pub fn server_origin(raw: &str) -> Option<String> {
-    let origin = parse_base_url(raw.trim()).ok()?.origin();
-    origin.is_tuple().then(|| origin.ascii_serialization())
-}
-
-/// Returns `true` when both URLs are valid Drover server URLs sharing the exact same origin (scheme, normalized host, and effective port).
-#[must_use]
-#[cfg(not(target_arch = "wasm32"))]
-pub fn same_server_origin(lhs: &str, rhs: &str) -> bool {
-    matches!((server_origin(lhs), server_origin(rhs)), (Some(a), Some(b)) if a == b)
+fn text(value: Option<impl ToString>) -> Option<String> {
+    value.map(|value| value.to_string())
 }
 
 pub(crate) fn is_valid_segment_bytes(bytes: &[u8]) -> bool {
     let valid_byte = |&b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
     bytes.first().is_some_and(|&first| first != b'.') && bytes.iter().all(valid_byte)
-}
-
-const CLOSED_EPICS_SECS: i64 = 60;
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct ClosedEpics(std::sync::Arc<std::sync::Mutex<Option<ClosedEpicsAt>>>);
-
-type ClosedEpicsAt = (i64, Vec<FleetIssue>);
-
-impl ClosedEpics {
-    fn store(&self, value: Option<ClosedEpicsAt>) {
-        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = value;
-    }
-
-    fn fresh(&self, now: i64) -> Option<Vec<FleetIssue>> {
-        let guard = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .as_ref()
-            .filter(|(at, _)| (0..CLOSED_EPICS_SECS).contains(&now.saturating_sub(*at)))
-            .map(|(_, items)| items.clone())
-    }
-
-    fn last(&self) -> Vec<FleetIssue> {
-        let guard = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.as_ref().map_or_else(Vec::new, |(_, items)| items.clone())
-    }
 }
 
 const fn is_unreserved_byte(b: u8) -> bool {
@@ -782,85 +434,40 @@ fn percent_escape(b: u8) -> [char; 3] {
     ['%', hex(b >> 4), hex(b & 0xF)]
 }
 
-fn percent_encode_segment(segment: &str) -> String {
-    segment
-        .bytes()
-        .fold(String::with_capacity(segment.len()), |mut out, b| {
-            if is_unreserved_byte(b) {
-                out.push(char::from(b));
-            } else {
-                out.extend(percent_escape(b));
-            }
-            out
-        })
+fn percent_encode(byte: u8) -> String {
+    if is_unreserved_byte(byte) {
+        char::from(byte).to_string()
+    } else {
+        percent_escape(byte).into_iter().collect()
+    }
 }
 
 /// API path `/asks/{id}/images/{name}` with the file name percent-encoded, or `None` when either part cannot be served.
 #[must_use]
 pub fn ask_image_path(id: &str, name: &str) -> Option<String> {
+    let encoded = || name.bytes().map(percent_encode).collect::<String>();
     (is_valid_segment_bytes(id.as_bytes()) && is_plain_file_name(name))
-        .then(|| format!("/asks/{id}/images/{}", percent_encode_segment(name)))
+        .then(|| format!("/asks/{id}/images/{}", encoded()))
 }
 
-pub(crate) fn safe_segment(segment: &str, context: &str) -> Result<String, ClientError> {
-    if !is_valid_segment_bytes(segment.as_bytes()) {
-        return Err(ClientError::BadUrl {
-            url: format!("{context}/{segment}"),
-        });
+fn segment_path(root: &str, segment: &str, rest: &str) -> Result<String, ClientError> {
+    if is_valid_segment_bytes(segment.as_bytes()) {
+        Ok(format!("{root}/{segment}{rest}"))
+    } else {
+        Err(ClientError::BadUrl {
+            url: format!("{root}/{segment}"),
+        })
     }
-    Ok(segment.to_owned())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-async fn read_checked_body(mut resp: reqwest::Response, max_body: usize) -> Result<Vec<u8>, ClientError> {
-    let status = resp.status().as_u16();
-    let is_ok = (200..300).contains(&status);
-    let overflow_err = |body: &[u8]| {
-        if is_ok {
-            ClientError::Decode {
-                message: format!("response body exceeds {max_body} bytes"),
-            }
-        } else {
-            ClientError::Http {
-                status,
-                message: extract_error_message(body),
-            }
-        }
-    };
-    if let Some(len) = resp.content_length()
-        && u64::try_from(max_body).is_ok_and(|cap| len > cap)
-    {
-        return Err(overflow_err(&[]));
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await? {
-        if body.len().saturating_add(chunk.len()) > max_body {
-            return Err(overflow_err(&body));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    if !is_ok {
-        return Err(ClientError::Http {
-            status,
-            message: extract_error_message(&body),
-        });
-    }
-    Ok(body)
 }
 
 pub(crate) fn extract_error_message(body: &[u8]) -> String {
-    if let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(body) {
-        for key in ["error", "message"] {
-            if let Some(text) = map.get(key).and_then(Value::as_str) {
-                let trimmed = text.trim();
-                if !trimmed.is_empty() {
-                    return truncate_chars(trimmed, MAX_ERROR_TEXT);
-                }
-            }
-        }
-    }
-    let text = String::from_utf8_lossy(body);
-    truncate_chars(text.trim(), MAX_ERROR_TEXT)
+    let parsed = serde_json::from_slice::<Value>(body).unwrap_or_default();
+    let raw = String::from_utf8_lossy(body);
+    let text = ["error", "message"]
+        .iter()
+        .filter_map(|key| Some(parsed.get(key)?.as_str()?.trim()))
+        .find(|text| !text.is_empty());
+    truncate_chars(text.unwrap_or(raw.trim()), MAX_ERROR_TEXT)
 }
 
 const fn is_optional_endpoint_absent(err: &ClientError) -> bool {
@@ -893,7 +500,11 @@ mod kani_proofs;
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use super::transport::validate_base_url;
     use super::*;
+    use crate::cache::CacheScope;
 
     #[test]
     fn ask_image_paths_encode_plain_names_and_refuse_the_rest() {
@@ -923,10 +534,13 @@ mod tests {
         assert!(validate_base_url("http://user@127.0.0.1:7780").is_err());
         assert!(validate_base_url("http://:pass@127.0.0.1:7780").is_err());
 
-        assert_eq!(safe_segment("drover-ui", "/repos").unwrap(), "drover-ui");
-        assert!(safe_segment("", "/repos").is_err());
-        assert!(safe_segment("../etc", "/repos").is_err());
-        assert!(safe_segment("a/b", "/repos").is_err());
+        assert_eq!(
+            segment_path("/repos", "drover-ui", "/prs").unwrap(),
+            "/repos/drover-ui/prs"
+        );
+        assert!(segment_path("/repos", "", "").is_err());
+        assert!(segment_path("/repos", "../etc", "").is_err());
+        assert!(segment_path("/repos", "a/b", "").is_err());
     }
 
     #[test]

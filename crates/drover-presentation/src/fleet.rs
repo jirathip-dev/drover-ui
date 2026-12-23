@@ -1,23 +1,48 @@
-use super::board::{LaneGroup, classify_lane, pick_queue_entry};
-use super::{Tone, fmt_bytes, fmt_tok_s, queue_key};
+use super::board::{self, LaneGroup, classify_lane, is_active, pick_queue_entry};
+use super::work::{self, Phase};
+use super::{Tone, filled, fmt_bytes, fmt_tok_s, in_repo, queue_key};
 use drover_protocol::icons::{self, Icon};
-use drover_protocol::{BoardSnapshot, IssueStage, LaneInfo, QueueEntry, RecentDoneItem, RepoStatus};
+use drover_protocol::{
+    AskRecord, BoardSnapshot, FleetIssue, IssueStage, LaneInfo, QueueEntry, RecentDoneItem, RepoStatus,
+};
 
 /// A feed can stay open even while snapshot refreshes fail.
 pub const STALE_SECONDS: i64 = 45;
-pub const BAR_CYCLE_MS: u64 = 900;
+pub(super) const BAR_CYCLE_MS: u64 = 900;
 pub const INLINE_SPACE: f32 = 8.0;
 pub const ROW_SPACE: f32 = 12.0;
 pub const SHEET_SPACE: f32 = 16.0;
 
 pub const SUMMARY_LABELS: [&str; 4] = ["Live lanes", "Needs you", "Queued", "Merged · 24h"];
 
+pub(super) fn repos(s: &BoardSnapshot) -> impl Iterator<Item = &RepoStatus> {
+    s.status.iter().flat_map(|status| &status.repos)
+}
+
+fn repo_paused(s: &BoardSnapshot, repo: &str) -> bool {
+    repos(s).any(|r| r.name == repo && r.paused)
+}
+
+pub(super) fn open_ask<'a>(s: &'a BoardSnapshot, repo: &str, n: u64) -> Option<&'a AskRecord> {
+    s.asks
+        .iter()
+        .find(|a| a.is_open() && a.repo == repo && a.issue == Some(n))
+}
+
+fn fleet_issue<'a>(s: &'a BoardSnapshot, repo: &str, n: u64) -> Option<&'a FleetIssue> {
+    s.issues.iter().find(|i| i.repo == repo && i.number == n)
+}
+
+fn blocked(s: &BoardSnapshot, q: &QueueEntry) -> bool {
+    !dependencies(s, q).pending.is_empty()
+}
+
 /// Count each parked or blocked issue once regardless of how many dependencies it has.
 #[must_use]
 pub fn blocked_count(s: &BoardSnapshot) -> usize {
     s.queue
         .iter()
-        .filter(|q| !q.stage.is_terminal() && (q.stage == IssueStage::Parked || !dependencies(s, q).pending.is_empty()))
+        .filter(|q| is_active(q) && (q.stage == IssueStage::Parked || blocked(s, q)))
         .count()
 }
 
@@ -26,21 +51,13 @@ pub fn blocked_count(s: &BoardSnapshot) -> usize {
 pub fn summary(s: &BoardSnapshot) -> [usize; 4] {
     let live = s.lanes.iter().filter(|l| l.is_live()).count();
     let asks = s.asks.iter().filter(|a| a.is_open()).count();
-    let queued = s.stats.as_ref().map_or_else(
+    let (queued, merged) = s.stats.as_ref().map_or_else(
         || {
-            s.queue
-                .iter()
-                .filter(|q| q.stage == IssueStage::Queued && q.lane.is_none())
-                .count()
+            let waiting = |q: &&QueueEntry| q.stage == IssueStage::Queued && q.lane.is_none();
+            let done = board::recent_done_items(&s.recent_done, s.status.as_ref(), &s.events, "", "", 24, s.fetched_at);
+            (s.queue.iter().filter(waiting).count(), done.len())
         },
-        |stats| stats.queued,
-    );
-    let merged = s.stats.as_ref().map_or_else(
-        || {
-            super::board::recent_done_items(&s.recent_done, s.status.as_ref(), &s.events, "", "", 24, s.fetched_at)
-                .len()
-        },
-        |stats| stats.done_today,
+        |stats| (stats.queued, stats.done_today),
     );
     [live, asks, queued, merged]
 }
@@ -56,9 +73,9 @@ pub fn has_work(s: &BoardSnapshot, r: &RepoStatus) -> bool {
                 && i.pr_number.is_some()
                 && !i.stage.is_some_and(IssueStage::is_terminal)
         })
-        || s.queue.iter().any(|q| {
-            q.repo == r.name && !q.stage.is_terminal() && (q.pr_number.is_some() || q.stage == IssueStage::Queued)
-        })
+        || s.queue
+            .iter()
+            .any(|q| q.repo == r.name && is_active(q) && (q.pr_number.is_some() || q.stage == IssueStage::Queued))
         || s.lanes.iter().any(|l| l.repo.as_ref() == Some(&r.name) && l.is_live())
         || s.asks.iter().any(|a| a.repo == r.name && a.is_open())
 }
@@ -74,29 +91,21 @@ pub struct Dependencies {
 #[must_use]
 pub fn dependencies(s: &BoardSnapshot, q: &QueueEntry) -> Dependencies {
     let mut result = Dependencies::default();
-    let reported = q
+    let reported: Vec<u64> = q
         .waiting
         .as_deref()
-        .unwrap_or("")
-        .trim()
-        .strip_prefix("blocked by ")
-        .unwrap_or("")
+        .and_then(|wait| wait.trim().strip_prefix("blocked by "))
+        .unwrap_or_default()
         .split('#')
         .skip(1)
-        .filter_map(|num| num.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u64>().ok())
-        .collect::<Vec<_>>();
-    let extra = reported.iter().filter(|n| !q.blocked_by.contains(n));
-    for &n in q.blocked_by.iter().chain(extra) {
-        let item = pick_queue_entry(&s.queue, &q.repo, n);
-        let bucket = if let Some(active) = item {
-            if active.stage.is_terminal() {
-                &mut result.completed
-            } else {
-                &mut result.pending
-            }
-        } else if done_record(s, &q.repo, n).is_some() {
+        .filter_map(|num| num.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
+        .collect();
+    for &n in q.blocked_by.iter().chain(&reported) {
+        let entry = pick_queue_entry(&s.queue, &q.repo, n);
+        let done = entry.map_or_else(|| done_record(s, &q.repo, n).is_some(), |active| !is_active(active));
+        let bucket = if done {
             &mut result.completed
-        } else if reported.contains(&n) {
+        } else if entry.is_some() || reported.contains(&n) {
             &mut result.pending
         } else {
             &mut result.unknown
@@ -120,12 +129,10 @@ pub fn done_record<'a>(s: &'a BoardSnapshot, repo: &str, n: u64) -> Option<&'a R
 /// Issue title from the fleet, the queue, then the merged record, falling back to its reference.
 #[must_use]
 pub fn issue_title(s: &BoardSnapshot, repo: &str, n: u64) -> String {
-    s.issues
-        .iter()
-        .find(|i| i.repo == repo && i.number == n)
+    fleet_issue(s, repo, n)
         .map(|i| i.title.clone())
-        .or_else(|| pick_queue_entry(&s.queue, repo, n).and_then(|q| q.title.clone()))
-        .or_else(|| done_record(s, repo, n).and_then(|d| d.title.clone()))
+        .or_else(|| pick_queue_entry(&s.queue, repo, n)?.title.clone())
+        .or_else(|| done_record(s, repo, n)?.title.clone())
         .unwrap_or_else(|| queue_key(repo, n))
 }
 
@@ -134,13 +141,8 @@ pub fn issue_title(s: &BoardSnapshot, repo: &str, n: u64) -> String {
 pub fn issue_pr(s: &BoardSnapshot, repo: &str, n: u64) -> Option<u64> {
     pick_queue_entry(&s.queue, repo, n)
         .and_then(|q| q.pr_number)
-        .or_else(|| {
-            s.issues
-                .iter()
-                .find(|i| i.repo == repo && i.number == n)
-                .and_then(|i| i.pr_number)
-        })
-        .or_else(|| done_record(s, repo, n).and_then(|d| d.pr_number))
+        .or_else(|| fleet_issue(s, repo, n)?.pr_number)
+        .or_else(|| done_record(s, repo, n)?.pr_number)
 }
 
 #[must_use]
@@ -161,9 +163,7 @@ pub fn wait_reason(q: &QueueEntry) -> Option<&str> {
 
 #[must_use]
 pub fn pr_wait(s: &BoardSnapshot, q: &QueueEntry) -> bool {
-    q.pr_number.is_some()
-        && !q.stage.is_terminal()
-        && (q.pr_draft || wait_reason(q).is_some() || !dependencies(s, q).pending.is_empty())
+    q.pr_number.is_some() && is_active(q) && (q.pr_draft || wait_reason(q).is_some() || blocked(s, q))
 }
 
 pub(super) fn running_checks(text: &str) -> bool {
@@ -176,13 +176,8 @@ pub fn active_check(s: &BoardSnapshot, q: &QueueEntry, fresh: bool) -> bool {
     if !fresh
         || q.stage != IssueStage::Checking
         || q.pr_draft
-        || s.asks
-            .iter()
-            .any(|a| a.repo == q.repo && a.issue == Some(q.issue) && a.is_open())
-        || s.status
-            .iter()
-            .flat_map(|status| &status.repos)
-            .any(|r| r.paused && r.name == q.repo)
+        || open_ask(s, &q.repo, q.issue).is_some()
+        || repo_paused(s, &q.repo)
     {
         return false;
     }
@@ -214,10 +209,14 @@ impl LaneField {
         }
     }
 
+    fn muted(label: String) -> Self {
+        Self::new(label, Tone::Muted, None)
+    }
+
     fn resource(label: String) -> Self {
         Self {
             detail_only: true,
-            ..Self::new(label, Tone::Muted, None)
+            ..Self::muted(label)
         }
     }
 }
@@ -225,7 +224,7 @@ impl LaneField {
 /// Names and tones are carried together. Output never depends on badge order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaneRow {
-    pub phase: super::work::Phase,
+    pub phase: Phase,
     pub title: String,
     pub reference: String,
     pub state: String,
@@ -248,57 +247,54 @@ pub fn job_moving(s: &BoardSnapshot, active_lane: Option<&str>, fresh: bool) -> 
 pub fn lane_row(s: &BoardSnapshot, lane: &LaneInfo, fresh: bool) -> LaneRow {
     let target = lane.repo.as_deref().zip(lane.issue);
     let q = target.and_then(|(r, n)| pick_queue_entry(&s.queue, r, n));
-    let issue = target.and_then(|(r, n)| s.issues.iter().find(|i| i.repo == r && i.number == n));
-    let ask = target.and_then(|(r, n)| s.asks.iter().find(|a| a.is_open() && a.repo == r && a.issue == Some(n)));
-    let paused = lane.repo.as_deref().is_some_and(|r| {
-        s.status
-            .iter()
-            .flat_map(|st| &st.repos)
-            .any(|rep| rep.name == r && rep.paused)
-    });
+    let issue = target.and_then(|(r, n)| fleet_issue(s, r, n));
+    let ask = target.and_then(|(r, n)| open_ask(s, r, n));
     let group = classify_lane(lane, q, ask.is_some());
-    let held = super::board::lane_hold(q);
-    let reason = ask.map(|a| a.question.clone()).or_else(|| held.map(str::to_owned));
-    let phase = super::work::lane_phase(lane, q);
-    let moving = fresh
-        && phase.cycle_ms > 0
-        && !paused
-        && lane.exit.is_none()
-        && group != LaneGroup::Needs
-        && reason.is_none()
-        && matches!(lane.state.as_str(), "running" | "working")
-        && q.is_none_or(|entry| !entry.stage.is_terminal() && entry.stage != IssueStage::Parked);
-    let details = lane_details(lane, q);
+    let reason = ask
+        .map(|a| a.question.as_str())
+        .or_else(|| board::lane_hold(q))
+        .map(str::to_owned);
+    let phase = work::lane_phase(lane, q);
+    let needs = group == LaneGroup::Needs;
+    let job = || {
+        s.jobs
+            .iter()
+            .flatten()
+            .find(|j| j.active_lane.as_ref() == Some(&lane.name))
+    };
+    let title = filled(
+        issue
+            .map(|i| i.title.as_str())
+            .or_else(|| q.and_then(|entry| entry.title.as_deref())),
+    );
     LaneRow {
         phase,
-        title: issue
-            .map(|i| i.title.as_str())
-            .or_else(|| q.and_then(|entry| entry.title.as_deref()))
-            .filter(|t| !t.is_empty())
-            .or_else(|| {
-                s.jobs
-                    .iter()
-                    .flatten()
-                    .find(|j| j.active_lane.as_ref() == Some(&lane.name))
-                    .map(|j| j.job.as_str())
-            })
-            .unwrap_or_else(|| if target.is_some() { "" } else { &lane.name })
+        title: title
+            .or_else(|| job().map(|j| j.job.as_str()))
+            .unwrap_or(if target.is_some() { "" } else { &lane.name })
             .to_owned(),
         reference: target.map_or_else(|| lane.repo.clone().unwrap_or_default(), |(r, n)| queue_key(r, n)),
-        state: if group == LaneGroup::Needs && reason.is_some() {
+        state: if needs && reason.is_some() {
             "Waiting".into()
         } else {
             lane.state.replace('-', " ")
         },
-        tone: if group == LaneGroup::Needs {
+        tone: if needs {
             Tone::Warn
         } else {
-            super::board::lane_state_tone(&lane.state)
+            board::lane_state_tone(&lane.state)
         },
         group,
-        moving,
+        moving: fresh
+            && phase.cycle_ms > 0
+            && !lane.repo.as_deref().is_some_and(|r| repo_paused(s, r))
+            && lane.exit.is_none()
+            && !needs
+            && reason.is_none()
+            && matches!(lane.state.as_str(), "running" | "working")
+            && q.is_none_or(|entry| is_active(entry) && entry.stage != IssueStage::Parked),
         reason,
-        details,
+        details: lane_details(lane, q),
     }
 }
 
@@ -313,59 +309,46 @@ pub fn lane_pr<'a>(lane: &LaneInfo, q: Option<&'a QueueEntry>) -> Option<(u64, O
 }
 
 fn lane_details(lane: &LaneInfo, q: Option<&QueueEntry>) -> Vec<LaneField> {
-    let mut details = Vec::new();
-    let role = match lane.role.as_deref() {
-        Some("arch") => "architect",
-        Some("rev") => "review",
-        Some(r) => r,
-        None => "",
+    let role = match lane.role.as_deref().unwrap_or_default() {
+        "arch" => "architect",
+        "rev" => "review",
+        role => role,
     };
-    if !role.is_empty() {
-        details.push(LaneField::new(role.into(), super::work::phase(role).tone, None));
-    }
-    if let Some(stage) = q.map(|v| v.stage.as_str()).filter(|stage| *stage != role) {
-        details.push(LaneField {
-            detail_only: !role.is_empty(),
-            ..LaneField::new(stage.into(), super::work::phase(stage).tone, None)
-        });
-    }
-    if let Some((pr, _)) = lane_pr(lane, q) {
-        details.push(LaneField::new(format!("PR #{pr}"), Tone::Accent, Some(Icon::Pull)));
-    }
+    let stage = q.map(|entry| entry.stage.as_str()).filter(|stage| *stage != role);
     let account = lane.account.as_deref().unwrap_or_default().trim();
-    let provider = super::provider_short(lane.acp.as_deref().unwrap_or_default().trim());
-    let identity = match (provider, account) {
+    let acp = lane.acp.as_deref().unwrap_or_default();
+    let identity = match (super::provider_short(acp.trim()), account) {
         (_, s) if s.contains('/') => s.to_owned(),
         ("", s) | (s, "") => s.to_owned(),
         (p, a) => format!("{p}/{a}"),
     };
-    if !identity.is_empty() {
-        let glyph = icons::provider(lane.acp.as_deref().filter(|p| !p.is_empty()).unwrap_or(&identity));
-        details.push(LaneField::new(identity, Tone::Muted, Some(glyph)));
-    }
-    if let Some(model) = &lane.model {
-        details.push(LaneField::new(model.clone(), Tone::Muted, None));
-    }
-    if let Some(effort) = lane.effort.as_ref().filter(|s| !s.is_empty()) {
-        details.push(LaneField::new(effort.clone(), Tone::Muted, None));
-    }
-    if let Some(tok) = lane.tok_s.filter(|&tok| tok > 0) {
-        details.push(LaneField::new(fmt_tok_s(tok), Tone::Muted, None));
-    }
-    if let Some(rss) = lane.rss_bytes.filter(|&rss| rss > 0) {
-        details.push(LaneField::resource(fmt_bytes(rss)));
-    }
-    if let Some(cpu) = lane.cpu_pct {
-        details.push(LaneField::resource(format!("{cpu}% CPU")));
-    }
-    if let Some(code) = lane.exit {
-        details.push(LaneField::new(
-            format!("Exit {code}"),
-            if code == 0 { Tone::Ok } else { Tone::Bad },
-            None,
-        ));
-    }
-    details
+    let glyph = icons::provider(if acp.is_empty() { &identity } else { acp });
+    let phased = |name: &str| LaneField::new(name.to_owned(), work::phase(name).tone, None);
+    [
+        (!role.is_empty()).then(|| phased(role)),
+        stage.map(|stage| LaneField {
+            detail_only: !role.is_empty(),
+            ..phased(stage)
+        }),
+        lane_pr(lane, q).map(|(pr, _)| LaneField::new(format!("PR #{pr}"), Tone::Accent, Some(Icon::Pull))),
+        (!identity.is_empty()).then(|| LaneField::new(identity, Tone::Muted, Some(glyph))),
+        lane.model.clone().map(LaneField::muted),
+        filled(lane.effort.as_deref()).map(|effort| LaneField::muted(effort.to_owned())),
+        lane.tok_s
+            .filter(|&tok| tok > 0)
+            .map(|tok| LaneField::muted(fmt_tok_s(tok))),
+        lane.rss_bytes
+            .filter(|&rss| rss > 0)
+            .map(|rss| LaneField::resource(fmt_bytes(rss))),
+        lane.cpu_pct.map(|cpu| LaneField::resource(format!("{cpu}% CPU"))),
+        lane.exit.map(|code| {
+            let tone = if code == 0 { Tone::Ok } else { Tone::Bad };
+            LaneField::new(format!("Exit {code}"), tone, None)
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// Tracking and draft status are separate. A reference alone does not prove that linking is safe.
@@ -406,55 +389,44 @@ fn link_hold(s: &BoardSnapshot, repo: &str, issue: Option<u64>) -> Option<String
         return Some(format!("Lane active for #{n}"));
     }
     let q = pick_queue_entry(&s.queue, repo, n)?;
-    if let Some(wait) = &q.waiting {
-        return Some(wait.clone());
-    }
-    if q.stage != IssueStage::Queued || q.lane.is_some() || q.pr_number.is_some() || !q.blocked_by.is_empty() {
-        return Some(format!("Issue #{n} already assigned or held"));
-    }
-    None
+    let taken = q.stage != IssueStage::Queued || q.lane.is_some() || q.pr_number.is_some() || !q.blocked_by.is_empty();
+    q.waiting
+        .clone()
+        .or_else(|| taken.then(|| format!("Issue #{n} already assigned or held")))
 }
 
 #[must_use]
 pub fn pull_rows(s: &BoardSnapshot) -> Vec<PullRow> {
-    let mut rows = Vec::new();
-    for r in s.status.iter().flat_map(|status| &status.repos) {
-        for pr in &r.external_prs {
-            if s.queue
-                .iter()
-                .any(|q| q.repo == r.name && q.pr_number == Some(pr.number) && !q.stage.is_terminal())
-            {
-                continue;
-            }
-            rows.push(PullRow {
-                repo: r.name.clone(),
-                number: pr.number,
-                issue: pr.issue,
-                title: pr.title.clone(),
-                branch: pr.head_branch.clone(),
-                url: pr.url.clone(),
-                draft: pr.draft,
-                tracked: false,
-                hold: link_hold(s, &r.name, pr.issue),
-            });
-        }
-    }
-    for q in s.queue.iter().filter(|q| q.pr_draft && !q.stage.is_terminal()) {
-        if let Some(number) = q.pr_number {
-            rows.push(PullRow {
-                repo: q.repo.clone(),
-                number,
-                issue: Some(q.issue),
-                title: q.title.clone().unwrap_or_default(),
-                branch: String::new(),
-                url: q.pr_url.clone().unwrap_or_default(),
-                draft: true,
-                tracked: true,
-                hold: q.waiting.clone(),
-            });
-        }
-    }
-    rows
+    let queued = || s.queue.iter().filter(|q| is_active(q));
+    let external = repos(s).flat_map(|r| {
+        let untracked = move |number| !queued().any(|q| q.repo == r.name && q.pr_number == Some(number));
+        let prs = r.external_prs.iter().filter(move |pr| untracked(pr.number));
+        prs.map(move |pr| PullRow {
+            repo: r.name.clone(),
+            number: pr.number,
+            issue: pr.issue,
+            title: pr.title.clone(),
+            branch: pr.head_branch.clone(),
+            url: pr.url.clone(),
+            draft: pr.draft,
+            tracked: false,
+            hold: link_hold(s, &r.name, pr.issue),
+        })
+    });
+    let drafts = queued().filter(|q| q.pr_draft).filter_map(|q| {
+        Some(PullRow {
+            repo: q.repo.clone(),
+            number: q.pr_number?,
+            issue: Some(q.issue),
+            title: q.title.clone().unwrap_or_default(),
+            branch: String::new(),
+            url: q.pr_url.clone().unwrap_or_default(),
+            draft: true,
+            tracked: true,
+            hold: q.waiting.clone(),
+        })
+    });
+    external.chain(drafts).collect()
 }
 
 /// Directed prerequisite → dependent edges, scoped by repository.
@@ -468,7 +440,7 @@ pub struct Edge {
 pub fn edges(s: &BoardSnapshot, repo: &str) -> Vec<Edge> {
     s.queue
         .iter()
-        .filter(|q| !q.stage.is_terminal() && (repo.is_empty() || repo == q.repo))
+        .filter(|q| is_active(q) && in_repo(repo, &q.repo))
         .flat_map(|q| {
             dependencies(s, q)
                 .pending

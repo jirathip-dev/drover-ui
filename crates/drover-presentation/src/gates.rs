@@ -57,19 +57,13 @@ pub fn parse(raw: &str) -> GateReport {
             line.clone_into(&mut summary);
         }
     }
-    if let Some((_, tail)) = summary.split_once("failed: ") {
-        for name in tail
-            .split(" · ")
-            .next()
-            .unwrap_or_default()
-            .split(',')
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-        {
-            if let Some(g) = result(&format!("FAIL {name}")) {
-                latest.insert(g.name.clone(), g);
-            }
-        }
+    let failed = summary.split_once("failed: ").map_or("", |(_, tail)| tail);
+    let failed = failed.split(" · ").next().unwrap_or_default();
+    for g in failed
+        .split(',')
+        .filter_map(|name| result(&format!("FAIL {}", name.trim())))
+    {
+        latest.insert(g.name.clone(), g);
     }
     let mut gates = latest.into_values().collect::<Vec<_>>();
     gates.sort_by_key(|v| (v.tone != Tone::Bad, v.status == "skip", v.status == "cached"));

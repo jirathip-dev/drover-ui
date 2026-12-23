@@ -1,4 +1,4 @@
-use super::{App, Duration, spawn_local, writing};
+use super::{App, every, spawn_local, writing};
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
@@ -28,21 +28,15 @@ fn update(a: App, id: &str) {
         return;
     };
     let key = format!("drover.reloads:{id}");
-    let attempts = store
-        .get_item(&key)
-        .ok()
-        .flatten()
-        .and_then(|v| v.parse::<u8>().ok())
-        .unwrap_or_default();
+    let saved = store.get_item(&key).ok().flatten();
+    let attempts = saved.and_then(|v| v.parse::<u8>().ok()).unwrap_or_default();
     if attempts < 3
         && !writing()
-        && a.sheet.with_untracked(Option::is_none)
-        && a.options().gallery.with_untracked(Option::is_none)
-        && a.options()
-            .drafts
-            .with_untracked(|items| items.values().all(String::is_empty))
+        && a.sheets.with_untracked(Vec::is_empty)
+        && a.gallery.with_untracked(Option::is_none)
+        && a.drafts.with_untracked(|items| items.values().all(String::is_empty))
         && !a.request.get_untracked()
-        && a.options().submitting.get_untracked() == 0
+        && a.submitting.get_untracked() == 0
         && store.set_item(&key, &(attempts + 1).to_string()).is_ok()
     {
         drop(window().location().reload());
@@ -52,19 +46,13 @@ pub(super) fn observe(a: App, channel: usize, marker: Option<&str>) {
     let Some(id) = marker.map(str::trim).filter(|id| !id.is_empty() && id.len() <= 128) else {
         return;
     };
-    let ids = a.options().build_ids;
-    let known = ids.with_untracked(|values| values.get(channel).cloned().flatten());
-    match known {
-        Some(previous) if previous != id && !a.options().new_build.get_untracked() => {
-            a.options().new_build.set(true);
-            update(a, id);
-        }
-        None => ids.update(|v| {
-            if let Some(slot) = v.get_mut(channel) {
-                *slot = Some(id.to_owned());
-            }
-        }),
-        _ => {}
+    let changed = a.build_ids.try_update(|ids| {
+        let slot = ids.get_mut(channel)?;
+        Some(slot.get_or_insert_with(|| id.to_owned()) != id)
+    });
+    if changed.flatten().unwrap_or_default() && !a.new_build.get_untracked() {
+        a.new_build.set(true);
+        update(a, id);
     }
 }
 
@@ -74,22 +62,14 @@ pub(super) fn listen(a: App) {
         return;
     }
     let check = move || {
-        if document().hidden() {
-            return;
-        }
         spawn_local(async move {
-            if let Some(id) = fingerprint().await
-                && !a.board.is_disposed()
-            {
+            if let Some(id) = fingerprint().await {
                 observe(a, 2, Some(&id));
             }
         });
     };
-    check();
-    let timer = set_interval_with_handle(check, Duration::from_secs(secs)).ok();
-    on_cleanup(move || {
-        if let Some(t) = timer {
-            t.clear();
-        }
-    });
+    if !document().hidden() {
+        check();
+    }
+    every(secs, check);
 }

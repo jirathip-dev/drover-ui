@@ -18,6 +18,7 @@ paths = [
     "crates/drover-client/src/cache.rs",
     "crates/drover-client/src/client.rs",
     "crates/drover-client/src/error.rs",
+    "crates/drover-client/src/http_native.rs",
     "crates/drover-client/src/stream.rs",
     "crates/drover-protocol/src/icons.rs",
     "crates/drover-protocol/src/models.rs",

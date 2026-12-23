@@ -1,8 +1,8 @@
 mod gate;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use drover_client::{BoardState, DroverClient, SnapshotCache, WatchOptions, watch_board};
+use drover_client::{BoardStore, WatchOptions};
 use tokio::task::AbortHandle;
 
 use crate::error::FfiError;
@@ -49,16 +49,14 @@ impl Drop for Subscription {
 
 impl Subscription {
     pub(crate) fn start(
-        client: DroverClient,
-        state: Arc<Mutex<BoardState>>,
-        cache: Option<SnapshotCache>,
+        store: Arc<BoardStore>,
         options: WatchOptions,
         listener: Arc<dyn BoardListener>,
     ) -> Result<Arc<Self>, FfiError> {
         let gate = Gate::new(listener);
-        let task = runtime::spawn(watch_board(client, state, cache, options, gate.clone()))?;
+        let (sink, watch) = (gate.clone(), gate.clone());
+        let task = runtime::spawn(async move { store.watch(move || options, &*sink).await })?;
         let abort = task.abort_handle();
-        let watch = gate.clone();
         runtime::spawn(async move {
             if task.await.is_err_and(|err| err.is_panic()) {
                 watch.notify_panic("the board stream stopped after a panic".to_owned());
@@ -73,7 +71,7 @@ impl Subscription {
 mod tests {
     use std::time::Duration;
 
-    use drover_client::ClientConfig;
+    use drover_client::{ClientConfig, DroverClient};
 
     use super::*;
 
@@ -95,7 +93,7 @@ mod tests {
             done_hours: 24,
             events_limit: 10,
         };
-        let sub = Subscription::start(client, Arc::default(), None, options, Arc::new(Silent)).unwrap();
+        let sub = Subscription::start(BoardStore::open(client, None), options, Arc::new(Silent)).unwrap();
         assert!(!sub.is_finished());
         let task = sub.task.clone();
         drop(sub);

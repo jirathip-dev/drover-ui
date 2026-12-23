@@ -70,7 +70,7 @@ test("adapters reject appearance and behavioral drift",()=>{
     ["Views/QueueLinks.swift","queueRails(","legacyPairs(",/queueRails/],
     ["Views/JobsSheet.swift",".boardSheet(item: $model.selectedJob, model: model)",".sheet(item: $model.selectedJob)",/must use boardSheet/],
     ["Views/BoardSheet.swift","content().modifier(SheetNotice(model: model))","content()",/Swift sheets must show notices/],
-    ["ui/sheets.rs","ToastPlace::Sheet, palette","ToastPlace::Board, palette",/GPUI sheets must show notices/],
+    ["ui/sheets.rs","self.toast(ToastPlace::Sheet)","self.toast(ToastPlace::Board)",/GPUI sheets must show notices/],
     ["web/queue.rs","work::queue_status(","local_queue(",/work::queue_status/],
     ["src/web/sheets/issue.rs","work::checks(","other_checks(",/work::checks/],
     ["ui/shell.rs","use ",'.child("drover")\nuse ',/repeats the launcher/]

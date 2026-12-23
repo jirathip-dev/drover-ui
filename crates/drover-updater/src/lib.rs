@@ -8,6 +8,7 @@ mod updater_tests;
 
 pub use updater::{
     AvailableUpdate, BuildInfo, CheckOutcome, InstallStage, NO_UPDATE_CHECK_ENV, UpdateState, UpdaterConfig,
-    acknowledge_startup_if_pending, check_for_update, install_and_relaunch_update, map_check_outcome,
-    recover_interrupted_swaps, running_app_bundle_path, should_run_startup_update_check,
+    check_for_update, install_and_relaunch_update, map_check_outcome, running_app_bundle_path,
+    should_run_startup_update_check,
 };
+pub use updater_swap::{acknowledge_startup_if_pending, recover_interrupted_swaps};

@@ -1,9 +1,10 @@
 uniffi::setup_scaffolding!();
 
+#[macro_use]
+pub mod models;
 pub mod client;
 pub mod error;
 pub mod links;
-pub mod models;
 pub mod presentation;
 pub mod sse;
 pub mod stream;

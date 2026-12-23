@@ -35,8 +35,9 @@ impl SseFrame {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum LineState {
+    #[default]
     Start,
     Comment,
     Field,
@@ -44,7 +45,7 @@ enum LineState {
 }
 
 /// Incremental SSE byte-stream parser.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 pub struct SseParser {
     buffer: Vec<u8>,
@@ -69,15 +70,9 @@ impl SseParser {
     #[must_use]
     pub fn with_limit(last_id: &str, limit: usize) -> Self {
         Self {
-            buffer: Vec::new(),
-            event: String::new(),
-            data: Vec::new(),
             id: last_id.to_owned(),
-            after_cr: false,
             limit,
-            size: 0,
-            line_state: LineState::Start,
-            broken: false,
+            ..Self::default()
         }
     }
 
@@ -94,35 +89,25 @@ impl SseParser {
         frames
     }
 
-    pub(crate) fn feed_into(&mut self, chunk: &[u8], frames: &mut Vec<SseFrame>) {
-        let mut rest = chunk;
+    pub(crate) fn feed_into(&mut self, mut rest: &[u8], frames: &mut Vec<SseFrame>) {
         while !rest.is_empty() {
-            if self.after_cr {
-                self.after_cr = false;
-                if let Some(after_lf) = rest.strip_prefix(b"\n") {
-                    rest = after_lf;
-                    continue;
-                }
+            if std::mem::take(&mut self.after_cr)
+                && let Some(after_lf) = rest.strip_prefix(b"\n")
+            {
+                rest = after_lf;
+                continue;
             }
-            let (seg, after_seg) = rest
-                .iter()
-                .position(|&b| b == b'\n' || b == b'\r')
-                .and_then(|idx| rest.split_at_checked(idx))
-                .unwrap_or((rest, b""));
-            if !seg.is_empty() {
-                self.consume_segment(seg);
+            let end = rest.iter().position(|b| matches!(b, b'\n' | b'\r'));
+            let (segment, tail) = rest.split_at_checked(end.unwrap_or(rest.len())).unwrap_or((rest, b""));
+            if !segment.is_empty() {
+                self.consume_segment(segment);
             }
-            if let Some((&delim, tail)) = after_seg.split_first() {
-                if delim == b'\r' {
-                    self.after_cr = true;
-                }
-                if let Some(frame) = self.finish_line() {
-                    frames.push(frame);
-                }
-                rest = tail;
-            } else {
+            let Some((&delimiter, tail)) = tail.split_first() else {
                 break;
-            }
+            };
+            self.after_cr = delimiter == b'\r';
+            frames.extend(self.finish_line());
+            rest = tail;
         }
     }
 
@@ -131,46 +116,33 @@ impl SseParser {
         self.feed(chunk).into_iter().map(SseFrame::into_event).collect()
     }
 
-    fn consume_segment(&mut self, seg: &[u8]) {
+    fn consume_segment(&mut self, segment: &[u8]) {
+        let starts = self.line_state == LineState::Start;
         match self.line_state {
-            LineState::Start => {
-                if seg.first().copied() == Some(b':') {
-                    self.line_state = LineState::Comment;
-                } else if self.broken || seg.len() > self.limit {
+            LineState::Comment | LineState::Overlong => {}
+            LineState::Start if segment.starts_with(b":") => self.line_state = LineState::Comment,
+            LineState::Start | LineState::Field => {
+                if (starts && self.broken) || segment.len() > self.limit.saturating_sub(self.buffer.len()) {
                     self.mark_broken();
                     self.line_state = LineState::Overlong;
                 } else {
-                    self.buffer.extend_from_slice(seg);
+                    self.buffer.extend_from_slice(segment);
                     self.line_state = LineState::Field;
                 }
             }
-            LineState::Field => {
-                if seg.len() > self.limit.saturating_sub(self.buffer.len()) {
-                    self.mark_broken();
-                    self.line_state = LineState::Overlong;
-                } else {
-                    self.buffer.extend_from_slice(seg);
-                }
-            }
-            LineState::Comment | LineState::Overlong => {}
         }
     }
 
     fn finish_line(&mut self) -> Option<SseFrame> {
-        match std::mem::replace(&mut self.line_state, LineState::Start) {
-            LineState::Start => self.finish_frame(),
-            LineState::Comment | LineState::Overlong => None,
+        match std::mem::take(&mut self.line_state) {
+            LineState::Start => return self.finish_frame(),
+            LineState::Comment | LineState::Overlong => {}
             LineState::Field => {
-                let mut line_buf = std::mem::take(&mut self.buffer);
-                {
-                    let line = String::from_utf8_lossy(&line_buf);
-                    self.handle_field_line(&line);
-                }
-                line_buf.clear();
-                self.buffer = line_buf;
-                None
+                let line = std::mem::take(&mut self.buffer);
+                self.handle_field_line(&String::from_utf8_lossy(&line));
             }
         }
+        None
     }
 
     fn finish_frame(&mut self) -> Option<SseFrame> {

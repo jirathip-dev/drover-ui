@@ -74,17 +74,14 @@ impl From<serde_json::Error> for ClientError {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn is_offline_error(err: &(dyn std::error::Error + 'static)) -> bool {
-    let mut current = Some(err);
-    while let Some(source) = current {
-        if let Some(io) = source.downcast_ref::<std::io::Error>() {
-            return matches!(
+    std::iter::successors(Some(err), |err| err.source())
+        .find_map(|err| err.downcast_ref::<std::io::Error>())
+        .is_some_and(|io| {
+            matches!(
                 io.kind(),
                 std::io::ErrorKind::NetworkUnreachable | std::io::ErrorKind::NetworkDown
-            );
-        }
-        current = source.source();
-    }
-    false
+            )
+        })
 }
 
 #[cfg(kani)]

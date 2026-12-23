@@ -1,429 +1,273 @@
 use drover_client::{AskRecord, ConnectionState, icons::Icon};
 use gpui::prelude::*;
-use gpui::{Context, Div, div, px};
+use gpui::{Div, FontWeight, Stateful, div, px};
 
 use crate::model::config::Tab;
-use crate::model::controller::{ActiveSheet, ToastPlace};
+use crate::model::controller::{ActiveSheet, InputTarget, ToastPlace};
 use crate::model::fmt::{
     ApprovalVerb, AskOptionPick, Tone, approval_choice, approval_extra_options, approval_verb_label, ask_option_picks,
-    fmt_age, is_approval_ask, now_unix_secs,
+    fmt_age, is_approval_ask,
 };
-use crate::model::theme::Palette;
+use crate::model::updater::UpdateState;
 
-use super::DroverApp;
-use super::input::{FieldState, InputTarget, text_field_box_with_state};
-use super::style::{between, bracket_btn, btn, col, glyph, hsla, muted, pill, row, tone_hsla, toned, tool, wrap_row};
+use super::style::{Layout, Ui, between, col, glyph, hsla, row, txt, wrap_row};
 
-pub(crate) fn render_header(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let (dot_tone, conn_label) = match app.ui.board.connection {
-        ConnectionState::Live => (Tone::Ok, "live"),
-        ConnectionState::Connecting => (Tone::Warn, "connecting"),
-        ConnectionState::Reconnecting => (Tone::Warn, "reconnecting"),
-        ConnectionState::Offline => (Tone::Bad, "offline"),
-        ConnectionState::Disconnected => (Tone::Bad, "disconnected"),
-    };
-
-    between(10.0)
-        .w_full()
-        .px(px(14.0))
-        .py(px(8.0))
-        .bg(hsla(palette.bg))
-        .border_b_1()
-        .border_color(hsla(palette.line))
-        .child(render_nav(app, palette, cx))
-        .child(
-            row(6.0)
-                .child(
-                    btn("fleet-status", format!("● {conn_label}"), palette, Some(dot_tone))
-                        .aria_label("Fleet status, limits and quotas")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.ui.open_sheet(ActiveSheet::Limits {
-                                signed_out_expanded: std::collections::HashSet::new(),
-                            });
-                            cx.notify();
-                        })),
-                )
-                .when(!app.ui.board.open_asks().is_empty(), |r| {
-                    r.child(
-                        btn(
-                            "open-asks",
-                            format!("{} needs you", app.ui.board.open_asks().len()),
-                            palette,
-                            Some(Tone::Warn),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.ui.open_sheet(ActiveSheet::Requests);
-                            cx.notify();
-                        })),
-                    )
+impl Ui<'_> {
+    pub(super) fn header(self) -> Div {
+        let (tone, label) = match self.s.board.connection {
+            ConnectionState::Live => (Tone::Ok, "live"),
+            ConnectionState::Connecting => (Tone::Warn, "connecting"),
+            ConnectionState::Reconnecting => (Tone::Warn, "reconnecting"),
+            ConnectionState::Offline => (Tone::Bad, "offline"),
+            ConnectionState::Disconnected => (Tone::Bad, "disconnected"),
+        };
+        let status = self.btn("fleet-status", format!("● {label}"), tone, |app, _| {
+            app.ui.open_sheet(ActiveSheet::limits());
+        });
+        let asks = self.s.board.open_asks().len();
+        let refresh = self.tool("hdr-refresh", Icon::Refresh, "Refresh", |app, _| {
+            if !app.ui.loading {
+                app.ui.loading = true;
+                app.backend.refresh();
+            }
+        });
+        let actions = row(6.0)
+            .children(self.update_pill())
+            .children(self.setup_badge())
+            .child(refresh.opacity(if self.s.loading { 0.45 } else { 1.0 }))
+            .child(self.tool("hdr-settings", Icon::Settings, "Settings", |app, _| {
+                app.ui.open_settings_sheet();
+            }));
+        let right = row(6.0)
+            .child(status.aria_label("Fleet status, limits and quotas"))
+            .children((asks > 0).then(|| {
+                self.btn("open-asks", format!("{asks} needs you"), Tone::Warn, |app, _| {
+                    app.ui.open_sheet(ActiveSheet::Requests);
                 })
-                .child(render_header_actions(app, palette, cx)),
-        )
-}
-
-fn render_header_update_pill(
-    app: &DroverApp,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> Option<gpui::Stateful<Div>> {
-    use crate::model::updater::UpdateState;
-    let (label, tone) = match &app.ui.update {
-        UpdateState::Available(u) => (format!("update {}", u.tag), Tone::Accent),
-        UpdateState::Installing { stage, .. } => (format!("update: {}", stage.label()), Tone::Warn),
-        UpdateState::Restarting { .. } => ("relaunching…".to_owned(), Tone::Ok),
-        _ => return None,
-    };
-    Some(
-        bracket_btn("hdr-update", label, palette, true, Some(tone), false).on_click(cx.listener(|this, _, _, cx| {
-            this.ui.open_settings_sheet();
-            cx.notify();
-        })),
-    )
-}
-
-fn render_header_actions(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    row(6.0)
-        .when_some(render_header_update_pill(app, palette, cx), ParentElement::child)
-        .when_some(
-            super::queue::render_setup_badge("header-setup", app, palette, cx),
-            Div::child,
-        )
-        .child(
-            tool("hdr-refresh", Icon::Refresh, "Refresh", palette)
-                .opacity(if app.ui.loading { 0.45 } else { 1.0 })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if !this.ui.loading {
-                        this.ui.loading = true;
-                        this.backend.refresh();
-                        cx.notify();
-                    }
-                })),
-        )
-        .child(
-            tool("hdr-settings", Icon::Settings, "Settings", palette).on_click(cx.listener(|this, _, _, cx| {
-                this.ui.open_settings_sheet();
-                cx.notify();
-            })),
-        )
-}
-
-pub(crate) fn render_banners(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let mut stack = col(0.0);
-    if app.ui.loading || app.ui.board.stale || app.ui.board.last_error.is_some() {
-        let strip = row(10.0)
+            }))
+            .child(actions);
+        between(10.0)
             .w_full()
-            .px(px(14.0))
-            .py(px(4.0))
-            .bg(hsla(palette.card))
-            .border_b_1()
-            .border_color(hsla(palette.line))
-            .when(app.ui.loading, |r| r.child(muted("↻ loading…", 11.0, palette)))
-            .when(app.ui.board.stale, |r| {
-                r.child(toned("showing cached / stale snapshot", 11.0, Tone::Warn, palette))
-            })
-            .when_some(app.ui.board.last_error.clone(), |r, err| {
-                r.child(toned(err, 11.0, Tone::Bad, palette))
-            });
-        stack = stack.child(strip);
+            .pad(14., 8.)
+            .bg(hsla(self.p.bg))
+            .rule(self.p.line)
+            .child(self.nav())
+            .child(right)
     }
-    stack.when_some(render_toast(app, ToastPlace::Board, palette, cx), Div::child)
-}
 
-pub(crate) fn render_toast(
-    app: &DroverApp,
-    place: ToastPlace,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> Option<Div> {
-    let toast = app.ui.toast_at(place)?;
-    Some(
-        between(8.0)
-            .w_full()
-            .px(px(14.0))
-            .py(px(6.0))
-            .bg(hsla(palette.card))
-            .border_b_1()
-            .border_color(tone_hsla(palette, toast.tone))
-            .child(
-                toned(toast.message.clone(), 12.0, toast.tone, palette)
-                    .flex_1()
-                    .min_w(px(0.0)),
-            )
-            .child(
-                btn("toast-dismiss", "×", palette, Some(Tone::Muted)).on_click(cx.listener(|this, _, _, cx| {
-                    this.ui.toast = None;
-                    cx.notify();
-                })),
-            ),
-    )
-}
-
-pub(crate) fn render_asks_banner(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Option<Div> {
-    let now = now_unix_secs();
-    let open = app.ui.board.open_asks();
-    if open.is_empty() {
-        return None;
+    fn update_pill(self) -> Option<Stateful<Div>> {
+        let (label, tone) = match &self.s.update {
+            UpdateState::Available(u) => (format!("update {}", u.tag), Tone::Accent),
+            UpdateState::Installing { stage, .. } => (format!("update: {}", stage.label()), Tone::Warn),
+            UpdateState::Restarting { .. } => ("relaunching…".to_owned(), Tone::Ok),
+            _ => return None,
+        };
+        Some(self.toggle("hdr-update", label, tone, [true, false], |app, _| {
+            app.ui.open_settings_sheet();
+        }))
     }
-    let (snoozed, visible): (Vec<_>, Vec<_>) = open.into_iter().partition(|a| app.ui.is_ask_snoozed(&a.id, now));
-    let mut box_col = col(8.0)
-        .pb(px(10.0))
-        .mb(px(10.0))
-        .border_b_1()
-        .border_color(hsla(palette.line));
-    if !snoozed.is_empty() {
-        box_col = box_col.child(
+
+    pub(super) fn banners(self) -> Div {
+        let (loading, board) = (self.s.loading, &self.s.board);
+        let strip = || {
+            row(10.0)
+                .w_full()
+                .pad(14., 4.)
+                .bg(hsla(self.p.card))
+                .rule(self.p.line)
+                .children(loading.then(|| self.muted("↻ loading…", 11.0)))
+                .children(
+                    board
+                        .stale
+                        .then(|| self.toned("showing cached / stale snapshot", 11.0, Tone::Warn)),
+                )
+                .children(board.last_error.as_ref().map(|err| self.failed(err, 11.0)))
+        };
+        col(0.0)
+            .children((loading || board.stale || board.last_error.is_some()).then(strip))
+            .children(self.toast(ToastPlace::Board))
+    }
+
+    pub(super) fn toast(self, place: ToastPlace) -> Option<Div> {
+        let toast = self.s.toast_at(place)?;
+        let dismiss = self.btn("toast-dismiss", "×", Tone::Muted, |app, _| app.ui.toast = None);
+        Some(
             between(8.0)
-                .child(muted(format!("{} snoozed ask(s)", snoozed.len()), 11.0, palette))
-                .child(
-                    btn("asks-unsnooze", "show snoozed", palette, Some(Tone::Warn))
-                        .on_click(cx.listener(|this, _, _, cx| this.unsnooze_all(cx))),
-                ),
-        );
+                .w_full()
+                .pad(14., 6.)
+                .bg(hsla(self.p.card))
+                .border_b_1()
+                .border_color(self.tint(toast.tone))
+                .child(self.toned(toast.message.clone(), 12.0, toast.tone).fill())
+                .child(dismiss),
+        )
     }
-    for ask in visible {
-        box_col = box_col.child(render_ask_card(app, ask, now, palette, cx));
+
+    pub(super) fn requests_sheet(self) -> Div {
+        let open = self.s.board.open_asks();
+        if open.is_empty() {
+            return div().child(self.empty("No open requests"));
+        }
+        let (snoozed, visible): (Vec<_>, Vec<_>) = open
+            .into_iter()
+            .partition(|ask| self.s.is_ask_snoozed(&ask.id, self.now));
+        col(8.0)
+            .pb(px(10.0))
+            .mb(px(10.0))
+            .rule(self.p.line)
+            .children((!snoozed.is_empty()).then(|| {
+                between(8.0)
+                    .child(self.muted(format!("{} snoozed ask(s)", snoozed.len()), 11.0))
+                    .child(self.btn("asks-unsnooze", "show snoozed", Tone::Warn, |app, _| app.unsnooze_all()))
+            }))
+            .children(visible.into_iter().map(|ask| self.ask_card(ask)))
     }
-    Some(box_col)
-}
 
-fn render_ask_card(app: &DroverApp, ask: &AskRecord, now: i64, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let target = ask
-        .issue
-        .map_or_else(|| ask.repo.clone(), |n| format!("{}#{n}", ask.repo));
-    let age = fmt_age(ask.created_at, now);
-    let draft = app.ui.ask_drafts.get(&ask.id).cloned().unwrap_or_default();
-    let focused = app.ui.active_input.as_ref() == Some(&InputTarget::AskReply(ask.id.clone()));
-    let submitting = app.ui.ask_submitting.contains(&ask.id);
-    let approval = is_approval_ask(ask);
-    let revise_label = approval.then(|| approval_verb_label(&ask.options, ApprovalVerb::Revise));
-
-    let buttons = if approval {
-        Some(render_approval_buttons(ask, submitting, palette, cx))
-    } else {
-        let picks = ask_option_picks(&ask.options);
-        (!picks.is_empty()).then(|| append_option_picks(wrap_row(6.0), &ask.id, picks, submitting, palette, cx))
-    };
-    let reply = render_ask_reply_row(
-        &AskReplySpec {
-            ask_id: &ask.id,
-            draft: &draft,
-            placeholder: if approval { "what to change…" } else { "other…" },
-            button_label: if submitting {
-                "sending…"
-            } else {
-                revise_label.as_deref().unwrap_or("send")
-            },
-            tone: if approval { Tone::Warn } else { Tone::Ok },
-            warn_on_blank: approval,
-            focused,
-            submitting,
-        },
-        palette,
-        cx,
-    );
-
-    let editing = focused || !draft.is_empty() || buttons.is_none();
-    col(4.)
-        .pl(px(12.))
-        .border_l_2()
-        .border_color(hsla(palette.warn).opacity(0.8))
-        .child(ask_card_header(ask, &target, &age, palette, cx))
-        .child(super::activity::rich_text(
-            format!("ask-{}", ask.id),
-            &ask.question,
-            palette,
-            cx,
-        ))
-        .child(ask_actions(buttons, ask, editing, approval, palette, cx))
-        .when(editing, |r| r.child(reply))
-}
-
-fn ask_actions(
-    buttons: Option<Div>,
-    ask: &AskRecord,
-    editing: bool,
-    approval: bool,
-    p: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> Div {
-    let id = ask.id.clone();
-    wrap_row(8.)
-        .when_some(buttons, Div::child)
-        .when(!editing, |r| {
-            r.child(
-                btn(
-                    format!("reply-{id}"),
-                    if approval { "Revise…" } else { "Reply" },
-                    p,
-                    Some(Tone::Accent),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.ui.focus_input(InputTarget::AskReply(id.clone())) {
-                        cx.notify();
-                    }
-                })),
+    fn ask_card(self, ask: &AskRecord) -> Div {
+        let id = &ask.id;
+        let draft = self.s.ask_drafts.get(id).map_or("", String::as_str);
+        let input = InputTarget::AskReply(id.clone());
+        let sending = self.s.ask_submitting.contains(id);
+        let approval = is_approval_ask(ask);
+        let choices = self.ask_choices(ask, approval, sending);
+        let editing = self.s.active_input.as_ref() == Some(&input) || !draft.is_empty() || choices.is_empty();
+        let reply_label = if approval { "Revise…" } else { "Reply" };
+        let images = ask.images.iter().enumerate().map(|(idx, name)| {
+            let (ask_id, images) = (id.clone(), ask.images.clone());
+            self.btn(
+                format!("ask-img-{id}-{idx}"),
+                format!("View {name}"),
+                Tone::Cyan,
+                move |app, _| {
+                    app.open_lightbox(&ask_id, images.clone(), idx);
+                },
             )
-        })
-        .when(!ask.images.is_empty(), |c| c.child(render_ask_images_row(ask, p, cx)))
-}
-
-fn ask_card_header(ask: &AskRecord, target: &str, age: &str, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let ask_id = ask.id.clone();
-    between(8.0)
-        .child(
-            row(6.0)
-                .child(pill("Needs you", hsla(palette.warn)))
-                .child(toned(target.to_owned(), 12.0, Tone::Accent, palette))
-                .when(!ask.kind.is_empty() && ask.kind != "question", |r| {
-                    r.child(pill(ask.kind.clone(), hsla(palette.purple)))
+        });
+        let choices = (!choices.is_empty()).then(|| wrap_row(6.0).children(choices));
+        let actions = wrap_row(8.)
+            .children(choices)
+            .children((!editing).then(|| {
+                self.btn(format!("reply-{id}"), reply_label, Tone::Accent, move |app, _| {
+                    app.ui.focus_input(input.clone());
                 })
-                .when(!age.is_empty(), |r| r.child(muted(format!("{age} ago"), 11.0, palette))),
-        )
-        .child(
-            btn(format!("ask-snooze-{ask_id}"), "Snooze 15m", palette, Some(Tone::Muted))
-                .on_click(cx.listener(move |this, _, _, cx| this.snooze_ask(&ask_id, cx))),
-        )
-}
+            }))
+            .children((!ask.images.is_empty()).then(|| wrap_row(6.0).children(images)));
+        col(4.)
+            .pl(px(12.))
+            .border_l_2()
+            .border_color(self.tint(Tone::Warn).opacity(0.8))
+            .child(self.ask_header(ask))
+            .child(self.rich_text(format!("ask-{id}"), &ask.question))
+            .child(actions)
+            .children(editing.then(|| self.ask_reply(ask, draft, approval, sending)))
+    }
 
-fn render_ask_images_row(ask: &AskRecord, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    ask.images.iter().enumerate().fold(wrap_row(6.0), |r, (idx, img_name)| {
-        let (ask_id, imgs) = (ask.id.clone(), ask.images.clone());
-        r.child(
-            btn(
-                format!("ask-img-{ask_id}-{idx}"),
-                format!("View {img_name}"),
-                palette,
-                Some(Tone::Cyan),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.open_lightbox(ask_id.clone(), imgs.clone(), idx, cx);
-            })),
-        )
-    })
-}
-
-fn append_option_picks(
-    r: Div,
-    ask_id: &str,
-    picks: Vec<AskOptionPick>,
-    submitting: bool,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> Div {
-    picks.into_iter().fold(r, |acc, pick| {
-        let id = ask_id.to_owned();
-        let choice = pick.answer;
-        acc.child(
-            bracket_btn(
-                format!("ask-opt-{id}-{}", pick.number),
-                format!("{}. {}", pick.number, pick.label),
-                palette,
-                false,
-                Some(Tone::Accent),
-                submitting,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.submit_ask_answer(&id, &choice, cx))),
-        )
-    })
-}
-
-fn render_approval_buttons(ask: &AskRecord, submitting: bool, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let verb_btn = |verb: ApprovalVerb, slug: &str, tone: Tone, cx: &mut Context<DroverApp>| {
+    fn ask_header(self, ask: &AskRecord) -> Div {
         let id = ask.id.clone();
-        let label = approval_verb_label(&ask.options, verb);
-        let answer = approval_choice(&ask.options, verb, "").unwrap_or_else(|| verb.label().to_owned());
-        bracket_btn(
-            format!("ask-{slug}-{id}"),
-            if submitting { "sending…" } else { &label },
-            palette,
-            false,
-            Some(tone),
-            submitting,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| this.submit_ask_answer(&id, &answer, cx)))
-    };
-    let actions = wrap_row(6.0)
-        .child(verb_btn(ApprovalVerb::Approve, "approve", Tone::Ok, cx))
-        .child(verb_btn(ApprovalVerb::Park, "park", Tone::Muted, cx));
-    append_option_picks(
-        actions,
-        &ask.id,
-        approval_extra_options(&ask.options),
-        submitting,
-        palette,
-        cx,
-    )
-}
+        let age = fmt_age(ask.created_at, self.now);
+        let target = ask
+            .issue
+            .map_or_else(|| ask.repo.clone(), |n| format!("{}#{n}", ask.repo));
+        let kind = Some(&ask.kind).filter(|kind| !kind.is_empty() && *kind != "question");
+        let facts = row(6.0)
+            .child(self.pill("Needs you", Tone::Warn))
+            .child(self.toned(target, 12.0, Tone::Accent))
+            .children(kind.map(|kind| self.pill(kind.clone(), Tone::Purple)))
+            .children((!age.is_empty()).then(|| self.muted(format!("{age} ago"), 11.0)));
+        between(8.0).child(facts).child(self.btn(
+            format!("ask-snooze-{id}"),
+            "Snooze 15m",
+            Tone::Muted,
+            move |app, cx| {
+                app.snooze_ask(&id, cx);
+            },
+        ))
+    }
 
-struct AskReplySpec<'a> {
-    ask_id: &'a str,
-    draft: &'a str,
-    placeholder: &'a str,
-    button_label: &'a str,
-    tone: Tone,
-    warn_on_blank: bool,
-    focused: bool,
-    submitting: bool,
-}
-
-fn render_ask_reply_row(spec: &AskReplySpec<'_>, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let (id_in, id_send) = (spec.ask_id.to_owned(), spec.ask_id.to_owned());
-    let disabled = spec.submitting || (!spec.warn_on_blank && spec.draft.trim().is_empty());
-    row(6.0)
-        .child(
-            div().flex_1().child(
-                text_field_box_with_state(
-                    format!("ask-reply-{id_in}"),
-                    spec.draft,
-                    spec.placeholder,
-                    FieldState::from_flags(spec.focused, spec.submitting),
-                    false,
-                    false,
-                    palette,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.ui.focus_input(InputTarget::AskReply(id_in.clone())) {
-                        cx.notify();
-                    }
-                })),
-            ),
-        )
-        .child(
-            bracket_btn(
-                format!("ask-send-{id_send}"),
-                spec.button_label,
-                palette,
-                false,
-                Some(spec.tone),
-                disabled,
+    fn ask_choices(self, ask: &AskRecord, approval: bool, sending: bool) -> Vec<Stateful<Div>> {
+        let answer = |id: String, label: String, tone, choice: String| {
+            let ask_id = ask.id.clone();
+            self.toggle(id, label, tone, [false, sending], move |app, _| {
+                app.submit_ask_answer(&ask_id, &choice);
+            })
+        };
+        let pick = |pick: AskOptionPick| {
+            let label = format!("{}. {}", pick.number, pick.label);
+            answer(
+                format!("ask-opt-{}-{}", ask.id, pick.number),
+                label,
+                Tone::Accent,
+                pick.answer,
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.submit_ask_reply(&id_send, cx))),
-        )
-}
-
-fn render_nav(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    [(Tab::Queue, "Queue"), (Tab::Events, "Events"), (Tab::Lanes, "Lanes")]
+        };
+        if !approval {
+            return ask_option_picks(&ask.options).into_iter().map(pick).collect();
+        }
+        [
+            (ApprovalVerb::Approve, "approve", Tone::Ok),
+            (ApprovalVerb::Park, "park", Tone::Muted),
+        ]
         .into_iter()
-        .fold(wrap_row(12.0), |b, (tab, label)| {
-            let active = app.ui.prefs.tab == tab;
-            let icon = match tab {
-                Tab::Queue => Icon::Queue,
-                Tab::Lanes => Icon::Lanes,
-                Tab::Events => Icon::Events,
+        .map(|(verb, slug, tone)| {
+            let label = if sending {
+                "sending…".to_owned()
+            } else {
+                approval_verb_label(&ask.options, verb)
             };
-            let tint = hsla(if active { palette.fg } else { palette.mute });
-            b.child(
-                row(6.0)
-                    .id(gpui::SharedString::from(format!("nav-{}", tab.label())))
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .cursor_pointer()
-                    .border_b_2()
-                    .border_color(if active { tint } else { tint.opacity(0.) })
-                    .hover(move |v| v.bg(tint.opacity(0.09)))
-                    .child(glyph(icon, tint, 16.0))
-                    .child(super::style::txt(label, 13.0, tint).font_weight(gpui::FontWeight::MEDIUM))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_tab_view(tab, cx))),
-            )
+            let choice = approval_choice(&ask.options, verb, "").unwrap_or_else(|| verb.label().to_owned());
+            answer(format!("ask-{slug}-{}", ask.id), label, tone, choice)
         })
+        .chain(approval_extra_options(&ask.options).into_iter().map(pick))
+        .collect()
+    }
+
+    fn ask_reply(self, ask: &AskRecord, draft: &str, approval: bool, sending: bool) -> Div {
+        let id = ask.id.clone();
+        let (placeholder, tone) = if approval {
+            ("what to change…", Tone::Warn)
+        } else {
+            ("other…", Tone::Ok)
+        };
+        let label = if sending {
+            "sending…".to_owned()
+        } else if approval {
+            approval_verb_label(&ask.options, ApprovalVerb::Revise)
+        } else {
+            "send".to_owned()
+        };
+        let input = InputTarget::AskReply(id.clone());
+        let field = self.field(format!("ask-reply-{id}"), draft, placeholder, input);
+        let blocked = sending || (!approval && draft.trim().is_empty());
+        row(6.0).child(div().flex_1().child(field)).child(self.toggle(
+            format!("ask-send-{id}"),
+            label,
+            tone,
+            [false, blocked],
+            move |app, _| {
+                app.submit_ask_reply(&id);
+            },
+        ))
+    }
+
+    fn nav(self) -> Div {
+        let tabs = [
+            (Tab::Queue, "Queue", Icon::Queue),
+            (Tab::Events, "Events", Icon::Events),
+            (Tab::Lanes, "Lanes", Icon::Lanes),
+        ];
+        wrap_row(12.0).children(tabs.map(|(tab, label, icon)| {
+            let active = self.s.prefs.tab == tab;
+            let tint = hsla(if active { self.p.fg } else { self.p.mute });
+            row(6.0)
+                .id(format!("nav-{}", tab.label()))
+                .pad(10., 7.)
+                .cursor_pointer()
+                .border_b_2()
+                .border_color(if active { tint } else { tint.opacity(0.) })
+                .hover(move |v| v.bg(tint.opacity(0.09)))
+                .child(glyph(icon, tint, 16.0))
+                .child(txt(label, 13.0, tint).font_weight(FontWeight::MEDIUM))
+                .on_click(self.on(move |app, _| app.select_tab_view(tab)))
+        }))
+    }
 }

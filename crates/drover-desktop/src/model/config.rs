@@ -17,7 +17,6 @@ pub(crate) const DEFAULT_DONE_HOURS: u64 = 24;
 
 pub(crate) use drover_desktop_assets::Tab;
 
-#[must_use]
 pub(crate) const fn normalize_done_hours(hours: u64) -> u64 {
     match hours {
         72 => 72,
@@ -92,7 +91,6 @@ pub(crate) struct OriginToken {
 }
 
 impl OriginToken {
-    #[must_use]
     pub(crate) fn bind(url: &str, token: impl Into<String>) -> Option<Self> {
         let raw = token.into();
         let trimmed = raw.trim();
@@ -106,7 +104,6 @@ impl OriginToken {
         })
     }
 
-    #[must_use]
     pub(crate) fn for_url(&self, url: &str) -> Option<&str> {
         (drover_client::server_origin(url).as_deref() == Some(self.origin.as_str())).then_some(self.token.as_str())
     }
@@ -121,7 +118,7 @@ impl std::fmt::Debug for OriginToken {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LaunchConfig {
     pub saved_prefs: Prefs,
     pub overrides: LaunchOverrides,
@@ -135,7 +132,6 @@ pub(crate) struct LaunchConfig {
 }
 
 impl LaunchConfig {
-    #[must_use]
     pub(crate) fn effective_server_url(&self) -> &str {
         self.overrides
             .server_url
@@ -143,13 +139,11 @@ impl LaunchConfig {
             .unwrap_or(&self.saved_prefs.server_url)
     }
 
-    #[must_use]
     pub(crate) fn token_for_effective_url(&self) -> Option<&str> {
         let url = self.effective_server_url();
         self.credential.as_ref().and_then(|cred| cred.for_url(url))
     }
 
-    #[must_use]
     pub(crate) fn client_config(&self) -> drover_client::ClientConfig {
         let url = self.effective_server_url();
         let mut cfg = drover_client::ClientConfig::new(url);
@@ -157,35 +151,18 @@ impl LaunchConfig {
         cfg
     }
 
-    #[must_use]
     pub(crate) fn startup_warning(&self) -> Option<String> {
-        match (&self.prefs_warning, &self.token_warning) {
-            (Some(a), Some(b)) => Some(format!("{a} · {b}")),
-            (Some(a), None) => Some(a.clone()),
-            (None, Some(b)) => Some(b.clone()),
-            (None, None) => None,
-        }
+        let warnings: Vec<_> = [&self.prefs_warning, &self.token_warning]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        (!warnings.is_empty()).then(|| warnings.join(" · "))
     }
 
     #[cfg(test)]
-    #[must_use]
     pub(crate) fn effective_actor(&self) -> &str {
         self.overrides.actor.as_deref().unwrap_or(&self.saved_prefs.actor)
-    }
-}
-
-impl std::fmt::Debug for LaunchConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LaunchConfig")
-            .field("saved_prefs", &self.saved_prefs)
-            .field("overrides", &self.overrides)
-            .field("credential", &self.credential)
-            .field("prefs_path", &self.prefs_path)
-            .field("cache_path", &self.cache_path)
-            .field("prefs_warning", &self.prefs_warning)
-            .field("token_warning", &self.token_warning)
-            .field("prefs_can_persist", &self.prefs_can_persist)
-            .finish()
     }
 }
 
@@ -216,122 +193,76 @@ impl Default for PrefsLoad {
 
 pub(crate) const CLI_HELP: &str = "Usage: drover-desktop [--url <URL>] [--actor <NAME>] [-V|--version]\n\nEnvironment:\n  DROVER_URL              Base URL of the Drover server (default: http://127.0.0.1:7780)\n  DROVER_TOKEN            Optional Bearer token for authenticated proxies (pass via env, not argv)\n  DROVER_TOKEN_ORIGIN     Server origin (scheme://host[:port]) that DROVER_TOKEN is bound to\n  DROVER_ACTOR            Actor name recorded on write mutations (default: desktop)\n  DROVER_NO_UPDATE_CHECK  Set to any value to disable the silent startup GitHub Releases check\n";
 
-#[must_use]
 pub(crate) fn default_prefs_path() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("prefs.json"))
 }
 
-#[must_use]
 pub(crate) fn default_cache_path() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("snapshot.json"))
 }
 
 fn config_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    if home.is_empty() {
-        return None;
-    }
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
     Some(PathBuf::from(home).join(".config").join("drover-desktop"))
 }
 
-#[must_use]
 pub(crate) fn corrupt_backup_path(path: &Path) -> PathBuf {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("prefs.json");
     path.with_file_name(format!("{name}.corrupt"))
 }
 
-fn parse_prefs_field<T: serde::de::DeserializeOwned>(
-    map: &serde_json::Map<String, serde_json::Value>,
-    key: &'static str,
-    target: &mut T,
-    invalid: &mut Vec<&'static str>,
-) {
-    if let Some(val) = map.get(key) {
-        match serde_json::from_value::<T>(val.clone()) {
-            Ok(parsed) => *target = parsed,
-            Err(_) => invalid.push(key),
-        }
-    }
-}
-
-fn parse_prefs_object(map: &serde_json::Map<String, serde_json::Value>) -> (Prefs, Vec<&'static str>) {
+fn parse_prefs_object(map: &mut serde_json::Map<String, serde_json::Value>) -> (Prefs, Vec<&'static str>) {
     let mut prefs = Prefs::default();
     let mut invalid = Vec::new();
-    parse_prefs_field(map, "server_url", &mut prefs.server_url, &mut invalid);
-    parse_prefs_field(map, "actor", &mut prefs.actor, &mut invalid);
-    parse_prefs_field(map, "scheme", &mut prefs.scheme, &mut invalid);
-    parse_prefs_field(map, "tab", &mut prefs.tab, &mut invalid);
-    parse_prefs_field(map, "done_hours", &mut prefs.done_hours, &mut invalid);
-    parse_prefs_field(map, "done_expanded", &mut prefs.done_expanded, &mut invalid);
-    parse_prefs_field(map, "repos_expanded", &mut prefs.repos_expanded, &mut invalid);
-    parse_prefs_field(map, "epic_group", &mut prefs.epic_group, &mut invalid);
-    parse_prefs_field(
-        map,
-        "jobs_paused_expanded",
-        &mut prefs.jobs_paused_expanded,
-        &mut invalid,
-    );
-    parse_prefs_field(
-        map,
-        "max_paginated_events",
-        &mut prefs.max_paginated_events,
-        &mut invalid,
-    );
+    macro_rules! read {
+        ($($field:ident),+) => {$(
+            match map.remove(stringify!($field)).map(serde_json::from_value) {
+                Some(Ok(value)) => prefs.$field = value,
+                Some(Err(_)) => invalid.push(stringify!($field)),
+                None => {}
+            }
+        )+};
+    }
+    read!(server_url, actor, scheme, tab, done_hours, done_expanded);
+    read!(repos_expanded, epic_group, jobs_paused_expanded, max_paginated_events);
     prefs.sanitize();
     (prefs, invalid)
 }
 
-#[must_use]
 pub(crate) fn load_prefs_checked(path: &Path) -> PrefsLoad {
+    let shown = path.display();
+    let reset = |warning, can_persist| PrefsLoad {
+        prefs: Prefs::default(),
+        warning: Some(warning),
+        can_persist,
+    };
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return PrefsLoad::default(),
-        Err(err) => {
-            return PrefsLoad {
-                prefs: Prefs::default(),
-                warning: Some(format!("failed to read {}: {err} (auto-save paused)", path.display())),
-                can_persist: false,
-            };
-        }
+        Err(err) => return reset(format!("failed to read {shown}: {err} (auto-save paused)"), false),
     };
-    if let Ok(serde_json::Value::Object(map)) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-        let (prefs, invalid) = parse_prefs_object(&map);
-        let warning = (!invalid.is_empty()).then(|| {
-            format!(
-                "ignored unknown prefs value(s) in {}: {}",
-                path.display(),
-                invalid.join(", ")
-            )
-        });
-        PrefsLoad {
+    if let Ok(mut map) = serde_json::from_slice(&bytes) {
+        let (prefs, invalid) = parse_prefs_object(&mut map);
+        let warning =
+            (!invalid.is_empty()).then(|| format!("ignored unknown prefs value(s) in {shown}: {}", invalid.join(", ")));
+        return PrefsLoad {
             prefs,
             warning,
             can_persist: true,
-        }
-    } else {
-        let backup = corrupt_backup_path(path);
-        let moved = std::fs::rename(path, &backup).is_ok() || std::fs::copy(path, &backup).is_ok();
-        let (warning, can_persist) = if moved {
-            (format!("damaged prefs backed up to {}", backup.display()), true)
-        } else {
-            (
-                format!(
-                    "damaged prefs at {} could not be backed up (auto-save paused)",
-                    path.display()
-                ),
-                false,
-            )
         };
-        PrefsLoad {
-            prefs: Prefs::default(),
-            warning: Some(warning),
-            can_persist,
-        }
+    }
+    let backup = corrupt_backup_path(path);
+    if std::fs::rename(path, &backup).is_ok() || std::fs::copy(path, &backup).is_ok() {
+        reset(format!("damaged prefs backed up to {}", backup.display()), true)
+    } else {
+        reset(
+            format!("damaged prefs at {shown} could not be backed up (auto-save paused)"),
+            false,
+        )
     }
 }
 
 #[cfg(test)]
-#[must_use]
 pub(crate) fn load_prefs(path: &Path) -> Prefs {
     load_prefs_checked(path).prefs
 }
@@ -342,27 +273,23 @@ pub(crate) fn save_prefs(path: &Path, prefs: &Prefs) -> Result<(), String> {
     }
     let json = serde_json::to_vec_pretty(prefs).map_err(|err| err.to_string())?;
     let tmp_path = prefs_temp_sibling(path);
-    let write_res = (|| -> std::io::Result<()> {
+    let write = || -> std::io::Result<()> {
         let mut file = std::fs::File::create(&tmp_path)?;
         file.write_all(&json)?;
         file.sync_all()?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        std::fs::remove_file(&tmp_path).ok();
-        return Err(err.to_string());
-    }
-    std::fs::rename(&tmp_path, path).map_err(|err| {
+        std::fs::rename(&tmp_path, path)
+    };
+    write().map_err(|err| {
         std::fs::remove_file(&tmp_path).ok();
         err.to_string()
     })
 }
 
 pub(crate) fn save_prefs_if_allowed(path: &Path, prefs: &Prefs, can_persist: bool) -> Result<bool, String> {
-    if !can_persist {
-        return Ok(false);
+    if can_persist {
+        save_prefs(path, prefs)?;
     }
-    save_prefs(path, prefs).map(|()| true)
+    Ok(can_persist)
 }
 
 fn prefs_temp_sibling(path: &Path) -> PathBuf {
@@ -391,29 +318,18 @@ pub(crate) fn parse_launch(
     let env_token_origin_clean = env_token_origin.and_then(non_blank);
     let mut cli_url: Option<String> = None;
     let mut actor = env_actor.and_then(non_blank);
-    let mut idx = 0;
-    while let Some(arg) = args.get(idx) {
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let mut value = || rest.next().ok_or_else(|| format!("missing value for {arg}"));
         match arg.as_str() {
             "-h" | "--help" => return Ok(CliOutcome::Help(CLI_HELP.to_owned())),
             "-V" | "--version" => {
                 let ver = crate::model::updater::BuildInfo::current().display_version();
                 return Ok(CliOutcome::Version(format!("drover-desktop {ver}")));
             }
-            "--url" | "--server" => {
-                idx += 1;
-                cli_url = non_blank(&next_flag_value(args, idx, arg)?);
-            }
-            "--token" => {
-                return Err(
-                    "passing bearer tokens via --token exposes them in process listings; set DROVER_TOKEN instead"
-                        .to_owned(),
-                );
-            }
-            "--actor" => {
-                idx += 1;
-                actor = non_blank(&next_flag_value(args, idx, "--actor")?);
-            }
-            other if other.starts_with("--token=") => {
+            "--url" | "--server" => cli_url = non_blank(value()?),
+            "--actor" => actor = non_blank(value()?),
+            other if other == "--token" || other.starts_with("--token=") => {
                 return Err(
                     "passing bearer tokens via --token exposes them in process listings; set DROVER_TOKEN instead"
                         .to_owned(),
@@ -421,7 +337,6 @@ pub(crate) fn parse_launch(
             }
             other => return Err(format!("unknown argument: {other}")),
         }
-        idx += 1;
     }
     let overrides = LaunchOverrides {
         server_url: cli_url.clone().or_else(|| env_url_clean.clone()),
@@ -454,59 +369,24 @@ fn resolve_launch_credential(
     cli_url: Option<&str>,
     effective_url: &str,
 ) -> (Option<OriginToken>, Option<String>) {
-    let Some(raw_token) = env_token.and_then(non_blank) else {
+    let Some(token) = env_token.and_then(non_blank) else {
         return (None, None);
     };
-    if let Some(explicit_origin) = env_token_origin {
-        if let Some(bound) = OriginToken::bind(explicit_origin, raw_token)
-            && bound.for_url(effective_url).is_some()
-        {
-            return (Some(bound), None);
-        }
-        return (
-            None,
-            Some("ignoring DROVER_TOKEN: DROVER_TOKEN_ORIGIN does not match target server origin".to_owned()),
-        );
-    }
-    if let Some(url) = env_url {
-        if let Some(bound) = OriginToken::bind(url, raw_token)
-            && bound.for_url(effective_url).is_some()
-        {
-            return (Some(bound), None);
-        }
-        let reason = if cli_url.is_some() {
-            "ignoring DROVER_TOKEN: --url origin differs from DROVER_URL"
-        } else {
-            "ignoring DROVER_TOKEN: DROVER_URL is not a valid server origin"
-        };
-        return (None, Some(reason.to_owned()));
-    }
-    if let Some(url) = cli_url {
-        if let Some(bound) = OriginToken::bind(url, raw_token)
-            && bound.for_url(effective_url).is_some()
-        {
-            return (Some(bound), None);
-        }
-        return (
-            None,
-            Some("ignoring DROVER_TOKEN: --url is not a valid server origin".to_owned()),
-        );
-    }
-    (
-        None,
-        Some("ignoring DROVER_TOKEN without DROVER_URL, --url, or DROVER_TOKEN_ORIGIN".to_owned()),
-    )
+    let (origin, mismatch) = match (env_token_origin, env_url, cli_url) {
+        (Some(origin), ..) => (origin, ": DROVER_TOKEN_ORIGIN does not match target server origin"),
+        (_, Some(url), Some(_)) => (url, ": --url origin differs from DROVER_URL"),
+        (_, Some(url), None) => (url, ": DROVER_URL is not a valid server origin"),
+        (_, None, Some(url)) => (url, ": --url is not a valid server origin"),
+        _ => ("", " without DROVER_URL, --url, or DROVER_TOKEN_ORIGIN"),
+    };
+    let bound = OriginToken::bind(origin, token).filter(|bound| bound.for_url(effective_url).is_some());
+    let warning = bound.is_none().then(|| format!("ignoring DROVER_TOKEN{mismatch}"));
+    (bound, warning)
 }
 
 fn non_blank(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
-}
-
-fn next_flag_value(args: &[String], idx: usize, flag: &str) -> Result<String, String> {
-    args.get(idx)
-        .cloned()
-        .ok_or_else(|| format!("missing value for {flag}"))
 }
 
 #[cfg(test)]

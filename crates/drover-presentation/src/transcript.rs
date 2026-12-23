@@ -1,9 +1,9 @@
 mod markdown;
 
 use super::board::{DiffLineKind, classify_diff_lines};
-use super::highlight::{SyntaxLang, TokenKind, highlight_line};
+use super::highlight::{SyntaxLang, highlight_line};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Span {
     pub text: String,
     pub ink: &'static str,
@@ -17,10 +17,9 @@ pub struct Line {
     pub kind: &'static str,
     pub spans: Vec<Span>,
 }
-/// Longest command title shown before a tool block folds the rest away.
-pub const COMMAND_CHARS: usize = 82;
+const COMMAND_CHARS: usize = 82;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Block {
     pub kind: &'static str,
     pub label: String,
@@ -35,13 +34,8 @@ impl Block {
     fn new(kind: &'static str, lines: Vec<Line>) -> Self {
         Self {
             kind,
-            label: String::new(),
-            status: String::new(),
             lines,
-            marker: String::new(),
-            indent: 0,
-            quoted: 0,
-            columns: Vec::new(),
+            ..Self::default()
         }
     }
     #[must_use]
@@ -70,39 +64,20 @@ fn span(text: &str, ink: &'static str) -> Span {
     Span {
         text: text.to_owned(),
         ink,
-        link: None,
-        strong: false,
-        emphasis: false,
-        strike: false,
+        ..Span::default()
     }
 }
 fn syntax(text: &str, language: SyntaxLang, kind: &'static str) -> Line {
-    let mut spans = Vec::new();
-    let mut cursor = 0;
-    if text.len() <= 16384 {
-        for t in highlight_line(language, text) {
-            if let Some(plain) = text.get(cursor..t.start).filter(|s| !s.is_empty()) {
-                spans.push(span(plain, "plain"));
-            }
-            let ink = match t.kind {
-                TokenKind::Keyword => "keyword",
-                TokenKind::Type => "type",
-                TokenKind::Comment => "comment",
-                TokenKind::String => "string",
-                TokenKind::Number => "number",
-                TokenKind::Macro => "macro",
-                TokenKind::Plain => "plain",
-            };
-            if let Some(value) = text.get(t.start..t.end) {
-                spans.push(span(value, ink));
-                cursor = t.end;
-            }
-        }
+    let language = if text.len() > 16384 {
+        SyntaxLang::Plain
+    } else {
+        language
+    };
+    let pieces = highlight_line(language, text).into_iter();
+    Line {
+        kind,
+        spans: pieces.map(|(text, ink)| span(text, ink)).collect(),
     }
-    if let Some(plain) = text.get(cursor..).filter(|s| !s.is_empty()) {
-        spans.push(span(plain, "plain"));
-    }
-    Line { kind, spans }
 }
 
 #[must_use]
@@ -112,14 +87,8 @@ pub fn safe_link(raw: &str) -> Option<String> {
         .or_else(|| raw.strip_prefix("http://"))?
         .split(['/', '?', '#'])
         .next()?;
-    if host.is_empty()
-        || host.contains('@')
-        || raw.contains('\\')
-        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
-        return None;
-    }
-    Some(raw.to_owned())
+    let unsafe_char = |c: char| c == '\\' || c.is_control() || c.is_whitespace();
+    (!host.is_empty() && !host.contains('@') && !raw.contains(unsafe_char)).then(|| raw.to_owned())
 }
 
 #[must_use]
@@ -179,16 +148,13 @@ fn tool(title: &str, lines: &[&str]) -> (Block, usize) {
     let mut text = title.to_owned();
     let mut consumed = 0;
     if tool_status(title).is_none() && continues(title) {
-        for (n, line) in lines.iter().take(23).enumerate() {
-            if line.starts_with("[tool] ") || fence_open(line).is_some() {
-                break;
-            }
-            if tool_status(line).is_some() {
-                let suffix = lines.get(..=n).unwrap_or_default().join("\n");
-                text = format!("{title}\n{suffix}");
-                consumed = n + 1;
-                break;
-            }
+        let own = lines
+            .iter()
+            .take(23)
+            .take_while(|line| !line.starts_with("[tool] ") && fence_open(line).is_none());
+        if let Some(end) = own.map(|line| tool_status(line)).position(|status| status.is_some()) {
+            consumed = end + 1;
+            text = format!("{title}\n{}", lines.split_at(consumed).0.join("\n"));
         }
     }
     let (command, status) = tool_status(&text).unwrap_or((&text, ""));
@@ -209,7 +175,7 @@ fn patch_line(line: &str) -> bool {
     line.starts_with([' ', '-', '+', '@', '\\']) || line.starts_with("index ") || line.starts_with("diff --git ")
 }
 
-pub(super) fn fence_open(line: &str) -> Option<(char, usize)> {
+fn fence_open(line: &str) -> Option<(char, usize)> {
     let start = line.trim_start();
     let delimiter = start.chars().next().filter(|ch| matches!(ch, '`' | '~'))?;
     let info = start.trim_start_matches(delimiter);

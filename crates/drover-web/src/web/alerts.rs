@@ -1,7 +1,7 @@
-use super::{App, api, empty, spawn_local};
+use super::{App, Duration, api, empty, spawn_local};
 use js_sys::{Promise, Reflect, Uint8Array};
 use leptos::prelude::*;
-use wasm_bindgen::{JsValue, closure::Closure};
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
     Notification, NotificationPermission, PushManager, PushSubscription, PushSubscriptionOptionsInit,
@@ -20,23 +20,15 @@ fn supported() -> bool {
 }
 async fn wait(promise: Promise) -> Result<JsValue> {
     let mut timer = None;
-    let mut timer_id = None;
     let timeout = Promise::new(&mut |_, reject| {
-        let cb = Closure::<dyn FnMut()>::new(move || {
-            drop(reject.call1(&JsValue::NULL, &JsValue::from_str("timeout")));
-        });
-        timer_id = window()
-            .set_timeout_with_callback_and_timeout_and_arguments_0(cb.as_ref().unchecked_ref(), 6000)
-            .ok();
-        timer = Some(cb);
+        let expire = move || drop(reject.call1(&JsValue::NULL, &"timeout".into()));
+        timer = set_timeout_with_handle(expire, Duration::from_secs(6)).ok();
     });
-    let attempts = js_sys::Array::of2(&promise, &timeout);
-    let res = JsFuture::from(Promise::race(&attempts)).await;
-    if let Some(id) = timer_id {
-        window().clear_timeout_with_handle(id);
+    let result = JsFuture::from(Promise::race(&js_sys::Array::of2(&promise, &timeout))).await;
+    if let Some(handle) = timer {
+        handle.clear();
     }
-    drop(timer);
-    res.map_err(|v| {
+    result.map_err(|v| {
         if v.as_string().as_deref() == Some("timeout") {
             "Push request timed out"
         } else {
@@ -46,21 +38,12 @@ async fn wait(promise: Promise) -> Result<JsValue> {
 }
 async fn subscription(manager: &PushManager) -> Result<Option<PushSubscription>> {
     let raw = wait(manager.get_subscription().map_err(|_| INVALID)?).await?;
-    if raw.is_null() || raw.is_undefined() {
-        Ok(None)
-    } else {
-        Ok(Some(raw.unchecked_into()))
-    }
+    Ok(raw.is_truthy().then(|| raw.unchecked_into()))
 }
 async fn current() -> Result<Option<PushSubscription>> {
-    let registration = wait(
-        window()
-            .navigator()
-            .service_worker()
-            .get_registration_with_document_url("/"),
-    )
-    .await?;
-    if registration.is_null() || registration.is_undefined() {
+    let workers = window().navigator().service_worker();
+    let registration = wait(workers.get_registration_with_document_url("/")).await?;
+    if !registration.is_truthy() {
         return Ok(None);
     }
     let r: ServiceWorkerRegistration = registration.unchecked_into();
@@ -74,22 +57,19 @@ fn device_label() -> &'static str {
         .unwrap_or("browser")
 }
 async fn remove(sub: &PushSubscription) -> Result<()> {
-    if wait(sub.unsubscribe().map_err(|_| INVALID)?).await?.as_bool() != Some(true) {
-        return Err("Unable to remove this subscription");
-    }
-    Ok(())
+    let removed = wait(sub.unsubscribe().map_err(|_| INVALID)?).await?;
+    (removed.as_bool() == Some(true))
+        .then_some(())
+        .ok_or("Unable to remove this subscription")
 }
 fn bytes(key: &str) -> Result<Uint8Array> {
-    let mut base = key.replace('-', "+").replace('_', "/");
-    while !base.len().is_multiple_of(4) {
-        base.push('=');
-    }
+    let base = key.replace('-', "+").replace('_', "/");
     let binary = window().atob(&base).map_err(|_| "Invalid push key")?;
-    let data = binary
-        .chars()
-        .map(|v| u8::try_from(v).unwrap_or_default())
-        .collect::<Vec<_>>();
+    let data: Vec<_> = binary.chars().filter_map(|v| u8::try_from(v).ok()).collect();
     Ok(Uint8Array::from(data.as_slice()))
+}
+fn delivering(status: &serde_json::Value) -> bool {
+    status.get("enabled").and_then(serde_json::Value::as_bool) == Some(true)
 }
 async fn save_subscription(sub: &PushSubscription) -> Result<bool> {
     let serialized = js_sys::JSON::stringify(sub)
@@ -104,10 +84,7 @@ async fn save_subscription(sub: &PushSubscription) -> Result<bool> {
         .push_subscription(&data, false)
         .await
         .map_err(|_| "Could not save subscription")?;
-    Ok(status
-        .get("enabled")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or_default())
+    Ok(delivering(&status))
 }
 async fn enable(permission: Option<Promise>) -> Result<bool> {
     if let Some(p) = permission
@@ -161,20 +138,14 @@ fn probe(st: RwSignal<State>) {
     spawn_local(async move {
         let current = current().await;
         let key = api().push_key().await;
-        let enabled = key
-            .as_ref()
-            .ok()
-            .and_then(|v| v["enabled"].as_bool())
-            .unwrap_or_default();
+        let enabled = key.as_ref().is_ok_and(delivering);
         let next = match current {
             Ok(Some(_)) => State::On(enabled),
             Ok(None) if key.is_ok() => State::Off,
             Ok(None) => State::Error("Alert server unavailable"),
             Err(msg) => State::Error(msg),
         };
-        if !st.is_disposed() {
-            st.set(next);
-        }
+        st.set(next);
     });
 }
 pub(super) fn control(a: App) -> AnyView {
@@ -193,15 +164,14 @@ pub(super) fn control(a: App) -> AnyView {
             State::On(_) => false,
             State::Off => true,
         };
-        let permission = if on && Notification::permission() != NotificationPermission::Granted {
-            let Ok(p) = Notification::request_permission() else {
+        let mut permission = None;
+        if on && Notification::permission() != NotificationPermission::Granted {
+            let Ok(request) = Notification::request_permission() else {
                 st.set(State::Error(DENIED));
                 return;
             };
-            Some(p)
-        } else {
-            None
-        };
+            permission = Some(request);
+        }
         st.set(State::Waiting);
         spawn_local(async move {
             let result = if on {
@@ -212,9 +182,7 @@ pub(super) fn control(a: App) -> AnyView {
             if let Err(msg) = result {
                 a.message(msg);
             }
-            if !st.is_disposed() {
-                st.set(result.unwrap_or_else(State::Error));
-            }
+            st.set(result.unwrap_or_else(State::Error));
         });
     };
     view!{<div class="between"><span>{move||match st.get(){
@@ -224,4 +192,3 @@ pub(super) fn control(a: App) -> AnyView {
         State::On(_)=>"Disable alerts",State::Off=>"Enable alerts",State::Waiting=>"Please wait",State::Error(_)=>"Retry",
     }}</button></div>}.into_any()
 }
-use wasm_bindgen::JsCast;

@@ -1,14 +1,3 @@
-mod jobs;
-mod requests;
-
-#[doc(hidden)]
-pub use jobs::JobsWire;
-pub use jobs::{JobInfo, JobMetric, JobOpenIssue, JobRecord};
-pub use requests::{
-    AskAnswerRequest, AskCreateRequest, DriveRequest, EventsQuery, IssueCreateRequest, LaneControlRequest,
-    OpsRepoRequest, QueueAddRequest, QueueBlockersRequest, QueueParkRequest, QueueReorderRequest, RepoPauseRequest,
-};
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -35,6 +24,14 @@ macro_rules! wire_struct {
         wire_struct!(@emit $(#[$meta])* pub struct $name [] $($body)*);
     };
 }
+
+mod jobs;
+mod requests;
+
+#[doc(hidden)]
+pub use jobs::JobsWire;
+pub use jobs::{JobInfo, JobMetric, JobOpenIssue};
+pub use requests::{EventsQuery, IssueCreateRequest, OpsRepoRequest, QueueAddRequest};
 
 /// Lifecycle stage of a queued Drover issue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -212,6 +209,7 @@ wire_struct! {
 
 /// Normalized response for `GET /api/v1/queue` (handles both bare array and `{items, recent_done, done_hours}`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct QueueResponse {
     pub items: Vec<QueueEntry>,
     pub recent_done: Vec<RecentDoneItem>,
@@ -222,33 +220,17 @@ pub struct QueueResponse {
 #[serde(untagged)]
 #[doc(hidden)]
 pub enum QueueWire {
-    Wrapped {
-        #[serde(default)]
-        items: Vec<QueueEntry>,
-        #[serde(default)]
-        recent_done: Vec<RecentDoneItem>,
-        #[serde(default)]
-        done_hours: Option<u64>,
-    },
     Bare(Vec<QueueEntry>),
+    Wrapped(QueueResponse),
 }
 
 impl From<QueueWire> for QueueResponse {
     fn from(wire: QueueWire) -> Self {
         match wire {
-            QueueWire::Wrapped {
-                items,
-                recent_done,
-                done_hours,
-            } => Self {
-                items,
-                recent_done,
-                done_hours,
-            },
+            QueueWire::Wrapped(response) => response,
             QueueWire::Bare(items) => Self {
                 items,
-                recent_done: Vec::new(),
-                done_hours: None,
+                ..Self::default()
             },
         }
     }

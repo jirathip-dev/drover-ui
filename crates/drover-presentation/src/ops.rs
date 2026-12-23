@@ -1,11 +1,12 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashSet};
 
 use drover_protocol::{
     EventRecord, FleetIssue, JobInfo, JobMetric, JobOpenIssue, LaneInfo, RepoStatus, SetupGap, SetupSnapshot,
 };
 use serde_json::Value;
 
-use super::{Tone, fmt_compact_dur};
+use super::{Tone, fmt_compact_dur, number, secs_between, text};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectiveJobStatus {
@@ -22,16 +23,17 @@ pub struct JobTiming {
     pub due: bool,
 }
 
-#[must_use]
-pub fn is_job_lane_live(lane: &LaneInfo) -> bool {
-    if lane.exit.is_some() {
-        return false;
-    }
-    let st = lane.state.trim().to_ascii_lowercase();
-    matches!(
-        st.as_str(),
+fn is_job_lane_live(lane: &LaneInfo) -> bool {
+    let live = matches!(
+        lane.state.trim().to_ascii_lowercase().as_str(),
         "starting" | "running" | "working" | "blocked" | "needs" | "waiting-ask" | "waiting-approval" | "rate-limited"
-    )
+    );
+    live && lane.exit.is_none()
+}
+
+fn is_job_lane(lane: &LaneInfo, repo: &str, job: &str, active: &str) -> bool {
+    let name = lane.name.trim();
+    !name.is_empty() && (name == active || name == format!("drv-{repo}-job-{job}"))
 }
 
 #[must_use]
@@ -46,61 +48,25 @@ pub fn saved_job_status(raw: &str) -> Option<&'static str> {
 
 #[must_use]
 pub fn has_live_job_lane(repo: &str, job_name: &str, active_lane: Option<&str>, lanes: &[LaneInfo]) -> bool {
-    let expected_lane = format!("drv-{repo}-job-{job_name}");
-    let job_lane = active_lane.unwrap_or("").trim();
-    lanes.iter().any(|l| {
-        let n = l.name.trim();
-        !n.is_empty() && (n == expected_lane || (!job_lane.is_empty() && n == job_lane)) && is_job_lane_live(l)
-    })
+    let active = active_lane.unwrap_or_default().trim();
+    lanes
+        .iter()
+        .any(|l| is_job_lane(l, repo, job_name, active) && is_job_lane_live(l))
 }
 
-fn dead_job_lane_status(lane: &LaneInfo) -> Option<&'static str> {
-    let st = lane.state.trim().to_ascii_lowercase();
-    let failed_state = st.contains("fail")
-        || st.contains("dead")
-        || st.contains("error")
-        || st.contains("crash")
-        || st.contains("kill");
-    if failed_state {
+fn ended_job_lane_status(lane: &LaneInfo) -> Option<&'static str> {
+    let state = lane.state.trim().to_ascii_lowercase();
+    if ["fail", "dead", "error", "crash", "kill"]
+        .iter()
+        .any(|word| state.contains(word))
+    {
         return Some("error");
     }
-    if let Some(code) = lane.exit {
-        return Some(if code == 0 { "ok" } else { "error" });
+    match (lane.exit, state.as_str()) {
+        (Some(0), _) | (None, "done" | "completed") => Some("ok"),
+        (None, "idle" | "asleep") => None,
+        _ => Some("error"),
     }
-    if st == "done" || st == "completed" {
-        return Some("ok");
-    }
-    if matches!(st.as_str(), "idle" | "asleep") {
-        return None;
-    }
-    Some("error")
-}
-
-fn pick_job_lane<'a>(candidates: &[&'a LaneInfo], preferred_name: &str) -> Option<&'a LaneInfo> {
-    if candidates.is_empty() {
-        return None;
-    }
-    let named: Vec<&'a LaneInfo> = if preferred_name.is_empty() {
-        Vec::new()
-    } else {
-        candidates
-            .iter()
-            .copied()
-            .filter(|l| l.name.trim() == preferred_name)
-            .collect()
-    };
-    let pool: &[&'a LaneInfo] = if named.is_empty() { candidates } else { &named };
-    let mut iter = pool.iter().copied();
-    let mut best = iter.next()?;
-    let mut best_ts = best.since.unwrap_or(0);
-    for lane in iter {
-        let ts = lane.since.unwrap_or(0);
-        if ts > best_ts {
-            best = lane;
-            best_ts = ts;
-        }
-    }
-    Some(best)
 }
 
 #[must_use]
@@ -109,134 +75,66 @@ pub fn effective_job_status(
     lanes: &[LaneInfo],
     running_keys: &HashSet<String, impl std::hash::BuildHasher>,
 ) -> EffectiveJobStatus {
-    let key = format!("{}/{}", job.repo, job.job);
-    let expected_lane = format!("drv-{}-job-{}", job.repo, job.job);
-    let job_lane = job.active_lane.as_deref().unwrap_or("").trim();
-    let matching: Vec<&LaneInfo> = lanes
-        .iter()
-        .filter(|l| {
-            let n = l.name.trim();
-            !n.is_empty() && (n == expected_lane || (!job_lane.is_empty() && n == job_lane))
-        })
-        .collect();
-    let live_candidates: Vec<&LaneInfo> = matching.iter().copied().filter(|l| is_job_lane_live(l)).collect();
-    let live_lane = pick_job_lane(&live_candidates, job_lane);
-    let dead_lane = if live_lane.is_none() {
-        pick_job_lane(&matching, job_lane)
-    } else {
-        None
+    let active = job.active_lane.as_deref().unwrap_or_default().trim();
+    let is_named = |l: &LaneInfo| l.name.trim() == active;
+    let mine = || {
+        lanes
+            .iter()
+            .rev()
+            .filter(|l| is_job_lane(l, &job.repo, &job.job, active))
     };
-    let named_dead_lane = dead_lane.is_some_and(|l| !job_lane.is_empty() && l.name.trim() == job_lane);
-    let optimistic = running_keys.contains(&key);
+    let precedence = |l: &&LaneInfo| (is_named(l), l.since.unwrap_or(0));
+    let live = mine().filter(|l| is_job_lane_live(l)).max_by_key(precedence);
+    let ended = mine().max_by_key(precedence);
     let raw = job.status.trim().to_ascii_lowercase();
-    let saved = saved_job_status(&raw);
-    let is_running = optimistic || live_lane.is_some();
-    let active_lane = live_lane.map(|l| l.name.clone());
-
+    let is_running = live.is_some() || running_keys.contains(&format!("{}/{}", job.repo, job.job));
     let status = if is_running {
         "running"
-    } else if let Some(dead) = dead_lane
-        && named_dead_lane
-    {
-        dead_job_lane_status(dead).unwrap_or_else(|| saved.unwrap_or("ok"))
-    } else if let Some(s) = saved {
-        s
-    } else if let Some(dead) = dead_lane {
-        dead_job_lane_status(dead).unwrap_or("ok")
-    } else if raw == "running" {
-        "error"
     } else {
-        "never"
-    };
-    let tone = match status {
-        "running" | "ok" => Tone::Ok,
-        "error" => Tone::Bad,
-        _ => Tone::Muted,
+        ended
+            .filter(|l| is_named(l))
+            .and_then(ended_job_lane_status)
+            .or_else(|| saved_job_status(&raw))
+            .or_else(|| ended.map(|l| ended_job_lane_status(l).unwrap_or("ok")))
+            .unwrap_or(if raw == "running" { "error" } else { "never" })
     };
     EffectiveJobStatus {
         status,
-        active_lane,
+        active_lane: live.map(|l| l.name.clone()),
         is_running,
-        tone,
+        tone: match status {
+            "running" | "ok" => Tone::Ok,
+            "error" => Tone::Bad,
+            _ => Tone::Muted,
+        },
     }
 }
 
 #[must_use]
 pub fn job_timing(job: &JobInfo, now_sec: i64, is_running: bool) -> JobTiming {
-    let last_text = match job.last_run_at.filter(|&ts| ts > 0) {
-        Some(ts) => {
-            let delta = u64::try_from(now_sec.saturating_sub(ts).max(0)).unwrap_or(0);
-            format!("last {}", fmt_compact_dur(delta))
-        }
-        None => "never run".to_owned(),
+    let last = job.last_run_at.filter(|&ts| ts > 0);
+    let span = i64::try_from(job.interval_secs).unwrap_or(i64::MAX);
+    let next = job
+        .next_run_at
+        .filter(|&ts| ts > 0)
+        .or_else(|| last.filter(|_| span > 0).map(|ts| ts.saturating_add(span)));
+    let (next_text, due) = match next {
+        _ if is_running => ("running now".to_owned(), false),
+        _ if !job.enabled => ("disabled".to_owned(), false),
+        _ if job.repo_paused => ("paused".to_owned(), false),
+        _ if job.due == Some(true) => ("due now".to_owned(), true),
+        Some(at) if at > now_sec => (format!("next {}", fmt_compact_dur(secs_between(now_sec, at))), false),
+        None if span == 0 => ("manual".to_owned(), false),
+        None if job.due == Some(false) => ("scheduled".to_owned(), false),
+        _ => ("due now".to_owned(), true),
     };
-    if is_running {
-        return JobTiming {
-            last_text,
-            next_text: "running now".to_owned(),
-            due: false,
-        };
-    }
-    if !job.enabled {
-        return JobTiming {
-            last_text,
-            next_text: "disabled".to_owned(),
-            due: false,
-        };
-    }
-    if job.repo_paused {
-        return JobTiming {
-            last_text,
-            next_text: "paused".to_owned(),
-            due: false,
-        };
-    }
-    if job.due == Some(true) {
-        return JobTiming {
-            last_text,
-            next_text: "due now".to_owned(),
-            due: true,
-        };
-    }
-    if let Some(next_at) = job.next_run_at.filter(|&ts| ts > 0) {
-        return next_from_target(last_text, next_at, now_sec);
-    }
-    if let Some(last_at) = job.last_run_at.filter(|&ts| ts > 0)
-        && job.interval_secs > 0
-    {
-        let span = i64::try_from(job.interval_secs).unwrap_or(i64::MAX);
-        return next_from_target(last_text, last_at.saturating_add(span), now_sec);
-    }
-    if job.interval_secs > 0 {
-        let due = job.due != Some(false);
-        return JobTiming {
-            last_text,
-            next_text: if due { "due now" } else { "scheduled" }.to_owned(),
-            due,
-        };
-    }
     JobTiming {
-        last_text,
-        next_text: "manual".to_owned(),
-        due: false,
-    }
-}
-
-fn next_from_target(last_text: String, target: i64, now_sec: i64) -> JobTiming {
-    let rem = target.saturating_sub(now_sec);
-    if rem <= 0 {
-        JobTiming {
-            last_text,
-            next_text: "due now".to_owned(),
-            due: true,
-        }
-    } else {
-        let secs = u64::try_from(rem).unwrap_or(0);
-        JobTiming {
-            last_text,
-            next_text: format!("next {}", fmt_compact_dur(secs)),
-            due: false,
-        }
+        last_text: last.map_or_else(
+            || "never run".to_owned(),
+            |ts| format!("last {}", fmt_compact_dur(secs_between(ts, now_sec))),
+        ),
+        next_text,
+        due,
     }
 }
 
@@ -257,27 +155,20 @@ pub fn job_tone_tag(job: &JobInfo) -> Option<(String, Tone)> {
 
 #[must_use]
 pub fn job_open_issue(job: &JobInfo) -> Option<JobOpenIssue> {
-    let oi = job.open_issue.as_ref()?;
-    match oi {
-        Value::Number(n) => n.as_u64().filter(|&v| v > 0).map(|number| JobOpenIssue {
-            number,
-            title: String::new(),
-            url: String::new(),
-        }),
-        Value::Object(obj) => {
-            let number = obj
-                .get("number")
-                .or_else(|| obj.get("issue"))
-                .and_then(Value::as_u64)
-                .filter(|&v| v > 0)?;
-            Some(JobOpenIssue {
-                number,
-                title: obj.get("title").and_then(Value::as_str).unwrap_or("").to_owned(),
-                url: obj.get("url").and_then(Value::as_str).unwrap_or("").to_owned(),
-            })
-        }
-        _ => None,
-    }
+    let open = job.open_issue.as_ref()?;
+    let detail = |key| text(open, &[key]).unwrap_or_default().to_owned();
+    Some(JobOpenIssue {
+        number: issue_number(open)?,
+        title: detail("title"),
+        url: detail("url"),
+    })
+}
+
+fn issue_number(issue: &Value) -> Option<u64> {
+    issue
+        .as_u64()
+        .or_else(|| number(issue, &["number", "issue"]))
+        .filter(|&n| n > 0)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,73 +180,48 @@ pub struct MetricTrend {
 
 #[must_use]
 pub fn metric_trend(metric: &JobMetric) -> MetricTrend {
-    let val_num = metric.value.as_ref().and_then(Value::as_f64);
-    let prev_num = metric.prev_value.as_ref().and_then(Value::as_f64);
-    let val_text = fmt_metric_value(metric.value.as_ref(), &metric.unit);
-    let prev_text = fmt_metric_value(metric.prev_value.as_ref(), &metric.unit);
-    let higher_better = metric.better.to_ascii_lowercase().starts_with("high")
-        || metric.better.to_ascii_lowercase().starts_with("up")
-        || metric.better.to_ascii_lowercase().starts_with("more")
-        || metric.better.to_ascii_lowercase().starts_with("max");
-
-    let mut arrow = "";
-    let mut tone = Tone::Muted;
-    let mut slipped = metric.slipped;
-    if let (Some(v), Some(p)) = (val_num, prev_num)
-        && (v - p).abs() > f64::EPSILON
-    {
-        arrow = if v < p { "↓" } else { "↑" };
-        let improved = if higher_better { v > p } else { v < p };
-        if metric.slipped || !improved {
-            tone = Tone::Bad;
-            slipped = true;
-        } else {
-            tone = Tone::Ok;
-        }
-    } else if metric.slipped {
-        tone = Tone::Bad;
-        arrow = if higher_better { "↓" } else { "↑" };
-    }
-
-    let label = if slipped {
-        format!("{} {val_text} slipped {arrow}", metric.name).trim().to_owned()
-    } else {
-        format!("{} {val_text} {arrow}", metric.name).trim().to_owned()
+    let number = |value: &Option<Value>| value.as_ref().and_then(Value::as_f64);
+    let better = metric.better.to_ascii_lowercase();
+    let higher_better = ["high", "up", "more", "max"]
+        .iter()
+        .any(|word| better.starts_with(word));
+    let moved = number(&metric.value)
+        .zip(number(&metric.prev_value))
+        .filter(|(value, prev)| (value - prev).abs() > f64::EPSILON);
+    let rose = moved.map_or(!higher_better, |(value, prev)| value > prev);
+    let slipped = metric.slipped || (moved.is_some() && rose != higher_better);
+    let (tone, arrow) = match (slipped, moved) {
+        (false, None) => (Tone::Muted, ""),
+        (false, Some(_)) => (Tone::Ok, if rose { "↑" } else { "↓" }),
+        (true, _) => (Tone::Bad, if rose { "slipped ↑" } else { "slipped ↓" }),
     };
-    MetricTrend { label, prev_text, tone }
+    let value = fmt_metric_value(metric.value.as_ref(), &metric.unit);
+    MetricTrend {
+        label: format!("{} {value} {arrow}", metric.name).trim().to_owned(),
+        prev_text: fmt_metric_value(metric.prev_value.as_ref(), &metric.unit),
+        tone,
+    }
 }
 
 fn fmt_metric_value(val: Option<&Value>, unit: &str) -> String {
-    let Some(v) = val else {
-        return String::new();
+    let amount = match val {
+        None => return String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => v.as_i64().map_or_else(
+            || {
+                let fixed = v.as_f64().map_or_default(|f| format!("{f:.2}"));
+                fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
+            },
+            |i| i.to_string(),
+        ),
     };
-    let num_str = match v {
-        Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                i.to_string()
-            } else if let Some(f) = n.as_f64() {
-                let s = format!("{f:.2}");
-                s.trim_end_matches('0').trim_end_matches('.').to_owned()
-            } else {
-                n.to_string()
-            }
-        }
-        Value::String(s) => s.clone(),
-        _ => String::new(),
-    };
-    let u = unit.trim();
-    if u.is_empty() {
-        return num_str;
-    }
+    let unit = unit.trim();
     let tight = matches!(
-        u.to_ascii_lowercase().as_str(),
-        "%" | "ms" | "s" | "us" | "ns" | "b" | "kb" | "mb" | "gb" | "kib" | "mib"
+        unit.to_ascii_lowercase().as_str(),
+        "" | "%" | "ms" | "s" | "us" | "ns" | "b" | "kb" | "mb" | "gb" | "kib" | "mib"
     );
-    if tight {
-        format!("{num_str}{u}")
-    } else {
-        format!("{num_str} {u}")
-    }
+    let gap = if tight { "" } else { " " };
+    format!("{amount}{gap}{unit}")
 }
 
 #[derive(Debug)]
@@ -375,67 +241,41 @@ pub fn group_jobs_by_repo<'a>(
     running_keys: &HashSet<String, impl std::hash::BuildHasher>,
     now_sec: i64,
 ) -> (Vec<RepoJobGroup<'a>>, Vec<RepoJobGroup<'a>>) {
-    let status_by_name: HashMap<&str, &RepoStatus> = repos.iter().map(|r| (r.name.as_str(), r)).collect();
     let mut by_repo: BTreeMap<&str, Vec<&'a JobInfo>> = BTreeMap::new();
-    for job in jobs {
-        if !job.repo.is_empty() {
-            by_repo.entry(job.repo.as_str()).or_default().push(job);
-        }
+    for job in jobs.iter().filter(|job| !job.repo.is_empty()) {
+        by_repo.entry(&job.repo).or_default().push(job);
     }
-    let mut order: Vec<&str> = repos
-        .iter()
-        .map(|r| r.name.as_str())
-        .filter(|name| by_repo.contains_key(name))
-        .collect();
-    for &name in by_repo.keys() {
-        if !order.contains(&name) {
-            order.push(name);
-        }
-    }
-    let mut active = Vec::new();
-    let mut paused = Vec::new();
-    for repo in order {
-        let Some(list) = by_repo.remove(repo) else {
-            continue;
-        };
-        let sr = status_by_name.get(repo).copied();
-        let is_paused = sr.is_some_and(|r| r.paused)
-            || (!list.is_empty() && list.iter().all(|j| j.repo_paused))
-            || (!list.is_empty() && list.iter().all(|j| !j.enabled));
-        let mut running = 0;
-        let mut due = 0;
-        for j in &list {
-            let eff = effective_job_status(j, lanes, running_keys);
-            if eff.is_running {
-                running += 1;
-            } else if job_timing(j, now_sec, false).due {
-                due += 1;
-            }
-        }
-        let group = RepoJobGroup {
-            repo: repo.to_owned(),
-            paused: is_paused,
-            jobs: list,
-            running,
-            due,
-        };
-        if is_paused {
-            paused.push(group);
-        } else {
-            active.push(group);
-        }
-    }
-    (active, paused)
+    let mut order: Vec<&str> = repos.iter().map(|r| r.name.as_str()).collect();
+    order.extend(by_repo.keys());
+    order
+        .into_iter()
+        .filter_map(|repo| {
+            let jobs = by_repo.remove(repo)?;
+            let (running, idle): (Vec<_>, Vec<_>) = jobs
+                .iter()
+                .copied()
+                .partition(|job| effective_job_status(job, lanes, running_keys).is_running);
+            Some(RepoJobGroup {
+                repo: repo.to_owned(),
+                paused: repos.iter().any(|r| r.name == repo && r.paused)
+                    || jobs.iter().all(|j| j.repo_paused)
+                    || jobs.iter().all(|j| !j.enabled),
+                running: running.len(),
+                due: idle.iter().filter(|j| job_timing(j, now_sec, false).due).count(),
+                jobs,
+            })
+        })
+        .partition(|group| !group.paused)
 }
 
 #[must_use]
 pub fn job_events_for<'a>(events: &'a [EventRecord], repo: &str, job: &str) -> Vec<&'a EventRecord> {
     let target = format!("job-{job}");
-    let mut out: Vec<&'a EventRecord> = events
+    let mut out: Vec<_> = events
         .iter()
         .filter(|ev| ev.repo == repo && ev.kind == target)
         .collect();
-    out.sort_by(|a, b| b.ts.cmp(&a.ts).then(b.seq.cmp(&a.seq)));
+    out.sort_by_key(|ev| Reverse((ev.ts, ev.seq)));
     out
 }
 
@@ -477,35 +317,27 @@ pub fn normalize_setup(raw: Option<&SetupSnapshot>, issues: &[FleetIssue]) -> No
     let Some(snap) = raw else {
         return NormalizedSetup::default();
     };
-    let mut out = NormalizedSetup {
+    let groups: Vec<(String, Option<i64>, Vec<NormalizedGap>)> = snap
+        .repos
+        .iter()
+        .map(|r| {
+            let gaps = r.gaps.iter().filter_map(|gap| normalize_one_gap(gap, &r.repo, issues));
+            (r.repo.clone(), r.scanned_at, gaps.collect())
+        })
+        .filter(|(_, _, gaps): &(_, _, Vec<_>)| !gaps.is_empty())
+        .collect();
+    let gaps = || groups.iter().flat_map(|(_, _, gaps)| gaps);
+    let (total, required) = (gaps().count(), gaps().filter(|gap| gap.required).count());
+    NormalizedSetup {
         available: true,
         scanned_repos: snap.repos.len(),
-        ..NormalizedSetup::default()
-    };
-    for repo_snap in &snap.repos {
-        if let Some(ts) = repo_snap.scanned_at {
-            out.scanned_at = Some(out.scanned_at.map_or(ts, |prev| prev.max(ts)));
-        }
-        let mut gaps = Vec::new();
-        for gap in &repo_snap.gaps {
-            if let Some(norm) = normalize_one_gap(gap, &repo_snap.repo, issues) {
-                out.total += 1;
-                if norm.required {
-                    out.required += 1;
-                } else {
-                    out.optional += 1;
-                }
-                if norm.scope == "tool" {
-                    out.tool_count += 1;
-                }
-                gaps.push(norm);
-            }
-        }
-        if !gaps.is_empty() {
-            out.groups.push((repo_snap.repo.clone(), repo_snap.scanned_at, gaps));
-        }
+        scanned_at: snap.repos.iter().filter_map(|r| r.scanned_at).max(),
+        total,
+        required,
+        optional: total - required,
+        tool_count: gaps().filter(|gap| gap.scope == "tool").count(),
+        groups,
     }
-    out
 }
 
 fn normalize_one_gap(gap: &SetupGap, repo: &str, issues: &[FleetIssue]) -> Option<NormalizedGap> {
@@ -525,11 +357,7 @@ fn normalize_one_gap(gap: &SetupGap, repo: &str, issues: &[FleetIssue]) -> Optio
     } else {
         "open"
     };
-    let scope = if gap.scope.eq_ignore_ascii_case("tool") || gap.tool.is_some() {
-        "tool".to_owned()
-    } else {
-        "repo".to_owned()
-    };
+    let is_tool = gap.scope.eq_ignore_ascii_case("tool") || gap.tool.is_some();
     Some(NormalizedGap {
         id: gap.id.clone(),
         repo: repo.to_owned(),
@@ -540,7 +368,7 @@ fn normalize_one_gap(gap: &SetupGap, repo: &str, issues: &[FleetIssue]) -> Optio
         } else {
             gap.feature.clone()
         },
-        scope,
+        scope: if is_tool { "tool" } else { "repo" }.to_owned(),
         required,
         status,
         linked_issue,
@@ -549,34 +377,15 @@ fn normalize_one_gap(gap: &SetupGap, repo: &str, issues: &[FleetIssue]) -> Optio
 
 fn resolve_gap_issue(gap: &SetupGap, default_repo: &str, issues: &[FleetIssue]) -> Option<(String, u64)> {
     let target_repo = gap.issue_repo.as_deref().unwrap_or(default_repo);
-    if let Some(val) = &gap.issue {
-        match val {
-            Value::Number(n) => {
-                if let Some(num) = n.as_u64().filter(|&v| v > 0) {
-                    return Some((target_repo.to_owned(), num));
-                }
-            }
-            Value::Object(obj) => {
-                if let Some(num) = obj
-                    .get("number")
-                    .or_else(|| obj.get("issue"))
-                    .and_then(Value::as_u64)
-                    .filter(|&v| v > 0)
-                {
-                    let r = obj.get("repo").and_then(Value::as_str).unwrap_or(target_repo);
-                    return Some((r.to_owned(), num));
-                }
-            }
-            _ => {}
-        }
+    if let Some(issue) = &gap.issue
+        && let Some(number) = issue_number(issue)
+    {
+        let repo = text(issue, &["repo"]).unwrap_or(target_repo);
+        return Some((repo.to_owned(), number));
     }
-    let prefix = format!(
-        "setup: {} {}",
-        default_repo.to_ascii_lowercase(),
-        gap.id.to_ascii_lowercase()
-    );
+    let title = format!("setup: {default_repo} {}", gap.id);
     issues
         .iter()
-        .find(|it| it.repo == default_repo && it.title.trim().eq_ignore_ascii_case(&prefix))
+        .find(|it| it.repo == default_repo && it.title.trim().eq_ignore_ascii_case(&title))
         .map(|it| (it.repo.clone(), it.number))
 }

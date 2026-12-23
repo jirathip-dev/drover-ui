@@ -2,7 +2,7 @@ pub mod board;
 pub mod fleet;
 pub mod forge;
 pub mod gates;
-pub mod highlight;
+mod highlight;
 pub mod ops;
 pub mod rails;
 pub use drover_protocol::{epic_of, run};
@@ -24,6 +24,46 @@ pub enum Tone {
     Muted,
 }
 
+fn field<'a>(data: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+    keys.iter().find_map(|key| data.get(key))
+}
+
+fn text<'a>(data: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    field(data, keys)?.as_str()
+}
+
+fn number(data: &Value, keys: &[&str]) -> Option<u64> {
+    field(data, keys)?.as_u64()
+}
+
+fn filled(value: Option<&str>) -> Option<&str> {
+    value.filter(|s| !s.is_empty())
+}
+
+fn in_repo(filter: &str, repo: &str) -> bool {
+    filter.is_empty() || filter == repo
+}
+
+fn words(lower: &str) -> Vec<&str> {
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+fn secs_between(from: i64, to: i64) -> u64 {
+    u64::try_from(to.saturating_sub(from)).unwrap_or(0)
+}
+
+const fn duration_parts(secs: u64) -> [(u64, char); 2] {
+    match secs {
+        0..60 => [(secs, 's'), (0, 's')],
+        60..3600 => [(secs / 60, 'm'), (secs % 60, 's')],
+        3600..86_400 => [(secs / 3600, 'h'), (secs % 3600 / 60, 'm')],
+        _ => [(secs / 86_400, 'd'), (secs % 86_400 / 3600, 'h')],
+    }
+}
+
 /// Canonical `repo#issue` key.
 #[must_use]
 pub fn queue_key(repo: &str, issue: u64) -> String {
@@ -33,63 +73,27 @@ pub fn queue_key(repo: &str, issue: u64) -> String {
 /// Formats elapsed age since `ts_sec` (`just now`, `42s`, `12m`, `3h`, `4d`).
 #[must_use]
 pub fn fmt_age(ts_sec: i64, now_sec: i64) -> String {
-    if ts_sec <= 0 {
-        return String::new();
+    match secs_between(ts_sec, now_sec) {
+        _ if ts_sec <= 0 => String::new(),
+        0..5 => "just now".to_owned(),
+        secs => fmt_compact_dur(secs),
     }
-    let delta = now_sec.saturating_sub(ts_sec).max(0);
-    if delta < 5 {
-        return "just now".to_owned();
-    }
-    fmt_compact_dur(u64::try_from(delta).unwrap_or(0))
 }
 
-/// Compact duration (`45s`, `12m`, `4h`, `3d`).
-#[must_use]
-pub fn fmt_compact_dur(secs: u64) -> String {
-    if secs < 60 {
-        format!("{secs}s")
-    } else if secs < 3600 {
-        format!("{}m", secs / 60)
-    } else if secs < 86_400 {
-        format!("{}h", secs / 3600)
-    } else {
-        format!("{}d", secs / 86_400)
-    }
+fn fmt_compact_dur(secs: u64) -> String {
+    let [(count, unit), _] = duration_parts(secs);
+    format!("{count}{unit}")
 }
 
 /// Compact schedule cadence label (`30m`, `1h30m`, `24h`, `7d`).
 #[must_use]
 pub fn fmt_cadence(interval_secs: u64) -> String {
-    if interval_secs == 0 {
-        return String::new();
-    }
-    if interval_secs < 60 {
-        return format!("{interval_secs}s");
-    }
-    if interval_secs < 3600 {
-        let mins = interval_secs / 60;
-        let rem = interval_secs % 60;
-        return if rem == 0 {
-            format!("{mins}m")
-        } else {
-            format!("{mins}m{rem}s")
-        };
-    }
-    if interval_secs <= 86_400 {
-        let hours = interval_secs / 3600;
-        let rem = (interval_secs % 3600) / 60;
-        return if rem == 0 {
-            format!("{hours}h")
-        } else {
-            format!("{hours}h{rem}m")
-        };
-    }
-    let days = interval_secs / 86_400;
-    let rem = (interval_secs % 86_400) / 3600;
-    if rem == 0 {
-        format!("{days}d")
-    } else {
-        format!("{days}d{rem}h")
+    let [(count, unit), (rest, subunit)] = duration_parts(interval_secs);
+    match (interval_secs, rest) {
+        (0, _) => String::new(),
+        (86_400, _) => "24h".to_owned(),
+        (_, 0) => format!("{count}{unit}"),
+        _ => format!("{count}{unit}{rest}{subunit}"),
     }
 }
 
@@ -99,21 +103,18 @@ pub fn fmt_bytes(bytes: u64) -> String {
     const KIB: u64 = 1024;
     const MIB: u64 = KIB * 1024;
     const GIB: u64 = MIB * 1024;
-    if bytes < KIB {
-        format!("{bytes}B")
-    } else if bytes < MIB {
-        format!("{}K", bytes / KIB)
-    } else if bytes < GIB {
-        format!("{}M", bytes / MIB)
-    } else {
-        let tenths = bytes.saturating_mul(10) / GIB;
-        format!("{}.{}G", tenths / 10, tenths % 10)
+    match bytes {
+        0..KIB => format!("{bytes}B"),
+        KIB..MIB => format!("{}K", bytes / KIB),
+        MIB..GIB => format!("{}M", bytes / MIB),
+        _ => {
+            let tenths = bytes.saturating_mul(10) / GIB;
+            format!("{}.{}G", tenths / 10, tenths % 10)
+        }
     }
 }
 
-/// Formats token throughput (`42 tok/s`).
-#[must_use]
-pub fn fmt_tok_s(tok_s: u64) -> String {
+fn fmt_tok_s(tok_s: u64) -> String {
     format!("{tok_s} tok/s")
 }
 
@@ -130,33 +131,12 @@ pub const fn done_window_label(hours: u64) -> &'static str {
 /// Formats a quota window reset countdown (`resets in 2h 15m`, `resets in 4d 3h`, `resets soon`).
 #[must_use]
 pub fn fmt_reset_in(resets_at: Option<u64>, now_sec: i64) -> Option<String> {
-    let target = i64::try_from(resets_at?).ok()?;
-    let rem = target.saturating_sub(now_sec);
-    if rem <= 0 {
-        return Some("resets soon".to_owned());
-    }
-    let secs = u64::try_from(rem).unwrap_or(0);
-    if secs < 60 {
-        return Some(format!("resets in {secs}s"));
-    }
-    if secs < 3600 {
-        return Some(format!("resets in {}m", secs / 60));
-    }
-    if secs < 86_400 {
-        let h = secs / 3600;
-        let m = (secs % 3600) / 60;
-        return Some(if m > 0 {
-            format!("resets in {h}h {m}m")
-        } else {
-            format!("resets in {h}h")
-        });
-    }
-    let d = secs / 86_400;
-    let h = (secs % 86_400) / 3600;
-    Some(if h > 0 {
-        format!("resets in {d}d {h}h")
-    } else {
-        format!("resets in {d}d")
+    let secs = secs_between(now_sec, i64::try_from(resets_at?).ok()?);
+    let [(count, unit), (rest, subunit)] = duration_parts(secs);
+    Some(match (secs, rest) {
+        (0, _) => "resets soon".to_owned(),
+        (3600.., 1..) => format!("resets in {count}{unit} {rest}{subunit}"),
+        _ => format!("resets in {count}{unit}"),
     })
 }
 
@@ -169,20 +149,14 @@ pub const fn window_left_pct(win: &UsageWindow) -> u32 {
 /// Expected remaining quota percentage at linear burn rate across the window (`5h` or `7d`), if computable.
 #[must_use]
 pub fn pace_left_pct(win: &UsageWindow, now_sec: i64) -> Option<u32> {
-    let span_secs: u64 = match win.label.to_ascii_lowercase().as_str() {
+    let span_secs = match win.label.to_ascii_lowercase().as_str() {
         "5h" => 5 * 3600,
         "7d" => 7 * 86_400,
         "30d" => 30 * 86_400,
         _ => return None,
     };
-    let target = i64::try_from(win.resets_at?).ok()?;
-    let rem = target.saturating_sub(now_sec);
-    if rem <= 0 {
-        return Some(0);
-    }
-    let rem_u = u64::try_from(rem).unwrap_or(0).min(span_secs);
-    let pct = rem_u.saturating_mul(100) / span_secs;
-    u32::try_from(pct.min(100)).ok()
+    let left = secs_between(now_sec, i64::try_from(win.resets_at?).ok()?).min(span_secs);
+    u32::try_from(left * 100 / span_secs).ok()
 }
 
 /// Color tone for remaining quota percentage (`>= 50` green, `15..50` amber, `< 15` red), matching Web `quotaTone`.
@@ -196,10 +170,6 @@ pub const fn quota_tone(left_pct: u32) -> Tone {
         Tone::Bad
     }
 }
-
-#[cfg(kani)]
-#[path = "presentation_kani.rs"]
-mod kani_proofs;
 
 /// Short display prefix for a Shed provider name.
 #[must_use]
@@ -215,64 +185,40 @@ pub fn provider_short(provider: &str) -> &str {
 /// Computes the remaining percentage for one Shed account (preferring explicit `left_pct`, then `100 - max_used_pct`, then tightest window).
 #[must_use]
 pub fn account_left_pct(acct: &AccountInfo) -> Option<u32> {
-    if let Some(left) = acct.left_pct {
-        return Some(left.min(100));
-    }
-    if let Some(used) = acct.max_used_pct {
-        return Some(100_u32.saturating_sub(used));
-    }
-    acct.windows.iter().map(window_left_pct).min()
+    acct.left_pct
+        .map(|left| left.min(100))
+        .or_else(|| acct.max_used_pct.map(|used| 100_u32.saturating_sub(used)))
+        .or_else(|| acct.windows.iter().map(window_left_pct).min())
 }
 
 /// Whether an account is signed out (`signed_out`, `signed-out`, `logged_out`, `logged-out`, `unauth*`).
 #[must_use]
 pub fn account_is_signed_out(acct: &AccountInfo) -> bool {
     let lower = acct.state.to_ascii_lowercase();
-    let words: Vec<&str> = lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect();
-    if words
-        .iter()
-        .any(|&w| matches!(w, "signedout" | "loggedout") || w.starts_with("unauth"))
-    {
-        return true;
-    }
+    let words = words(&lower);
     words
-        .windows(2)
-        .any(|pair| matches!(pair, ["signed" | "logged", "out"]))
+        .iter()
+        .any(|w| matches!(*w, "signedout" | "loggedout") || w.starts_with("unauth"))
+        || words
+            .windows(2)
+            .any(|pair| matches!(pair, ["signed" | "logged", "out"]))
 }
 
 /// Picks the lead account for a provider group (active signed-in, else highest remaining quota).
 #[must_use]
 pub fn provider_lead_account(group: &AccountSummary) -> Option<&AccountInfo> {
-    let signed_in: Vec<&AccountInfo> = group.accounts.iter().filter(|a| !account_is_signed_out(a)).collect();
-    if signed_in.is_empty() {
-        return None;
-    }
-    if let Some(active) = group.active.as_deref()
-        && let Some(hit) = signed_in.iter().find(|a| a.name == active)
-    {
-        return Some(hit);
-    }
-    signed_in
-        .into_iter()
-        .max_by_key(|a| (account_left_pct(a).unwrap_or(0), a.runs))
+    let signed_in = || group.accounts.iter().filter(|a| !account_is_signed_out(a));
+    signed_in()
+        .find(|a| Some(&a.name) == group.active.as_ref())
+        .or_else(|| signed_in().max_by_key(|a| (account_left_pct(a).unwrap_or(0), a.runs)))
 }
 
 /// Parses comma/space separated issue blocker numbers, omitting `self_issue` and duplicates.
 #[must_use]
 pub fn parse_blockers(raw: &str, self_issue: u64) -> Vec<u64> {
     let mut out = Vec::new();
-    for token in raw.split(|c: char| !c.is_ascii_digit()) {
-        if token.is_empty() {
-            continue;
-        }
-        if let Ok(num) = token.parse::<u64>()
-            && num > 0
-            && num != self_issue
-            && !out.contains(&num)
-        {
+    for num in raw.split(|c: char| !c.is_ascii_digit()).filter_map(|t| t.parse().ok()) {
+        if num > 0 && num != self_issue && !out.contains(&num) {
             out.push(num);
         }
     }
@@ -318,9 +264,7 @@ impl ApprovalVerb {
         }
     }
 
-    /// Returns `true` when `option` starts with this verb's prefix (`approve`, `revis`, `request revis` or `park`).
-    #[must_use]
-    pub fn matches_option(self, option: &str) -> bool {
+    fn matches_option(self, option: &str) -> bool {
         let lower = option.trim().to_ascii_lowercase();
         match self {
             Self::Approve => lower.starts_with("approve"),
@@ -338,62 +282,45 @@ pub struct AskOptionPick {
     pub answer: String,
 }
 
+fn option_number(options: &[String], verb: ApprovalVerb) -> Option<usize> {
+    options.iter().position(|o| verb.matches_option(o)).map(|i| i + 1)
+}
+
 /// Resolves the `choice` sent to `POST /api/v1/asks/{id}/answer` for an approval verb.
 #[must_use]
 pub fn approval_choice(options: &[String], verb: ApprovalVerb, feedback: &str) -> Option<String> {
-    let idx = options.iter().position(|opt| verb.matches_option(opt));
     if verb == ApprovalVerb::Revise {
-        let trimmed = feedback.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let prefix = idx.and_then(|i| options.get(i)).map_or(verb.label(), |o| o.trim());
-        return Some(format!("{prefix}: {trimmed}"));
+        let feedback = feedback.trim();
+        return (!feedback.is_empty()).then(|| format!("{}: {feedback}", approval_verb_label(options, verb)));
     }
-    Some(idx.map_or_else(|| verb.label().to_owned(), |i| (i + 1).to_string()))
+    Some(option_number(options, verb).map_or_else(|| verb.label().to_owned(), |n| n.to_string()))
 }
 
 /// Display label for one approval verb button, preserving the server's option text when matched.
 #[must_use]
 pub fn approval_verb_label(options: &[String], verb: ApprovalVerb) -> String {
-    options
-        .iter()
-        .find(|opt| verb.matches_option(opt))
-        .map_or_else(|| verb.label().to_owned(), |opt| opt.trim().to_owned())
+    let matched = options.iter().find(|opt| verb.matches_option(opt));
+    matched.map_or(verb.label(), |opt| opt.trim()).to_owned()
 }
 
 /// Returns server options not bound to an approval verb, keeping each option's 1-based index.
 #[must_use]
 pub fn approval_extra_options(options: &[String]) -> Vec<AskOptionPick> {
-    let matched: [Option<usize>; 3] = ApprovalVerb::ALL.map(|verb| options.iter().position(|o| verb.matches_option(o)));
-    options
-        .iter()
-        .enumerate()
-        .filter(|(idx, _)| !matched.contains(&Some(*idx)))
-        .map(|(idx, opt)| {
-            let number = idx + 1;
-            AskOptionPick {
-                number,
-                label: opt.clone(),
-                answer: number.to_string(),
-            }
-        })
-        .collect()
+    let bound = ApprovalVerb::ALL.map(|verb| option_number(options, verb));
+    let mut picks = ask_option_picks(options);
+    picks.retain(|pick| !bound.contains(&Some(pick.number)));
+    picks
 }
 
 /// Returns numbered option picks for a non-approval ask using Web's 1-based option index answer contract.
 #[must_use]
 pub fn ask_option_picks(options: &[String]) -> Vec<AskOptionPick> {
-    options
-        .iter()
-        .enumerate()
-        .map(|(idx, opt)| {
-            let number = idx + 1;
-            AskOptionPick {
-                number,
-                label: opt.clone(),
-                answer: number.to_string(),
-            }
+    (1..)
+        .zip(options)
+        .map(|(number, label): (usize, _)| AskOptionPick {
+            number,
+            label: label.clone(),
+            answer: number.to_string(),
         })
         .collect()
 }
@@ -407,13 +334,9 @@ pub fn ask_buttons(ask: &AskRecord) -> Vec<AskOptionPick> {
     [ApprovalVerb::Approve, ApprovalVerb::Park]
         .into_iter()
         .map(|verb| AskOptionPick {
-            number: ask
-                .options
-                .iter()
-                .position(|o| verb.matches_option(o))
-                .map_or(0, |i| i + 1),
+            number: option_number(&ask.options, verb).unwrap_or(0),
             label: approval_verb_label(&ask.options, verb),
-            answer: approval_choice(&ask.options, verb, "").unwrap_or_else(|| verb.label().to_owned()),
+            answer: approval_choice(&ask.options, verb, "").unwrap_or_default(),
         })
         .chain(approval_extra_options(&ask.options))
         .collect()
@@ -421,42 +344,29 @@ pub fn ask_buttons(ask: &AskRecord) -> Vec<AskOptionPick> {
 
 /// Resolves an inline text reply for `ask`, or `Ok(None)` when there is nothing to send.
 pub fn resolve_ask_text_reply(ask: Option<&AskRecord>, draft: &str) -> Result<Option<String>, &'static str> {
-    if let Some(record) = ask
-        && is_approval_ask(record)
-    {
+    if let Some(record) = ask.filter(|a| is_approval_ask(a)) {
         return approval_choice(&record.options, ApprovalVerb::Revise, draft)
             .map(Some)
             .ok_or("say what to revise first");
     }
-    let trimmed = draft.trim();
-    Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+    Ok(filled(Some(draft.trim())).map(str::to_owned))
 }
 
-/// Formats a UTC day label (`YYYY-MM-DD`) from Unix epoch seconds without external date crates.
+/// Formats a UTC day label (`YYYY-MM-DD`) from Unix epoch seconds using Howard Hinnant's civil-from-days algorithm.
 #[must_use]
 pub fn day_bucket(ts_sec: i64) -> String {
     if ts_sec <= 0 {
         return "earlier".to_owned();
     }
-    let days = ts_sec.div_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    format!("{year:04}-{month:02}-{day:02}")
-}
-
-/// Howard Hinnant's civil-from-days algorithm (days since 1970-01-01).
-#[must_use]
-pub fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
+    let z = ts_sec / 86_400 + 719_468;
+    let (era, doe) = (z / 146_097, z % 146_097);
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m, d)
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 /// Parsed host and backup health from `StatusSnapshot.{host, backup}`.
@@ -479,129 +389,81 @@ pub struct BackupHealth {
 /// Extracts [`HostHealth`] from `status.host` and `status.backup`, matching Web UI `hostHealth()`.
 #[must_use]
 pub fn parse_host_health(host: Option<&Value>, backup: Option<&Value>) -> Option<HostHealth> {
-    let host_obj = host.and_then(Value::as_object);
-    let name = match host {
-        Some(Value::String(s)) => s.trim().to_owned(),
-        _ => host_obj
-            .and_then(|o| o.get("name").or_else(|| o.get("hostname")))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_owned(),
-    };
-    let mut facts = Vec::new();
-    if let Some(obj) = host_obj {
-        for (k, v) in obj {
-            if matches!(k.as_str(), "name" | "hostname" | "backup") {
-                continue;
-            }
-            let val_str = match v {
+    let name = host
+        .and_then(|h| h.as_str().or_else(|| text(h, &["name", "hostname"])))
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let facts: Vec<_> = host
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| !matches!(key.as_str(), "name" | "hostname" | "backup"))
+        .filter_map(|(key, value)| {
+            let fact = match value {
                 Value::String(s) => s.clone(),
-                Value::Number(n) => n.to_string(),
-                Value::Bool(b) => b.to_string(),
-                _ => continue,
+                Value::Number(_) | Value::Bool(_) => value.to_string(),
+                _ => return None,
             };
-            facts.push((k.replace('_', " "), val_str));
-        }
-    }
-    let backup_raw = backup.or_else(|| host_obj.and_then(|o| o.get("backup")));
-    let parsed_backup = backup_raw.and_then(parse_backup_value);
-    if name.is_empty() && facts.is_empty() && parsed_backup.is_none() {
-        return None;
-    }
-    Some(HostHealth {
-        name,
-        facts,
-        backup: parsed_backup,
-    })
+            Some((key.replace('_', " "), fact))
+        })
+        .collect();
+    let backup = backup.or_else(|| host?.get("backup")).and_then(parse_backup_value);
+    (!name.is_empty() || !facts.is_empty() || backup.is_some()).then_some(HostHealth { name, facts, backup })
 }
 
 fn parse_backup_value(val: &Value) -> Option<BackupHealth> {
-    match val {
-        Value::String(s) if !s.trim().is_empty() => {
-            let state = s.trim().to_owned();
-            let tone = backup_tone(&state, "");
-            Some(BackupHealth {
-                state,
-                last_at: None,
-                error: String::new(),
-                tone,
+    let state = match val {
+        Value::String(s) if !s.trim().is_empty() => s.as_str(),
+        Value::Object(_) => {
+            text(val, &["state", "status"]).unwrap_or_else(|| match val.get("ok").and_then(Value::as_bool) {
+                Some(true) => "ok",
+                Some(false) => "failing",
+                None => "",
             })
         }
-        Value::Object(obj) => {
-            let state = obj
-                .get("state")
-                .or_else(|| obj.get("status"))
-                .and_then(Value::as_str)
-                .map_or_else(
-                    || match obj.get("ok").and_then(Value::as_bool) {
-                        Some(true) => "ok".to_owned(),
-                        Some(false) => "failing".to_owned(),
-                        None => String::new(),
-                    },
-                    |s| s.trim().to_owned(),
-                );
-            let last_at = obj
-                .get("last_at")
-                .or_else(|| obj.get("last_sync"))
-                .or_else(|| obj.get("at"))
-                .or_else(|| obj.get("ts"))
-                .and_then(Value::as_i64);
-            let error = obj.get("error").and_then(Value::as_str).unwrap_or("").trim().to_owned();
-            let tone = backup_tone(&state, &error);
-            Some(BackupHealth {
-                state,
-                last_at,
-                error,
-                tone,
-            })
-        }
-        _ => None,
+        _ => return None,
     }
+    .trim();
+    let error = text(val, &["error"]).unwrap_or_default().trim();
+    Some(BackupHealth {
+        state: state.to_owned(),
+        last_at: field(val, &["last_at", "last_sync", "at", "ts"]).and_then(Value::as_i64),
+        error: error.to_owned(),
+        tone: backup_tone(state, error),
+    })
 }
 
 fn backup_tone(state: &str, error: &str) -> Tone {
-    if !error.is_empty() {
-        return Tone::Bad;
-    }
     let lower = state.to_ascii_lowercase();
-    let words: Vec<&str> = lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect();
-    let is_bad = words.iter().any(|w| {
-        w.starts_with("fail")
-            || w.starts_with("err")
-            || matches!(
-                *w,
-                "stale" | "down" | "off" | "offline" | "missing" | "broken" | "unhealthy" | "degraded" | "not"
-            )
-    });
-    if is_bad {
-        return Tone::Bad;
+    let words = words(&lower);
+    let is_bad = |w: &&str| {
+        let listed = matches!(
+            *w,
+            "stale" | "down" | "off" | "offline" | "missing" | "broken" | "unhealthy" | "degraded" | "not"
+        );
+        listed || w.starts_with("fail") || w.starts_with("err")
+    };
+    let is_ok = |w: &&str| w.starts_with("stream") || matches!(*w, "ok" | "fresh" | "healthy" | "up");
+    if !error.is_empty() || words.iter().any(is_bad) {
+        Tone::Bad
+    } else if words.iter().any(is_ok) {
+        Tone::Ok
+    } else {
+        Tone::Muted
     }
-    let is_ok = words
-        .iter()
-        .any(|w| w.starts_with("stream") || matches!(*w, "ok" | "fresh" | "healthy" | "up"));
-    if is_ok { Tone::Ok } else { Tone::Muted }
 }
 
 /// Concise toast summary from a `/api/v1/ops/*` response payload.
 #[must_use]
 pub fn ops_summary(label: &str, res: &Value) -> String {
-    let Some(obj) = res.as_object() else {
-        return format!("{label}: done");
-    };
-    for key in ["summary", "message"] {
-        if let Some(text) = obj.get(key).and_then(Value::as_str) {
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                return format!("{label}: {trimmed}");
-            }
-        }
+    let headline = ["summary", "message"]
+        .iter()
+        .find_map(|key| filled(res.get(key)?.as_str().map(str::trim)));
+    if let Some(headline) = headline {
+        return format!("{label}: {headline}");
     }
-    let mut parts = Vec::new();
-    for key in [
+    let counts = [
         "started",
         "ran",
         "queued",
@@ -611,16 +473,25 @@ pub fn ops_summary(label: &str, res: &Value) -> String {
         "pushed",
         "filed",
         "published",
-    ] {
-        if let Some(n) = obj.get(key).and_then(Value::as_u64) {
-            parts.push(format!("{n} {key}"));
-        } else if let Some(arr) = obj.get(key).and_then(Value::as_array) {
-            parts.push(format!("{} {key}", arr.len()));
-        }
-    }
-    if parts.is_empty() {
-        format!("{label}: done")
+    ]
+    .iter()
+    .filter_map(|key| {
+        let value = res.get(key)?;
+        let count = value.as_array().map(|items| items.len().to_string());
+        Some(format!(
+            "{} {key}",
+            count.or_else(|| Some(value.as_u64()?.to_string()))?
+        ))
+    })
+    .collect::<Vec<_>>();
+    let detail = if counts.is_empty() {
+        "done".to_owned()
     } else {
-        format!("{label}: {}", parts.join(", "))
-    }
+        counts.join(", ")
+    };
+    format!("{label}: {detail}")
 }
+
+#[cfg(kani)]
+#[path = "presentation_kani.rs"]
+mod kani_proofs;

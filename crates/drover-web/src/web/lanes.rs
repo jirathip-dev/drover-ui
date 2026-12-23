@@ -1,6 +1,6 @@
 use super::{
-    App, BoardSnapshot, Duration, ForgeItem, Icon, Sheet, activity, api, clipboard, confirm, contains, empty, fleet,
-    fmt, forge_url, icon, link, model, rich, selected, spawn_local, tone,
+    App, BoardSnapshot, ForgeItem, Icon, Sheet, activity, api, clipboard, confirm, contains, empty, every, fleet, fmt,
+    forge_url, icon, link, model, pressed, rich, rows_or, section, spawn_local, tone,
 };
 use drover_client::LaneInfo;
 use drover_presentation::run::{RunBinding, TailFollow};
@@ -26,8 +26,7 @@ fn metadata(row: &fleet::LaneRow, url: &str, expanded: bool) -> AnyView {
         .collect_view();
     view! {<div class="meta">{parts}</div>}.into_any()
 }
-fn row(a: App, s: &BoardSnapshot, l: &LaneInfo, fresh: bool) -> AnyView {
-    let r = fleet::lane_row(s, l, fresh);
+fn row(a: App, s: &BoardSnapshot, l: &LaneInfo, r: fleet::LaneRow) -> AnyView {
     let name = l.name.clone();
     let meta = metadata(&r, "", false);
     let age = l
@@ -48,45 +47,36 @@ fn content(a: App, s: &BoardSnapshot) -> AnyView {
     let search = a.query.get();
     let sorted = model::group_lanes(&s.lanes, &s.queue, &s.asks);
     let fresh = a.recent();
-    let mut views = vec![];
-    for (group, lanes) in [
+    let views = [
         (LaneGroup::Needs, sorted.needs),
         (LaneGroup::Working, sorted.working),
         (LaneGroup::Gate, sorted.gate),
         (LaneGroup::Recent, sorted.recent),
-    ] {
+    ]
+    .into_iter()
+    .filter_map(|(group, lanes)| {
         let rows = lanes
             .into_iter()
             .filter(|l| filter.is_empty() || l.repo.as_ref() == Some(&filter))
-            .filter(|l| {
+            .filter_map(|l| {
                 let r = fleet::lane_row(s, l, fresh);
-                contains(&l.name, &search)
-                    || contains(&r.title, &search)
-                    || contains(&r.reference, &search)
-                    || contains(&l.state, &search)
-                    || r.details.iter().any(|v| contains(&v.label, &search))
+                let named = [&l.name, &r.title, &r.reference, &l.state];
+                let hit = |text: &String| contains(text, &search);
+                (named.into_iter().any(hit) || r.details.iter().any(|v| hit(&v.label))).then(|| row(a, s, l, r))
             })
-            .map(|l| row(a, s, l, fresh))
             .collect::<Vec<_>>();
-        let count = rows.len();
-        if count > 0 {
-            views.push(view! {<section><h2>{group.label()}" · "{count}</h2>{rows}</section>}.into_any());
-        }
-    }
-    if views.is_empty() {
-        return empty("No matching lanes");
-    }
-    views.into_any()
+        section(view! {<h2>{group.label()}" · "{rows.len()}</h2>}, rows)
+    })
+    .collect();
+    rows_or(views, "No matching lanes")
 }
 pub(super) fn page(a: App) -> impl IntoView {
     move || a.read(|s| content(a, s))
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Tail {
-    name: StoredValue<String>,
     run: StoredValue<RunBinding>,
     tick: StoredValue<TailFollow>,
-    gone: RwSignal<bool>,
     text: RwSignal<String>,
     error: RwSignal<String>,
     lines: RwSignal<usize>,
@@ -98,22 +88,16 @@ struct Tail {
     scroll: RwSignal<bool>,
 }
 impl Tail {
-    fn new(name: String, run: RunBinding) -> Self {
+    fn new(run: RunBinding) -> Self {
         Self {
-            name: StoredValue::new(name),
             run: StoredValue::new(run),
-            tick: StoredValue::new(TailFollow::default()),
-            gone: RwSignal::new(false),
-            text: RwSignal::new(String::new()),
-            error: RwSignal::new(String::new()),
             lines: RwSignal::new(140),
             follow: RwSignal::new(true),
-            raw: RwSignal::new(false),
-            serial: RwSignal::new(0),
-            busy: RwSignal::new(false),
-            loaded: RwSignal::new(false),
-            scroll: RwSignal::new(false),
+            ..Self::default()
         }
+    }
+    fn name(self) -> String {
+        self.run.with_value(|r| r.name.clone())
     }
     fn bottom(self) {
         self.scroll.set(true);
@@ -132,7 +116,7 @@ impl Tail {
             return;
         }
         let lines = self.lines.get_untracked();
-        let name = self.name.get_value();
+        let name = self.name();
         let sequence = self.serial.get_untracked().wrapping_add(1);
         self.serial.set(sequence);
         self.busy.set(true);
@@ -157,52 +141,48 @@ impl Tail {
             }
         });
     }
+    fn halt(self) {
+        self.follow.set(false);
+        self.serial.update(|n| *n = n.wrapping_add(1));
+        self.busy.set(false);
+    }
     fn pause(self) {
         if self.follow.get_untracked() {
-            self.follow.set(false);
-            self.serial.update(|n| *n = n.wrapping_add(1));
-            self.busy.set(false);
+            self.halt();
         }
     }
     fn live(self, s: &BoardSnapshot) -> bool {
         self.run.with_value(|r| r.controllable(&s.lanes))
     }
     fn active(self, a: App) -> bool {
-        a.board.with_untracked(|b| self.live(&b.snapshot))
+        a.read_untracked(|s| self.live(s))
     }
     fn due(self, a: App) -> bool {
         let following = self.follow.get_untracked();
-        a.board.with_untracked(|b| {
-            self.run
-                .with_value(|r| self.tick.try_update_value(|f| f.tick(r, &b.snapshot.lanes, following)))
-                .unwrap_or(false)
-        })
+        let run = self.run.get_value();
+        let tick = |s: &BoardSnapshot| self.tick.try_update_value(|f| f.tick(&run, &s.lanes, following));
+        a.read_untracked(tick).unwrap_or(false)
     }
     fn replaced(self) -> bool {
-        self.gone.try_get_untracked().unwrap_or(true)
-    }
-    fn invalidate(self) {
-        self.gone.set(true);
-        self.serial.update(|n| *n = n.wrapping_add(1));
-        self.follow.set(false);
-        self.busy.set(false);
+        self.run.try_with_value(RunBinding::replaced).unwrap_or(true)
     }
 }
 fn controls(a: App, t: Tail) -> impl IntoView {
     view! {<div class="actions tail-tools">
-        <div class="segmented">{[("Activity",false),("Raw",true)].into_iter().map(|(label,raw)|view!{
-            <button aria-pressed=move||selected(t.raw.get()==raw) on:click=move|_|{t.raw.set(raw);if t.follow.get_untracked(){t.bottom();}}>{label}</button>
-        }).collect_view()}</div>
+        <div class="segmented">{[("Activity",false),("Raw",true)].into_iter().map(|(label,raw)|
+            pressed(label,move||t.raw.get()==raw,move||{t.raw.set(raw);if t.follow.get_untracked(){t.bottom();}})
+        ).collect_view()}</div>
         <select aria-label="Tail length" on:change=move|e|{t.lines.set(event_target_value(&e).parse().unwrap_or(140));t.fetch();}>
             <option value="140">"140 lines"</option><option value="300">"300 lines"</option><option value="500">"500 lines"</option>
         </select>
-        <button aria-pressed=move||selected(t.follow.get()) on:click=move|_|if t.follow.get_untracked(){t.pause();}else{t.follow.set(true);t.fetch();t.bottom();}>{move||if t.follow.get(){"Following"}else{"Follow latest"}}</button>
+        {pressed(move||if t.follow.get(){"Following"}else{"Follow latest"},move||t.follow.get(),
+            move||if t.follow.get_untracked(){t.pause();}else{t.follow.set(true);t.fetch();t.bottom();})}
         <div class="secondary-tools"><button aria-label="Copy raw transcript" on:click=move|_|clipboard(a,&t.text.get_untracked())>{icon(Icon::Copy)}</button>
         <button aria-label="Refresh log" disabled=move||t.busy.get() on:click=move|_|t.fetch()>{icon(Icon::Refresh)}</button></div>
     </div>}
 }
 fn lane_header(a: App, s: &BoardSnapshot, t: Tail) -> AnyView {
-    let name = t.name.get_value();
+    let name = t.name();
     let Some(lane) = t.run.with_value(|r| r.current(&s.lanes)) else {
         let status = if t.run.with_value(|r| r.replaced_in(&s.lanes)) {
             "Replaced by a newer run"
@@ -212,28 +192,14 @@ fn lane_header(a: App, s: &BoardSnapshot, t: Tail) -> AnyView {
         return empty(&format!("{name} · {status}"));
     };
     let r = fleet::lane_row(s, lane, a.recent());
-    let queued = lane
-        .repo
-        .as_deref()
-        .zip(lane.issue)
-        .and_then(|(repo, n)| model::pick_queue_entry(&s.queue, repo, n));
-    let pr = lane
-        .repo
-        .as_deref()
-        .zip(fleet::lane_pr(lane, queued))
-        .map_or_else(String::new, |(repo, (number, url))| {
-            forge_url(s, ForgeItem::Pull, repo, number, url)
-        });
-    let issue = lane.repo.as_deref().zip(lane.issue).map(|(repo, n)| {
-        forge_url(
-            s,
-            ForgeItem::Issue,
-            repo,
-            n,
-            queued.and_then(|q| q.issue_url.as_deref()),
-        )
-    });
-    let meta = metadata(&r, &pr, true);
+    let repo = lane.repo.as_deref();
+    let issue = repo.zip(lane.issue);
+    let queued = issue.and_then(|(repo, n)| model::pick_queue_entry(&s.queue, repo, n));
+    let pr = repo.zip(fleet::lane_pr(lane, queued));
+    let pr = pr.map(|(repo, (n, url))| forge_url(s, ForgeItem::Pull, repo, n, url));
+    let issue_url = queued.and_then(|q| q.issue_url.as_deref());
+    let issue = issue.map(|(repo, n)| forge_url(s, ForgeItem::Issue, repo, n, issue_url));
+    let meta = metadata(&r, pr.as_deref().unwrap_or_default(), true);
     let branch = lane.branch.clone().unwrap_or_default();
     let since = lane.since.map_or_else(String::new, |t| fmt::fmt_age(t, s.fetched_at));
     view!{<div class="between"><strong>{link(r.reference,issue.as_deref().unwrap_or_default())}" "{r.title}</strong><span class=tone(r.tone)>{activity(r.moving)}" "{r.state}" "{since}</span></div>
@@ -252,7 +218,7 @@ fn stop(a: App, t: Tail, kill: bool) {
         a.message(&notice);
         return;
     }
-    let name = t.name.get_value();
+    let name = t.name();
     let action = if kill { "Kill immediately" } else { "Stop gracefully" };
     if !confirm(&format!("{action} · {name}?")) || !a.recent() || !t.active(a) {
         return;
@@ -264,28 +230,19 @@ fn stop(a: App, t: Tail, kill: bool) {
         false,
     );
 }
-pub(super) fn detail(a: App, name: String) -> AnyView {
-    let run = a.board.with_untracked(|b| RunBinding::bind(&b.snapshot.lanes, &name));
-    let t = Tail::new(name, run);
+pub(super) fn detail(a: App, name: &str) -> AnyView {
+    let t = Tail::new(a.read_untracked(|s| RunBinding::bind(&s.lanes, name)));
     Effect::new(move |_| {
+        let known = t.replaced();
         a.read(|s| t.run.update_value(|r| r.observe(&s.lanes)));
-        if !t.replaced() && t.run.with_value(RunBinding::replaced) {
-            t.invalidate();
+        if !known && t.replaced() {
+            t.halt();
         }
     });
     t.fetch();
-    let timer = set_interval_with_handle(
-        move || {
-            if !document().hidden() && !t.busy.get_untracked() && t.due(a) {
-                t.fetch();
-            }
-        },
-        Duration::from_secs(3),
-    )
-    .ok();
-    on_cleanup(move || {
-        if let Some(handle) = timer {
-            handle.clear();
+    every(3, move || {
+        if !t.busy.get_untracked() && t.due(a) {
+            t.fetch();
         }
     });
     view!{

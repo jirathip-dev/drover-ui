@@ -1,17 +1,24 @@
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use drover_client::{
-    BoardState, DEFAULT_EVENTS_LIMIT, EventRecord, HostIssue, HostPr, IssueCreateRequest, IssueStage, JobInfo,
-    QueueEntry, RecentDoneItem, RepoStatus, SetupSnapshot, merge_events,
+    BoardState, DEFAULT_EVENTS_LIMIT, EventRecord, FleetIssue, HostIssue, HostPr, IssueCreateRequest, IssueStage,
+    JobInfo, LaneInfo, QueueEntry, RecentDoneItem, RepoStatus, SetupSnapshot, merge_events,
+};
+use drover_presentation::{
+    fleet::{self, PullRow},
+    run::RunBinding,
 };
 
+use crate::model::backend::BackendEvent;
 use crate::model::config::{LaunchOverrides, OriginToken, Prefs, Tab, normalize_done_hours};
 use crate::model::fmt::board::{EventFilter, IssueSheetActions, issue_sheet_actions, pick_queue_entry};
 use crate::model::fmt::ops::{
-    JobTiming, SetupFilter, effective_job_status, has_live_job_lane, job_timing, saved_job_status,
+    JobTiming, NormalizedSetup, SetupFilter, effective_job_status, has_live_job_lane, job_timing, normalize_setup,
+    saved_job_status,
 };
-use crate::model::fmt::{Tone, now_unix_secs, parse_labels, queue_key, resolve_ask_text_reply};
+use crate::model::fmt::{Tone, now_unix_secs, parse_blockers, parse_labels, queue_key, resolve_ask_text_reply};
 use crate::model::theme::Palette;
 use crate::model::updater::UpdateState;
 
@@ -35,10 +42,18 @@ pub(crate) enum InputTarget {
 }
 
 impl InputTarget {
-    #[must_use]
     pub(crate) const fn is_multiline(&self) -> bool {
         matches!(self, Self::NewIssueBody)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Mutation {
+    RepoPause,
+    Drive,
+    FleetOp(String),
+    Issue(String, u64),
+    Lane(String),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -97,7 +112,7 @@ pub(crate) struct NewIssueState {
     pub submitting: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct BacklogSheetState {
     pub spike: bool,
     pub repo: String,
@@ -129,7 +144,7 @@ pub(crate) struct EventSheetState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LaneTailState {
     pub name: String,
-    pub run: drover_presentation::run::RunBinding,
+    pub run: RunBinding,
     pub loading: bool,
     pub tail: Option<String>,
     pub error: Option<String>,
@@ -167,7 +182,6 @@ pub(crate) struct SettingsSubmission {
 }
 
 impl SettingsSubmission {
-    #[must_use]
     pub(crate) fn bearer_token(&self) -> Option<&str> {
         self.credential.as_ref().and_then(|c| c.for_url(&self.url))
     }
@@ -190,6 +204,21 @@ pub(crate) enum ActiveSheet {
     Settings(SettingsSheetState),
 }
 
+impl ActiveSheet {
+    pub(crate) fn limits() -> Self {
+        Self::Limits {
+            signed_out_expanded: HashSet::new(),
+        }
+    }
+
+    pub(crate) const fn setup() -> Self {
+        Self::Setup {
+            filter: SetupFilter::All,
+            busy: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LightboxState {
     pub ask_id: String,
@@ -201,7 +230,6 @@ pub(crate) struct LightboxState {
 }
 
 impl LightboxState {
-    #[must_use]
     pub(crate) fn current_image(&self) -> Option<&str> {
         self.images.get(self.index).map(String::as_str)
     }
@@ -272,7 +300,7 @@ pub(crate) struct UiState {
     pub focused_node: Option<String>,
     pub summary_open: bool,
     pub pulls_open: bool,
-    pub confirm_ready: Option<drover_presentation::fleet::PullRow>,
+    pub confirm_ready: Option<PullRow>,
     pub ready_pending: HashSet<(String, u64)>,
     pub confirm_link: Option<(String, u64, u64)>,
     pub epic_collapsed: HashSet<String>,
@@ -322,7 +350,6 @@ pub(crate) struct OlderEventsResponse {
 }
 
 impl UiState {
-    #[must_use]
     pub(crate) fn new(prefs: Prefs, overrides: LaunchOverrides, credential: Option<OriginToken>) -> Self {
         Self {
             session_id: 1,
@@ -330,39 +357,101 @@ impl UiState {
             overrides,
             credential,
             issue_limit: 80,
-            open_expanded: false,
             job_run_hold_timeout: JOB_RUN_HOLD_TIMEOUT,
             loading: true,
             ..Self::default()
         }
     }
 
-    #[must_use]
     pub(crate) const fn accepts_session(&self, session_id: u64) -> bool {
         self.session_id == session_id
     }
 
-    #[must_use]
+    pub(crate) fn apply_backend_event(&mut self, event: BackendEvent) {
+        use BackendEvent as Event;
+        match event {
+            Event::UpdateStateChanged(state) => drop(self.update.apply_backend_state(state)),
+            Event::UpdateReadyToRelaunch => {}
+            Event::BoardUpdated(state) => self.apply_board_update(*state),
+            Event::RefreshDone => self.loading = false,
+            Event::OlderEventsLoaded(resp) => self.apply_older_events_response(resp),
+            Event::MutationFinished {
+                mutation,
+                message,
+                tone,
+                close_sheet,
+            } => self.finish_mutation(&mutation, message, tone, close_sheet),
+            Event::SetupRefreshed {
+                sheet_id,
+                applied,
+                result,
+            } => self.finish_setup_refresh(sheet_id, applied, result),
+            Event::ReadyFinished { repo, number, result } => self.finish_ready(repo, number, result),
+            Event::AskAnswerFinished { ask_id, result } => drop(self.finish_ask_answer(&ask_id, result)),
+            Event::IssueCreateFinished { sheet_id, result } => drop(self.finish_new_issue_submit(sheet_id, result)),
+            Event::QueueAddFinished {
+                repo,
+                issue,
+                close_sheet,
+                result,
+            } => drop(self.finish_queue_add(&repo, issue, close_sheet, result)),
+            Event::JobRunFinished {
+                repo,
+                job,
+                message,
+                tone,
+                hold_id,
+            } => self.finish_job_run(&repo, &job, message, tone, hold_id),
+            Event::JobRunHoldExpired { repo, job, hold_id } => drop(self.expire_job_run_hold(&repo, &job, hold_id)),
+            loaded => drop(self.apply_loaded(loaded)),
+        }
+    }
+
+    fn apply_loaded(&mut self, event: BackendEvent) -> bool {
+        use BackendEvent as Event;
+        match event {
+            Event::LaneTailLoaded { sheet_id, name, result } => self.handle_lane_tail_loaded(sheet_id, &name, result),
+            Event::BacklogLoaded { sheet_id, repo, result } => self.handle_backlog_loaded(sheet_id, &repo, result),
+            Event::EventPrLoaded { sheet_id, seq, result } => self.handle_event_pr_loaded(sheet_id, seq, result),
+            Event::EventDiffLoaded { sheet_id, seq, result } => self.handle_event_diff_loaded(sheet_id, seq, result),
+            Event::IssueDiffLoaded {
+                sheet_id,
+                number,
+                result,
+            } => self.handle_issue_diff_loaded(sheet_id, number, result),
+            Event::IssueEventsLoaded {
+                sheet_id,
+                repo,
+                issue,
+                events,
+                error,
+            } => self.handle_issue_events_loaded(sheet_id, &repo, issue, events, error),
+            Event::AskImageLoaded {
+                lightbox_id,
+                ask_id,
+                image_name,
+                result,
+            } => self.handle_ask_image_loaded(lightbox_id, &ask_id, &image_name, result),
+            _ => false,
+        }
+    }
+
     pub(crate) fn effective_server_url(&self) -> &str {
         self.overrides.server_url.as_deref().unwrap_or(&self.prefs.server_url)
     }
 
-    #[must_use]
     pub(crate) fn token_for_url(&self, url: &str) -> Option<&str> {
         self.credential.as_ref().and_then(|c| c.for_url(url))
     }
 
-    #[must_use]
     pub(crate) fn active_token(&self) -> Option<&str> {
         self.token_for_url(self.effective_server_url())
     }
 
-    #[must_use]
     pub(crate) fn effective_actor(&self) -> &str {
         self.overrides.actor.as_deref().unwrap_or(&self.prefs.actor)
     }
 
-    #[must_use]
     pub(crate) const fn palette(&self) -> Palette {
         self.prefs.scheme.palette()
     }
@@ -372,15 +461,100 @@ impl UiState {
     }
 
     pub(crate) fn focus_input(&mut self, target: InputTarget) -> bool {
-        if self.is_input_valid(&target) {
+        let valid = self.is_input_valid(&target);
+        if valid {
             self.active_input = Some(target);
-            true
-        } else {
-            false
+        }
+        valid
+    }
+
+    pub(crate) fn is_input_locked(&self, target: &InputTarget) -> bool {
+        match (target, &self.sheet) {
+            (InputTarget::AskReply(id), _) => self.ask_submitting.contains(id),
+            (InputTarget::IssueBlockers, Some(ActiveSheet::Issue(s))) => self.is_issue_action_busy(&s.repo, s.number),
+            (
+                InputTarget::NewIssueTitle | InputTarget::NewIssueLabels | InputTarget::NewIssueBody,
+                Some(ActiveSheet::NewIssue(form)),
+            ) => form.submitting,
+            _ => false,
         }
     }
 
-    #[must_use]
+    pub(crate) fn input_mut(&mut self, target: &InputTarget) -> Option<&mut String> {
+        if self.is_input_locked(target) {
+            return None;
+        }
+        match (target, &mut self.sheet) {
+            (InputTarget::Search, _) => Some(&mut self.search),
+            (InputTarget::SheetSearch, _) => Some(&mut self.sheet_search),
+            (InputTarget::AskReply(id), _) => Some(self.ask_drafts.entry(id.clone()).or_default()),
+            (InputTarget::BacklogSearch, Some(ActiveSheet::Backlog(s))) => Some(&mut s.search),
+            (InputTarget::IssueBlockers, Some(ActiveSheet::Issue(s))) => Some(&mut s.blockers_input),
+            (InputTarget::NewIssueTitle, Some(ActiveSheet::NewIssue(s))) => Some(&mut s.title),
+            (InputTarget::NewIssueLabels, Some(ActiveSheet::NewIssue(s))) => Some(&mut s.labels),
+            (InputTarget::NewIssueBody, Some(ActiveSheet::NewIssue(s))) => Some(&mut s.body),
+            (InputTarget::SettingsUrl, Some(ActiveSheet::Settings(s))) => Some(&mut s.url),
+            (InputTarget::SettingsToken, Some(ActiveSheet::Settings(s))) => Some(&mut s.token),
+            (InputTarget::SettingsActor, Some(ActiveSheet::Settings(s))) => Some(&mut s.actor),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn toggle_blockers(&mut self) {
+        let allowed = matches!(&self.sheet, Some(ActiveSheet::Issue(s)) if self.issue_sheet_actions(s).can_queue_act);
+        let Some(ActiveSheet::Issue(s)) = self.sheet.as_mut().filter(|_| allowed) else {
+            return;
+        };
+        s.blockers_open = !s.blockers_open;
+        if s.blockers_open {
+            self.active_input = Some(InputTarget::IssueBlockers);
+        } else if self.active_input == Some(InputTarget::IssueBlockers) {
+            self.clear_input();
+        }
+    }
+
+    pub(crate) fn begin_blockers_edit(&mut self) -> Option<(String, u64, Vec<u64>)> {
+        let ready = match &self.sheet {
+            Some(ActiveSheet::Issue(s)) if self.issue_sheet_actions(s).can_queue_act => {
+                let nums = parse_blockers(&s.blockers_input, s.number);
+                let original = parse_blockers(&s.original_blockers, s.number);
+                let current = self.find_queue_entry(&s.repo, s.number);
+                if current.is_none_or(|q| q.blocked_by != original) {
+                    Err("Dependencies changed. Reopen the issue to edit them.")
+                } else if nums.is_empty() && !s.blockers_input.trim().is_empty() {
+                    Err("Enter valid issue numbers or clear the field")
+                } else {
+                    Ok((s.repo.clone(), s.number, nums))
+                }
+            }
+            _ => return None,
+        };
+        match ready {
+            Ok(edit) => self.begin_issue_action(&edit.0, edit.1).then_some(edit),
+            Err(notice) => {
+                self.show_toast(notice, Tone::Warn);
+                None
+            }
+        }
+    }
+
+    pub(crate) fn setup_gaps(&self) -> NormalizedSetup {
+        normalize_setup(self.board.snapshot.setup.as_ref(), &self.board.snapshot.issues)
+    }
+
+    pub(crate) fn shows_repo(&self, repo: &str) -> bool {
+        self.repo_filter.is_empty() || self.repo_filter == repo
+    }
+
+    pub(crate) fn lists_pull(&self, pull: &PullRow) -> bool {
+        fleet::pull_rows(&self.board.snapshot).contains(pull)
+    }
+
+    pub(crate) fn cancel_pull_confirm(&mut self) {
+        self.confirm_ready = None;
+        self.confirm_link = None;
+    }
+
     pub(crate) fn is_ask_open(&self, ask_id: &str) -> bool {
         self.board
             .snapshot
@@ -389,7 +563,6 @@ impl UiState {
             .any(|ask| ask.id == ask_id && ask.is_open())
     }
 
-    #[must_use]
     pub(crate) fn is_input_valid(&self, target: &InputTarget) -> bool {
         if self.lightbox.is_some() {
             return false;
@@ -422,11 +595,8 @@ impl UiState {
     }
 
     pub(crate) fn prune_stale_input(&mut self) {
-        if self
-            .active_input
-            .as_ref()
-            .is_some_and(|target| !self.is_input_valid(target))
-        {
+        let stale = |target: &InputTarget| !self.is_input_valid(target);
+        if self.active_input.as_ref().is_some_and(stale) {
             self.active_input = None;
         }
     }
@@ -459,12 +629,12 @@ impl UiState {
 
     pub(crate) fn set_repo_filter(&mut self, repo: impl AsRef<str>) {
         self.focused_node = None;
-        self.confirm_ready = None;
-        self.confirm_link = None;
+        self.cancel_pull_confirm();
         let next = repo.as_ref();
         if self.repo_filter != next {
             next.clone_into(&mut self.repo_filter);
-            self.reset_event_pagination_for_repo_filter();
+            self.reset_event_pagination();
+            self.events_fallback_limit = self.baseline_fallback_limit_for_active_filter();
         }
     }
 
@@ -473,41 +643,27 @@ impl UiState {
     }
 
     fn reset_event_pagination(&mut self) {
-        self.events_exhausted = false;
-        self.events_cap_reached = false;
+        self.end_of_events(false, false);
         self.events_loading_before = None;
         self.events_fallback_limit = 0;
-        self.all_repos_events_fallback_limit = 0;
         self.repo_older_events.clear();
     }
 
-    fn reset_event_pagination_for_repo_filter(&mut self) {
-        self.events_exhausted = false;
-        self.events_cap_reached = false;
-        self.events_loading_before = None;
-        self.repo_older_events.clear();
-        self.events_fallback_limit = self.baseline_fallback_limit_for_active_filter();
-    }
-
-    fn retained_events_count_for_active_filter(&self) -> usize {
-        if self.repo_filter.is_empty() {
-            self.board.snapshot.events.len()
-        } else {
-            self.events_for_active_repo().len()
-        }
+    fn end_of_events(&mut self, exhausted: bool, cap_reached: bool) {
+        self.events_exhausted = exhausted;
+        self.events_cap_reached = cap_reached;
     }
 
     fn baseline_fallback_limit_for_active_filter(&self) -> usize {
-        let retained = self.retained_events_count_for_active_filter();
-        let retained_floor = if retained > DEFAULT_EVENTS_LIMIT { retained } else { 0 };
-        if self.repo_filter.is_empty() {
-            self.all_repos_events_fallback_limit.max(retained_floor)
+        let all_repos = self.repo_filter.is_empty();
+        let (retained, known) = if all_repos {
+            (self.board.snapshot.events.len(), self.all_repos_events_fallback_limit)
         } else {
-            retained_floor
-        }
+            (self.events_for_active_repo().len(), 0)
+        };
+        known.max(if retained > DEFAULT_EVENTS_LIMIT { retained } else { 0 })
     }
 
-    #[must_use]
     pub(crate) fn effective_events_fallback_limit(&self) -> usize {
         self.events_fallback_limit
             .max(self.baseline_fallback_limit_for_active_filter())
@@ -528,6 +684,7 @@ impl UiState {
             };
         if history_replaced {
             self.reset_event_pagination();
+            self.all_repos_events_fallback_limit = 0;
         } else if let (Some((prev_min, _)), Some((next_min, _))) = (prev_bounds, next_bounds)
             && next_min > prev_min
         {
@@ -548,74 +705,64 @@ impl UiState {
             form.repo = repo;
         }
         self.prune_stale_input();
-        self.reconcile_job_running();
+        self.reconcile_job_running_at(Instant::now());
     }
 
     fn unfiltered_events_at_ceiling(&self, board: &BoardState) -> bool {
-        if self.prefs.max_paginated_events == 0 || board.max_events == 0 {
-            return false;
-        }
-        let ceiling = self.prefs.max_paginated_events.max(board.max_events);
-        board.snapshot.events.len() >= ceiling
+        let max = self.prefs.max_paginated_events;
+        max > 0 && board.max_events > 0 && board.snapshot.events.len() >= max.max(board.max_events)
     }
 
     fn on_live_events_trimmed(&mut self, next: &BoardState, next_min: i64) {
         if self.repo_filter.is_empty() {
-            if self.unfiltered_events_at_ceiling(next) {
-                if self.events_cap_reached || self.events_exhausted {
-                    self.events_exhausted = true;
-                    self.events_cap_reached = true;
-                }
-            } else {
-                self.events_exhausted = false;
-                self.events_cap_reached = false;
+            let ended = self.events_cap_reached || self.events_exhausted;
+            let at_ceiling = self.unfiltered_events_at_ceiling(next);
+            if ended || !at_ceiling {
+                self.end_of_events(at_ceiling, at_ceiling);
             }
             return;
         }
-        let trimmed: Vec<EventRecord> = self
-            .board
-            .snapshot
-            .events
-            .iter()
-            .filter(|ev| ev.repo == self.repo_filter && ev.seq < next_min)
-            .cloned()
-            .collect();
+        let mut trimmed = self.live_events_for(&self.repo_filter);
+        trimmed.retain(|ev| ev.seq < next_min);
         if trimmed.is_empty() {
             return;
         }
-        if !self.repo_older_events.is_empty() || self.events_loading_before.is_some() {
-            let mut merged = merge_events(&self.repo_older_events, &trimmed);
-            let max_events = self.prefs.max_paginated_events;
-            if max_events > 0 && merged.len() > max_events {
-                merged.truncate(max_events);
-                self.events_exhausted = true;
-                self.events_cap_reached = true;
-            }
-            self.repo_older_events = merged;
-        } else {
-            self.events_exhausted = false;
-            self.events_cap_reached = false;
+        if self.repo_older_events.is_empty() && self.events_loading_before.is_none() {
+            self.end_of_events(false, false);
+            return;
+        }
+        if self.keep_older_events(&trimmed).0 == Ordering::Greater {
+            self.end_of_events(true, true);
         }
     }
 
-    #[must_use]
-    pub(crate) fn active_events_repo(&self) -> Option<&str> {
+    fn keep_older_events(&mut self, older: &[EventRecord]) -> (Ordering, bool) {
+        let mut merged = merge_events(&self.repo_older_events, older);
+        let max = match self.prefs.max_paginated_events {
+            0 => usize::MAX,
+            max => max,
+        };
+        let fill = merged.len().cmp(&max);
+        merged.truncate(max);
+        let changed = merged != self.repo_older_events;
+        self.repo_older_events = merged;
+        (fill, changed)
+    }
+
+    fn live_events_for(&self, repo: &str) -> Vec<EventRecord> {
+        let events = self.board.snapshot.events.iter();
+        events.filter(|ev| ev.repo == repo).cloned().collect()
+    }
+
+    pub(crate) fn active_repo(&self) -> Option<&str> {
         (!self.repo_filter.is_empty()).then_some(self.repo_filter.as_str())
     }
 
-    #[must_use]
     pub(crate) fn events_for_active_repo(&self) -> Vec<EventRecord> {
         if self.repo_filter.is_empty() {
             return self.board.snapshot.events.clone();
         }
-        let live: Vec<EventRecord> = self
-            .board
-            .snapshot
-            .events
-            .iter()
-            .filter(|ev| ev.repo == self.repo_filter)
-            .cloned()
-            .collect();
+        let live = self.live_events_for(&self.repo_filter);
         if self.repo_older_events.is_empty() {
             live
         } else {
@@ -623,25 +770,19 @@ impl UiState {
         }
     }
 
-    #[must_use]
     pub(crate) fn oldest_events_seq(&self) -> Option<i64> {
         let board_min = self.board.snapshot.events.iter().map(|e| e.seq).min();
         if self.repo_filter.is_empty() {
             return board_min;
         }
         let repo_min = self.repo_older_events.iter().map(|e| e.seq).min();
-        match (board_min, repo_min) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        board_min.into_iter().chain(repo_min).min()
     }
 
-    #[must_use]
     pub(crate) const fn is_loading_older_events(&self) -> bool {
         self.events_loading_before.is_some()
     }
 
-    #[must_use]
     pub(crate) fn load_older_label(&self) -> String {
         if self.is_loading_older_events() {
             "loading older…".to_owned()
@@ -669,7 +810,7 @@ impl UiState {
 
     pub(crate) fn apply_older_events_response(&mut self, resp: OlderEventsResponse) {
         if resp.history_gen != self.board.events_history_gen
-            || self.active_events_repo() != resp.repo.as_deref()
+            || self.active_repo() != resp.repo.as_deref()
             || self.events_loading_before != Some(resp.before_seq)
         {
             return;
@@ -689,8 +830,7 @@ impl UiState {
                 if let Some(active_repo) = resp.repo.as_deref() {
                     self.apply_repo_older_page(active_repo, page, resp.exhausted);
                 } else if page.is_empty() || resp.exhausted || resp.cap_reached {
-                    self.events_exhausted = true;
-                    self.events_cap_reached = resp.cap_reached;
+                    self.end_of_events(true, resp.cap_reached);
                 }
             }
             Err(err) => self.show_toast(format!("load older failed: {err}"), Tone::Bad),
@@ -698,41 +838,21 @@ impl UiState {
     }
 
     fn apply_repo_older_page(&mut self, active_repo: &str, page: Vec<EventRecord>, exhausted: bool) {
-        let existing_live: HashSet<i64> = self
-            .board
-            .snapshot
-            .events
-            .iter()
-            .filter(|ev| ev.repo == active_repo)
-            .map(|ev| ev.seq)
-            .collect();
-        let matching: Vec<EventRecord> = page
-            .into_iter()
-            .filter(|ev| ev.repo == active_repo && !existing_live.contains(&ev.seq))
-            .collect();
+        let live = self.live_events_for(active_repo);
+        let known: HashSet<i64> = live.iter().map(|ev| ev.seq).collect();
+        let mut matching = page;
+        matching.retain(|ev| ev.repo == active_repo && !known.contains(&ev.seq));
         if matching.is_empty() {
-            self.events_exhausted = true;
-            self.events_cap_reached = false;
-            return;
+            return self.end_of_events(true, false);
         }
-        let mut merged = merge_events(&self.repo_older_events, &matching);
-        let max_events = self.prefs.max_paginated_events;
-        let hit_ceiling = max_events > 0 && merged.len() >= max_events;
-        if max_events > 0 && merged.len() > max_events {
-            merged.truncate(max_events);
-        }
-        let changed = merged != self.repo_older_events;
-        self.repo_older_events = merged;
-        if hit_ceiling {
-            self.events_exhausted = true;
-            self.events_cap_reached = true;
+        let (fill, changed) = self.keep_older_events(&matching);
+        if fill.is_ge() {
+            self.end_of_events(true, true);
         } else if exhausted || !changed {
-            self.events_exhausted = true;
-            self.events_cap_reached = false;
+            self.end_of_events(true, false);
         }
     }
 
-    #[must_use]
     pub(crate) fn prepare_settings_submission(&self) -> Option<SettingsSubmission> {
         let ActiveSheet::Settings(st) = self.sheet.as_ref()? else {
             return None;
@@ -780,23 +900,32 @@ impl UiState {
             lightbox_id: self.lightbox_id,
             update: std::mem::take(&mut self.update),
             issue_limit: 80,
-            open_expanded: false,
             loading: true,
             ..Self::default()
         };
     }
 
     pub(crate) fn begin_drive(&mut self) -> bool {
-        if self.drive_busy {
-            return false;
-        }
-        self.drive_busy = true;
-        true
+        !std::mem::replace(&mut self.drive_busy, true)
     }
 
-    pub(crate) fn finish_drive(&mut self, message: impl Into<String>, tone: Tone) {
-        self.drive_busy = false;
-        self.show_toast(message, tone);
+    pub(crate) fn finish_mutation(&mut self, mutation: &Mutation, message: String, tone: Tone, close: Option<u64>) {
+        match mutation {
+            Mutation::RepoPause => {}
+            Mutation::Drive => self.drive_busy = false,
+            Mutation::FleetOp(id) => drop(self.ops_busy.remove(id)),
+            Mutation::Issue(repo, issue) => drop(self.queue_actions_busy.remove(&queue_key(repo, *issue))),
+            Mutation::Lane(name) => drop(self.lane_actions_busy.remove(name)),
+        }
+        self.apply_mutation_feedback(message, tone, close);
+    }
+
+    pub(crate) fn finish_ready(&mut self, repo: String, number: u64, result: Result<(), String>) {
+        match result {
+            Ok(()) => self.show_toast(format!("{repo} PR #{number} ready for review"), Tone::Ok),
+            Err(reason) => self.show_toast(reason, Tone::Bad),
+        }
+        self.ready_pending.remove(&(repo, number));
     }
 
     pub(crate) fn finish_setup_refresh(
@@ -819,28 +948,23 @@ impl UiState {
         }
     }
 
-    #[must_use]
     pub(crate) fn is_issue_action_busy(&self, repo: &str, issue: u64) -> bool {
         self.queue_actions_busy.contains(&queue_key(repo, issue))
     }
 
     pub(crate) fn can_link(&self, repo: &str, issue: u64) -> bool {
-        let queued = self.find_queue_entry(repo, issue);
-        let open = self
-            .board
-            .snapshot
-            .issues
-            .iter()
-            .any(|i| i.repo == repo && i.number == issue && i.state == "open");
-        (queued.is_some() || open)
-            && !self.is_issue_enqueuing(repo, issue)
-            && queued.is_none_or(|q| {
-                q.stage == drover_client::IssueStage::Queued
+        let is_open = |i: &FleetIssue| i.repo == repo && i.number == issue && i.state == "open";
+        let linkable = match self.find_queue_entry(repo, issue) {
+            Some(q) => {
+                q.stage == IssueStage::Queued
                     && q.pr_number.is_none()
                     && q.lane.is_none()
                     && q.blocked_by.is_empty()
                     && q.waiting.is_none()
-            })
+            }
+            None => self.board.snapshot.issues.iter().any(is_open),
+        };
+        linkable && !self.is_issue_enqueuing(repo, issue)
     }
 
     pub(crate) fn begin_link(&mut self, repo: &str, issue: u64) -> bool {
@@ -859,19 +983,6 @@ impl UiState {
         true
     }
 
-    pub(crate) fn finish_issue_action(
-        &mut self,
-        repo: &str,
-        issue: u64,
-        message: impl Into<String>,
-        tone: Tone,
-        close_sheet: Option<u64>,
-    ) {
-        self.queue_actions_busy.remove(&queue_key(repo, issue));
-        self.apply_mutation_feedback(message, tone, close_sheet);
-    }
-
-    #[must_use]
     pub(crate) fn is_lane_action_busy(&self, name: &str) -> bool {
         self.lane_actions_busy.contains(name)
     }
@@ -880,15 +991,13 @@ impl UiState {
         self.lane_actions_busy.insert(name.to_owned())
     }
 
-    #[must_use]
-    pub(crate) fn lane_tail_run(&self) -> Option<&drover_client::LaneInfo> {
+    pub(crate) fn lane_tail_run(&self) -> Option<&LaneInfo> {
         let Some(ActiveSheet::LaneTail(lt)) = &self.sheet else {
             return None;
         };
         lt.run.current(&self.board.snapshot.lanes)
     }
 
-    #[must_use]
     pub(crate) fn lane_tail_replaced(&self) -> bool {
         matches!(&self.sheet, Some(ActiveSheet::LaneTail(lt))
             if lt.run.replaced_in(&self.board.snapshot.lanes))
@@ -908,7 +1017,7 @@ impl UiState {
     }
 
     pub(crate) fn open_lane_tail(&mut self, name: String) -> u64 {
-        let run = drover_presentation::run::RunBinding::bind(&self.board.snapshot.lanes, &name);
+        let run = RunBinding::bind(&self.board.snapshot.lanes, &name);
         self.open_sheet(ActiveSheet::LaneTail(LaneTailState {
             name,
             run,
@@ -919,18 +1028,6 @@ impl UiState {
         }))
     }
 
-    pub(crate) fn finish_lane_action(
-        &mut self,
-        name: &str,
-        message: impl Into<String>,
-        tone: Tone,
-        close_sheet: Option<u64>,
-    ) {
-        self.lane_actions_busy.remove(name);
-        self.apply_mutation_feedback(message, tone, close_sheet);
-    }
-
-    #[must_use]
     pub(crate) fn is_job_running(&self, repo: &str, job: &str) -> bool {
         let key = format!("{repo}/{job}");
         if self.job_running.contains(&key) {
@@ -942,117 +1039,75 @@ impl UiState {
         has_live_job_lane(repo, job, None, &self.board.snapshot.lanes)
     }
 
-    pub(crate) fn begin_job_run(&mut self, repo: &str, job: &str) -> bool {
-        if self.is_job_running(repo, job) {
-            return false;
-        }
+    fn hold_job_run(&mut self, repo: &str, job: &str) -> &mut PendingJobRun {
         let key = format!("{repo}/{job}");
         let prev_last_run_at = self.find_job(repo, job).and_then(|j| j.last_run_at).unwrap_or(0);
         self.job_running.insert(key.clone());
-        self.job_run_pending.insert(
-            key,
-            PendingJobRun {
-                repo: repo.to_owned(),
-                job: job.to_owned(),
-                in_flight: true,
-                prev_last_run_at,
-                hold_id: None,
-                expires_at: None,
-            },
-        );
-        true
+        self.job_run_pending.entry(key).or_insert_with(|| PendingJobRun {
+            repo: repo.to_owned(),
+            job: job.to_owned(),
+            in_flight: true,
+            prev_last_run_at,
+            hold_id: None,
+            expires_at: None,
+        })
     }
 
-    pub(crate) fn finish_job_run(
-        &mut self,
-        repo: &str,
-        job: &str,
-        message: impl Into<String>,
-        tone: Tone,
-        keep_running: bool,
-        hold_id: Option<u64>,
-    ) {
-        let key = format!("{repo}/{job}");
-        if keep_running {
+    pub(crate) fn begin_job_run(&mut self, repo: &str, job: &str) -> bool {
+        let idle = !self.is_job_running(repo, job);
+        if idle {
+            self.hold_job_run(repo, job);
+        }
+        idle
+    }
+
+    pub(crate) fn finish_job_run(&mut self, repo: &str, job: &str, message: String, tone: Tone, hold: Option<u64>) {
+        if hold.is_some() {
             let now = Instant::now();
             let expires_at = now.checked_add(self.job_run_hold_timeout);
-            if let Some(entry) = self.job_run_pending.get_mut(&key) {
-                entry.in_flight = false;
-                entry.hold_id = hold_id;
-                entry.expires_at = expires_at;
-            } else {
-                let prev_last_run_at = self.find_job(repo, job).and_then(|j| j.last_run_at).unwrap_or(0);
-                self.job_running.insert(key.clone());
-                self.job_run_pending.insert(
-                    key,
-                    PendingJobRun {
-                        repo: repo.to_owned(),
-                        job: job.to_owned(),
-                        in_flight: false,
-                        prev_last_run_at,
-                        hold_id,
-                        expires_at,
-                    },
-                );
-            }
+            let entry = self.hold_job_run(repo, job);
+            entry.in_flight = false;
+            entry.hold_id = hold;
+            entry.expires_at = expires_at;
             self.reconcile_job_running_at(now);
         } else {
-            self.clear_job_run_pending(&key);
+            self.clear_job_run_pending(&format!("{repo}/{job}"));
         }
         self.show_toast(message, tone);
     }
 
-    pub(crate) fn reconcile_job_running(&mut self) -> bool {
-        self.reconcile_job_running_at(Instant::now())
-    }
-
     pub(crate) fn reconcile_job_running_at(&mut self, now: Instant) -> bool {
-        if self.job_run_pending.is_empty() {
-            return false;
-        }
-        let to_clear: Vec<String> = self
-            .job_run_pending
-            .iter()
-            .filter_map(|(key, entry)| {
-                if entry.in_flight {
-                    return None;
-                }
-                let job = self.find_job(&entry.repo, &entry.job);
-                let live = has_live_job_lane(
-                    &entry.repo,
-                    &entry.job,
-                    job.and_then(|j| j.active_lane.as_deref()),
-                    &self.board.snapshot.lanes,
-                );
-                let completed_new = job.is_some_and(|j| {
-                    j.last_run_at.unwrap_or(0) > entry.prev_last_run_at
-                        && saved_job_status(&j.status.trim().to_ascii_lowercase()).is_some()
-                });
-                let expired = entry.expires_at.is_some_and(|exp| now >= exp);
-                (live || completed_new || expired).then(|| key.clone())
-            })
+        let done = |entry: &PendingJobRun| {
+            let job = self.find_job(&entry.repo, &entry.job);
+            let named_lane = job.and_then(|j| j.active_lane.as_deref());
+            let finished = job.is_some_and(|j| {
+                j.last_run_at.unwrap_or(0) > entry.prev_last_run_at
+                    && saved_job_status(&j.status.trim().to_ascii_lowercase()).is_some()
+            });
+            !entry.in_flight
+                && (finished
+                    || entry.expires_at.is_some_and(|at| now >= at)
+                    || has_live_job_lane(&entry.repo, &entry.job, named_lane, &self.board.snapshot.lanes))
+        };
+        let pending = self.job_run_pending.iter();
+        let settled: Vec<String> = pending
+            .filter(|(_, entry)| done(entry))
+            .map(|(key, _)| key.clone())
             .collect();
-        if to_clear.is_empty() {
-            return false;
+        for key in &settled {
+            self.clear_job_run_pending(key);
         }
-        for key in to_clear {
-            self.clear_job_run_pending(&key);
-        }
-        true
+        !settled.is_empty()
     }
 
     pub(crate) fn expire_job_run_hold(&mut self, repo: &str, job: &str, hold_id: u64) -> bool {
         let key = format!("{repo}/{job}");
-        let matches_hold = self
-            .job_run_pending
-            .get(&key)
-            .is_some_and(|entry| !entry.in_flight && entry.hold_id == Some(hold_id));
-        if matches_hold {
+        let pending = self.job_run_pending.get(&key);
+        let held = pending.is_some_and(|entry| !entry.in_flight && entry.hold_id == Some(hold_id));
+        if held {
             self.clear_job_run_pending(&key);
-            true
-        } else {
-            false
         }
+        held
     }
 
     fn clear_job_run_pending(&mut self, key: &str) {
@@ -1097,30 +1152,21 @@ impl UiState {
         }
     }
 
-    #[must_use]
     pub(crate) fn known_repos(&self) -> &[RepoStatus] {
-        self.board
-            .snapshot
-            .status
-            .as_ref()
-            .map_or(&[], |st| st.repos.as_slice())
+        let status = self.board.snapshot.status.as_ref();
+        status.map_or(&[], |st| st.repos.as_slice())
     }
 
-    #[must_use]
     pub(crate) fn is_known_repo(&self, repo: &str) -> bool {
         self.known_repos().iter().any(|r| r.name == repo)
     }
 
-    #[must_use]
     pub(crate) fn default_repo(&self) -> Option<String> {
         let repos = self.known_repos();
-        if !self.repo_filter.is_empty() && repos.iter().any(|r| r.name == self.repo_filter) {
-            return Some(self.repo_filter.clone());
-        }
-        repos.first().map(|r| r.name.clone())
+        let selected = repos.iter().find(|r| r.name == self.repo_filter);
+        selected.or(repos.first()).map(|r| r.name.clone())
     }
 
-    #[must_use]
     pub(crate) fn can_submit_new_issue(&self, form: &NewIssueState) -> bool {
         let repo = form.repo.trim();
         !form.submitting && !repo.is_empty() && self.is_known_repo(repo) && !form.title.trim().is_empty()
@@ -1128,13 +1174,13 @@ impl UiState {
 
     pub(crate) fn begin_new_issue_submit(&mut self) -> Option<(String, IssueCreateRequest, u64)> {
         let actor = self.effective_actor().to_owned();
-        let sheet_id = self.sheet_id;
-        let repo = match &self.sheet {
-            Some(ActiveSheet::NewIssue(form)) if !form.submitting && !form.title.trim().is_empty() => {
-                form.repo.trim().to_owned()
-            }
-            _ => return None,
+        let Some(ActiveSheet::NewIssue(form)) = &self.sheet else {
+            return None;
         };
+        if form.submitting || form.title.trim().is_empty() {
+            return None;
+        }
+        let repo = form.repo.trim().to_owned();
         if repo.is_empty() || !self.is_known_repo(&repo) {
             self.show_toast("select a configured repository on this server", Tone::Warn);
             return None;
@@ -1151,7 +1197,7 @@ impl UiState {
             actor: Some(actor),
         };
         self.clear_input();
-        Some((repo, req, sheet_id))
+        Some((repo, req, self.sheet_id))
     }
 
     pub(crate) fn finish_new_issue_submit(&mut self, sheet_id: Option<u64>, result: Result<String, String>) -> bool {
@@ -1172,7 +1218,6 @@ impl UiState {
         }
     }
 
-    #[must_use]
     pub(crate) fn is_issue_enqueuing(&self, repo: &str, issue: u64) -> bool {
         self.enqueuing_issues.contains(&queue_key(repo, issue))
     }
@@ -1185,17 +1230,13 @@ impl UiState {
     }
 
     pub(crate) fn begin_backlog_enqueue(&mut self, repo: &str, issue: u64) -> bool {
-        let can_backlog = matches!(
-            &self.sheet,
-            Some(ActiveSheet::Backlog(bl)) if bl.repo == repo && !bl.queued_now.contains(&issue) && !bl.enqueuing.contains(&issue)
-        );
-        if !can_backlog || !self.begin_issue_enqueue(repo, issue) {
-            return false;
-        }
-        if let Some(ActiveSheet::Backlog(bl)) = &mut self.sheet {
+        let idle = matches!(&self.sheet, Some(ActiveSheet::Backlog(bl))
+            if bl.repo == repo && !bl.queued_now.contains(&issue) && !bl.enqueuing.contains(&issue));
+        let begun = idle && self.begin_issue_enqueue(repo, issue);
+        if begun && let Some(ActiveSheet::Backlog(bl)) = &mut self.sheet {
             bl.enqueuing.insert(issue);
         }
-        true
+        begun
     }
 
     pub(crate) fn finish_queue_add(
@@ -1207,17 +1248,12 @@ impl UiState {
     ) -> bool {
         self.enqueuing_issues.remove(&queue_key(repo, issue));
         for (_, sheet) in self.open_sheets_mut() {
-            let ActiveSheet::Backlog(bl) = sheet else {
-                continue;
-            };
-            if bl.repo != repo {
-                continue;
-            }
-            bl.enqueuing.remove(&issue);
-            if result.is_ok() {
-                bl.queued_now.insert(issue);
-            } else {
+            if let ActiveSheet::Backlog(bl) = sheet
+                && bl.repo == repo
+            {
+                bl.enqueuing.remove(&issue);
                 bl.queued_now.remove(&issue);
+                bl.queued_now.extend(result.is_ok().then_some(issue));
             }
         }
         match result {
@@ -1232,12 +1268,35 @@ impl UiState {
         }
     }
 
+    pub(crate) fn open_event_sheet(&mut self, event: EventRecord, pr_loading: bool) -> u64 {
+        self.open_sheet(ActiveSheet::Event(Box::new(EventSheetState {
+            event,
+            pr_loading,
+            pr: None,
+            pr_error: None,
+            diff_expanded: false,
+            diff_loading: false,
+            diff: None,
+            diff_error: None,
+            raw_json_expanded: false,
+        })))
+    }
+
+    pub(crate) fn open_backlog_sheet(&mut self, repo: String) -> u64 {
+        let id = self.open_sheet(ActiveSheet::Backlog(BacklogSheetState {
+            repo,
+            loading: true,
+            ..BacklogSheetState::default()
+        }));
+        self.active_input = Some(InputTarget::BacklogSearch);
+        id
+    }
+
     fn matching_sheet_mut(&mut self, sheet_id: u64) -> Option<&mut ActiveSheet> {
         self.open_sheets_mut()
             .find_map(|(id, sheet)| (id == sheet_id).then_some(sheet))
     }
 
-    #[must_use]
     pub(crate) fn is_sheet_open(&self, sheet_id: u64) -> bool {
         self.open_sheets().any(|(id, _)| id == sheet_id)
     }
@@ -1267,19 +1326,18 @@ impl UiState {
             id == sheet_id
                 && matches!(sheet, ActiveSheet::LaneTail(lt) if lt.run.replaced_in(&self.board.snapshot.lanes))
         });
-        let Some(ActiveSheet::LaneTail(lt)) = self.matching_sheet_mut(sheet_id) else {
-            return false;
-        };
-        if lt.name != name {
-            return false;
+        match self.matching_sheet_mut(sheet_id) {
+            Some(ActiveSheet::LaneTail(lt)) if lt.name == name => {
+                if replaced {
+                    lt.loading = false;
+                    lt.kill_confirm = false;
+                } else {
+                    apply_load(&mut lt.loading, &mut lt.error, result, |tail| lt.tail = Some(tail));
+                }
+                !replaced
+            }
+            _ => false,
         }
-        if replaced {
-            lt.loading = false;
-            lt.kill_confirm = false;
-            return false;
-        }
-        apply_load(&mut lt.loading, &mut lt.error, result, |tail| lt.tail = Some(tail));
-        true
     }
 
     pub(crate) fn handle_backlog_loaded(
@@ -1288,14 +1346,19 @@ impl UiState {
         repo: &str,
         result: Result<Vec<HostIssue>, String>,
     ) -> bool {
-        let Some(ActiveSheet::Backlog(bl)) = self.matching_sheet_mut(sheet_id) else {
-            return false;
-        };
-        if bl.repo != repo {
-            return false;
+        match self.matching_sheet_mut(sheet_id) {
+            Some(ActiveSheet::Backlog(bl)) if bl.repo == repo => {
+                apply_load(&mut bl.loading, &mut bl.error, result, |issues| bl.issues = issues)
+            }
+            _ => false,
         }
-        apply_load(&mut bl.loading, &mut bl.error, result, |issues| bl.issues = issues);
-        true
+    }
+
+    fn event_sheet_mut(&mut self, sheet_id: u64, seq: i64) -> Option<&mut EventSheetState> {
+        match self.matching_sheet_mut(sheet_id)? {
+            ActiveSheet::Event(ev) if ev.event.seq == seq => Some(ev),
+            _ => None,
+        }
     }
 
     pub(crate) fn handle_event_pr_loaded(
@@ -1304,27 +1367,16 @@ impl UiState {
         seq: i64,
         result: Result<Option<HostPr>, String>,
     ) -> bool {
-        let Some(ActiveSheet::Event(ev)) = self.matching_sheet_mut(sheet_id) else {
-            return false;
-        };
-        if ev.event.seq != seq {
-            return false;
-        }
-        apply_load(&mut ev.pr_loading, &mut ev.pr_error, result, |pr| ev.pr = pr);
-        true
+        self.event_sheet_mut(sheet_id, seq)
+            .is_some_and(|ev| apply_load(&mut ev.pr_loading, &mut ev.pr_error, result, |pr| ev.pr = pr))
     }
 
     pub(crate) fn handle_event_diff_loaded(&mut self, sheet_id: u64, seq: i64, result: Result<String, String>) -> bool {
-        let Some(ActiveSheet::Event(ev)) = self.matching_sheet_mut(sheet_id) else {
-            return false;
-        };
-        if ev.event.seq != seq {
-            return false;
-        }
-        apply_load(&mut ev.diff_loading, &mut ev.diff_error, result, |diff| {
-            ev.diff = Some(diff);
-        });
-        true
+        self.event_sheet_mut(sheet_id, seq).is_some_and(|ev| {
+            apply_load(&mut ev.diff_loading, &mut ev.diff_error, result, |diff| {
+                ev.diff = Some(diff);
+            })
+        })
     }
 
     pub(crate) fn handle_issue_diff_loaded(
@@ -1336,11 +1388,8 @@ impl UiState {
         let Some(ActiveSheet::Issue(s)) = self.matching_sheet_mut(sheet_id) else {
             return false;
         };
-        let Some(diff) = s.diff.as_mut().filter(|d| d.number == number) else {
-            return false;
-        };
-        diff.response = Some(result);
-        true
+        let diff = s.diff.as_mut().filter(|d| d.number == number);
+        diff.map(|diff| diff.response = Some(result)).is_some()
     }
 
     pub(crate) fn handle_issue_events_loaded(
@@ -1351,17 +1400,16 @@ impl UiState {
         events: Vec<EventRecord>,
         error: Option<String>,
     ) -> bool {
-        let Some(ActiveSheet::Issue(s)) = self.matching_sheet_mut(sheet_id) else {
-            return false;
-        };
-        if s.repo != repo || s.number != issue {
-            return false;
+        match self.matching_sheet_mut(sheet_id) {
+            Some(ActiveSheet::Issue(s)) if s.repo == repo && s.number == issue => {
+                if !events.is_empty() || error.is_none() {
+                    s.extra_events = events;
+                }
+                s.extra_events_error = error;
+                true
+            }
+            _ => false,
         }
-        if !events.is_empty() || error.is_none() {
-            s.extra_events = events;
-        }
-        s.extra_events_error = error;
-        true
     }
 
     pub(crate) fn open_lightbox(&mut self, ask_id: String, images: Vec<String>, index: usize) -> (u64, Option<String>) {
@@ -1379,13 +1427,14 @@ impl UiState {
         (self.lightbox_id, current)
     }
 
-    #[must_use]
-    pub(crate) const fn current_lightbox_id(&self) -> Option<u64> {
-        if self.lightbox.is_some() {
-            Some(self.lightbox_id)
-        } else {
-            None
-        }
+    pub(crate) fn step_lightbox(&mut self, delta: isize) -> Option<(u64, String, String)> {
+        let lb = self.lightbox.as_mut()?;
+        lb.step(delta);
+        lb.error = None;
+        let missing = lb.current_image().filter(|name| !lb.loaded.contains_key(*name));
+        let missing = missing.map(str::to_owned);
+        lb.loading = missing.is_some();
+        Some((self.lightbox_id, lb.ask_id.clone(), missing?))
     }
 
     pub(crate) fn handle_ask_image_loaded(
@@ -1395,14 +1444,10 @@ impl UiState {
         image_name: &str,
         result: Result<Vec<u8>, String>,
     ) -> bool {
-        if self.current_lightbox_id() != Some(lightbox_id) {
-            return false;
-        }
-        if let Some(lb) = &mut self.lightbox {
-            lb.on_image_loaded(ask_id, image_name, result);
-            return true;
-        }
-        false
+        let current = self.lightbox.as_mut().filter(|_| self.lightbox_id == lightbox_id);
+        current
+            .map(|lb| lb.on_image_loaded(ask_id, image_name, result))
+            .is_some()
     }
 
     pub(crate) fn open_sheet(&mut self, sheet: ActiveSheet) -> u64 {
@@ -1522,13 +1567,8 @@ impl UiState {
         }
     }
 
-    #[must_use]
-    pub(crate) const fn current_sheet_id(&self) -> Option<u64> {
-        if self.sheet.is_some() {
-            Some(self.sheet_id)
-        } else {
-            None
-        }
+    pub(crate) fn current_sheet_id(&self) -> Option<u64> {
+        self.sheet.as_ref().map(|_| self.sheet_id)
     }
 
     pub(crate) fn apply_mutation_feedback(
@@ -1551,10 +1591,8 @@ impl UiState {
     }
 
     pub(crate) fn show_toast(&mut self, message: impl Into<String>, tone: Tone) {
-        self.toast = Some(ToastBanner {
-            message: message.into(),
-            tone,
-        });
+        let message = message.into();
+        self.toast = Some(ToastBanner { message, tone });
     }
 
     pub(crate) fn toast_at(&self, place: ToastPlace) -> Option<&ToastBanner> {
@@ -1576,7 +1614,6 @@ impl UiState {
         self.snoozed_asks.clear();
     }
 
-    #[must_use]
     pub(crate) fn is_ask_snoozed(&self, ask_id: &str, now_sec: i64) -> bool {
         self.snoozed_asks.get(ask_id).is_some_and(|&until| until > now_sec)
     }
@@ -1587,7 +1624,6 @@ impl UiState {
         self.snoozed_asks.len() != before
     }
 
-    #[must_use]
     pub(crate) fn next_snooze_expiry_delay(&self, now_sec: i64) -> Option<Duration> {
         let earliest = self.snoozed_asks.values().copied().min()?;
         let remaining = earliest.saturating_sub(now_sec);
@@ -1630,50 +1666,46 @@ impl UiState {
             .issues
             .iter()
             .find(|i| host.is_none() && i.repo == repo && i.number == number);
-        let done = snapshot
+        let recent = snapshot
             .recent_done
             .iter()
-            .find(|d| d.repo == repo && d.issue == number)
-            .or(done_override);
-        let repo_paused = self
-            .known_repos()
-            .iter()
-            .find(|r| r.name == repo)
-            .is_some_and(|r| r.paused);
+            .find(|d| d.repo == repo && d.issue == number);
+        let done = || recent.into_iter().chain(done_override);
+        let repo_paused = self.known_repos().iter().any(|r| r.name == repo && r.paused);
         let title = host
-            .map(|i| i.title.clone())
-            .or_else(|| fleet.map(|i| i.title.clone()))
-            .or_else(|| q.and_then(|e| e.title.clone()))
-            .or_else(|| done.and_then(|d| d.title.clone()))
-            .or_else(|| done_override.and_then(|d| d.title.clone()))
-            .unwrap_or_else(|| format!("(issue #{number})"));
-        let issue_state = host
-            .map(|i| i.state.clone())
-            .or_else(|| fleet.map(|i| i.state.clone()))
-            .unwrap_or_else(|| if done.is_some() { "closed" } else { "open" }.to_owned());
-        let stage = q.map(|e| e.stage).or_else(|| done.map(|_| IssueStage::Merged));
+            .map(|i| &i.title)
+            .or(fleet.map(|i| &i.title))
+            .or(q.and_then(|e| e.title.as_ref()))
+            .or(done().find_map(|d| d.title.as_ref()));
+        let closed = done().next().is_some();
+        let issue_state = host.map(|i| &i.state).or(fleet.map(|i| &i.state));
+        let issue_state = issue_state.map_or(if closed { "closed" } else { "open" }, String::as_str);
         let blockers = q.map_or_default(|e| e.blocked_by.iter().map(u64::to_string).collect::<Vec<_>>().join(", "));
-        let merge_sha = done
-            .and_then(|d| d.merge_sha.clone())
-            .or_else(|| done_override.and_then(|d| d.merge_sha.clone()));
-        let merged_at = done
+        let merged_at = done()
             .map(|d| d.merged_at)
-            .filter(|&ts| ts > 0 || done_override.is_none())
-            .or_else(|| done_override.map(|d| d.merged_at).filter(|&ts| ts > 0));
+            .find(|&ts| ts > 0 || done_override.is_none());
         IssueSheetState {
             diff: None,
             repo: repo.to_owned(),
             number,
-            title,
-            body: host.map_or_else(|| fleet.map_or_default(|i| i.body.clone()), |i| i.body.clone()),
-            stage,
-            labels: host.map_or_else(|| fleet.map_or_default(|i| i.labels.clone()), |i| i.labels.clone()),
+            title: title.map_or_else(|| format!("(issue #{number})"), String::clone),
+            body: host
+                .map(|i| &i.body)
+                .or(fleet.map(|i| &i.body))
+                .cloned()
+                .unwrap_or_default(),
+            stage: q.map(|e| e.stage).or(closed.then_some(IssueStage::Merged)),
+            labels: host
+                .map(|i| &i.labels)
+                .or(fleet.map(|i| &i.labels))
+                .cloned()
+                .unwrap_or_default(),
             paused: fleet.map_or(repo_paused, |i| i.paused),
-            merge_sha,
+            merge_sha: done().find_map(|d| d.merge_sha.clone()),
             merged_at,
             blockers_open: false,
             sections: HashSet::new(),
-            state: issue_state,
+            state: issue_state.to_owned(),
             original_blockers: blockers.clone(),
             blockers_input: blockers,
             extra_events: Vec::new(),
@@ -1696,25 +1728,18 @@ impl UiState {
         self.open_sheet(ActiveSheet::Issue(sheet))
     }
 
-    #[must_use]
     pub(crate) fn issue_sheet_actions(&self, sheet: &IssueSheetState) -> IssueSheetActions {
         let q = self.find_queue_entry(&sheet.repo, sheet.number);
         issue_sheet_actions(q, &sheet.state, sheet.stage)
     }
 
-    #[must_use]
     pub(crate) fn find_queue_entry(&self, repo: &str, number: u64) -> Option<&QueueEntry> {
         pick_queue_entry(&self.board.snapshot.queue, repo, number)
     }
 
-    #[must_use]
     pub(crate) fn find_job(&self, repo: &str, job: &str) -> Option<&JobInfo> {
-        self.board
-            .snapshot
-            .jobs
-            .as_deref()?
-            .iter()
-            .find(|j| j.repo == repo && j.job == job)
+        let mut jobs = self.board.snapshot.jobs.iter().flatten();
+        jobs.find(|j| j.repo == repo && j.job == job)
     }
 
     pub(crate) fn open_new_issue_sheet(&mut self) {
@@ -1748,25 +1773,20 @@ const fn step_index(index: usize, len: usize, delta: isize) -> usize {
     }
 }
 
-fn apply_load<T>(loading: &mut bool, error: &mut Option<String>, result: Result<T, String>, on_ok: impl FnOnce(T)) {
+fn apply_load<T>(
+    loading: &mut bool,
+    error: &mut Option<String>,
+    result: Result<T, String>,
+    on_ok: impl FnOnce(T),
+) -> bool {
     *loading = false;
-    match result {
-        Ok(val) => {
-            on_ok(val);
-            *error = None;
-        }
-        Err(err) => *error = Some(err),
-    }
+    *error = result.map(on_ok).err();
+    true
 }
 
 fn event_seq_bounds(events: &[EventRecord]) -> Option<(i64, i64)> {
-    let first = events.first()?.seq;
-    let (mut min_seq, mut max_seq) = (first, first);
-    for ev in events.iter().skip(1) {
-        min_seq = min_seq.min(ev.seq);
-        max_seq = max_seq.max(ev.seq);
-    }
-    Some((min_seq, max_seq))
+    let seqs = events.iter().map(|ev| ev.seq);
+    seqs.clone().min().zip(seqs.max())
 }
 
 #[cfg(test)]

@@ -18,14 +18,16 @@ use std::time::Duration;
 
 use super::updater::{
     APP_BUNDLE_NAME, APP_EXECUTABLE_NAME, AvailableUpdate, BuildInfo, CheckOutcome, CodeSignInfo, CommitRelation,
-    EXPECTED_BUNDLE_IDENTIFIER, GitHubRelease, InstallPaths, InstallStage, PendingAppSwap, ReleaseAsset,
-    SHA256SUMS_ASSET, UpdateComparison, UpdateState, UpdaterConfig, acknowledge_pending_update, check_for_update,
-    check_launcher_output, compare_release, current_app_bundle_path, developer_id_requirement, extract_build_sha,
-    generate_ack_token, install_and_relaunch_update_with, is_hex_sha, is_valid_team_id, macos_app_asset_name,
-    map_check_outcome, parse_codesign_info, parse_commit_relation, parse_semver, parse_sha256sums,
-    parse_team_identifier, probe_effective_uid, recover_interrupted_swaps, select_latest_desktop_release, shas_match,
-    should_run_startup_update_check, validate_tar_entries, verify_sha256sums_bytes, verify_sha256sums_file,
-    verify_staged_code_signature_with,
+    EXPECTED_BUNDLE_IDENTIFIER, GitHubRelease, InstallStage, ReleaseAsset, SHA256SUMS_ASSET, UpdateComparison,
+    UpdateState, UpdaterConfig, check_for_update, check_launcher_output, collect_desktop_releases, compare_release,
+    current_app_bundle_path, developer_id_requirement, extract_build_sha, install_and_relaunch_update_with, is_hex_sha,
+    is_valid_team_id_bytes, macos_app_asset_name, map_check_outcome, parse_codesign_info, parse_commit_relation,
+    parse_semver, parse_sha256sums, shas_match, should_run_startup_update_check, validate_tar_entries,
+    verify_sha256sums_file, verify_staged_code_signature_with,
+};
+use super::updater_swap::{
+    AckWait, InstallPaths, PendingAppSwap, acknowledge_pending_update, generate_ack_token, probe_effective_uid,
+    recover_interrupted_swaps,
 };
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -288,7 +290,10 @@ fn select_latest_desktop_release_skips_drafts_prereleases_and_web_only() {
         ),
     ];
 
-    let selected = select_latest_desktop_release(&releases).expect("select desktop release");
+    let selected = collect_desktop_releases(&releases)
+        .into_iter()
+        .next()
+        .expect("select desktop release");
     assert_eq!(selected.tag, "build-ddddddd");
     assert_eq!(selected.asset_name, "Drover-build-ddddddd-aarch64.app.tar.gz");
     assert_eq!(selected.target_commitish.as_deref(), Some("ddddddd"));
@@ -305,18 +310,18 @@ fn sha256sums_parsing_and_verification() {
     );
     let parsed = parse_sha256sums(&sums);
     assert_eq!(parsed.len(), 2);
-    verify_sha256sums_bytes(&sums, asset, payload).expect("valid sha256");
-
-    let err = verify_sha256sums_bytes(&sums, asset, b"tampered").expect_err("mismatch must fail");
-    assert!(err.contains("SHA-256 mismatch"));
-
-    let missing = verify_sha256sums_bytes(&sums, "missing.tar.gz", payload).expect_err("missing entry must fail");
-    assert!(missing.contains("has no entry"));
 
     let dir = fresh_temp_dir("sumsfile");
     let p = dir.join(asset);
     fs::write(&p, payload).expect("write asset");
-    verify_sha256sums_file(&sums, asset, &p).expect("verify file");
+    verify_sha256sums_file(&sums, asset, &p).expect("valid sha256");
+
+    let missing = verify_sha256sums_file(&sums, "missing.tar.gz", &p).expect_err("missing entry must fail");
+    assert!(missing.contains("has no entry"));
+
+    fs::write(&p, b"tampered").expect("tamper asset");
+    let err = verify_sha256sums_file(&sums, asset, &p).expect_err("mismatch must fail");
+    assert!(err.contains("SHA-256 mismatch"));
     drop(fs::remove_dir_all(&dir));
 }
 
@@ -372,15 +377,12 @@ fn recoverable_swap_retains_backup_until_commit() {
     let token = generate_ack_token(tx_id);
     let staged = paths.expected_staged_app(tx_id);
     let backup = paths.expected_backup_path(tx_id);
-    let failed = paths.expected_stage_dir(tx_id).join("Drover.app.failed");
     let tx = paths.expected_tx_file(tx_id);
     write_fake_app(&staged, "new-v2");
     fs::create_dir_all(&backup).expect("stale backup");
 
-    let pending = PendingAppSwap::begin_with(&paths, tx_id, 1, &token, uid, &failed, "v0.2.0", |from, to| {
-        fs::rename(from, to)
-    })
-    .expect("swap succeeds");
+    let pending = PendingAppSwap::begin(&paths, uid, tx_id, &token, "v0.2.0", &|from, to| fs::rename(from, to))
+        .expect("swap succeeds");
     assert!(
         fs::read_to_string(paths.canonical_live_app.join("Contents/Info.plist"))
             .expect("live plist")
@@ -405,11 +407,10 @@ fn recoverable_swap_reports_rollback_failures_and_recovers_interrupted_journal()
     let token = generate_ack_token(tx_id);
     let staged = paths.expected_staged_app(tx_id);
     let backup = paths.expected_backup_path(tx_id);
-    let failed = paths.expected_stage_dir(tx_id).join("Drover.app.failed");
     let tx = paths.expected_tx_file(tx_id);
     write_fake_app(&staged, "new-v2");
 
-    let err = PendingAppSwap::begin_with(&paths, tx_id, 2, &token, uid, &failed, "v0.2.0", |from, to| {
+    let err = PendingAppSwap::begin(&paths, uid, tx_id, &token, "v0.2.0", &|from, to| {
         if from == staged {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected swap error"));
         }
@@ -427,7 +428,7 @@ fn recoverable_swap_reports_rollback_failures_and_recovers_interrupted_journal()
     assert!(!tx.exists());
 
     write_fake_app(&staged, "new-v2");
-    let err2 = PendingAppSwap::begin_with(&paths, tx_id, 2, &token, uid, &failed, "v0.2.0", |from, to| {
+    let err2 = PendingAppSwap::begin(&paths, uid, tx_id, &token, "v0.2.0", &|from, to| {
         if from == staged {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected swap error"));
         }
@@ -488,11 +489,11 @@ TeamIdentifier=ABCDE12345
     assert_eq!(parsed.team_id.as_deref(), Some("ABCDE12345"));
     assert_eq!(parsed.authorities.len(), 3);
     assert!(!parsed.adhoc);
-    assert_eq!(parse_team_identifier(sample).as_deref(), Some("ABCDE12345"));
-    assert_eq!(parse_team_identifier("TeamIdentifier=not set\n"), None);
-    assert_eq!(parse_team_identifier("unsigned"), None);
-    assert!(is_valid_team_id("ABCDE12345"));
-    assert!(!is_valid_team_id("SHORT"));
+    assert_eq!(parse_codesign_info(sample).team_id.as_deref(), Some("ABCDE12345"));
+    assert_eq!(parse_codesign_info("TeamIdentifier=not set\n").team_id, None);
+    assert_eq!(parse_codesign_info("unsigned").team_id, None);
+    assert!(is_valid_team_id_bytes(b"ABCDE12345"));
+    assert!(!is_valid_team_id_bytes(b"SHORT"));
 
     let req = developer_id_requirement(EXPECTED_BUNDLE_IDENTIFIER, "ABCDE12345").expect("valid requirement");
     assert!(req.contains(r#"identifier "com.jirathip.drover.desktop""#));
@@ -895,15 +896,16 @@ async fn setup_install_fixture(prefix: &str) -> MockInstallFixture {
 #[tokio::test]
 async fn install_rejects_bad_checksum_and_failed_signature() {
     let fx = setup_install_fixture("e2e-reject").await;
-    let ack_timeout = Duration::from_millis(250);
-    let ack_poll = Duration::from_millis(10);
+    let ack_wait = AckWait {
+        timeout: Duration::from_millis(250),
+        poll: Duration::from_millis(10),
+    };
 
     let err = install_and_relaunch_update_with(
         &fx.bad_update,
         &fx.live_app,
-        ack_timeout,
-        ack_poll,
-        &|_| {},
+        ack_wait,
+        |_| {},
         |_, _| Ok(()),
         |from, to| fs::rename(from, to),
         |_, _, _| async { Ok(()) },
@@ -915,9 +917,8 @@ async fn install_rejects_bad_checksum_and_failed_signature() {
     let sig_err = install_and_relaunch_update_with(
         &fx.good_update,
         &fx.live_app,
-        ack_timeout,
-        ack_poll,
-        &|_| {},
+        ack_wait,
+        |_| {},
         |_, _| Err("signature rejected".to_owned()),
         |from, to| fs::rename(from, to),
         |_, _, _| async { Ok(()) },
@@ -943,9 +944,11 @@ async fn install_restores_previous_app_when_relaunch_fails() {
     let relaunch_err = install_and_relaunch_update_with(
         &fx.good_update,
         &fx.live_app,
-        Duration::from_millis(250),
-        Duration::from_millis(10),
-        &|_| {},
+        AckWait {
+            timeout: Duration::from_millis(250),
+            poll: Duration::from_millis(10),
+        },
+        |_| {},
         |_, _| Ok(()),
         |from, to| fs::rename(from, to),
         move |_, _, _| {
@@ -982,9 +985,11 @@ async fn install_restores_previous_app_when_replacement_crashes_before_startup_a
     let ack_err = install_and_relaunch_update_with(
         &fx.good_update,
         &fx.live_app,
-        Duration::from_millis(15),
-        Duration::from_millis(1),
-        &|_| {},
+        AckWait {
+            timeout: Duration::from_millis(15),
+            poll: Duration::from_millis(1),
+        },
+        |_| {},
         |_, _| Ok(()),
         |from, to| fs::rename(from, to),
         move |_, tx_id, _| {
@@ -1021,9 +1026,11 @@ async fn install_reports_restoration_failure_when_relaunch_and_rollback_both_fai
     let err = install_and_relaunch_update_with(
         &fx.good_update,
         &fx.live_app,
-        Duration::from_millis(250),
-        Duration::from_millis(10),
-        &|_| {},
+        AckWait {
+            timeout: Duration::from_millis(250),
+            poll: Duration::from_millis(10),
+        },
+        |_| {},
         |_, _| Ok(()),
         |from, to| {
             if from
@@ -1056,9 +1063,11 @@ async fn install_commits_and_cleans_backup_after_replacement_acknowledges_startu
     install_and_relaunch_update_with(
         &fx.good_update,
         &fx.live_app,
-        Duration::from_secs(5),
-        Duration::from_millis(10),
-        &move |s| stages_cb.lock().expect("lock stages").push(s),
+        AckWait {
+            timeout: Duration::from_secs(5),
+            poll: Duration::from_millis(10),
+        },
+        move |s| stages_cb.lock().expect("lock stages").push(s),
         |_, _| Ok(()),
         |from, to| fs::rename(from, to),
         move |live, tx_id, ack_token| {

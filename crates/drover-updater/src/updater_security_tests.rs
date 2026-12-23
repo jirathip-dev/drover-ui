@@ -6,9 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use drover_sha256::sha256_hex;
 
-use super::updater::{
-    APP_BUNDLE_NAME, APP_EXECUTABLE_NAME, InstallPaths, PendingAppSwap, SwapState, SwapTransactionRecord, UpdateLock,
-    acknowledge_pending_update, generate_ack_token, probe_effective_uid, recover_interrupted_swaps,
+use super::updater::{APP_BUNDLE_NAME, APP_EXECUTABLE_NAME};
+use super::updater_swap::{
+    InstallPaths, PendingAppSwap, SwapState, SwapTransactionRecord, UpdateLock, acknowledge_pending_update,
+    generate_ack_token, probe_effective_uid, recover_interrupted_swaps,
 };
 
 static SEC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -302,14 +303,11 @@ fn recovery_skips_while_locked_and_rolls_back_unacked_crash() {
     let ack_token = generate_ack_token(tx_id);
     let staged = paths.expected_staged_app(tx_id);
     let backup = paths.expected_backup_path(tx_id);
-    let failed = paths.expected_stage_dir(tx_id).join("Drover.app.failed");
     let tx_file = paths.expected_tx_file(tx_id);
     write_fake_bundle(&staged, "new-v2");
 
-    let _swap = PendingAppSwap::begin_with(&paths, tx_id, 4242, &ack_token, uid, &failed, "v0.2.0", |a, b| {
-        fs::rename(a, b)
-    })
-    .expect("begin swap");
+    let _swap =
+        PendingAppSwap::begin(&paths, uid, tx_id, &ack_token, "v0.2.0", &|a, b| fs::rename(a, b)).expect("begin swap");
 
     assert_eq!(recover_interrupted_swaps(&live).expect("locked recovery"), 0);
     assert!(backup.is_dir(), "active backup must remain intact while locked");
@@ -340,13 +338,10 @@ fn recovery_commits_and_cleans_backup_when_ack_exists_after_crash() {
     let ack_token = generate_ack_token(tx_id);
     let staged = paths.expected_staged_app(tx_id);
     let backup = paths.expected_backup_path(tx_id);
-    let failed = paths.expected_stage_dir(tx_id).join("Drover.app.failed");
     let tx_file = paths.expected_tx_file(tx_id);
     write_fake_bundle(&staged, "new-v3");
-    let _swap = PendingAppSwap::begin_with(&paths, tx_id, 4242, &ack_token, uid, &failed, "v0.3.0", |a, b| {
-        fs::rename(a, b)
-    })
-    .expect("begin swap");
+    let _swap =
+        PendingAppSwap::begin(&paths, uid, tx_id, &ack_token, "v0.3.0", &|a, b| fs::rename(a, b)).expect("begin swap");
 
     assert!(acknowledge_pending_update(&live, tx_id, &ack_token).expect("write ack"));
     assert_eq!(

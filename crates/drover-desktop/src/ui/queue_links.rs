@@ -1,12 +1,9 @@
-use super::{
-    DroverApp,
-    style::{bracket_btn, btn, col, disclosure_heading, fg_bold, glyph, hsla, muted, row, tone_hsla, toned, wrap_row},
-};
-use crate::model::{fmt::Tone, theme::Palette};
+use super::style::{Layout, Ui, col, hsla, row, tone_hsla, wrap_row};
+use crate::model::fmt::Tone;
 use drover_client::icons::Icon;
 use drover_presentation::fleet::{self, PullRow};
 use drover_presentation::rails::{RailRow, Stroke, Track};
-use gpui::{AnyElement, Bounds, Context, Div, PathBuilder, Pixels, canvas, div, point, prelude::*, px};
+use gpui::{AnyElement, Bounds, Div, PathBuilder, Pixels, Stateful, canvas, div, point, prelude::*, px};
 
 fn path(bounds: Bounds<Pixels>, track: Track) -> Option<gpui::Path> {
     let x = bounds.left() + px(f32::from(track.x));
@@ -31,222 +28,156 @@ fn path(bounds: Bounds<Pixels>, track: Track) -> Option<gpui::Path> {
     path.build().ok()
 }
 
-pub(super) fn rail(rail: RailRow, key: String, p: &Palette, cx: &Context<DroverApp>) -> AnyElement {
-    let palette = *p;
-    let node = rail.has_node();
-    let selected = rail.focused;
-    let tracks = canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
+impl Ui<'_> {
+    pub(super) fn rail(self, rail: RailRow, key: String) -> AnyElement {
+        let p = *self.p;
+        let (node, selected, blocked) = (rail.has_node(), rail.focused, rail.blocked);
+        let gutter = div().relative().flex_shrink_0().w(px(f32::from(rail.width)));
+        let paint = move |bounds, (), window: &mut gpui::Window, _: &mut gpui::App| {
             for track in rail.tracks {
                 if let Some(line) = path(bounds, track) {
-                    window.paint_path(
-                        line,
-                        tone_hsla(&palette, track.tone).opacity(if track.dim { 0.16 } else { 0.65 }),
-                    );
+                    let ink = tone_hsla(&p, track.tone).opacity(if track.dim { 0.16 } else { 0.65 });
+                    window.paint_path(line, ink);
                 }
             }
-        },
-    )
-    .absolute()
-    .inset_0()
-    .size_full();
-    let gutter = div()
-        .relative()
-        .flex_shrink_0()
-        .w(px(f32::from(rail.width)))
-        .child(tracks);
-    if !node {
-        return gutter.into_any_element();
+        };
+        let tracks = canvas(|_, _, _| (), paint).absolute().inset_0().size_full();
+        let gutter = gutter.child(tracks);
+        if !node {
+            return gutter.into_any_element();
+        }
+        let fill = match (selected, blocked) {
+            (true, _) => p.link,
+            (_, true) => p.bg,
+            _ => p.mute,
+        };
+        let dot = div()
+            .ml(px(3.))
+            .rounded_full()
+            .size(px(8.))
+            .bg(hsla(fill))
+            .when(blocked, |r| r.border_2().border_color(hsla(p.warn)));
+        gutter
+            .id(format!("rail-{key}"))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .child(dot)
+            .aria_label(format!("Highlight dependencies of {key}"))
+            .on_click(self.on(move |app, _| app.ui.focused_node = (!selected).then(|| key.clone())))
+            .into_any_element()
     }
-    let dot = div()
-        .ml(px(3.))
-        .rounded_full()
-        .size(px(8.))
-        .bg(hsla(if selected {
-            p.link
-        } else if rail.blocked {
-            p.bg
-        } else {
-            p.mute
-        }))
-        .when(rail.blocked, |r| r.border_2().border_color(hsla(p.warn)));
-    gutter
-        .id(format!("rail-{key}"))
-        .flex()
-        .items_center()
-        .cursor_pointer()
-        .child(dot)
-        .aria_label(format!("Highlight dependencies of {key}"))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.ui.focused_node = (!selected).then(|| key.clone());
-            cx.notify();
-        }))
-        .into_any_element()
-}
 
-pub(super) fn pulls(app: &DroverApp, p: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let needle = app.ui.search.trim().to_lowercase();
-    let matches = fleet::pull_rows(&app.ui.board.snapshot)
-        .into_iter()
-        .filter(|pr| app.ui.repo_filter.is_empty() || app.ui.repo_filter == pr.repo)
-        .filter(|pr| {
-            needle.is_empty()
-                || format!("{} #{} {} {}", pr.repo, pr.number, pr.title, pr.branch)
+    pub(super) fn pulls(self) -> Option<Div> {
+        let needle = self.s.search.trim().to_lowercase();
+        let mut rows = fleet::pull_rows(self.snap());
+        rows.retain(|pr| {
+            self.s.shows_repo(&pr.repo)
+                && format!("{} #{} {} {}", pr.repo, pr.number, pr.title, pr.branch)
                     .to_lowercase()
                     .contains(&needle)
-        })
-        .collect::<Vec<_>>();
-    if matches.is_empty() {
-        return gpui::div();
-    }
-    let mut list = col(0.).child(
-        disclosure_heading(
-            "pr-list",
-            &format!("Untracked & draft PRs · {}", matches.len()),
-            app.ui.pulls_open,
-            Tone::Muted,
-            p,
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.ui.pulls_open = !this.ui.pulls_open;
-            this.ui.confirm_ready = None;
-            this.ui.confirm_link = None;
-            cx.notify();
-        })),
-    );
-    if app.ui.pulls_open {
-        for pr in &matches {
-            list = list.child(pull(app, pr, p, cx));
+        });
+        if rows.is_empty() {
+            return None;
         }
+        let open = self.s.pulls_open;
+        let label = format!("Untracked & draft PRs · {}", rows.len());
+        let heading = self.disclosure("pr-list", &label, open, Tone::Muted, |app, _| {
+            app.ui.pulls_open ^= true;
+            app.ui.cancel_pull_confirm();
+        });
+        let shown = rows.iter().filter(|_| open).map(|pr| self.pull(pr));
+        Some(col(0.).child(heading).children(shown))
     }
-    list
-}
 
-fn pull(app: &DroverApp, pr: &PullRow, p: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let key = (pr.repo.clone(), pr.number);
-    let busy = app.ui.ready_pending.contains(&key);
-    let mut info = wrap_row(8.0)
-        .child(row(5.).child(glyph(Icon::Pull, hsla(p.link), 14.)).child(toned(
-            format!("{} PR #{}", pr.repo, pr.number),
-            12.,
+    fn pull(self, pr: &PullRow) -> Div {
+        let id = format!("{}-{}", pr.repo, pr.number);
+        let busy = self.s.ready_pending.contains(&(pr.repo.clone(), pr.number));
+        let link = pr.link_target().filter(|n| self.s.can_link(&pr.repo, *n));
+        let linking = matches!(&self.s.confirm_link, Some((repo, _, n)) if *repo == pr.repo && *n == pr.number);
+        let confirming = linking || self.s.confirm_ready.as_ref() == Some(pr);
+        let title = row(5.)
+            .child(self.icon(Icon::Pull, Tone::Accent, 14.))
+            .child(self.toned(format!("{} PR #{}", pr.repo, pr.number), 12., Tone::Accent));
+        let info = wrap_row(8.0)
+            .child(title)
+            .child(self.muted(if pr.tracked { "In queue" } else { "Untracked" }, 12.))
+            .children(pr.draft.then(|| self.toned("Draft", 12., Tone::Warn)))
+            .child(self.mono(pr.branch.clone()))
+            .children(pr.hold.clone().map(|hold| self.muted(hold, 12.)))
+            .children(link.map(|n| self.link(&id, pr, n, busy)))
+            .children(pr.draft.then(|| self.ready(&id, pr, busy)))
+            .children(confirming.then(|| {
+                self.btn(format!("cancel-{id}"), "Cancel", None, |app, _| {
+                    app.ui.cancel_pull_confirm();
+                })
+            }));
+        col(5.)
+            .py(px(fleet::ROW_SPACE))
+            .rule(self.p.line)
+            .child(self.bold(pr.title.clone(), 14.))
+            .child(info)
+    }
+
+    fn link(self, id: &str, pr: &PullRow, n: u64, busy: bool) -> Stateful<Div> {
+        let key = (pr.repo.clone(), n, pr.number);
+        let target = pr.clone();
+        let confirming = self.s.confirm_link.as_ref() == Some(&key);
+        let label = if confirming { "Confirm link" } else { "Link to queue" };
+        self.toggle(
+            format!("link-{id}"),
+            format!("{label} · #{n}"),
             Tone::Accent,
-            p,
-        )))
-        .child(muted(if pr.tracked { "In queue" } else { "Untracked" }, 12., p))
-        .when(pr.draft, |r| r.child(toned("Draft", 12., Tone::Warn, p)))
-        .child(muted(pr.branch.clone(), 12., p).font_family("Menlo"))
-        .when_some(pr.hold.clone(), |r, h| r.child(muted(h, 12., p)));
-    if let Some(n) = pr.link_target().filter(|n| app.ui.can_link(&pr.repo, *n)) {
-        info = info.child(link(app, pr, n, busy, p, cx));
+            [false, busy],
+            move |app, _| {
+                if !app.ui.lists_pull(&target) {
+                    return;
+                }
+                app.ui.confirm_ready = None;
+                if app.ui.confirm_link.as_ref() != Some(&key) {
+                    app.ui.confirm_link = Some(key.clone());
+                    return;
+                }
+                app.ui.confirm_link = None;
+                if app.ui.begin_link(&key.0, key.1) {
+                    let actor = app.ui.effective_actor().to_owned();
+                    let mut req = drover_client::QueueAddRequest::backlog(key.0.clone(), key.1, actor, false);
+                    req.from_pr = Some(key.2);
+                    app.backend.enqueue(req, None);
+                }
+            },
+        )
     }
-    if pr.draft {
-        info = info.child(ready(app, pr, busy, p, cx));
-    }
-    if app.ui.confirm_ready.as_ref() == Some(pr)
-        || app
-            .ui
-            .confirm_link
-            .as_ref()
-            .is_some_and(|(r, _, n)| r == &pr.repo && *n == pr.number)
-    {
-        info = info.child(
-            btn(format!("cancel-{}-{}", pr.repo, pr.number), "Cancel", p, None).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.ui.confirm_ready = None;
-                    this.ui.confirm_link = None;
-                    cx.notify();
-                },
-            )),
-        );
-    }
-    col(5.)
-        .py(px(fleet::ROW_SPACE))
-        .border_b_1()
-        .border_color(hsla(p.line))
-        .child(fg_bold(pr.title.clone(), 14., p))
-        .child(info)
-}
 
-fn link(
-    app: &DroverApp,
-    pr: &PullRow,
-    n: u64,
-    busy: bool,
-    p: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> gpui::Stateful<Div> {
-    let key = (pr.repo.clone(), n, pr.number);
-    let target = pr.clone();
-    let label = if app.ui.confirm_link.as_ref() == Some(&key) {
-        format!("Confirm link · #{n}")
-    } else {
-        format!("Link to queue · #{n}")
-    };
-    bracket_btn(
-        format!("link-{}-{}", pr.repo, pr.number),
-        label,
-        p,
-        false,
-        Some(Tone::Accent),
-        busy,
-    )
-    .on_click(cx.listener(move |this, _, _, cx| {
-        if busy || !fleet::pull_rows(&this.ui.board.snapshot).contains(&target) {
-            return;
-        }
-        this.ui.confirm_ready = None;
-        if this.ui.confirm_link.as_ref() == Some(&key) {
-            this.ui.confirm_link = None;
-            if this.ui.begin_link(&key.0, key.1) {
-                let mut req = drover_client::QueueAddRequest::backlog(
-                    key.0.clone(),
-                    key.1,
-                    this.ui.effective_actor().to_owned(),
-                    false,
-                );
-                req.from_pr = Some(key.2);
-                this.backend.enqueue(req, None);
-            }
+    fn ready(self, id: &str, pr: &PullRow, busy: bool) -> Stateful<Div> {
+        let target = pr.clone();
+        let label = if busy {
+            "Updating…"
+        } else if self.s.confirm_ready.as_ref() == Some(pr) {
+            "Confirm ready"
         } else {
-            this.ui.confirm_link = Some(key.clone());
-        }
-        cx.notify();
-    }))
-}
-
-fn ready(app: &DroverApp, pr: &PullRow, busy: bool, p: &Palette, cx: &Context<DroverApp>) -> gpui::Stateful<Div> {
-    let key = (pr.repo.clone(), pr.number);
-    let target = pr.clone();
-    let pending = app.ui.confirm_ready.as_ref() == Some(pr);
-    let label = if busy {
-        "Updating…"
-    } else if pending {
-        "Confirm ready"
-    } else {
-        "Mark ready"
-    };
-    bracket_btn(
-        format!("ready-{}-{}", pr.repo, pr.number),
-        label,
-        p,
-        false,
-        Some(Tone::Accent),
-        busy,
-    )
-    .on_click(cx.listener(move |this, _, _, cx| {
-        if busy || !fleet::pull_rows(&this.ui.board.snapshot).contains(&target) {
-            return;
-        }
-        this.ui.confirm_link = None;
-        if this.ui.confirm_ready.as_ref() == Some(&target) {
-            this.ui.confirm_ready = None;
-            if this.ui.ready_pending.insert(key.clone()) {
-                this.backend.mark_ready(key.0.clone(), key.1);
-            }
-        } else {
-            this.ui.confirm_ready = Some(target.clone());
-        }
-        cx.notify();
-    }))
+            "Mark ready"
+        };
+        self.toggle(
+            format!("ready-{id}"),
+            label,
+            Tone::Accent,
+            [false, busy],
+            move |app, _| {
+                if !app.ui.lists_pull(&target) {
+                    return;
+                }
+                app.ui.confirm_link = None;
+                if app.ui.confirm_ready.as_ref() != Some(&target) {
+                    app.ui.confirm_ready = Some(target.clone());
+                    return;
+                }
+                app.ui.confirm_ready = None;
+                let key = (target.repo.clone(), target.number);
+                if app.ui.ready_pending.insert(key.clone()) {
+                    app.backend.mark_ready(key.0, key.1);
+                }
+            },
+        )
+    }
 }

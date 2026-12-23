@@ -1,6 +1,6 @@
 use super::{
     App, BoardSnapshot, ClientError, Duration, Icon, Sheet, activity, api, clipboard, confirm, contains, empty, events,
-    fmt, icon, icons, queue, rich, spawn_local, tone,
+    fleet, fmt, icon, icons, queue, rich, rows_or, section, spawn_local, tone,
 };
 use drover_client::{AccountInfo, JobInfo, OpsRepoRequest, StatusSnapshot};
 use drover_presentation::ops as jobs;
@@ -15,15 +15,12 @@ pub(super) fn spark(values: &[f64]) -> AnyView {
     let min = points.iter().copied().fold(f64::INFINITY, f64::min);
     let span = (max - min).max(f64::EPSILON);
     let step = 116. / f64::from(u32::try_from(points.len() - 1).unwrap_or(u32::MAX));
-    let line = points
-        .iter()
-        .scan(2., |x, n| {
-            let v = format!("{:.2},{:.2}", *x, 2. + 24. * (max - n) / span);
-            *x += step;
-            Some(v)
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
+    let line = points.iter().scan(2., |x, n| {
+        let v = format!("{:.2},{:.2}", *x, 2. + 24. * (max - n) / span);
+        *x += step;
+        Some(v)
+    });
+    let line = line.collect::<Vec<_>>().join(" ");
     view!{<svg class="spark" viewBox="0 0 120 28" width="120" height="28" role="img" aria-label=format!("Trend {points:?}")><polyline points=line stroke="currentColor" stroke-width="2" fill="none"/></svg>}.into_any()
 }
 fn left(account: Option<&AccountInfo>) -> AnyView {
@@ -108,21 +105,18 @@ pub(super) fn pause(a: App, repo: &str, paused: bool) -> AnyView {
         }
     }>{label}</button>}.into_any()
 }
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
 pub(super) fn setup(a: App, s: &BoardSnapshot, query: &str) -> AnyView {
     let normalized = jobs::normalize_setup(s.setup.as_ref(), &s.issues);
     let summary = if normalized.available {
         format!(
-            "{} {} · {} required · {} optional · {} {}",
-            normalized.scanned_repos,
-            if normalized.scanned_repos == 1 {
-                "repository"
-            } else {
-                "repositories"
-            },
+            "{} · {} required · {} optional · {}",
+            count(normalized.scanned_repos, "repository", "repositories"),
             normalized.required,
             normalized.optional,
-            normalized.tool_count,
-            if normalized.tool_count == 1 { "tool" } else { "tools" }
+            count(normalized.tool_count, "tool", "tools")
         )
     } else {
         "Setup data unavailable".to_owned()
@@ -182,47 +176,29 @@ fn run_op(a: App, label: &'static str, summary: &'static str) {
 }
 fn start_job(a: App, repo: String, name: String) {
     let key = format!("{repo}/{name}");
-    if a.options().jobs.with_untracked(|v| v.contains(&key))
-        || !confirm(&format!("Run {key} now, even if it is not due?"))
-    {
+    if a.jobs.with_untracked(|v| v.contains(&key)) || !confirm(&format!("Run {key} now, even if it is not due?")) {
         return;
     }
-    a.options().jobs.update(|v| {
-        v.insert(key.clone());
-    });
-    let submitting = a.options().submitting;
-    submitting.update(|n| *n += 1);
+    a.jobs.update(|v| v.extend([key.clone()]));
+    a.submitting.update(|n| *n += 1);
     spawn_local(async move {
         let result = api().job_run(&repo, &name, true).await;
-        submitting.update(|n| *n = n.saturating_sub(1));
-        let delay = match result {
-            Ok(_) => {
-                a.message("Job requested");
-                true
-            }
-            Err(ClientError::Http { status: 409, .. }) => {
-                a.message("Job already running");
-                true
-            }
+        a.submitting.update(|n| *n = n.saturating_sub(1));
+        let (message, requested) = match result {
+            Ok(_) => ("Job requested".to_owned(), true),
+            Err(ClientError::Http { status: 409, .. }) => ("Job already running".to_owned(), true),
             Err(ClientError::Http {
                 status: 404 | 405 | 501,
                 ..
-            }) => {
-                a.message("This server cannot start individual jobs");
-                false
-            }
-            Err(e) => {
-                a.message(&e.to_string());
-                false
-            }
+            }) => ("This server cannot start individual jobs".to_owned(), false),
+            Err(e) => (e.to_string(), false),
         };
+        a.message(&message);
         let clear = move || {
-            a.options().jobs.update(|v| {
-                v.remove(&key);
-            });
+            a.jobs.update(|v| v.retain(|k| *k != key));
             a.refresh();
         };
-        if delay {
+        if requested {
             a.refresh();
             set_timeout(clear, Duration::from_secs(15));
         } else {
@@ -231,29 +207,28 @@ fn start_job(a: App, repo: String, name: String) {
     });
 }
 fn job_row(a: App, s: &BoardSnapshot, job: &JobInfo) -> AnyView {
-    let status = a.options().jobs.with(|v| jobs::effective_job_status(job, &s.lanes, v));
+    let status = a.jobs.with(|v| jobs::effective_job_status(job, &s.lanes, v));
     let when = jobs::job_timing(job, a.clock.get(), status.is_running);
     let repo = job.repo.clone();
     let name = job.job.clone();
     let r = repo.clone();
     let n = name.clone();
     let desc = job.error.clone().or_else(|| job.skip_reason.clone());
-    let kind = if job.ratchet {
-        "Ratchet"
-    } else if job.builtin {
-        "Built-in"
-    } else {
-        &job.kind
+    let kind = match (job.ratchet, job.builtin) {
+        (true, _) => "Ratchet",
+        (_, true) => "Built-in",
+        _ => &job.kind,
     };
     let cadence = if job.enabled {
         fmt::fmt_cadence(job.interval_secs)
     } else {
         "Disabled".to_string()
     };
-    let fresh = status.is_running
-        && !job.repo_paused
-        && drover_presentation::fleet::job_moving(s, status.active_lane.as_deref(), a.recent());
-    let expanded = a.sheet.with_untracked(|sheet| matches!(sheet, Some(Sheet::Job(..))));
+    let fresh =
+        status.is_running && !job.repo_paused && fleet::job_moving(s, status.active_lane.as_deref(), a.recent());
+    let expanded = a
+        .sheets
+        .with_untracked(|open| matches!(open.last(), Some(Sheet::Job(..))));
     view!{<div class="split item"><button class="stretch" disabled=expanded on:click=move|_|a.show(Sheet::Job(repo.clone(),name.clone()))>
     <span class="between"><b>{job.job.clone()}</b><span class=tone(status.tone)>{activity(fresh)}{status.status}</span></span>
     <small>{kind.to_owned()}" · "{cadence}" · "{when.last_text}" · "{when.next_text}</small>
@@ -264,7 +239,7 @@ pub(super) fn detail(a: App, s: &BoardSnapshot, repo: &str, job: &str) -> AnyVie
     let Some(j) = s.jobs.iter().flatten().find(|j| j.repo == repo && j.job == job) else {
         return empty("No job data available");
     };
-    let status = a.options().jobs.with(|v| jobs::effective_job_status(j, &s.lanes, v));
+    let status = a.jobs.with(|v| jobs::effective_job_status(j, &s.lanes, v));
     let ts = a.clock.get();
     let recent = jobs::job_events_for(&s.events, repo, job);
     view!{<h3>{repo.to_owned()}</h3>{job_row(a,s,j)}
@@ -287,43 +262,29 @@ fn list(a: App, s: &BoardSnapshot) -> AnyView {
         return empty("Scheduled jobs unavailable");
     };
     let repo = a.repo.get();
-    let query = a.options().jobs_query.get();
+    let query = a.jobs_query.get();
     let repos = s.status.as_ref().map_or(&[][..], |v| v.repos.as_slice());
+    let now = a.clock.get();
     let (active, paused) = a
-        .options()
         .jobs
-        .with(|keys| jobs::group_jobs_by_repo(items, repos, &s.lanes, keys, a.clock.get()));
+        .with(|keys| jobs::group_jobs_by_repo(items, repos, &s.lanes, keys, now));
     let mut ordered = active.into_iter().chain(paused).collect::<Vec<_>>();
     ordered.sort_by_key(|g| g.repo != repo);
-    let groups = ordered
-        .into_iter()
-        .filter_map(|g| {
-            let rows = g
-                .jobs
-                .iter()
-                .filter(|j| contains(&format!("{} {} {} {}", g.repo, j.job, j.kind, j.status), &query))
-                .map(|j| job_row(a, s, j))
-                .collect::<Vec<_>>();
-            if rows.is_empty() {
-                return None;
-            }
-            let label = format!(
-                "{}{} · {} running · {} due",
-                g.repo,
-                if g.paused { " · Paused" } else { "" },
-                g.running,
-                g.due
-            );
-            Some(view! {<section><h3>{label}</h3>{rows}</section>})
-        })
-        .collect::<Vec<_>>();
-    if groups.is_empty() {
-        return empty("No matching jobs");
-    }
-    groups.into_any()
+    let groups = ordered.into_iter().filter_map(|g| {
+        let rows = g
+            .jobs
+            .iter()
+            .filter(|j| contains(&format!("{} {} {} {}", g.repo, j.job, j.kind, j.status), &query))
+            .map(|j| job_row(a, s, j))
+            .collect();
+        let paused = if g.paused { " · Paused" } else { "" };
+        let label = format!("{}{paused} · {} running · {} due", g.repo, g.running, g.due);
+        section(view! {<h3>{label}</h3>}, rows)
+    });
+    rows_or(groups.collect(), "No matching jobs")
 }
 pub(super) fn page(a: App) -> impl IntoView {
-    let query = a.options().jobs_query;
+    let query = a.jobs_query;
     let scope = a.repo.get_untracked();
     view! {
         <input type="search" aria-label="Filter jobs" placeholder="Filter jobs or repositories" prop:value=move||query.get() on:input=move|e|query.set(event_target_value(&e))/>

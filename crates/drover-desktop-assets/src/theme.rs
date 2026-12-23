@@ -13,7 +13,6 @@ pub struct RgbaColor {
 }
 
 impl RgbaColor {
-    #[must_use]
     pub(crate) const fn rgb(rgb: u32) -> Self {
         Self { rgb, alpha: 0xff }
     }

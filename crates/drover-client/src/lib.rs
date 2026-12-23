@@ -18,11 +18,7 @@ pub use drover_protocol::*;
 pub use error::ClientError;
 pub use sha256::{Sha256Hasher, sha256_file, sha256_hex};
 #[cfg(not(target_arch = "wasm32"))]
-pub use stream::{
-    SetupClock, StreamCallbacks, WatchOptions, commit_refresh_with, refresh_into_state, refresh_into_state_if,
-    refresh_into_state_with_clocks, refresh_into_state_with_setup_clock, update_state_and_notify, watch_board,
-    watch_board_with, watch_board_with_clocks, watch_board_with_generation,
-};
+pub use stream::{BoardStore, RefreshTicket, SetupClock, StreamCallbacks, WatchOptions};
 
 #[cfg(test)]
 #[allow(dead_code, reason = "shared harness: each test module uses a subset")]

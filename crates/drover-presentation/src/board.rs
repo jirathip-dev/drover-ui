@@ -1,11 +1,10 @@
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
+use super::{Tone, epic_of, filled, fleet, in_repo, number, queue_key, text};
 use drover_protocol::{
     AskRecord, EventRecord, FleetIssue, HostIssue, IssueStage, LaneInfo, QueueEntry, RecentDoneItem, StatusSnapshot,
 };
-use serde_json::Value;
-
-use super::{Tone, epic_of, fmt_age, fmt_bytes, fmt_tok_s, queue_key};
 
 /// Board lane grouping bucket matching `LANE_GROUPS` in the Drover board.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,27 +55,25 @@ pub(super) fn lane_hold(q: Option<&QueueEntry>) -> Option<&str> {
 
 #[must_use]
 pub fn classify_lane(lane: &LaneInfo, q: Option<&QueueEntry>, has_open_ask: bool) -> LaneGroup {
-    let st = lane.state.as_str();
-    if matches!(st, "blocked" | "waiting-approval" | "rate-limited") {
+    if lane_state_tone(&lane.state) == Tone::Warn {
         return LaneGroup::Needs;
     }
     if !lane.is_live() {
         return LaneGroup::Recent;
     }
     let stage = q.map(|item| item.stage);
-    let blocked_wait = lane_hold(q).is_some();
-    if has_open_ask || stage == Some(IssueStage::WaitingAsk) || blocked_wait {
+    if has_open_ask || stage == Some(IssueStage::WaitingAsk) || lane_hold(q).is_some() {
         return LaneGroup::Needs;
     }
-    let is_gate_role = matches!(
+    let gate_role = matches!(
         lane.role.as_deref(),
         Some("rev" | "review" | "verify" | "architect" | "design")
     );
-    let is_gate_stage = matches!(
+    let gate_stage = matches!(
         stage,
         Some(IssueStage::Checking | IssueStage::Review | IssueStage::Verify | IssueStage::ReadyToMerge)
     );
-    if is_gate_role || is_gate_stage {
+    if gate_role || gate_stage {
         LaneGroup::Gate
     } else {
         LaneGroup::Working
@@ -99,51 +96,36 @@ pub fn issue_sheet_actions(
     issue_state: &str,
     fallback_stage: Option<IssueStage>,
 ) -> IssueSheetActions {
-    let active = q.is_some_and(|entry| !entry.stage.is_terminal());
-    let stage = q
-        .map(|entry| entry.stage)
-        .or(fallback_stage)
-        .unwrap_or(IssueStage::Queued);
-    let is_terminal_stage = stage.is_terminal();
-    let is_closed_issue = issue_state.eq_ignore_ascii_case("closed");
+    let active = q.is_some_and(is_active);
+    let open = !issue_state.eq_ignore_ascii_case("closed");
     IssueSheetActions {
-        can_queue_act: active && !is_closed_issue,
+        can_queue_act: active && open,
         can_remove: active,
-        can_enqueue: q.is_none() && !is_closed_issue && !is_terminal_stage,
+        can_enqueue: q.is_none() && open && !fallback_stage.is_some_and(IssueStage::is_terminal),
     }
 }
 
-#[must_use]
-pub fn prefer_queue_entry<'a>(prev: Option<&'a QueueEntry>, next: &'a QueueEntry) -> &'a QueueEntry {
-    let Some(prev) = prev else {
-        return next;
-    };
-    let prev_active = !prev.stage.is_terminal();
-    let next_active = !next.stage.is_terminal();
-    if prev_active != next_active {
-        return if next_active { next } else { prev };
-    }
-    if next.updated_at >= prev.updated_at { next } else { prev }
+pub(super) fn is_active(q: &QueueEntry) -> bool {
+    !q.stage.is_terminal()
+}
+
+fn queue_precedence(q: &QueueEntry) -> (bool, i64) {
+    (is_active(q), q.updated_at)
 }
 
 #[must_use]
 pub fn pick_queue_entry<'a>(queue: &'a [QueueEntry], repo: &str, issue: u64) -> Option<&'a QueueEntry> {
-    let mut picked: Option<&'a QueueEntry> = None;
-    for entry in queue.iter().filter(|q| q.repo == repo && q.issue == issue) {
-        picked = Some(prefer_queue_entry(picked, entry));
-    }
-    picked
+    queue
+        .iter()
+        .filter(|q| q.repo == repo && q.issue == issue)
+        .max_by_key(|q| queue_precedence(q))
 }
 
 #[must_use]
 pub fn queue_map_by_key(queue: &[QueueEntry]) -> HashMap<String, &QueueEntry> {
-    let mut by_key: HashMap<String, &QueueEntry> = HashMap::new();
-    for entry in queue {
-        let key = queue_key(&entry.repo, entry.issue);
-        let chosen = prefer_queue_entry(by_key.get(&key).copied(), entry);
-        by_key.insert(key, chosen);
-    }
-    by_key
+    let mut entries: Vec<_> = queue.iter().collect();
+    entries.sort_by_key(|q| queue_precedence(q));
+    entries.into_iter().map(|q| (queue_key(&q.repo, q.issue), q)).collect()
 }
 
 #[must_use]
@@ -177,15 +159,7 @@ pub struct GroupedLanes<'a> {
     pub recent: Vec<&'a LaneInfo>,
 }
 
-impl GroupedLanes<'_> {
-    #[must_use]
-    pub fn active_count(&self) -> usize {
-        self.needs.len() + self.working.len() + self.gate.len()
-    }
-}
-
-#[must_use]
-pub fn lane_state_tone(state: &str) -> Tone {
+pub(super) fn lane_state_tone(state: &str) -> Tone {
     match state {
         "running" | "working" | "starting" => Tone::Ok,
         "blocked" | "waiting-approval" | "rate-limited" => Tone::Warn,
@@ -206,48 +180,6 @@ pub const fn stage_tone(stage: IssueStage) -> Tone {
 }
 
 #[must_use]
-pub fn lane_telemetry_tags(lane: &LaneInfo, q: Option<&QueueEntry>, now_sec: i64) -> Vec<String> {
-    let mut tags = Vec::new();
-    if let Some(role) = lane.role.as_deref().filter(|s| !s.is_empty()) {
-        tags.push(role.to_owned());
-    }
-    if let Some(stage) = q.map(|item| item.stage.as_str()) {
-        tags.push(stage.to_owned());
-    }
-    if let Some(acct) = lane.account.as_deref().filter(|s| !s.is_empty()) {
-        tags.push(acct.to_owned());
-    }
-    if let Some(model) = lane.model.as_deref().filter(|s| !s.is_empty()) {
-        tags.push(model.to_owned());
-    }
-    if let Some(effort) = lane.effort.as_deref().filter(|s| !s.is_empty()) {
-        tags.push(effort.to_owned());
-    }
-    if let Some(since) = lane.since.filter(|&ts| ts > 0) {
-        let age = fmt_age(since, now_sec);
-        if !age.is_empty() {
-            tags.push(age);
-        }
-    }
-    if let Some(tok_s) = lane.tok_s.filter(|&v| v > 0) {
-        tags.push(fmt_tok_s(tok_s));
-    }
-    if let Some(rss) = lane.rss_bytes.filter(|&v| v > 0) {
-        tags.push(fmt_bytes(rss));
-    }
-    if let Some(cpu) = lane.cpu_pct.filter(|&v| v > 0) {
-        tags.push(format!("{cpu}% cpu"));
-    }
-    if let Some(pr) = lane.pr_number.or_else(|| q.and_then(|item| item.pr_number)) {
-        tags.push(format!("PR #{pr}"));
-    }
-    if let Some(exit) = lane.exit {
-        tags.push(format!("exit {exit}"));
-    }
-    tags
-}
-
-#[must_use]
 pub fn recent_done_items(
     recent_done: &[RecentDoneItem],
     status: Option<&StatusSnapshot>,
@@ -259,76 +191,37 @@ pub fn recent_done_items(
 ) -> Vec<RecentDoneItem> {
     let cutoff = now_sec.saturating_sub(i64::try_from(hours.saturating_mul(3600)).unwrap_or(86_400));
     let mut by_key: HashMap<String, RecentDoneItem> = HashMap::new();
-    let mut insert = |item: RecentDoneItem| {
-        if item.merged_at > 0 && item.merged_at < cutoff {
-            return;
-        }
+    let reported = recent_done.iter().chain(status.iter().flat_map(|st| &st.recent_done));
+    for item in reported.cloned().chain(events.iter().filter_map(merged_event_to_done)) {
         let key = queue_key(&item.repo, item.issue);
-        if by_key.get(&key).is_none_or(|prev| item.merged_at >= prev.merged_at) {
+        let expired = item.merged_at > 0 && item.merged_at < cutoff;
+        if !expired && by_key.get(&key).is_none_or(|prev| item.merged_at >= prev.merged_at) {
             by_key.insert(key, item);
         }
-    };
-    for item in recent_done {
-        insert(item.clone());
-    }
-    if let Some(st) = status {
-        for item in &st.recent_done {
-            insert(item.clone());
-        }
-    }
-    for item in events.iter().filter_map(merged_event_to_done) {
-        insert(item);
     }
     let query = search.trim().to_ascii_lowercase();
     let mut out: Vec<RecentDoneItem> = by_key
-        .into_values()
-        .filter(|it| repo_filter.is_empty() || it.repo == repo_filter)
-        .filter(|it| matches_done_search(it, &query))
+        .into_iter()
+        .filter(|(key, it)| {
+            let (title, sha) = (it.title.as_deref(), it.merge_sha.as_deref());
+            let haystack = format!("{key} {} {}", title.unwrap_or_default(), sha.unwrap_or_default());
+            in_repo(repo_filter, &it.repo) && haystack.to_ascii_lowercase().contains(&query)
+        })
+        .map(|(_, it)| it)
         .collect();
-    out.sort_by(|a, b| b.merged_at.cmp(&a.merged_at).then(b.issue.cmp(&a.issue)));
+    out.sort_by_key(|it| Reverse((it.merged_at, it.issue)));
     out
 }
 
 fn merged_event_to_done(ev: &EventRecord) -> Option<RecentDoneItem> {
-    if ev.kind != "merged" {
-        return None;
-    }
-    let issue = ev.issue?;
-    let title = ev.data.get("title").and_then(Value::as_str).map(str::to_owned);
-    let pr_number = ev
-        .data
-        .get("pr")
-        .or_else(|| ev.data.get("pr_number"))
-        .and_then(Value::as_u64);
-    let merge_sha = ev
-        .data
-        .get("merge_sha")
-        .or_else(|| ev.data.get("sha"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
     Some(RecentDoneItem {
         repo: ev.repo.clone(),
-        issue,
-        title,
-        pr_number,
-        merge_sha,
+        issue: ev.issue.filter(|_| ev.kind == "merged")?,
+        title: text(&ev.data, &["title"]).map(str::to_owned),
+        pr_number: number(&ev.data, &["pr", "pr_number"]),
+        merge_sha: text(&ev.data, &["merge_sha", "sha"]).map(str::to_owned),
         merged_at: ev.ts,
     })
-}
-
-fn matches_done_search(it: &RecentDoneItem, query: &str) -> bool {
-    if query.is_empty() {
-        return true;
-    }
-    format!(
-        "{}#{} {} {}",
-        it.repo,
-        it.issue,
-        it.title.as_deref().unwrap_or(""),
-        it.merge_sha.as_deref().unwrap_or("")
-    )
-    .to_ascii_lowercase()
-    .contains(query)
 }
 
 #[must_use]
@@ -345,11 +238,8 @@ pub fn filter_backlog_issues<'a>(
         .filter(|it| !queued.contains(&it.number))
         .filter(|it| it.state.is_empty() || it.state.eq_ignore_ascii_case("open"))
         .filter(|it| {
-            if query.is_empty() {
-                return true;
-            }
-            let hay = format!("#{} {} {}", it.number, it.title, it.labels.join(" ")).to_ascii_lowercase();
-            hay.contains(&query)
+            let hay = format!("#{} {} {}", it.number, it.title, it.labels.join(" "));
+            hay.to_ascii_lowercase().contains(&query)
         })
         .collect()
 }
@@ -387,13 +277,7 @@ pub fn workflow_steps(q: &QueueEntry) -> Vec<WorkflowStep> {
             let done_explicit = q.workflow.done.iter().any(|d| d.eq_ignore_ascii_case(id));
             let state = if q.stage == IssueStage::Merged || done_explicit {
                 StepState::Done
-            } else if active_idx == Some(idx) {
-                if q.stage == IssueStage::Fix {
-                    StepState::Fail
-                } else {
-                    StepState::Active
-                }
-            } else if q.stage == IssueStage::Fix && *id == "impl" {
+            } else if active_idx == Some(idx) || (q.stage == IssueStage::Fix && *id == "impl") {
                 StepState::Active
             } else if active_idx.is_some_and(|cur| idx < cur) {
                 StepState::Done
@@ -424,147 +308,68 @@ pub fn is_verdict_event_kind(kind: &str) -> bool {
         )
 }
 
-const fn is_ascii_word_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
+type Verdict = (&'static str, Tone);
+
+const PASS: Verdict = ("PASS", Tone::Ok);
+const FAIL: Verdict = ("FAIL", Tone::Bad);
+const VERDICT_TEXT: [&str; 5] = ["body", "summary", "findings", "tail", "reason"];
+
+fn is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
 }
 
-fn direct_verdict_tone(trimmed: &str) -> Option<Tone> {
-    let bytes = trimmed.as_bytes();
-    for (prefix, tone) in [
-        ("pass", Tone::Ok),
-        ("approve", Tone::Ok),
-        ("fail", Tone::Bad),
-        ("reject", Tone::Bad),
-    ] {
-        if bytes
-            .get(..prefix.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
-        {
-            return Some(tone);
-        }
-    }
-    None
+fn opening_verdict(text: &str, whole: bool) -> Option<Verdict> {
+    [("pass", PASS), ("fail", FAIL), ("approve", PASS), ("reject", FAIL)]
+        .into_iter()
+        .find_map(|(word, verdict)| {
+            let (head, rest) = text.split_at_checked(word.len())?;
+            (head.eq_ignore_ascii_case(word) && !(whole && rest.starts_with(is_word))).then_some(verdict)
+        })
 }
 
-fn leading_verdict_tone(text: &str) -> Option<(&'static str, Tone)> {
-    let bytes = text.trim_start().as_bytes();
-    for (prefix, label, tone) in [
-        ("pass", "PASS", Tone::Ok),
-        ("approve", "PASS", Tone::Ok),
-        ("fail", "FAIL", Tone::Bad),
-        ("reject", "FAIL", Tone::Bad),
-    ] {
-        let matches = bytes
-            .get(..prefix.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()));
-        let next_is_word = bytes.get(prefix.len()).copied().is_some_and(is_ascii_word_byte);
-        if matches && !next_is_word {
-            return Some((label, tone));
-        }
-    }
-    None
+fn marked_verdict(text: &str) -> Option<Verdict> {
+    let lower = text.to_ascii_lowercase();
+    lower
+        .rmatch_indices("verdict:")
+        .filter(|(at, _)| !lower[..*at].ends_with(is_word))
+        .map(|(at, marker)| lower[at + marker.len()..].trim_start_matches(|c: char| c.is_ascii_whitespace()))
+        .filter(|rest| rest.starts_with("pass") || rest.starts_with("fail"))
+        .find_map(|rest| opening_verdict(rest, true))
 }
 
-fn extract_last_verdict_marker(text: &str) -> Option<(&'static str, Tone)> {
-    let bytes = text.as_bytes();
-    let needle = b"verdict:";
-    let mut last = None;
-    let mut i = 0;
-    while i + needle.len() <= bytes.len() {
-        let prev_is_word = i
-            .checked_sub(1)
-            .and_then(|idx| bytes.get(idx).copied())
-            .is_some_and(is_ascii_word_byte);
-        let matches_needle = bytes
-            .get(i..i + needle.len())
-            .is_some_and(|slice| slice.eq_ignore_ascii_case(needle));
-        if !prev_is_word && matches_needle {
-            let mut j = i + needle.len();
-            while bytes.get(j).copied().is_some_and(|b| b.is_ascii_whitespace()) {
-                j += 1;
-            }
-            if let Some(rest) = bytes.get(j..) {
-                for (word, label, tone) in [("pass", "PASS", Tone::Ok), ("fail", "FAIL", Tone::Bad)] {
-                    let word_match = rest
-                        .get(..word.len())
-                        .is_some_and(|s| s.eq_ignore_ascii_case(word.as_bytes()));
-                    let after_is_word = rest.get(word.len()).copied().is_some_and(is_ascii_word_byte);
-                    if word_match && !after_is_word {
-                        last = Some((label, tone));
-                        break;
-                    }
-                }
-            }
-        }
-        i += 1;
-    }
-    last
-}
-
-fn classify_verdict_text(raw: &str) -> Tone {
-    let trimmed = raw.trim();
-    if let Some(tone) = direct_verdict_tone(trimmed) {
-        return tone;
-    }
-    if let Some((_, tone)) = extract_last_verdict_marker(trimmed) {
-        return tone;
-    }
-    Tone::Muted
-}
-
-fn extract_event_verdict(ev: &EventRecord) -> (String, Tone) {
-    let direct = ["verdict", "status", "result"]
-        .iter()
-        .find_map(|key| ev.data.get(*key).and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(val) = direct
-        && let Some(tone) = direct_verdict_tone(val)
-    {
-        return (val.to_owned(), tone);
-    }
-    let body = ev.data.get("body").and_then(Value::as_str).unwrap_or("");
-    if let Some((label, tone)) = leading_verdict_tone(body) {
-        return (direct.unwrap_or(label).to_owned(), tone);
-    }
-    let mut last_marker = None;
-    for key in ["body", "summary", "findings", "tail", "reason"] {
-        if let Some(text) = ev.data.get(key).and_then(Value::as_str)
-            && let Some(found) = extract_last_verdict_marker(text)
-        {
-            last_marker = Some(found);
-        }
-    }
-    if let Some((label, tone)) = last_marker {
-        return (direct.unwrap_or(label).to_owned(), tone);
-    }
-    if ev.kind.ends_with("pass") {
-        return (direct.unwrap_or("PASS").to_owned(), Tone::Ok);
-    }
-    if ev.kind.ends_with("fail") {
-        return (direct.unwrap_or("FAIL").to_owned(), Tone::Bad);
-    }
-    (direct.unwrap_or("REVIEW").to_owned(), Tone::Muted)
-}
-
-fn event_to_verdict(ev: &EventRecord) -> Option<VerdictEntry> {
-    if !is_verdict_event_kind(&ev.kind) {
-        return None;
-    }
-    let (verdict, tone) = extract_event_verdict(ev);
-    let body = ["body", "summary", "findings", "tail", "reason"]
-        .iter()
-        .find_map(|key| ev.data.get(*key).and_then(Value::as_str))
-        .unwrap_or("")
-        .to_owned();
-    Some(VerdictEntry {
-        kind: ev.kind.clone(),
-        verdict,
-        pass: tone == Tone::Ok,
-        tone,
+fn event_verdict(ev: &EventRecord) -> VerdictEntry {
+    let texts = |keys: &'static [&str]| keys.iter().filter_map(|key| ev.data.get(key)?.as_str());
+    let direct = filled(texts(&["verdict", "status", "result"]).next().map(str::trim));
+    let opening = text(&ev.data, &["body"]).and_then(|body| opening_verdict(body.trim_start(), true));
+    let (label, tone) = opening
+        .or_else(|| texts(&VERDICT_TEXT).filter_map(marked_verdict).next_back())
+        .unwrap_or(match ev.kind.as_str() {
+            kind if kind.ends_with("pass") => PASS,
+            kind if kind.ends_with("fail") => FAIL,
+            _ => ("REVIEW", Tone::Muted),
+        });
+    let own = direct.and_then(|verdict| opening_verdict(verdict, false));
+    let body = texts(&VERDICT_TEXT).next().unwrap_or_default();
+    VerdictEntry::new(
+        &ev.kind,
+        direct.unwrap_or(label),
+        own.map_or(tone, |v| v.1),
         body,
-        ts: ev.ts,
-    })
+        ev.ts,
+    )
+}
+
+impl VerdictEntry {
+    fn new(kind: &str, verdict: &str, tone: Tone, body: &str, ts: i64) -> Self {
+        Self {
+            kind: kind.to_owned(),
+            verdict: verdict.to_owned(),
+            pass: tone == Tone::Ok,
+            tone,
+            body: body.to_owned(),
+            ts,
+        }
+    }
 }
 
 #[must_use]
@@ -574,34 +379,22 @@ pub fn issue_verdicts<'a>(
     repo: &str,
     issue: u64,
 ) -> Vec<VerdictEntry> {
-    let mut seen_seqs = HashSet::new();
-    let mut out = Vec::new();
-    for ev in events {
-        if ev.repo == repo
-            && ev.issue == Some(issue)
-            && seen_seqs.insert(ev.seq)
-            && let Some(entry) = event_to_verdict(ev)
-        {
-            out.push(entry);
-        }
-    }
+    let mut seen = HashSet::new();
+    let mut out: Vec<_> = events
+        .into_iter()
+        .filter(|ev| ev.repo == repo && ev.issue == Some(issue) && seen.insert(ev.seq))
+        .filter(|ev| is_verdict_event_kind(&ev.kind))
+        .map(event_verdict)
+        .collect();
     if out.is_empty()
-        && let Some(lv) = q
-            .and_then(|item| item.last_verdict.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        && let Some(entry) = q
+        && let Some(last) = filled(entry.last_verdict.as_deref().map(str::trim))
     {
-        let tone = classify_verdict_text(lv);
-        out.push(VerdictEntry {
-            kind: "review".to_owned(),
-            verdict: lv.to_owned(),
-            pass: tone == Tone::Ok,
-            tone,
-            body: String::new(),
-            ts: q.map_or(0, |item| item.updated_at),
-        });
+        let verdict = opening_verdict(last, false).or_else(|| marked_verdict(last));
+        let tone = verdict.map_or(Tone::Muted, |v| v.1);
+        out.push(VerdictEntry::new("review", last, tone, "", entry.updated_at));
     }
-    out.sort_by_key(|v| std::cmp::Reverse(v.ts));
+    out.sort_by_key(|v| Reverse(v.ts));
     out
 }
 
@@ -645,11 +438,8 @@ impl EventFilter {
 
 #[must_use]
 pub fn event_matches_filter(ev: &EventRecord, filter: EventFilter) -> bool {
-    drover_protocol::event_in_group(
-        &ev.kind,
-        ev.data.get("body").and_then(Value::as_str).unwrap_or_default(),
-        filter.label(),
-    )
+    let body = text(&ev.data, &["body"]).unwrap_or_default();
+    drover_protocol::event_in_group(&ev.kind, body, filter.label())
 }
 
 /// One event keeps its status in the list, its detail and across all three clients.
@@ -673,50 +463,30 @@ pub fn event_tone(kind: &str) -> Tone {
 
 #[must_use]
 pub fn event_summary(ev: &EventRecord) -> (String, String, Tone) {
-    let target = match ev.issue {
-        Some(num) => format!("{}#{num}", ev.repo),
-        None => ev.repo.clone(),
-    };
-    let detail = ev
-        .data
-        .get("summary")
-        .or_else(|| ev.data.get("title"))
-        .or_else(|| ev.data.get("message"))
-        .or_else(|| ev.data.get("question"))
-        .or_else(|| ev.data.get("error"))
-        .or_else(|| ev.data.get("lane"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let tone = event_tone(&ev.kind);
-    (format!("{} · {target}", ev.kind), detail, tone)
+    let target = ev
+        .issue
+        .map_or_else(|| ev.repo.clone(), |issue| queue_key(&ev.repo, issue));
+    let detail = text(&ev.data, &["summary", "title", "message", "question", "error", "lane"]);
+    (
+        format!("{} · {target}", ev.kind),
+        detail.unwrap_or_default().to_owned(),
+        event_tone(&ev.kind),
+    )
 }
 
 #[must_use]
 pub fn event_pr_number(ev: &EventRecord) -> Option<u64> {
-    ev.data
-        .get("pr_number")
-        .or_else(|| ev.data.get("pr"))
-        .and_then(Value::as_u64)
+    number(&ev.data, &["pr_number", "pr"])
 }
 
 #[must_use]
 pub fn event_sha(ev: &EventRecord) -> Option<&str> {
-    ev.data
-        .get("merge_sha")
-        .or_else(|| ev.data.get("head_sha"))
-        .or_else(|| ev.data.get("sha"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+    filled(text(&ev.data, &["merge_sha", "head_sha", "sha"]))
 }
 
 #[must_use]
 pub fn event_lane_name(ev: &EventRecord) -> Option<&str> {
-    ev.data
-        .get("lane")
-        .or_else(|| ev.data.get("name"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+    filled(text(&ev.data, &["lane", "name"]))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -736,162 +506,82 @@ pub struct DiffStats {
     pub deletions: usize,
 }
 
-#[derive(Debug, Clone, Copy)]
-enum DiffHunkState {
-    Outside,
-    Bounded { old_rem: usize, new_rem: usize },
-    Unbounded,
-}
-
-fn parse_hunk_range_count(token: &str, prefix: char) -> Option<usize> {
-    let rest = token.strip_prefix(prefix)?;
-    match rest.split_once(',') {
+fn hunk_counts(line: &str) -> Option<(usize, usize)> {
+    let count = |range: &str| match range.split_once(',') {
         Some((_, count)) => count.parse().ok(),
-        None => rest.parse::<usize>().ok().map(|_| 1),
-    }
-}
-
-fn parse_hunk_counts(line: &str) -> Option<(usize, usize)> {
-    let after = line.strip_prefix("@@ ")?;
-    let header = after.split(" @@").next()?;
-    let mut parts = header.split_whitespace();
-    let old_count = parse_hunk_range_count(parts.next()?, '-')?;
-    let new_count = parse_hunk_range_count(parts.next()?, '+')?;
-    Some((old_count, new_count))
+        None => range.parse::<usize>().ok().map(|_| 1),
+    };
+    let mut ranges = line.strip_prefix("@@ ")?.split(" @@").next()?.split_whitespace();
+    let old = count(ranges.next()?.strip_prefix('-')?)?;
+    Some((old, count(ranges.next()?.strip_prefix('+')?)?))
 }
 
 fn is_diff_meta_header(line: &str) -> bool {
-    line.starts_with("+++ ")
-        || line.starts_with("+++\t")
-        || line.starts_with("--- ")
-        || line.starts_with("---\t")
-        || line.starts_with("index ")
-        || line.starts_with("new file ")
-        || line.starts_with("deleted file ")
-        || line.starts_with("old mode ")
-        || line.starts_with("new mode ")
-        || line.starts_with("rename ")
-        || line.starts_with("similarity ")
-        || line.starts_with("Binary files ")
-        || line.starts_with("diff -")
+    [
+        "+++ ",
+        "+++\t",
+        "--- ",
+        "---\t",
+        "index ",
+        "new file ",
+        "deleted file ",
+        "old mode ",
+        "new mode ",
+        "rename ",
+        "similarity ",
+        "Binary files ",
+        "diff -",
+    ]
+    .iter()
+    .any(|prefix| line.starts_with(prefix))
 }
 
-fn classify_diff_line_with_state(line: &str, state: &mut DiffHunkState) -> DiffLineKind {
+fn classify_diff_line(line: &str, left: &mut (usize, usize)) -> DiffLineKind {
     if line.starts_with("diff --git ") {
-        *state = DiffHunkState::Outside;
+        *left = (0, 0);
         return DiffLineKind::File;
     }
     if line.starts_with("@@ ") || line == "@@" {
-        *state = match parse_hunk_counts(line) {
-            Some((0, 0)) => DiffHunkState::Outside,
-            Some((old_rem, new_rem)) => DiffHunkState::Bounded { old_rem, new_rem },
-            None => DiffHunkState::Unbounded,
-        };
+        *left = hunk_counts(line).unwrap_or((usize::MAX, usize::MAX));
         return DiffLineKind::Hunk;
     }
-    if matches!(*state, DiffHunkState::Outside) && is_diff_meta_header(line) {
+    if *left == (0, 0) && is_diff_meta_header(line) {
         return DiffLineKind::Meta;
     }
-    let kind = if line.starts_with('+') {
-        if let DiffHunkState::Bounded { new_rem, .. } = state {
-            *new_rem = new_rem.saturating_sub(1);
-        }
-        DiffLineKind::Add
-    } else if line.starts_with('-') {
-        if let DiffHunkState::Bounded { old_rem, .. } = state {
-            *old_rem = old_rem.saturating_sub(1);
-        }
-        DiffLineKind::Del
-    } else {
-        if !line.starts_with("\\ No newline")
-            && let DiffHunkState::Bounded { old_rem, new_rem } = state
-        {
-            *old_rem = old_rem.saturating_sub(1);
-            *new_rem = new_rem.saturating_sub(1);
-        }
-        DiffLineKind::Context
+    let (kind, old, new) = match line.chars().next() {
+        Some('+') => (DiffLineKind::Add, 0, 1),
+        Some('-') => (DiffLineKind::Del, 1, 0),
+        _ if line.starts_with("\\ No newline") => (DiffLineKind::Context, 0, 0),
+        _ => (DiffLineKind::Context, 1, 1),
     };
-    if matches!(*state, DiffHunkState::Bounded { old_rem: 0, new_rem: 0 }) {
-        *state = DiffHunkState::Outside;
-    }
+    *left = (left.0.saturating_sub(old), left.1.saturating_sub(new));
     kind
 }
 
 #[must_use]
 pub fn classify_diff_lines(diff: &str) -> Vec<(DiffLineKind, &str)> {
-    let mut state = DiffHunkState::Outside;
+    let mut left = (0, 0);
     diff.lines()
-        .map(|line| (classify_diff_line_with_state(line, &mut state), line))
+        .map(|line| (classify_diff_line(line, &mut left), line))
         .collect()
 }
 
 #[must_use]
 pub fn diff_stats(diff: &str) -> DiffStats {
-    let mut stats = DiffStats::default();
-    let mut plus_headers: usize = 0;
-    for (kind, line) in classify_diff_lines(diff) {
-        match kind {
-            DiffLineKind::File => stats.files += 1,
-            DiffLineKind::Meta if line.starts_with("+++ ") || line.starts_with("+++\t") => {
-                plus_headers += 1;
-            }
-            DiffLineKind::Add => stats.additions += 1,
-            DiffLineKind::Del => stats.deletions += 1,
-            DiffLineKind::Meta | DiffLineKind::Hunk | DiffLineKind::Context => {}
-        }
+    let lines = classify_diff_lines(diff);
+    let count = |kind| lines.iter().filter(|(k, _)| *k == kind).count();
+    let new_files = lines
+        .iter()
+        .filter(|(kind, line)| *kind == DiffLineKind::Meta && line.starts_with("+++"))
+        .count();
+    DiffStats {
+        files: match count(DiffLineKind::File) {
+            0 => new_files,
+            files => files,
+        },
+        additions: count(DiffLineKind::Add),
+        deletions: count(DiffLineKind::Del),
     }
-    if stats.files == 0 && plus_headers > 0 {
-        stats.files = plus_headers;
-    }
-    stats
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TranscriptLine {
-    Tool { title: String, status: String },
-    Heading(String),
-    Code(String),
-    Text(String),
-}
-
-#[must_use]
-pub fn parse_lane_transcript(tail: &str) -> Vec<TranscriptLine> {
-    let mut out = Vec::new();
-    let mut in_fence = false;
-    for raw in tail.lines() {
-        let trimmed = raw.trim_start();
-        if trimmed.starts_with("```") && (in_fence || super::transcript::fence_open(raw).is_some()) {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            out.push(TranscriptLine::Code(raw.to_owned()));
-            continue;
-        }
-        if let Some(rest) = raw.strip_prefix("[tool] ") {
-            let (title, status) = parse_tool_status(rest);
-            out.push(TranscriptLine::Tool { title, status });
-        } else if let Some(heading) = trimmed
-            .strip_prefix("# ")
-            .or_else(|| trimmed.strip_prefix("## "))
-            .or_else(|| trimmed.strip_prefix("### "))
-        {
-            out.push(TranscriptLine::Heading(heading.trim().to_owned()));
-        } else {
-            out.push(TranscriptLine::Text(raw.to_owned()));
-        }
-    }
-    out
-}
-
-fn parse_tool_status(rest: &str) -> (String, String) {
-    for status in ["completed", "failed", "pending", "in_progress"] {
-        let suffix = format!("({status})");
-        if let Some(prefix) = rest.trim_end().strip_suffix(&suffix) {
-            return (prefix.trim_end().to_owned(), status.to_owned());
-        }
-    }
-    (rest.to_owned(), String::new())
 }
 
 #[must_use]
@@ -916,17 +606,13 @@ pub enum QueueSegment<'a> {
 
 #[must_use]
 pub fn queue_order(queue: &[QueueEntry], repo_filter: &str) -> Vec<usize> {
-    let mut waiting: Vec<(usize, &QueueEntry)> = queue
+    let mut waiting: Vec<_> = queue
         .iter()
         .enumerate()
-        .filter(|(_, q)| {
-            !q.stage.is_terminal()
-                && !is_queue_entry_in_progress(q)
-                && (repo_filter.is_empty() || q.repo == repo_filter)
-        })
+        .filter(|(_, q)| is_active(q) && !is_queue_entry_in_progress(q) && in_repo(repo_filter, &q.repo))
         .collect();
-    waiting.sort_by_key(|&(idx, q)| (q.position, idx));
-    waiting.into_iter().map(|(i, _)| i).collect()
+    waiting.sort_by_key(|(_, q)| q.position);
+    waiting.into_iter().map(|(idx, _)| idx).collect()
 }
 
 #[must_use]
@@ -950,16 +636,10 @@ pub fn partition_queue_sections<'a>(
     let query = search.trim().to_lowercase();
     let mut active = Vec::new();
     let mut queued = Vec::new();
-    for entry in queue {
-        if entry.stage.is_terminal() {
-            continue;
-        }
-        if !repo_filter.is_empty() && entry.repo != repo_filter {
-            continue;
-        }
+    for entry in queue.iter().filter(|q| is_active(q) && in_repo(repo_filter, &q.repo)) {
         let key = queue_key(&entry.repo, entry.issue);
-        let labels = labels_by_key.get(&key).copied().unwrap_or(&[]);
-        if !matches_queue_search(entry, labels, &query) {
+        let labels = labels_by_key.get(&key).copied().unwrap_or_default();
+        if !query.is_empty() && !queue_search_text(entry, labels).contains(&query) {
             continue;
         }
         if is_queue_entry_in_progress(entry) {
@@ -973,39 +653,25 @@ pub fn partition_queue_sections<'a>(
     (active, queued)
 }
 
-fn matches_queue_search(q: &QueueEntry, labels: &[String], query: &str) -> bool {
-    query.is_empty() || queue_search_text(q, labels).contains(query)
-}
-
 /// Lowercase text a queue search matches: reference, title, stage, labels, lane, hold reason, blockers and draft status.
 #[must_use]
 pub fn queue_search_text(q: &QueueEntry, labels: &[String]) -> String {
-    let waiting = q.waiting.as_deref().unwrap_or("").trim();
-    let noted = if waiting.to_ascii_lowercase().starts_with("blocked") {
-        waiting
-    } else {
-        ""
-    };
-    let ids = q.blocked_by.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
-    let blockers = crate::parse_blockers(&format!("{ids} {noted}"), q.issue);
-    let blocked = if blockers.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "blocked by {}",
-            blockers.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ")
-        )
-    };
+    let waiting = q.waiting.as_deref().unwrap_or_default().trim();
+    let mut named = q.blocked_by.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
+    if waiting.to_ascii_lowercase().starts_with("blocked") {
+        named = format!("{named} {waiting}");
+    }
+    let blockers = super::parse_blockers(&named, q.issue);
+    let blocked = if blockers.is_empty() { "" } else { "blocked by " };
     format!(
-        "{}#{} {} {} {} {} {} {} {}",
+        "{}#{} {} {} {} {} {waiting} {blocked}{} {}",
         q.repo,
         q.issue,
-        q.title.as_deref().unwrap_or(""),
+        q.title.as_deref().unwrap_or_default(),
         q.stage.as_str(),
         labels.join(" "),
-        q.lane.as_deref().unwrap_or(""),
-        waiting,
-        blocked,
+        q.lane.as_deref().unwrap_or_default(),
+        fleet::refs(&blockers),
         if q.pr_draft { "draft" } else { "" }
     )
     .to_lowercase()
@@ -1017,28 +683,23 @@ pub fn group_queue_segments<'a>(
     labels_by_key: &HashMap<String, &[String], impl std::hash::BuildHasher>,
     epic_group: bool,
 ) -> Vec<QueueSegment<'a>> {
-    if !epic_group {
-        return entries.iter().cloned().map(QueueSegment::Single).collect();
-    }
     let mut out: Vec<QueueSegment<'a>> = Vec::new();
-    let mut epic_positions: HashMap<String, usize> = HashMap::new();
     for item in entries {
-        let key = queue_key(&item.entry.repo, item.entry.issue);
-        let epic = labels_by_key.get(&key).and_then(|lbls| epic_of(lbls));
-        if let Some(slug) = epic {
-            if let Some(&pos) = epic_positions.get(slug) {
-                if let Some(QueueSegment::Epic { items, .. }) = out.get_mut(pos) {
-                    items.push(item.clone());
-                }
-            } else {
-                epic_positions.insert(slug.to_owned(), out.len());
-                out.push(QueueSegment::Epic {
-                    slug: slug.to_owned(),
-                    items: vec![item.clone()],
-                });
-            }
-        } else {
+        let labels = labels_by_key.get(&queue_key(&item.entry.repo, item.entry.issue));
+        let Some(epic) = labels.filter(|_| epic_group).and_then(|labels| epic_of(labels)) else {
             out.push(QueueSegment::Single(item.clone()));
+            continue;
+        };
+        let group = out.iter_mut().find_map(|segment| match segment {
+            QueueSegment::Epic { slug, items } if slug == epic => Some(items),
+            _ => None,
+        });
+        match group {
+            Some(items) => items.push(item.clone()),
+            None => out.push(QueueSegment::Epic {
+                slug: epic.to_owned(),
+                items: vec![item.clone()],
+            }),
         }
     }
     out
@@ -1089,11 +750,8 @@ pub fn epic_progress_label(
     slug: &str,
     visible: usize,
 ) -> String {
-    let p = progress.get(slug).copied().unwrap_or(EpicProgress {
-        merged: 0,
-        total: visible,
-    });
-    format!("{}/{} merged", p.merged, p.total)
+    let (merged, total) = progress.get(slug).map_or((0, visible), |p| (p.merged, p.total));
+    format!("{merged}/{total} merged")
 }
 
 #[cfg(test)]

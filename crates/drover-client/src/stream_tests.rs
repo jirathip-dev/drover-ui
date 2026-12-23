@@ -66,85 +66,81 @@ fn setup_clock_matches_a_high_water_mark_model() {
 
 #[test]
 fn commit_refresh_applies_only_the_current_sequence() {
-    let client = offline_client();
-    let state = Mutex::new(BoardState::default());
-    let scope = client.cache_scope();
-    let older_seq = client.next_refresh_seq();
-    let current_seq = client.next_refresh_seq();
+    let store = BoardStore::open(offline_client(), None);
+    let older = store.begin_refresh();
+    let current = store.begin_refresh();
     let snap = snapshot(json!({ "fetched_at": 9 }));
     let mut saved = 0;
-    let (applied, next) = commit_refresh_with(&client, &state, older_seq, &scope, &snap, |_| saved += 1);
+    let (applied, next) = store.commit(&older, &snap, |_| saved += 1);
     assert!(!applied);
     assert_eq!((next.snapshot.fetched_at, saved), (0, 0));
-    let (applied, next) = commit_refresh_with(&client, &state, current_seq, &scope, &snap, |_| saved += 1);
+    let (applied, next) = store.commit(&current, &snap, |_| saved += 1);
     assert!(applied);
     assert_eq!((next.snapshot.fetched_at, saved), (9, 1));
 }
 
 #[tokio::test]
 async fn refresh_errors_surface_only_for_current_runs_or_terminal_auth() {
-    let client = offline_client();
-    let state = Arc::new(Mutex::new(BoardState::default()));
+    let store = BoardStore::open(offline_client(), None);
     let sink = Recorder::default();
-    let run = RefreshRun::begin(&client, &state, None, &sink);
-    assert!(run.apply_error(&|| false, http(503)).await.is_ok());
+    let run = store.begin_refresh();
+    assert!(store.fail_refresh(&run, || false, &sink, http(503)).await.is_ok());
     assert!(matches!(
-        run.apply_error(&|| false, http(401)).await,
+        store.fail_refresh(&run, || false, &sink, http(401)).await,
         Err(ClientError::Http { status: 401, .. })
     ));
-    assert_eq!(lock_unpoisoned(&state).last_error, None);
+    assert_eq!(store.lock().last_error, None);
     assert!(lock_unpoisoned(&sink.0).is_empty());
-    assert!(run.apply_error(&|| true, http(503)).await.is_err());
-    assert_eq!(lock_unpoisoned(&state).last_error.as_deref(), Some("status 503"));
+    assert!(store.fail_refresh(&run, || true, &sink, http(503)).await.is_err());
+    assert_eq!(store.lock().last_error.as_deref(), Some("status 503"));
     assert_eq!(lock_unpoisoned(&sink.0).len(), 1);
-    client.set_bearer_token(Some("rotated".into()));
-    assert!(run.apply_error(&|| true, http(401)).await.is_ok());
+    store.client.set_bearer_token(Some("rotated".into()));
+    assert!(store.fail_refresh(&run, || true, &sink, http(401)).await.is_ok());
 }
 
 #[test]
 fn snapshot_reduction_requires_both_the_guard_and_the_current_sequence() {
-    let client = offline_client();
-    let state = Arc::new(Mutex::new(BoardState::default()));
-    let sink = Recorder::default();
+    let store = BoardStore::open(offline_client(), None);
+    let seq = store.setup_clock.begin();
     let snap = || snapshot(json!({ "fetched_at": 7 }));
-    let run = RefreshRun::begin(&client, &state, None, &sink);
-    assert!(run.reduce_snapshot(|| false, snap(), None).is_none());
-    let superseded = RefreshRun::begin(&client, &state, None, &sink);
-    let _newer = client.next_refresh_seq();
-    assert!(superseded.reduce_snapshot(|| true, snap(), None).is_none());
-    assert_eq!(lock_unpoisoned(&state).snapshot.fetched_at, 0);
-    let current = RefreshRun::begin(&client, &state, None, &sink);
-    assert!(current.reduce_snapshot(|| true, snap(), None).is_some());
-    assert_eq!(lock_unpoisoned(&state).snapshot.fetched_at, 7);
+    let run = store.begin_refresh();
+    assert!(store.reduce_snapshot(&run, || false, snap(), seq).is_none());
+    let superseded = store.begin_refresh();
+    let _newer = store.begin_refresh();
+    assert!(store.reduce_snapshot(&superseded, || true, snap(), seq).is_none());
+    assert_eq!(store.lock().snapshot.fetched_at, 0);
+    let current = store.begin_refresh();
+    assert!(store.reduce_snapshot(&current, || true, snap(), seq).is_some());
+    assert_eq!(store.lock().snapshot.fetched_at, 7);
 }
 
 #[test]
 fn setup_gaps_from_a_superseded_fetch_never_replace_newer_ones() {
-    let client = offline_client();
-    let state = Arc::new(Mutex::new(BoardState::default()));
-    let sink = Recorder::default();
-    let clock = SetupClock::default();
+    let store = BoardStore::open(offline_client(), None);
     let with_setup = |at: i64, repo: &str| {
         snapshot(json!({ "fetched_at": at, "setup": { "repos": [{ "repo": repo, "gaps": [] }] } }))
     };
     let setup_repo = || {
-        lock_unpoisoned(&state)
+        store
+            .lock()
             .snapshot
             .setup
             .as_ref()
             .and_then(|s| s.repos.first().map(|r| r.repo.clone()))
     };
-    let older = clock.begin();
-    let newer = clock.begin();
-    let run = RefreshRun::begin(&client, &state, None, &sink);
+    let older = store.setup_clock.begin();
+    let newer = store.setup_clock.begin();
+    let run = store.begin_refresh();
     assert!(
-        run.reduce_snapshot(|| true, with_setup(1, "fresh"), Some((&clock, newer)))
+        store
+            .reduce_snapshot(&run, || true, with_setup(1, "fresh"), newer)
             .is_some()
     );
     assert_eq!(setup_repo().as_deref(), Some("fresh"));
-    let late = RefreshRun::begin(&client, &state, None, &sink);
+    let late = store.begin_refresh();
     assert!(
-        late.reduce_snapshot(|| true, with_setup(2, "stale"), Some((&clock, older)))
+        store
+            .reduce_snapshot(&late, || true, with_setup(2, "stale"), older)
             .is_some()
     );
     assert_eq!(setup_repo().as_deref(), Some("fresh"));
@@ -152,22 +148,24 @@ fn setup_gaps_from_a_superseded_fetch_never_replace_newer_ones() {
 
 #[tokio::test]
 async fn deliveries_run_in_ticket_order() {
-    let state = Arc::new(Mutex::new(BoardState::default()));
-    let first = DeliveryTicket::acquire(&state);
-    let second = DeliveryTicket::acquire(&state);
+    let queue: &'static DeliveryQueue = Box::leak(Box::default());
+    let first = queue.ticket();
+    let second = queue.ticket();
     let order = Arc::new(Mutex::new(Vec::new()));
     let late_order = order.clone();
-    let late = tokio::spawn(async move { second.deliver(|| lock_unpoisoned(&late_order).push(2)).await });
+    let late = tokio::spawn(async move {
+        second.wait_turn().await;
+        lock_unpoisoned(&late_order).push(2);
+    });
     for _ in 0..8 {
         tokio::task::yield_now().await;
     }
     assert!(lock_unpoisoned(&order).is_empty());
-    timeout(
-        Duration::from_secs(2),
-        first.deliver(|| lock_unpoisoned(&order).push(1)),
-    )
-    .await
-    .unwrap_or_else(|_| panic!("first ticket never got its turn"));
+    timeout(Duration::from_secs(2), first.wait_turn())
+        .await
+        .unwrap_or_else(|_| panic!("first ticket never got its turn"));
+    lock_unpoisoned(&order).push(1);
+    drop(first);
     timeout(Duration::from_secs(2), late)
         .await
         .unwrap_or_else(|_| panic!("second ticket never got its turn"))
@@ -176,16 +174,15 @@ async fn deliveries_run_in_ticket_order() {
 }
 
 #[test]
-fn delivery_queues_stay_registered_while_tickets_are_pending() {
-    let state = Arc::new(Mutex::new(BoardState::default()));
-    let key = Arc::as_ptr(&state).addr();
-    let registered = || lock_unpoisoned(&DELIVERY_REGISTRY).contains_key(&key);
-    let first = DeliveryTicket::acquire(&state);
-    let second = DeliveryTicket::acquire(&state);
+fn delivery_queues_stay_occupied_while_tickets_are_pending() {
+    let queue = DeliveryQueue::default();
+    let occupied = || !lock_unpoisoned(&queue.pending).is_empty();
+    let first = queue.ticket();
+    let second = queue.ticket();
     drop(first);
-    assert!(registered());
+    assert!(occupied());
     drop(second);
-    assert!(!registered());
+    assert!(!occupied());
 }
 
 fn two_chunks(status: StatusCode, a: &'static str, b: &'static str) -> Response {

@@ -1,6 +1,5 @@
 mod activity;
 mod events;
-mod input;
 mod jobs;
 mod lanes;
 mod queue;
@@ -9,31 +8,30 @@ mod sheets;
 mod shell;
 mod style;
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use drover_client::{ClientConfig, EventRecord};
 use gpui::prelude::*;
 use gpui::{
-    App, Application, Bounds, Context, FocusHandle, KeyDownEvent, Task, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, px, size,
+    App, Application, Bounds, Context, FocusHandle, KeyDownEvent, Task, TitlebarOptions, Window, WindowAppearance,
+    WindowBounds, WindowOptions, div, px, size,
 };
 use std::time::Duration;
 
 use crate::model::backend::{BackendEvent, DesktopBackend, SessionEvent};
 use crate::model::config::{LaunchConfig, Tab, save_prefs_if_allowed};
-use crate::model::controller::{ActiveSheet, BacklogSheetState, EventSheetState, UiState};
+use crate::model::controller::{ActiveSheet, InputTarget, UiState};
 use crate::model::fmt::board::event_pr_number;
-use crate::model::fmt::{Tone, now_unix_secs, parse_blockers};
-use crate::model::keys::{KeyAction, KeyContext, KeyInput, map_key};
+use crate::model::fmt::{Tone, now_unix_secs};
+use crate::model::keys::{KeyAction, KeyContext, KeyInput, apply_paste_text, apply_text_key, map_key};
+use crate::model::theme::SchemeId;
 use crate::model::updater::{
     AvailableUpdate, BuildInfo, NO_UPDATE_CHECK_ENV, acknowledge_startup_if_pending, recover_interrupted_swaps,
     running_app_bundle_path, should_run_startup_update_check,
 };
 
-use self::input::{InputTarget, apply_paste_text, apply_text_key};
-use self::style::hsla;
+use self::style::{Layout, Ui, hsla};
 
 pub(crate) fn launch(config: LaunchConfig) -> Result<(), String> {
     let client_cfg = config.client_config();
@@ -77,10 +75,10 @@ pub(crate) fn launch(config: LaunchConfig) -> Result<(), String> {
 }
 
 pub(crate) struct DroverApp {
-    pub(crate) ui: UiState,
-    pub(crate) backend: DesktopBackend,
-    pub(crate) prefs_path: Option<PathBuf>,
-    pub(crate) prefs_can_persist: bool,
+    ui: UiState,
+    backend: DesktopBackend,
+    prefs_path: Option<PathBuf>,
+    prefs_can_persist: bool,
     focus_handle: FocusHandle,
     snooze_timer: Option<Task<()>>,
     last_snapshot: Option<std::time::Instant>,
@@ -108,25 +106,21 @@ impl DroverApp {
         .detach();
         if let Some(mut rx) = backend.take_event_receiver() {
             cx.spawn(async move |weak, cx| {
-                while let Some(ev) = rx.recv().await {
-                    if weak.update(cx, |this, cx| this.on_backend_event(ev, cx)).is_err() {
-                        break;
-                    }
-                }
+                while let Some(ev) = rx.recv().await
+                    && weak.update(cx, |this, cx| this.on_backend_event(ev, cx)).is_ok()
+                {}
             })
             .detach();
         }
         cx.spawn(async move |weak, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(60)).await;
-                if weak
-                    .update(cx, |this, cx| {
-                        if this.ui.needs_periodic_redraw(now_unix_secs()) {
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
+                let tick = weak.update(cx, |this, cx| {
+                    if this.ui.needs_periodic_redraw(now_unix_secs()) {
+                        cx.notify();
+                    }
+                });
+                if tick.is_err() {
                     break;
                 }
             }
@@ -158,51 +152,42 @@ impl DroverApp {
         app
     }
 
-    pub(crate) fn select_tab_view(&mut self, tab: Tab, cx: &mut Context<Self>) {
+    fn select_tab_view(&mut self, tab: Tab) {
         self.ui.select_tab(tab);
         self.persist_prefs();
-        cx.notify();
     }
 
-    pub(crate) fn snooze_ask(&mut self, ask_id: &str, cx: &mut Context<Self>) {
+    fn snooze_ask(&mut self, ask_id: &str, cx: &mut Context<Self>) {
         self.ui.snooze_ask(ask_id, now_unix_secs());
-        self.schedule_snooze_redraw(cx);
-        cx.notify();
+        self.snooze_timer = self.next_snooze_expiry().map(|mut wait| {
+            cx.spawn(async move |weak, cx| {
+                loop {
+                    cx.background_executor().timer(wait).await;
+                    let next = weak.update(cx, |this, cx| {
+                        cx.notify();
+                        this.next_snooze_expiry()
+                    });
+                    let Ok(Some(next)) = next else {
+                        break;
+                    };
+                    wait = next.max(Duration::from_secs(1));
+                }
+            })
+        });
     }
 
-    pub(crate) fn unsnooze_all(&mut self, cx: &mut Context<Self>) {
+    fn next_snooze_expiry(&mut self) -> Option<Duration> {
+        let now = now_unix_secs();
+        self.ui.prune_expired_snoozes(now);
+        self.ui.next_snooze_expiry_delay(now)
+    }
+
+    fn unsnooze_all(&mut self) {
         self.ui.unsnooze_all();
         self.snooze_timer = None;
-        cx.notify();
     }
 
-    fn schedule_snooze_redraw(&mut self, cx: &mut Context<Self>) {
-        let now = now_unix_secs();
-        if self.ui.prune_expired_snoozes(now) {
-            cx.notify();
-        }
-        let Some(mut wait) = self.ui.next_snooze_expiry_delay(now) else {
-            self.snooze_timer = None;
-            return;
-        };
-        self.snooze_timer = Some(cx.spawn(async move |weak, cx| {
-            loop {
-                cx.background_executor().timer(wait).await;
-                match weak.update(cx, |this, cx| {
-                    let now = now_unix_secs();
-                    if this.ui.prune_expired_snoozes(now) {
-                        cx.notify();
-                    }
-                    this.ui.next_snooze_expiry_delay(now)
-                }) {
-                    Ok(Some(next)) => wait = next.max(Duration::from_secs(1)),
-                    Ok(None) | Err(_) => break,
-                }
-            }
-        }));
-    }
-
-    pub(crate) fn persist_prefs(&mut self) {
+    fn persist_prefs(&mut self) {
         if let Some(path) = &self.prefs_path
             && let Err(err) = save_prefs_if_allowed(path, &self.ui.prefs, self.prefs_can_persist)
         {
@@ -210,156 +195,153 @@ impl DroverApp {
         }
     }
 
-    pub(crate) fn submit_ask_answer(&mut self, ask_id: &str, choice: &str, cx: &mut Context<Self>) {
-        if !self.ui.begin_ask_answer(ask_id) {
-            return;
-        }
-        let actor = self.ui.effective_actor().to_owned();
-        self.backend.answer_ask(ask_id.to_owned(), choice.to_owned(), actor);
-        cx.notify();
+    fn actor(&self) -> String {
+        self.ui.effective_actor().to_owned()
     }
 
-    pub(crate) fn submit_ask_reply(&mut self, ask_id: &str, cx: &mut Context<Self>) {
+    fn submit_ask_answer(&mut self, ask_id: &str, choice: &str) {
+        if self.ui.begin_ask_answer(ask_id) {
+            self.backend
+                .answer_ask(ask_id.to_owned(), choice.to_owned(), self.actor());
+        }
+    }
+
+    fn submit_ask_reply(&mut self, ask_id: &str) {
         match self.ui.resolve_ask_text_reply(ask_id) {
-            Ok(Some(choice)) => self.submit_ask_answer(ask_id, &choice, cx),
+            Ok(Some(choice)) => self.submit_ask_answer(ask_id, &choice),
             Ok(None) => {}
             Err(msg) => {
                 self.ui.active_input = Some(InputTarget::AskReply(ask_id.to_owned()));
                 self.ui.show_toast(msg, Tone::Warn);
-                cx.notify();
             }
         }
     }
 
-    pub(crate) fn open_issue_detail(&mut self, repo: &str, number: u64, cx: &mut Context<Self>) {
+    fn submit_blockers(&mut self) {
+        if let Some((repo, num, blockers)) = self.ui.begin_blockers_edit() {
+            let sheet_id = self.ui.current_sheet_id();
+            self.backend
+                .queue_set_blockers(repo, num, blockers, self.actor(), sheet_id);
+        }
+        self.ui.clear_input();
+    }
+
+    fn submit_new_issue(&mut self) {
+        if let Some((repo, req, sheet_id)) = self.ui.begin_new_issue_submit() {
+            self.backend.create_issue(repo, req, Some(sheet_id));
+        }
+    }
+
+    fn enqueue_issue(&mut self, repo: &str, number: u64, close_sheet: Option<u64>) {
+        if self.ui.begin_issue_enqueue(repo, number) {
+            self.backend
+                .queue_add(repo.to_owned(), number, self.actor(), close_sheet);
+        }
+    }
+
+    fn set_repo_paused(&self, repo: &str, paused: bool) {
+        self.backend.set_repo_paused(repo.to_owned(), paused, self.actor());
+    }
+
+    fn drive(&mut self, repo: Option<String>) {
+        if self.ui.begin_drive() {
+            self.backend.drive(repo);
+        }
+    }
+
+    fn control_lane(&mut self, kill: bool) {
+        if self.ui.review_lane_tail_change() {
+            return self.refresh_tail(false);
+        }
+        let run = match &self.ui.sheet {
+            Some(ActiveSheet::LaneTail(lane)) if lane.run.controllable(&self.ui.board.snapshot.lanes) => {
+                lane.run.clone()
+            }
+            _ => return,
+        };
+        if self.fresh() && self.ui.begin_lane_action(&run.name) {
+            let sheet_id = self.ui.current_sheet_id();
+            self.backend.lane_control(run, kill, self.actor(), sheet_id);
+        }
+    }
+
+    fn open_issue_detail(&mut self, repo: &str, number: u64) {
         let sheet_id = self.ui.open_issue_sheet_for(repo, number);
         self.backend.load_issue_events(sheet_id, repo.to_owned(), number);
-        cx.notify();
     }
 
-    pub(crate) fn open_event_sheet(&mut self, event: EventRecord, cx: &mut Context<Self>) {
-        let seq = event.seq;
-        let repo = event.repo.clone();
-        let pr_num = event_pr_number(&event);
-        let sheet_id = self.ui.open_sheet(ActiveSheet::Event(Box::new(EventSheetState {
-            event,
-            pr_loading: pr_num.is_some(),
-            pr: None,
-            pr_error: None,
-            diff_expanded: false,
-            diff_loading: false,
-            diff: None,
-            diff_error: None,
-            raw_json_expanded: false,
-        })));
-        if let Some(num) = pr_num {
-            self.backend.load_event_pr(sheet_id, seq, repo, num);
+    fn open_event_sheet(&mut self, event: EventRecord) {
+        let (seq, repo, number) = (event.seq, event.repo.clone(), event_pr_number(&event));
+        let sheet_id = self.ui.open_event_sheet(event, number.is_some());
+        if let Some(number) = number {
+            self.backend.load_event_pr(sheet_id, seq, repo, number);
         }
-        cx.notify();
     }
 
-    pub(crate) fn open_lane_tail(&mut self, name: String, cx: &mut Context<Self>) {
-        let sheet_id = self.ui.open_lane_tail(name.clone());
+    fn open_lane_tail(&mut self, name: &str, cx: &mut Context<Self>) {
+        let sheet_id = self.ui.open_lane_tail(name.to_owned());
         self.watch_tail(sheet_id, cx);
-        self.backend.load_lane_tail(sheet_id, name, 140);
-        cx.notify();
+        self.backend.load_lane_tail(sheet_id, name.to_owned(), 140);
     }
 
-    pub(crate) fn open_backlog_sheet(&mut self, cx: &mut Context<Self>) {
-        let Some(repo) = self.ui.default_repo() else {
-            self.ui
-                .show_toast("no repositories configured on this server", Tone::Warn);
-            cx.notify();
-            return;
-        };
-        self.select_backlog_repo(repo, cx);
+    fn open_backlog_sheet(&mut self) {
+        match self.ui.default_repo() {
+            Some(repo) => self.select_backlog_repo(&repo),
+            None => self
+                .ui
+                .show_toast("no repositories configured on this server", Tone::Warn),
+        }
     }
 
-    pub(crate) fn select_backlog_repo(&mut self, repo: String, cx: &mut Context<Self>) {
-        let sheet_id = self.ui.open_sheet(ActiveSheet::Backlog(BacklogSheetState {
-            spike: false,
-            repo: repo.clone(),
-            search: String::new(),
-            loading: true,
-            error: None,
-            issues: Vec::new(),
-            enqueuing: HashSet::new(),
-            queued_now: HashSet::new(),
-        }));
-        self.ui.active_input = Some(InputTarget::BacklogSearch);
-        self.backend.load_backlog(sheet_id, repo);
-        cx.notify();
+    fn select_backlog_repo(&mut self, repo: &str) {
+        let sheet_id = self.ui.open_backlog_sheet(repo.to_owned());
+        self.backend.load_backlog(sheet_id, repo.to_owned());
     }
 
-    pub(crate) fn open_lightbox(&mut self, ask_id: String, images: Vec<String>, index: usize, cx: &mut Context<Self>) {
-        let (lightbox_id, current) = self.ui.open_lightbox(ask_id.clone(), images, index);
+    fn open_lightbox(&mut self, ask_id: &str, images: Vec<String>, index: usize) {
+        let (lightbox_id, current) = self.ui.open_lightbox(ask_id.to_owned(), images, index);
         if let Some(name) = current {
-            self.backend.load_ask_image(lightbox_id, ask_id, name);
+            self.backend.load_ask_image(lightbox_id, ask_id.to_owned(), name);
         }
-        cx.notify();
     }
 
-    pub(crate) fn step_lightbox(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let lightbox_id = self.ui.current_lightbox_id();
-        let fetch = if let Some(lb) = &mut self.ui.lightbox {
-            lb.step(delta);
-            lb.error = None;
-            let name = lb.current_image().map(str::to_owned);
-            match name {
-                Some(img_name) if !lb.loaded.contains_key(&img_name) => {
-                    lb.loading = true;
-                    Some((lb.ask_id.clone(), img_name))
-                }
-                _ => {
-                    lb.loading = false;
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        if let (Some(lightbox_id), Some((ask_id, img_name))) = (lightbox_id, fetch) {
-            self.backend.load_ask_image(lightbox_id, ask_id, img_name);
+    fn step_lightbox(&mut self, delta: isize) {
+        if let Some((lightbox_id, ask_id, image)) = self.ui.step_lightbox(delta) {
+            self.backend.load_ask_image(lightbox_id, ask_id, image);
         }
-        cx.notify();
     }
 
-    pub(crate) fn submit_settings(&mut self, cx: &mut Context<Self>) {
+    fn submit_settings(&mut self) {
         let Some(sub) = self.ui.prepare_settings_submission() else {
             return;
         };
         let mut cfg = ClientConfig::new(&sub.url);
         cfg.bearer_token = sub.bearer_token().map(str::to_owned);
         match self.backend.reconnect(cfg) {
-            Ok(next_session_id) => {
+            Ok(session_id) => {
                 self.snooze_timer = None;
                 self.ui
-                    .apply_settings_reconnect(sub.url, sub.actor, sub.credential, next_session_id);
+                    .apply_settings_reconnect(sub.url, sub.actor, sub.credential, session_id);
                 self.persist_prefs();
             }
             Err(err) => {
-                if let Some(ActiveSheet::Settings(cur)) = &mut self.ui.sheet {
-                    cur.error = Some(err);
+                if let Some(ActiveSheet::Settings(form)) = &mut self.ui.sheet {
+                    form.error = Some(err);
                 }
             }
         }
-        cx.notify();
     }
 
-    pub(crate) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
-        if !self.ui.update.begin_check() {
-            return;
+    fn check_for_updates(&mut self) {
+        if self.ui.update.begin_check() {
+            self.backend.check_for_updates(false);
         }
-        self.backend.check_for_updates(false);
-        cx.notify();
     }
 
-    pub(crate) fn install_update(&mut self, update: AvailableUpdate, cx: &mut Context<Self>) {
-        if !self.ui.update.begin_install(&update.tag) {
-            return;
+    fn install_update(&mut self, update: &AvailableUpdate) {
+        if self.ui.update.begin_install(&update.tag) {
+            self.backend.install_update(update.clone());
         }
-        self.backend.install_update(update);
-        cx.notify();
     }
 
     fn fresh(&self) -> bool {
@@ -379,341 +361,77 @@ impl DroverApp {
     }
 
     fn on_backend_event(&mut self, msg: SessionEvent, cx: &mut Context<Self>) {
+        let app_wide = matches!(msg.event, BackendEvent::UpdateStateChanged(_));
         match msg.event {
-            BackendEvent::UpdateStateChanged(state) => {
-                if self.ui.update.apply_backend_state(state) {
-                    cx.notify();
+            BackendEvent::UpdateReadyToRelaunch => return cx.quit(),
+            _ if !app_wide && !self.ui.accepts_session(msg.session_id) => return,
+            BackendEvent::LaneTailLoaded { sheet_id, name, result } => self.receive_tail(sheet_id, &name, result),
+            BackendEvent::BoardUpdated(state) => {
+                let fetched_at = state.snapshot.fetched_at;
+                if !state.stale && fetched_at > 0 && fetched_at != self.ui.board.snapshot.fetched_at {
+                    self.received_snapshot(cx);
                 }
-                return;
+                self.ui.apply_board_update(*state);
             }
-            BackendEvent::UpdateReadyToRelaunch => {
-                cx.quit();
-                return;
-            }
-            event => {
-                if !self.ui.accepts_session(msg.session_id) {
-                    return;
-                }
-                match event {
-                    BackendEvent::BoardUpdated(state) => {
-                        if !state.stale
-                            && state.snapshot.fetched_at > 0
-                            && state.snapshot.fetched_at != self.ui.board.snapshot.fetched_at
-                        {
-                            self.received_snapshot(cx);
-                        }
-                        self.ui.apply_board_update(*state);
-                    }
-                    BackendEvent::RefreshDone => self.ui.loading = false,
-                    BackendEvent::OlderEventsLoaded(resp) => self.ui.apply_older_events_response(resp),
-                    BackendEvent::SetupRefreshed {
-                        sheet_id,
-                        applied,
-                        result,
-                    } => {
-                        self.ui.finish_setup_refresh(sheet_id, applied, result);
-                    }
-                    BackendEvent::MutationFeedback {
-                        message,
-                        tone,
-                        close_sheet,
-                    } => {
-                        self.ui.apply_mutation_feedback(message, tone, close_sheet);
-                    }
-                    other => self.handle_action_or_sheet_event(other),
-                }
-            }
+            event => self.ui.apply_backend_event(event),
         }
         cx.notify();
-    }
-
-    fn finish_ready(&mut self, repo: &str, number: u64, result: Result<(), String>) {
-        self.ui.ready_pending.remove(&(repo.to_owned(), number));
-        match result {
-            Ok(()) => self
-                .ui
-                .show_toast(format!("{repo} PR #{number} ready for review"), Tone::Ok),
-            Err(reason) => self.ui.show_toast(reason, Tone::Bad),
-        }
-    }
-
-    fn handle_action_or_sheet_event(&mut self, event: BackendEvent) {
-        match event {
-            BackendEvent::ReadyFinished { repo, number, result } => {
-                self.finish_ready(&repo, number, result);
-            }
-            BackendEvent::AskAnswerFinished { ask_id, result } => {
-                self.ui.finish_ask_answer(&ask_id, result);
-            }
-            BackendEvent::IssueCreateFinished { sheet_id, result } => {
-                self.ui.finish_new_issue_submit(sheet_id, result);
-            }
-            BackendEvent::QueueAddFinished {
-                repo,
-                issue,
-                close_sheet,
-                result,
-            } => {
-                self.ui.finish_queue_add(&repo, issue, close_sheet, result);
-            }
-            BackendEvent::IssueActionFinished {
-                repo,
-                issue,
-                message,
-                tone,
-                close_sheet,
-            } => {
-                self.ui.finish_issue_action(&repo, issue, message, tone, close_sheet);
-            }
-            BackendEvent::LaneActionFinished {
-                name,
-                message,
-                tone,
-                close_sheet,
-            } => {
-                self.ui.finish_lane_action(&name, message, tone, close_sheet);
-            }
-            BackendEvent::FleetOpFinished { op_id, message, tone } => {
-                self.ui.ops_busy.remove(&op_id);
-                self.ui.show_toast(message, tone);
-            }
-            BackendEvent::JobRunFinished {
-                repo,
-                job,
-                message,
-                tone,
-                keep_running,
-                hold_id,
-            } => {
-                self.ui
-                    .finish_job_run(&repo, &job, message, tone, keep_running, hold_id);
-            }
-            BackendEvent::JobRunHoldExpired { repo, job, hold_id } => {
-                self.ui.expire_job_run_hold(&repo, &job, hold_id);
-            }
-            BackendEvent::DriveFinished { message, tone } => {
-                self.ui.finish_drive(message, tone);
-            }
-            other => self.handle_sheet_or_lightbox_event(other),
-        }
-    }
-
-    fn handle_sheet_or_lightbox_event(&mut self, event: BackendEvent) {
-        match event {
-            BackendEvent::LaneTailLoaded { sheet_id, name, result } => {
-                self.receive_tail(sheet_id, &name, result);
-            }
-            BackendEvent::BacklogLoaded { sheet_id, repo, result } => {
-                self.ui.handle_backlog_loaded(sheet_id, &repo, result);
-            }
-            BackendEvent::EventPrLoaded { sheet_id, seq, result } => {
-                self.ui.handle_event_pr_loaded(sheet_id, seq, result);
-            }
-            BackendEvent::IssueDiffLoaded {
-                sheet_id,
-                number,
-                result,
-            } => {
-                self.ui.handle_issue_diff_loaded(sheet_id, number, result);
-            }
-            BackendEvent::EventDiffLoaded { sheet_id, seq, result } => {
-                self.ui.handle_event_diff_loaded(sheet_id, seq, result);
-            }
-            BackendEvent::IssueEventsLoaded {
-                sheet_id,
-                repo,
-                issue,
-                events,
-                error,
-            } => {
-                self.ui
-                    .handle_issue_events_loaded(sheet_id, &repo, issue, events, error);
-            }
-            BackendEvent::AskImageLoaded {
-                lightbox_id,
-                ask_id,
-                image_name,
-                result,
-            } => {
-                self.ui
-                    .handle_ask_image_loaded(lightbox_id, &ask_id, &image_name, result);
-            }
-            _ => {}
-        }
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.ui.prune_stale_input();
         let key = event.keystroke.key.as_str();
         let mods = &event.keystroke.modifiers;
-        if self.ui.confirm_discard && !key.eq_ignore_ascii_case("escape") {
-            return;
-        }
-        if let Some(target) = self.ui.active_input.clone()
-            && !key.eq_ignore_ascii_case("escape")
-        {
-            if key.eq_ignore_ascii_case("enter") && !target.is_multiline() {
-                self.submit_active_input(&target, cx);
-                return;
-            }
-            if mods.platform && !mods.control && !mods.alt && key.eq_ignore_ascii_case("v") {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-                    && self.paste_into_active_input(&target, &text)
-                {
-                    cx.notify();
-                }
-                return;
-            }
-            if self.edit_active_input(
-                &target,
+        if key.eq_ignore_ascii_case("escape") || (self.ui.active_input.is_none() && !self.ui.confirm_discard) {
+            let input = KeyInput {
                 key,
-                event.keystroke.key_char.as_deref(),
-                mods.platform,
-                mods.control,
-            ) {
-                cx.notify();
+                ctrl: mods.control,
+                alt: mods.alt,
+                meta: mods.platform,
+            };
+            let ctx = KeyContext {
+                typing: self.ui.active_input.is_some(),
+                lightbox_open: self.ui.lightbox.is_some(),
+                sheet_open: self.ui.sheet.is_some(),
+            };
+            if let Some(action) = map_key(input, ctx) {
+                self.apply_key_action(action);
             }
-            return;
+        } else if let Some(target) = self.ui.active_input.clone().filter(|_| !self.ui.confirm_discard) {
+            let multi = target.is_multiline();
+            if key.eq_ignore_ascii_case("enter") && !multi {
+                self.submit_input(&target);
+            } else if let Some(buf) = self.ui.input_mut(&target) {
+                if mods.platform && !mods.control && !mods.alt && key.eq_ignore_ascii_case("v") {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        apply_paste_text(buf, &text, multi);
+                    }
+                } else {
+                    let typed = event.keystroke.key_char.as_deref();
+                    apply_text_key(buf, key, typed, mods.platform, mods.control, multi);
+                }
+            }
         }
-
-        let input = KeyInput {
-            key,
-            ctrl: mods.control,
-            alt: mods.alt,
-            meta: mods.platform,
-        };
-        let ctx = KeyContext {
-            typing: self.ui.active_input.is_some(),
-            lightbox_open: self.ui.lightbox.is_some(),
-            sheet_open: self.ui.sheet.is_some(),
-        };
-        if let Some(action) = map_key(input, ctx) {
-            self.apply_key_action(action, cx);
-        }
+        cx.notify();
     }
 
-    fn submit_active_input(&mut self, target: &InputTarget, cx: &mut Context<Self>) {
+    fn submit_input(&mut self, target: &InputTarget) {
         match target {
-            InputTarget::AskReply(ask_id) => self.submit_ask_reply(ask_id, cx),
-            InputTarget::IssueBlockers => {
-                if let Some(ActiveSheet::Issue(s)) = &self.ui.sheet
-                    && self.ui.issue_sheet_actions(s).can_queue_act
-                {
-                    let repo = s.repo.clone();
-                    let num = s.number;
-                    let nums = parse_blockers(&s.blockers_input, num);
-                    let changed = self
-                        .ui
-                        .find_queue_entry(&repo, num)
-                        .is_none_or(|q| q.blocked_by != parse_blockers(&s.original_blockers, num));
-                    if changed {
-                        self.ui
-                            .show_toast("Dependencies changed. Reopen the issue to edit them.", Tone::Warn);
-                    } else if nums.is_empty() && !s.blockers_input.trim().is_empty() {
-                        self.ui
-                            .show_toast("Enter valid issue numbers or clear the field", Tone::Warn);
-                    } else if self.ui.begin_issue_action(&repo, num) {
-                        let actor = self.ui.effective_actor().to_owned();
-                        let sheet_id = self.ui.current_sheet_id();
-                        self.backend.queue_set_blockers(repo, num, nums, actor, sheet_id);
-                    }
-                }
-                self.ui.clear_input();
-                cx.notify();
-            }
-            InputTarget::NewIssueTitle | InputTarget::NewIssueLabels => {
-                sheets::issue::submit_new_issue(self, cx);
-            }
+            InputTarget::AskReply(ask_id) => self.submit_ask_reply(ask_id),
+            InputTarget::IssueBlockers => self.submit_blockers(),
+            InputTarget::NewIssueTitle | InputTarget::NewIssueLabels => self.submit_new_issue(),
             InputTarget::SettingsUrl | InputTarget::SettingsToken | InputTarget::SettingsActor => {
-                self.submit_settings(cx);
+                self.submit_settings();
             }
             InputTarget::Search | InputTarget::SheetSearch | InputTarget::BacklogSearch | InputTarget::NewIssueBody => {
                 self.ui.clear_input();
-                cx.notify();
             }
         }
     }
 
-    fn paste_into_active_input(&mut self, target: &InputTarget, text: &str) -> bool {
-        let multi = target.is_multiline();
-        let Some(buf) = self.input_buffer_mut(target) else {
-            return false;
-        };
-        apply_paste_text(buf, text, multi)
-    }
-
-    fn edit_active_input(
-        &mut self,
-        target: &InputTarget,
-        key: &str,
-        key_char: Option<&str>,
-        meta: bool,
-        ctrl: bool,
-    ) -> bool {
-        let multi = target.is_multiline();
-        let Some(buf) = self.input_buffer_mut(target) else {
-            return false;
-        };
-        apply_text_key(buf, key, key_char, meta, ctrl, multi)
-    }
-
-    fn input_buffer_mut(&mut self, target: &InputTarget) -> Option<&mut String> {
-        match target {
-            InputTarget::Search => Some(&mut self.ui.search),
-            InputTarget::SheetSearch => Some(&mut self.ui.sheet_search),
-            InputTarget::BacklogSearch => match &mut self.ui.sheet {
-                Some(ActiveSheet::Backlog(b)) => Some(&mut b.search),
-                _ => None,
-            },
-            InputTarget::AskReply(id) => {
-                (!self.ui.ask_submitting.contains(id)).then(|| self.ui.ask_drafts.entry(id.clone()).or_default())
-            }
-            InputTarget::IssueBlockers => {
-                let busy = matches!(
-                    &self.ui.sheet,
-                    Some(ActiveSheet::Issue(s)) if self.ui.is_issue_action_busy(&s.repo, s.number)
-                );
-                if busy {
-                    return None;
-                }
-                match &mut self.ui.sheet {
-                    Some(ActiveSheet::Issue(s)) => Some(&mut s.blockers_input),
-                    _ => None,
-                }
-            }
-            InputTarget::NewIssueTitle => match &mut self.ui.sheet {
-                Some(ActiveSheet::NewIssue(s)) if !s.submitting => Some(&mut s.title),
-                _ => None,
-            },
-            InputTarget::NewIssueLabels => match &mut self.ui.sheet {
-                Some(ActiveSheet::NewIssue(s)) if !s.submitting => Some(&mut s.labels),
-                _ => None,
-            },
-            InputTarget::NewIssueBody => match &mut self.ui.sheet {
-                Some(ActiveSheet::NewIssue(s)) if !s.submitting => Some(&mut s.body),
-                _ => None,
-            },
-            InputTarget::SettingsUrl => match &mut self.ui.sheet {
-                Some(ActiveSheet::Settings(s)) => Some(&mut s.url),
-                _ => None,
-            },
-            InputTarget::SettingsToken => match &mut self.ui.sheet {
-                Some(ActiveSheet::Settings(s)) => Some(&mut s.token),
-                _ => None,
-            },
-            InputTarget::SettingsActor => match &mut self.ui.sheet {
-                Some(ActiveSheet::Settings(s)) => Some(&mut s.actor),
-                _ => None,
-            },
-        }
-    }
-
-    fn apply_key_action(&mut self, action: KeyAction, cx: &mut Context<Self>) {
+    fn apply_key_action(&mut self, action: KeyAction) {
         match action {
-            KeyAction::SwitchTab(tab) => {
-                self.select_tab_view(tab, cx);
-                return;
-            }
+            KeyAction::SwitchTab(tab) => self.select_tab_view(tab),
             KeyAction::FocusFilter => {
                 self.ui.select_tab(Tab::Queue);
                 self.ui.active_input = Some(InputTarget::Search);
@@ -725,43 +443,49 @@ impl DroverApp {
             KeyAction::BlurInput => self.ui.clear_input(),
             KeyAction::CloseSheet | KeyAction::CloseLightbox => self.ui.dismiss(),
             KeyAction::OpenJobs => {
-                self.ui.select_tab(Tab::Queue);
+                self.select_tab_view(Tab::Queue);
                 self.ui.open_sheet(ActiveSheet::Jobs);
-                self.persist_prefs();
             }
-            KeyAction::LightboxPrev => {
-                self.step_lightbox(-1, cx);
-                return;
-            }
-            KeyAction::LightboxNext => {
-                self.step_lightbox(1, cx);
-                return;
-            }
+            KeyAction::LightboxPrev => self.step_lightbox(-1),
+            KeyAction::LightboxNext => self.step_lightbox(1),
         }
-        cx.notify();
     }
 }
 
 impl Render for DroverApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use crate::model::theme::SchemeId;
         self.reclaim_tail();
-        let palette = if self.ui.prefs.scheme == SchemeId::System
-            && matches!(
-                window.appearance(),
-                gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
-            ) {
-            SchemeId::CleanLight.palette()
-        } else {
-            self.ui.palette()
+        let light = matches!(
+            window.appearance(),
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        );
+        let palette = match self.ui.prefs.scheme {
+            SchemeId::System if light => SchemeId::CleanLight.palette(),
+            _ => self.ui.palette(),
+        };
+        let ui = Ui {
+            app: self,
+            s: &self.ui,
+            p: &palette,
+            cx,
+            now: now_unix_secs(),
         };
         let main_body = match self.ui.prefs.tab {
-            Tab::Queue => queue::render_queue_tab(self, &palette, window.viewport_size().width <= px(560.), cx),
-            Tab::Events => events::render_events_tab(self, &palette, cx),
-            Tab::Lanes => lanes::render_lanes_tab(self, &palette, cx),
+            Tab::Queue => ui.queue_tab(window.viewport_size().width <= px(560.)),
+            Tab::Events => ui.events_tab(),
+            Tab::Lanes => ui.lanes_tab(),
         };
-
-        let mut root = div()
+        let main = div()
+            .id("main-scroll")
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .overflow_y_scroll()
+            .pad(14., 12.)
+            .flex()
+            .flex_col()
+            .child(main_body.flex_shrink_0());
+        div()
             .id("drover-root")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
@@ -771,32 +495,12 @@ impl Render for DroverApp {
             .text_color(hsla(palette.fg))
             .flex()
             .flex_col()
-            .child(shell::render_header(self, &palette, cx))
-            .child(shell::render_banners(self, &palette, cx))
-            .child(
-                div()
-                    .id("main-scroll")
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .w_full()
-                    .overflow_y_scroll()
-                    .px(px(14.0))
-                    .py(px(12.0))
-                    .flex()
-                    .flex_col()
-                    .child(main_body.flex_shrink_0()),
-            );
-
-        if let Some(sheet) = sheets::render_active_sheet(self, &palette, cx) {
-            root = root.child(sheet);
-        }
-        if self.ui.confirm_discard {
-            root = root.child(sheets::render_discard(&palette, cx));
-        }
-        if let Some(lb) = &self.ui.lightbox {
-            root = root.child(sheets::render_lightbox(lb, &palette, cx));
-        }
-        root
+            .child(ui.header())
+            .child(ui.banners())
+            .child(main)
+            .children(ui.active_sheet())
+            .children(self.ui.confirm_discard.then(|| ui.discard_prompt()))
+            .children(self.ui.lightbox.as_ref().map(|lb| ui.lightbox(lb)))
     }
 }
 

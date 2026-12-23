@@ -1,4 +1,4 @@
-use super::{Tone, fleet, gates};
+use super::{Tone, filled, fleet, gates, text};
 use drover_protocol::{BoardSnapshot, EventRecord, IssueStage, LaneInfo, QueueEntry, icons::Icon};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,12 +37,9 @@ pub fn phase(name: &str) -> Phase {
     }
 }
 
-#[must_use]
-pub fn lane_phase(lane: &LaneInfo, q: Option<&QueueEntry>) -> Phase {
+pub(super) fn lane_phase(lane: &LaneInfo, q: Option<&QueueEntry>) -> Phase {
     phase(
-        lane.role
-            .as_deref()
-            .filter(|s| !s.is_empty())
+        filled(lane.role.as_deref())
             .or_else(|| q.map(|v| v.stage.as_str()))
             .unwrap_or("job"),
     )
@@ -60,44 +57,33 @@ pub struct QueueStatus {
 
 #[must_use]
 pub fn brief_refs(numbers: &[u64]) -> String {
-    let shown = numbers.len().min(2);
-    let text = fleet::refs(numbers.split_at(shown).0);
-    if numbers.len() > shown {
-        format!("{text} +{}", numbers.len() - shown)
-    } else {
+    let (shown, rest) = numbers.split_at(numbers.len().min(2));
+    let text = fleet::refs(shown);
+    if rest.is_empty() {
         text
+    } else {
+        format!("{text} +{}", rest.len())
     }
 }
 
 fn reason(s: &BoardSnapshot, q: &QueueEntry, deps: &fleet::Dependencies) -> (Option<String>, Tone) {
-    if q.stage == IssueStage::WaitingAsk {
-        return (None, Tone::Warn);
-    }
-    if s.asks
-        .iter()
-        .any(|a| a.is_open() && a.repo == q.repo && a.issue == Some(q.issue))
-    {
-        return (Some("Needs you".into()), Tone::Warn);
-    }
-    if !deps.pending.is_empty() {
-        return (Some(format!("Blocked by {}", brief_refs(&deps.pending))), Tone::Warn);
-    }
-    if let Some(reason) = fleet::wait_reason(q).filter(|text| !text.eq_ignore_ascii_case(q.stage.as_str())) {
-        return (Some(reason.into()), Tone::Warn);
-    }
-    if q.pr_draft {
-        return (Some("Draft".into()), Tone::Warn);
-    }
-    if q.last_verdict
+    let failed = q
+        .last_verdict
         .as_deref()
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("FAIL"))
-    {
-        return (Some("Last review failed".into()), Tone::Bad);
-    }
-    if !deps.unknown.is_empty() {
-        return (Some(format!("Depends on {}", brief_refs(&deps.unknown))), Tone::Muted);
-    }
-    (None, Tone::Muted)
+        .map(str::trim)
+        .is_some_and(|v| v.eq_ignore_ascii_case("FAIL"));
+    let wait = fleet::wait_reason(q).filter(|text| !text.eq_ignore_ascii_case(q.stage.as_str()));
+    let (reason, tone) = match wait {
+        _ if q.stage == IssueStage::WaitingAsk => return (None, Tone::Warn),
+        _ if fleet::open_ask(s, &q.repo, q.issue).is_some() => ("Needs you".to_owned(), Tone::Warn),
+        _ if !deps.pending.is_empty() => (format!("Blocked by {}", brief_refs(&deps.pending)), Tone::Warn),
+        Some(reason) => (reason.to_owned(), Tone::Warn),
+        None if q.pr_draft => ("Draft".to_owned(), Tone::Warn),
+        None if failed => ("Last review failed".to_owned(), Tone::Bad),
+        None if !deps.unknown.is_empty() => (format!("Depends on {}", brief_refs(&deps.unknown)), Tone::Muted),
+        None => return (None, Tone::Muted),
+    };
+    (Some(reason), tone)
 }
 
 #[must_use]
@@ -121,11 +107,7 @@ pub fn queue_status(s: &BoardSnapshot, q: &QueueEntry, checking: bool, fresh: bo
                         && fleet::lane_row(s, lane, fresh).moving
                 })
         };
-    let started = if moving && checking {
-        check_start(&s.events, q)
-    } else {
-        None
-    };
+    let started = (moving && checking).then(|| check_start(&s.events, q)).flatten();
     let mut label = match q.stage {
         IssueStage::WaitingAsk => "Needs you".into(),
         _ => q.stage.as_str().replace('-', " "),
@@ -144,7 +126,7 @@ pub fn queue_status(s: &BoardSnapshot, q: &QueueEntry, checking: bool, fresh: bo
 }
 
 fn check_start(events: &[EventRecord], q: &QueueEntry) -> Option<i64> {
-    let head = q.head_sha.as_deref().filter(|sha| !sha.is_empty())?;
+    let head = filled(q.head_sha.as_deref())?;
     let ev = events
         .iter()
         .filter(|e| {
@@ -154,7 +136,7 @@ fn check_start(events: &[EventRecord], q: &QueueEntry) -> Option<i64> {
                     e.kind.as_str(),
                     "checks-started" | "checks-pass" | "checks-fail" | "checks-error"
                 )
-                && e.data.get("head_sha").and_then(serde_json::Value::as_str) == Some(head)
+                && text(&e.data, &["head_sha"]) == Some(head)
         })
         .max_by_key(|e| e.seq)?;
     (ev.kind == "checks-started" && ev.ts > 0).then_some(ev.ts)
@@ -179,7 +161,7 @@ pub fn checks<'a>(
     let ev = events
         .filter(|e| e.repo == repo && e.issue == Some(n) && matches!(e.kind.as_str(), "checks-pass" | "checks-fail"))
         .max_by_key(|e| e.seq)?;
-    let head = ev.data.get("head_sha").and_then(serde_json::Value::as_str);
+    let head = text(&ev.data, &["head_sha"]);
     let earlier = q.is_some_and(|entry| {
         entry.head_sha.as_deref().is_some_and(|sha| Some(sha) != head)
             || entry.stage == IssueStage::Checking && entry.waiting.as_deref().is_some_and(fleet::running_checks)
@@ -191,11 +173,7 @@ pub fn checks<'a>(
         ("Failed", Tone::Bad)
     };
     let short: String = head.unwrap_or_default().chars().take(10).collect();
-    let tail = ev
-        .data
-        .get("tail")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
+    let tail = text(&ev.data, &["tail"]).unwrap_or_default();
     let report = gates::parse(tail);
     Some(Checks {
         heading: format!("{label} · {outcome} {short}").trim_end().into(),

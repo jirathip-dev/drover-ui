@@ -14,26 +14,22 @@ fn word(s: Span) -> AnyView {
 }
 
 fn table(b: Block) -> AnyView {
+    let cell = |(align, cell): (&&'static str, Line)| {
+        let align = *align;
+        let words = cell.spans.into_iter().map(word).collect_view();
+        if cell.kind == "th" {
+            view! { <th scope="col" style:text-align=align>{words}</th> }.into_any()
+        } else {
+            view! { <td style:text-align=align>{words}</td> }.into_any()
+        }
+    };
+    let count = b.lines.len().checked_div(b.columns.len()).unwrap_or_default();
     let mut lines = b.lines.into_iter();
-    let rows = (0..lines.len().checked_div(b.columns.len()).unwrap_or_default())
-        .map(|_| {
-            let cells = b
-                .columns
-                .iter()
-                .zip(lines.by_ref())
-                .map(|(align, cell)| {
-                    let words = cell.spans.into_iter().map(word).collect_view();
-                    let align = *align;
-                    if cell.kind == "th" {
-                        view! { <th scope="col" style:text-align=align>{words}</th> }.into_any()
-                    } else {
-                        view! { <td style:text-align=align>{words}</td> }.into_any()
-                    }
-                })
-                .collect_view();
-            view! { <tr>{cells}</tr> }
-        })
-        .collect_view();
+    let mut row = |_| {
+        let cells = b.columns.iter().zip(lines.by_ref()).map(cell).collect_view();
+        view! { <tr>{cells}</tr> }
+    };
+    let rows = (0..count).map(&mut row).collect_view();
     view! {<div class="table-wrap" tabindex="0"><table><tbody>{rows}</tbody></table></div>}.into_any()
 }
 

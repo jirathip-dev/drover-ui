@@ -1,6 +1,6 @@
 use crate::FfiError;
-use crate::models::{FfiAskRecord, FfiIcon, FfiTone};
-use drover_client::{AskRecord, BoardSnapshot, LaneInfo, QueueEntry};
+use crate::models::{FfiAskRecord, FfiIcon, FfiTone, to_u64};
+use drover_client::{BoardSnapshot, LaneInfo, QueueEntry};
 use drover_presentation::{board, fleet, transcript, work};
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -20,7 +20,9 @@ pub struct FfiEpicProgress {
     pub slug: String,
     pub label: String,
 }
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub type FfiEdge = fleet::Edge;
+
+#[uniffi::remote(Record)]
 pub struct FfiEdge {
     pub repo: String,
     pub prerequisite: u64,
@@ -32,20 +34,12 @@ pub struct FfiEdge {
 #[must_use]
 pub fn queue_rails(
     keys: &[String],
-    edges: Vec<FfiEdge>,
+    edges: &[FfiEdge],
     focus: Option<String>,
     compact: bool,
 ) -> Vec<crate::models::FfiRailRow> {
     let focus = focus.filter(|key| !key.is_empty());
-    let edges = edges
-        .into_iter()
-        .map(|e| fleet::Edge {
-            repo: e.repo,
-            prerequisite: e.prerequisite,
-            dependent: e.dependent,
-        })
-        .collect::<Vec<_>>();
-    drover_presentation::rails::layout(keys, &edges, focus.as_deref(), compact)
+    drover_presentation::rails::layout(keys, edges, focus.as_deref(), compact)
         .into_iter()
         .map(Into::into)
         .collect()
@@ -71,17 +65,19 @@ pub struct FfiQueueRow {
     pub search: String,
     pub verdicts: Vec<crate::models::FfiVerdict>,
 }
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiWorkflowStep {
-    pub label: String,
-    pub state: crate::models::FfiWorkflowStateKind,
+ffi_record! {
+    FfiWorkflowStep from |v: board::WorkflowStep| {
+        label: String = v.id.into(),
+        state: crate::models::FfiWorkflowStateKind => into,
+    }
 }
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiLaneField {
-    pub label: String,
-    pub tone: FfiTone,
-    pub icon: Option<FfiIcon>,
-    pub detail_only: bool,
+ffi_record! {
+    FfiLaneField from fleet::LaneField {
+        label: String,
+        tone: FfiTone => into,
+        icon: Option<FfiIcon> => opt,
+        detail_only: bool,
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiLaneRow {
@@ -109,16 +105,7 @@ fn lane(s: &BoardSnapshot, l: &LaneInfo) -> FfiLaneRow {
         section: row.group.label().into(),
         moving: row.moving,
         reason: row.reason,
-        details: row
-            .details
-            .into_iter()
-            .map(|field| FfiLaneField {
-                label: field.label,
-                tone: field.tone.into(),
-                icon: field.icon.map(Into::into),
-                detail_only: field.detail_only,
-            })
-            .collect(),
+        details: row.details.into_iter().map(Into::into).collect(),
     }
 }
 fn queue_entry(s: &BoardSnapshot, q: &QueueEntry) -> FfiQueueRow {
@@ -149,13 +136,7 @@ fn queue_entry(s: &BoardSnapshot, q: &QueueEntry) -> FfiQueueRow {
             .take(6)
             .map(Into::into)
             .collect(),
-        steps: board::workflow_steps(q)
-            .into_iter()
-            .map(|step| FfiWorkflowStep {
-                label: step.id.into(),
-                state: step.state.into(),
-            })
-            .collect(),
+        steps: board::workflow_steps(q).into_iter().map(Into::into).collect(),
         search: board::queue_search_text(q, labels),
     }
 }
@@ -184,22 +165,12 @@ impl From<&BoardSnapshot> for FfiPresentation {
                 .filter(|r| !r.paused && fleet::has_work(s, r))
                 .map(|r| r.name.clone())
                 .collect(),
-            blocked: u64::try_from(fleet::blocked_count(s)).unwrap_or(u64::MAX),
-            summary: fleet::summary(s)
-                .into_iter()
-                .map(|n| u64::try_from(n).unwrap_or(u64::MAX))
-                .collect(),
+            blocked: to_u64(fleet::blocked_count(s)),
+            summary: fleet::summary(s).into_iter().map(to_u64).collect(),
             lanes: s.lanes.iter().map(|l| lane(s, l)).collect(),
             entries: ranked_entries(s),
             pulls: fleet::pull_rows(s).into_iter().map(Into::into).collect(),
-            graph: fleet::edges(s, "")
-                .into_iter()
-                .map(|e| FfiEdge {
-                    repo: e.repo,
-                    prerequisite: e.prerequisite,
-                    dependent: e.dependent,
-                })
-                .collect(),
+            graph: fleet::edges(s, ""),
             epics: {
                 let progress = board::epic_progress(&s.issues, &s.closed_epic_issues, &s.queue);
                 let mut epics = progress
@@ -215,69 +186,37 @@ impl From<&BoardSnapshot> for FfiPresentation {
         }
     }
 }
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiActivitySpan {
-    pub text: String,
-    pub ink: String,
-    pub strong: bool,
-    pub emphasis: bool,
-    pub strike: bool,
-    pub link: Option<String>,
-}
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiActivityLine {
-    pub kind: String,
-    pub spans: Vec<FfiActivitySpan>,
-}
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiActivityBlock {
-    pub kind: String,
-    pub label: String,
-    pub status: String,
-    pub command: String,
-    pub folds: bool,
-    pub lines: Vec<FfiActivityLine>,
-    pub marker: String,
-    pub indent: u8,
-    pub quoted: u8,
-    pub columns: Vec<String>,
-}
-
-impl From<transcript::Block> for FfiActivityBlock {
-    fn from(block: transcript::Block) -> Self {
-        let (command, folds) = block.command();
-        Self {
-            command,
-            folds,
-            kind: block.kind.into(),
-            label: block.label,
-            status: block.status,
-            marker: block.marker,
-            indent: block.indent,
-            quoted: block.quoted,
-            columns: block.columns.into_iter().map(str::to_owned).collect(),
-            lines: block
-                .lines
-                .into_iter()
-                .map(|line| FfiActivityLine {
-                    kind: line.kind.into(),
-                    spans: line
-                        .spans
-                        .into_iter()
-                        .map(|span| FfiActivitySpan {
-                            text: span.text,
-                            ink: span.ink.into(),
-                            strong: span.strong,
-                            emphasis: span.emphasis,
-                            strike: span.strike,
-                            link: span.link,
-                        })
-                        .collect(),
-                })
-                .collect(),
-        }
+ffi_record! {
+    FfiActivitySpan from transcript::Span {
+        text: String,
+        ink: String => into,
+        strong: bool,
+        emphasis: bool,
+        strike: bool,
+        link: Option<String>,
     }
 }
+ffi_record! {
+    FfiActivityLine from transcript::Line {
+        kind: String => into,
+        spans: Vec<FfiActivitySpan> => vec,
+    }
+}
+ffi_record! {
+    FfiActivityBlock from |v: transcript::Block| pre { let command = v.command(); } {
+        kind: String => into,
+        label: String,
+        status: String,
+        command: String = command.0,
+        folds: bool = command.1,
+        lines: Vec<FfiActivityLine> => vec,
+        marker: String,
+        indent: u8,
+        quoted: u8,
+        columns: Vec<String> => vec,
+    }
+}
+
 /// Activity, structured prose and patches share the same syntax colors.
 #[uniffi::export]
 #[must_use]
@@ -288,86 +227,54 @@ pub fn activity_blocks(raw: &str, lane: bool, diff: bool) -> Vec<FfiActivityBloc
     transcript::parse(raw, lane).into_iter().map(Into::into).collect()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiAskButton {
-    pub label: String,
-    pub answer: String,
-}
-fn ask_record(ask: FfiAskRecord) -> AskRecord {
-    AskRecord {
-        id: ask.id,
-        repo: ask.repo,
-        issue: ask.issue,
-        kind: ask.kind,
-        question: ask.question,
-        options: ask.options,
-        status: ask.status,
-        answer: ask.answer,
-        answered_by: ask.answered_by,
-        created_at: ask.created_at,
-        answered_at: ask.answered_at,
-        images: ask.images,
+ffi_record! {
+    FfiAskButton from drover_presentation::AskOptionPick {
+        label: String,
+        answer: String,
     }
 }
+
 /// Answer buttons with the same outgoing choices as the Web and desktop ask cards.
 #[uniffi::export]
 #[must_use]
-pub fn ask_buttons(ask: FfiAskRecord) -> Vec<FfiAskButton> {
-    drover_presentation::ask_buttons(&ask_record(ask))
-        .into_iter()
-        .map(|pick| FfiAskButton {
-            label: pick.label,
-            answer: pick.answer,
-        })
-        .collect()
+pub fn ask_buttons(ask: &FfiAskRecord) -> Vec<FfiAskButton> {
+    let picks = drover_presentation::ask_buttons(ask);
+    picks.into_iter().map(Into::into).collect()
 }
 /// True when `ask` is an approval card whose typed reply is revision feedback.
 #[uniffi::export]
 #[must_use]
-pub fn ask_is_approval(ask: FfiAskRecord) -> bool {
-    drover_presentation::is_approval_ask(&ask_record(ask))
+pub fn ask_is_approval(ask: &FfiAskRecord) -> bool {
+    drover_presentation::is_approval_ask(ask)
 }
 /// Resolves a typed reply with the shared revision prefix, or `None` when there is nothing to send.
 #[uniffi::export]
-pub fn ask_text_answer(ask: FfiAskRecord, draft: &str) -> Result<Option<String>, FfiError> {
-    drover_presentation::resolve_ask_text_reply(Some(&ask_record(ask)), draft).map_err(|message| FfiError::Local {
+pub fn ask_text_answer(ask: &FfiAskRecord, draft: &str) -> Result<Option<String>, FfiError> {
+    let reply = drover_presentation::resolve_ask_text_reply(Some(ask), draft);
+    reply.map_err(|message| FfiError::Local {
         message: message.to_owned(),
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiPullRow {
-    pub repo: String,
-    pub number: u64,
-    pub issue: Option<u64>,
-    pub title: String,
-    pub branch: String,
-    pub url: String,
-    pub draft: bool,
-    pub tracked: bool,
-    pub hold: Option<String>,
-    pub link_target: Option<u64>,
-}
-
-impl From<fleet::PullRow> for FfiPullRow {
-    fn from(p: fleet::PullRow) -> Self {
-        let link_target = p.link_target();
-        Self {
-            repo: p.repo,
-            number: p.number,
-            issue: p.issue,
-            title: p.title,
-            branch: p.branch,
-            url: p.url,
-            draft: p.draft,
-            tracked: p.tracked,
-            hold: p.hold,
-            link_target,
-        }
+ffi_record! {
+    FfiPullRow from |v: fleet::PullRow| pre { let link_target = v.link_target(); } {
+        repo: String,
+        number: u64,
+        issue: Option<u64>,
+        title: String,
+        branch: String,
+        url: String,
+        draft: bool,
+        tracked: bool,
+        hold: Option<String>,
+        link_target: Option<u64> = link_target,
     }
 }
+
 #[cfg(test)]
 mod tests {
+    use drover_client::AskRecord;
+
     use super::*;
     #[test]
     fn native_board_uses_shared_fixture() -> Result<(), Box<dyn std::error::Error>> {
@@ -448,15 +355,15 @@ mod tests {
             "design-approval",
             &["Approve design", "Request revisions", "Park", "Split it"],
         );
-        let native = ask_buttons(approval.clone().into());
+        let native = ask_buttons(&approval);
         let mut shared = [ApprovalVerb::Approve, ApprovalVerb::Park]
             .map(|verb| approval_choice(&approval.options, verb, "").unwrap_or_default())
             .to_vec();
         shared.extend(approval_extra_options(&approval.options).into_iter().map(|p| p.answer));
         assert_eq!(native.iter().map(|b| b.answer.clone()).collect::<Vec<_>>(), shared);
         assert_eq!(shared, ["1", "3", "4"]);
-        assert!(ask_is_approval(approval.clone().into()));
-        let feedback = ask_text_answer(approval.clone().into(), "  tighten scope ")?;
+        assert!(ask_is_approval(&approval));
+        let feedback = ask_text_answer(&approval, "  tighten scope ")?;
         assert_eq!(
             feedback,
             resolve_ask_text_reply(Some(&approval), "  tighten scope ")
@@ -464,11 +371,11 @@ mod tests {
                 .flatten()
         );
         assert_eq!(feedback.as_deref(), Some("Request revisions: tighten scope"));
-        assert!(ask_text_answer(approval.into(), " ").is_err());
+        assert!(ask_text_answer(&approval, " ").is_err());
         let plain = ask("question", &["Yes", "No"]);
-        assert!(!ask_is_approval(plain.clone().into()));
+        assert!(!ask_is_approval(&plain));
         let picks = ask_option_picks(&plain.options);
-        let native = ask_buttons(plain.clone().into());
+        let native = ask_buttons(&plain);
         assert_eq!(
             native
                 .iter()
@@ -476,10 +383,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             picks.into_iter().map(|p| (p.label, p.answer)).collect::<Vec<_>>()
         );
-        assert_eq!(
-            ask_text_answer(plain.into(), " free text ")?.as_deref(),
-            Some("free text")
-        );
+        assert_eq!(ask_text_answer(&plain, " free text ")?.as_deref(), Some("free text"));
         Ok(())
     }
 }

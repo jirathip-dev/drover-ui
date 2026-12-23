@@ -28,7 +28,7 @@ or the bearer token (including authenticated <-> unauthenticated transitions) pr
 
 Replaces the bearer token used on subsequent HTTP and SSE requests.
 
-When the token changes, invalidates in-flight board refreshes and notifies active `crate::watch_board`
+When the token changes, invalidates in-flight board refreshes and notifies active `crate::BoardStore::watch`
 streams so connections authenticated under the previous token stop immediately.
 
 **`fetch_board_snapshot`**
@@ -166,7 +166,7 @@ Passing `max_ceiling == 0` disables ceiling clamping during pagination.
 
 **`StreamCallbacks`**
 
-Sink receiving lifecycle callbacks from `watch_board`, `watch_board_with`, or `refresh_into_state`.
+Sink receiving lifecycle callbacks from `BoardStore::watch`, `BoardStore::refresh`, or `BoardStore::update`.
 
 `on_state` and `on_connection` are invoked after releasing the shared `BoardState` mutex, serialized
 by a per-state reduction sequence so concurrent refreshes and mutations always deliver snapshots in
@@ -180,24 +180,20 @@ exact reduction order while callbacks remain free to read `BoardState` or hop th
 
 - `StreamCallbacks::on_end` — Called once if the stream terminates permanently (`401`, `403`, `404`, `BadUrl`, `Local`).
 
-**`watch_board`**
+**`BoardStore::watch`**
 
 Drives `/api/v1/stream` with reconnects, feeding `BoardState`, refreshing snapshots on `update` and reconnect,
-and updating an optional `SnapshotCache`.
+and updating the store's optional `SnapshotCache`. `WatchOptions` are resolved again on each live refresh.
 
 Stops immediately without emitting further callbacks or mutating state if `DroverClient::set_bearer_token`
 rotates credentials while the stream is active.
 
-**`watch_board_with`**
-
-Drives `/api/v1/stream` with reconnects using dynamically resolved `WatchOptions` on each live refresh.
-
 If `options()` changes (for example `done_hours` or `events_limit`) while a snapshot HTTP request is in flight,
 the stale snapshot is discarded so older options cannot overwrite a newer user selection.
 
-**`refresh_into_state`**
+**`BoardStore::refresh`**
 
-Refreshes the full board snapshot from HTTP, reduces it into `state`, persists to `cache`, and notifies listeners.
+Refreshes the full board snapshot from HTTP, reduces it into the store's state, persists to its cache, and notifies listeners.
 
 Shares `DroverClient::next_refresh_seq` with manual refreshes so delayed responses never overwrite newer data.
 

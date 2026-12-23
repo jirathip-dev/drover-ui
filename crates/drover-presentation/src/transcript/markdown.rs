@@ -245,29 +245,15 @@ impl Flow {
     }
 }
 
-const fn is_boundary(event: &Event<'_>) -> bool {
-    matches!(
-        event,
-        Event::Rule
-            | Event::Start(
-                Tag::Paragraph
-                    | Tag::Heading { .. }
-                    | Tag::BlockQuote(_)
-                    | Tag::CodeBlock(_)
-                    | Tag::HtmlBlock
-                    | Tag::List(_)
-                    | Tag::FootnoteDefinition(_)
-                    | Tag::Table(_)
-            )
-            | Event::End(
-                TagEnd::Paragraph
-                    | TagEnd::Heading(_)
-                    | TagEnd::BlockQuote(_)
-                    | TagEnd::HtmlBlock
-                    | TagEnd::List(_)
-                    | TagEnd::Item
-                    | TagEnd::FootnoteDefinition
-            )
+fn is_boundary(event: &Event<'_>) -> bool {
+    let tag = match event {
+        Event::Start(tag) => tag.to_end(),
+        Event::End(tag) => *tag,
+        _ => return *event == Event::Rule,
+    };
+    !matches!(
+        tag,
+        TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link | TagEnd::Image
     )
 }
 

@@ -5,35 +5,29 @@ pub mod sse;
 pub mod state;
 
 pub use models::{
-    AccountInfo, AccountSummary, AskAnswerRequest, AskCreateRequest, AskRecord, DEFAULT_DONE_HOURS,
-    DEFAULT_EVENTS_LIMIT, DashboardStats, DriveReport, DriveRequest, EventRecord, EventsQuery, ExternalPrInfo,
-    FleetIssue, HealthResponse, HeavyHolder, HeavySlots, HostIssue, HostPr, IssueCreateRequest, IssueStage, JobInfo,
-    JobMetric, JobOpenIssue, JobRecord, LaneActionResult, LaneControlRequest, LaneInfo, LaneTail, OkResult,
-    OpsRepoRequest, PrDiff, QueueAddRequest, QueueBlockersRequest, QueueEntry, QueueParkRequest, QueueParkResult,
-    QueueRemoveResult, QueueReorderRequest, QueueResponse, RecentDoneItem, RepoPauseRequest, RepoSetupSnapshot,
-    RepoStatus, SetupGap, SetupSnapshot, SpikeDecision, SpikeState, StageVerdict, StatusSnapshot, UpdateConflict,
-    UsageWindow, WorkflowState,
+    AccountInfo, AccountSummary, AskRecord, DEFAULT_DONE_HOURS, DEFAULT_EVENTS_LIMIT, DashboardStats, DriveReport,
+    EventRecord, EventsQuery, ExternalPrInfo, FleetIssue, HealthResponse, HeavyHolder, HeavySlots, HostIssue, HostPr,
+    IssueCreateRequest, IssueStage, JobInfo, JobMetric, JobOpenIssue, LaneActionResult, LaneInfo, LaneTail, OkResult,
+    OpsRepoRequest, PrDiff, QueueAddRequest, QueueEntry, QueueParkResult, QueueRemoveResult, QueueResponse,
+    RecentDoneItem, RepoSetupSnapshot, RepoStatus, SetupGap, SetupSnapshot, SpikeDecision, SpikeState, StageVerdict,
+    StatusSnapshot, UpdateConflict, UsageWindow, WorkflowState,
 };
 pub use sse::{MAX_FRAME, SseEvent, SseFrame, SseParser};
 pub use state::{
     BoardSnapshot, BoardState, ConnectionState, DEFAULT_MAX_EVENTS, DEFAULT_MAX_PAGINATED_EVENTS,
-    DEFAULT_MAX_RETAINED_EVENTS, EventsPageOutcome, ReducerAction, StateChange, fold_live_events,
-    fold_live_events_bounded, merge_events, merge_events_bounded,
+    DEFAULT_MAX_RETAINED_EVENTS, EventsPageOutcome, ReducerAction, StateChange, fold_live_events, merge_events,
+    merge_events_bounded,
 };
 
 /// Extracts the `epic:<slug>` label value from an issue's labels, if present (case-insensitive prefix).
 #[must_use]
 pub fn epic_of(labels: &[String]) -> Option<&str> {
-    for label in labels {
-        let trimmed = label.trim();
-        if trimmed.len() >= 5 && trimmed.is_char_boundary(5) && trimmed[..5].eq_ignore_ascii_case("epic:") {
-            let slug = trimmed[5..].trim();
-            if !slug.is_empty() {
-                return Some(slug);
-            }
-        }
-    }
-    None
+    labels
+        .iter()
+        .filter_map(|label| label.trim().split_at_checked(5))
+        .filter(|(prefix, _)| prefix.eq_ignore_ascii_case("epic:"))
+        .map(|(_, slug)| slug.trim())
+        .find(|slug| !slug.is_empty())
 }
 
 /// Event chips shared by desktop and Apple. A failure also appears in Important.
