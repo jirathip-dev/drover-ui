@@ -15,8 +15,8 @@ use std::rc::Rc;
 use drover_client::{ClientConfig, EventRecord};
 use gpui::prelude::*;
 use gpui::{
-    App, Application, Bounds, Context, FocusHandle, KeyDownEvent, Task, TitlebarOptions, Window, WindowAppearance,
-    WindowBounds, WindowOptions, div, px, size,
+    App, Application, Bounds, Context, FocusHandle, KeyDownEvent, ScrollHandle, Task, TitlebarOptions, Window,
+    WindowAppearance, WindowBounds, WindowOptions, div, px, size,
 };
 use std::time::Duration;
 
@@ -84,6 +84,7 @@ pub(crate) struct DroverApp {
     last_snapshot: Option<std::time::Instant>,
     stale_timer: Option<Task<()>>,
     activity: activity::Activity,
+    events_scroll: ScrollHandle,
 }
 
 impl DroverApp {
@@ -137,6 +138,7 @@ impl DroverApp {
             last_snapshot: None,
             stale_timer: None,
             activity: activity::Activity::default(),
+            events_scroll: ScrollHandle::new(),
         };
         if let Some(bundle) = app_bundle.as_deref() {
             drop(acknowledge_startup_if_pending(bundle));
@@ -496,6 +498,7 @@ impl DroverApp {
 impl Render for DroverApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.reclaim_tail();
+        cx.on_next_frame(window, |this, _, cx| this.follow_events(cx));
         let palette = self.window_palette(window);
         let ui = Ui {
             app: self,
@@ -515,6 +518,9 @@ impl Render for DroverApp {
             .min_h(px(0.0))
             .w_full()
             .overflow_y_scroll()
+            .when(self.ui.prefs.tab == Tab::Events, |main| {
+                main.track_scroll(&self.events_scroll)
+            })
             .pad(14., 12.)
             .flex()
             .flex_col()

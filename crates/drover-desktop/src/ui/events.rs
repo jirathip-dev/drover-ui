@@ -1,12 +1,26 @@
 use drover_client::EventRecord;
 use drover_presentation::board::{event_pr_number, event_sha};
+use drover_presentation::events::EventsEnd;
 use gpui::prelude::*;
-use gpui::{Div, Stateful, div, px};
+use gpui::{Context, Div, Stateful, div, px};
 
-use crate::model::fmt::board::{EventFilter, event_matches_filter, event_summary};
+use crate::model::fmt::board::{EventFilter, event_summary};
 use crate::model::fmt::{Tone, day_bucket, fmt_age};
 
+use super::DroverApp;
 use super::style::{Layout, Ui, between, col, row, wrap_row};
+
+const NEAR_END: f32 = 600.0;
+
+impl DroverApp {
+    pub(super) fn follow_events(&mut self, cx: &mut Context<Self>) {
+        let below = self.events_scroll.max_offset().y;
+        let near_end = below > px(0.0) && below + self.events_scroll.offset().y < px(NEAR_END);
+        if self.backend.follow_events(&mut self.ui, near_end) {
+            cx.notify();
+        }
+    }
+}
 
 impl Ui<'_> {
     pub(super) fn events_tab(self) -> Div {
@@ -31,17 +45,14 @@ impl Ui<'_> {
     }
 
     fn events_list(self) -> Div {
-        let needle = self.s.search.trim().to_lowercase();
-        let mut events = self.s.events_for_active_repo();
-        events.retain(|ev| {
-            let issue = ev.issue.unwrap_or_default();
-            event_matches_filter(ev, self.s.event_filter)
-                && format!("{} #{issue} {} {} {}", ev.repo, ev.kind, ev.actor, ev.data)
-                    .to_lowercase()
-                    .contains(&needle)
-        });
+        let events = self.s.events_in_view();
         if events.is_empty() {
-            return div().child(self.empty("no events match filter"));
+            let text = if self.s.older_events_pending() {
+                "loading older events…"
+            } else {
+                "no events match filter"
+            };
+            return div().child(self.empty(text));
         }
         let days = events.chunk_by(|a, b| day_bucket(a.ts) == day_bucket(b.ts));
         days.fold(col(0.0), |list, day| {
@@ -77,21 +88,20 @@ impl Ui<'_> {
     }
 
     fn load_older(self) -> Div {
-        let oldest = self.s.oldest_events_seq();
-        let blocked = self.s.is_loading_older_events() || self.s.events_exhausted || oldest.is_none();
-        let label = self.s.load_older_label();
-        div().py(px(8.0)).child(
-            self.toggle("ev-load-older", label, None, [false, blocked], move |app, _| {
-                if let Some(before) = oldest
-                    && app.ui.begin_load_older_events(before)
-                {
-                    let ui = &app.ui;
-                    let (max, limit) = (ui.prefs.max_paginated_events, ui.effective_events_fallback_limit());
-                    let repo = ui.active_repo().map(str::to_owned);
-                    app.backend
-                        .load_older_events(repo, before, max, ui.board.events_history_gen, limit);
-                }
-            }),
-        )
+        let end = self.s.events_end();
+        let blocked = self.s.is_loading_older_events() || !end.can_load() || self.s.oldest_events_seq().is_none();
+        let note = matches!(end, EventsEnd::PageLimit { .. }).then(|| end.note(self.now));
+        col(6.0)
+            .py(px(8.0))
+            .children(note.flatten().map(|note| self.muted(note, 12.0)))
+            .child(self.toggle(
+                "ev-load-older",
+                self.s.load_older_label(),
+                None,
+                [false, blocked],
+                |app, _| {
+                    app.backend.request_older_events(&mut app.ui);
+                },
+            ))
     }
 }

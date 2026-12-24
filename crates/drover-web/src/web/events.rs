@@ -1,68 +1,217 @@
 use super::{
-    App, ForgeItem, Icon, Sheet, api, clipboard, contains, empty, fmt, forge_url, icon, link, model, opens, pressed,
-    pull_tag, rich, rows_or, short_sha, spawn_local, tone,
+    App, ForgeItem, Icon, Sheet, Tab, api, clipboard, empty, ev, fmt, forge_url, icon, link, listen, model, now, opens,
+    pressed, pull_tag, rich, short_sha, spawn_local, tone,
 };
-use drover_client::{ClientError, DEFAULT_MAX_PAGINATED_EVENTS, EventRecord, EventsQuery};
+use drover_client::{
+    BoardSnapshot, BoardState, ClientError, DEFAULT_MAX_PAGINATED_EVENTS, EventRecord, EventsQuery, merge_events,
+};
+use fmt::events::{EventLoad, EventScope, EventsEnd, SEARCH_PAUSE_MS};
 use leptos::prelude::*;
 use model::EventFilter;
+use std::time::Duration;
+
+const PAGE: usize = 100;
+const NEAR_END: i32 = 800;
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct OlderEvents {
+    scope: EventScope,
+    rows: Vec<EventRecord>,
+    cursor: Option<i64>,
+    end: EventsEnd,
+    busy: bool,
+    turn: u64,
+}
+
+impl OlderEvents {
+    fn show(&mut self, scope: EventScope) {
+        *self = Self {
+            scope,
+            turn: self.turn.wrapping_add(1),
+            ..Self::default()
+        };
+    }
+
+    pub(super) fn restart(&mut self) {
+        self.show(self.scope.clone());
+    }
+
+    pub(super) fn at_risk(&self, board: &BoardState, incoming: usize) -> Vec<EventRecord> {
+        let events = &board.snapshot.events;
+        if board.max_events == 0 || events.len() + incoming <= board.max_events {
+            return Vec::new();
+        }
+        events.iter().filter(|e| self.scope.matches(e)).cloned().collect()
+    }
+
+    pub(super) fn keep_dropped(&mut self, mut at_risk: Vec<EventRecord>, board: &BoardSnapshot) {
+        let oldest = board.events.last().map_or(i64::MIN, |e| e.seq);
+        at_risk.retain(|e| e.seq < oldest);
+        if at_risk.is_empty() {
+            return;
+        }
+        if self.scope.is_everything() {
+            if self.end == EventsEnd::History {
+                self.end = EventsEnd::More;
+            }
+        } else if self.cursor.is_some() || self.busy {
+            self.keep(&at_risk);
+        }
+    }
+
+    fn keep(&mut self, rows: &[EventRecord]) {
+        self.rows = merge_events(&self.rows, rows);
+        if self.rows.len() >= DEFAULT_MAX_PAGINATED_EVENTS {
+            self.rows.truncate(DEFAULT_MAX_PAGINATED_EVENTS);
+            self.end = EventsEnd::Full;
+        }
+    }
+
+    fn shown(&self, board: &BoardSnapshot) -> Vec<EventRecord> {
+        let live: Vec<_> = board.events.iter().filter(|e| self.scope.matches(e)).cloned().collect();
+        if self.rows.is_empty() {
+            live
+        } else {
+            merge_events(&live, &self.rows)
+        }
+    }
+
+    fn find(&self, seq: i64) -> Option<EventRecord> {
+        self.rows.iter().find(|e| e.seq == seq).cloned()
+    }
+
+    fn before(&self, board: &BoardSnapshot) -> Option<i64> {
+        board.events.last().map(|e| e.seq).into_iter().chain(self.cursor).min()
+    }
+
+    fn wants_more(&self, board: &BoardSnapshot, shown: usize, near_end: bool) -> bool {
+        !self.busy && self.before(board).is_some() && self.end.loads_by_itself(shown, near_end)
+    }
+}
 
 pub(super) fn page(a: App) -> impl IntoView {
     let filter = RwSignal::new(EventFilter::All);
     let chip = |group: EventFilter| pressed(group.label(), move || filter.get() == group, move || filter.set(group));
+    let scope = Memo::new(move |_| EventScope::new(&a.repo.get(), filter.get().label(), &a.query.get()));
+    Effect::new(move |_| a.older.update(|older| older.show(scope.get())));
+    Effect::new(move |_| {
+        a.older.track();
+        a.board.track();
+        request_animation_frame(move || follow(a));
+    });
+    listen(ev::scroll, move |_| follow(a));
+    on_cleanup(move || a.older.update(|older| older.show(EventScope::default())));
     view! {
         <div class="chips" aria-label="Event groups">{EventFilter::ALL.into_iter().map(chip).collect_view()}</div>
-        {move||a.read(|s|{
-            let repo=a.repo.get();let query=a.query.get();let group=filter.get();
-            let rows=s.events.iter().filter(|e|(repo.is_empty()||e.repo==repo)&&model::event_matches_filter(e,group)
-                &&contains(&format!("{} {} {} {}#{}",e.kind,e.actor,e.data,e.repo,e.issue.unwrap_or_default()),&query))
-                .map(|e|row(a,e,s.fetched_at)).collect();
-            rows_or(rows,"No matching events. Earlier events may match.")
-        })}
-        {move||a.older.get().then(||view!{<button class="more" disabled=move||a.page_busy.get() on:click=move|_|more(a)>
-        {move||if a.page_busy.get(){"Loading…"}else{"Load earlier events"}}</button>})}
+        {move||a.read(|s|a.older.with(|older|{
+            let current=scope.with(|scope|*scope==older.scope);
+            let rows=if current{older.shown(s)}else{Vec::new()};
+            if !rows.is_empty(){
+                rows.iter().map(|e|row(a,e,s.fetched_at)).collect_view().into_any()
+            }else if !current||older.busy||older.wants_more(s,0,false){
+                empty("Loading older events…")
+            }else{
+                empty("No matching events")
+            }
+        }))}
+        {move||a.older.with(|older|older.end.note(now()).map(|note|view!{<p class="empty" role="status">{note}</p>}))}
+        {move||a.older.with(|older|older.end.can_load().then(||{
+            let label=if older.busy{"Loading older events…"}else{older.end.button()};
+            view!{<button class="more" disabled=older.busy on:click=move|_|load(a)>{label}</button>}
+        }))}
     }
 }
-pub(super) async fn fetch(
-    repo: Option<String>,
-    before_seq: Option<i64>,
-    limit: usize,
-) -> Result<Vec<EventRecord>, ClientError> {
+
+pub(super) async fn fetch(repo: String, limit: usize) -> Result<Vec<EventRecord>, ClientError> {
     let query = EventsQuery {
-        repo,
-        before_seq,
+        repo: Some(repo),
         limit: Some(limit),
         ..EventsQuery::default()
     };
     api().events(&query).await
 }
-fn more(a: App) {
-    if a.page_busy.get_untracked() {
-        return;
+
+fn near_end() -> bool {
+    document()
+        .document_element()
+        .is_some_and(|page| page.scroll_height() - page.scroll_top() - page.client_height() < NEAR_END)
+}
+
+fn follow(a: App) {
+    let wanted = a.tab.get_untracked() == Tab::Events
+        && a.older.with_untracked(|older| {
+            !older.busy && a.read_untracked(|s| older.wants_more(s, older.shown(s).len(), near_end()))
+        });
+    if wanted {
+        load(a);
     }
-    a.page_busy.set(true);
-    let cursor = a.read_untracked(|s| s.events.last().map(|e| e.seq));
-    let generation = a.generation();
-    spawn_local(async move {
-        let mut result = fetch(None, cursor, 100).await;
-        if let (Some(before), Ok(items)) = (cursor, &result)
-            && !items.is_empty()
-            && items.iter().all(|e| e.seq >= before)
-        {
-            result = fetch(None, None, 500).await;
+}
+
+fn load(a: App) {
+    let before = a.older.with_untracked(|older| {
+        let free = !older.busy && older.end.can_load();
+        a.read_untracked(|s| older.before(s)).filter(|_| free)
+    });
+    let Some(before) = before else {
+        return;
+    };
+    a.older.update(|older| {
+        older.busy = true;
+        older.end = EventsEnd::More;
+    });
+    let (scope, turn) = a.older.with_untracked(|older| (older.scope.clone(), older.turn));
+    let pause = if scope.is_search() { SEARCH_PAUSE_MS } else { 0 };
+    let load = EventLoad::new(scope, Some(before), PAGE);
+    set_timeout(move || spawn_local(run(a, load, turn)), Duration::from_millis(pause));
+}
+
+async fn run(a: App, mut load: EventLoad, turn: u64) {
+    let current = move || a.older.with_untracked(|older| older.turn == turn);
+    while let Some(query) = load.request() {
+        if !current() {
+            return;
         }
-        a.page_busy.set(false);
-        if a.generation() != generation {
+        let result = api().events(&query).await;
+        if !current() {
             return;
         }
         match result {
-            Ok(events) => a.board.update(|b| {
-                let outcome = b.apply_older_events_page(&events, DEFAULT_MAX_PAGINATED_EVENTS);
-                a.older.set(!outcome.exhausted && events.len() >= 100);
-            }),
-            Err(e) => a.read_failed(&e),
+            Ok(page) => receive(a, &mut load, page),
+            Err(e) => {
+                a.read_failed(&e);
+                return a.older.update(|older| {
+                    older.busy = false;
+                    older.end = EventsEnd::Failed;
+                });
+            }
+        }
+    }
+    a.older.update(|older| {
+        older.busy = false;
+        if older.end != EventsEnd::Full {
+            older.end = load.end().unwrap_or_default();
         }
     });
 }
+
+fn receive(a: App, load: &mut EventLoad, page: Vec<EventRecord>) {
+    let rows = load.accept(page);
+    if a.older.with_untracked(|older| older.scope.is_everything()) {
+        let full = a.board.try_update(|b| {
+            b.apply_older_events_page(&rows, DEFAULT_MAX_PAGINATED_EVENTS)
+                .cap_reached
+        });
+        if full.unwrap_or_default() {
+            a.older.update(|older| older.end = EventsEnd::Full);
+        }
+    } else {
+        a.older.update(|older| {
+            older.cursor = load.cursor();
+            older.keep(&rows);
+        });
+    }
+}
+
 pub(super) fn row(a: App, e: &EventRecord, ts: i64) -> AnyView {
     let (target, detail, t) = model::event_summary(e);
     let (primary, secondary) = if detail.is_empty() {
@@ -105,7 +254,8 @@ pub(super) fn diff(a: App, repo: String, num: u64) -> AnyView {
     }.into_any()
 }
 pub(super) fn detail(a: App, seq: i64) -> AnyView {
-    let Some(e) = a.read_untracked(|s| s.events.iter().find(|e| e.seq == seq).cloned()) else {
+    let live = a.read_untracked(|s| s.events.iter().find(|e| e.seq == seq).cloned());
+    let Some(e) = live.or_else(|| a.older.with_untracked(|older| older.find(seq))) else {
         return empty("Event no longer available");
     };
     let (title, summary, t) = model::event_summary(&e);

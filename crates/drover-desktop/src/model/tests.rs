@@ -16,7 +16,7 @@ use drover_client::{
     FleetIssue, HostIssue, HostPr, IssueCreateRequest, IssueStage, JobInfo, JobMetric, LaneInfo, QueueEntry,
     RecentDoneItem, ReducerAction, RepoSetupSnapshot, RepoStatus, SetupGap, SetupSnapshot, UsageWindow,
 };
-use drover_presentation::{fleet, transcript};
+use drover_presentation::{events::EventScope, fleet, transcript};
 use futures_util::stream;
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -576,7 +576,7 @@ fn mock_ops_routes() -> Router {
 
 static MOCK_SERVER_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
-struct TestRuntime {
+pub(super) struct TestRuntime {
     rt: tokio::runtime::Runtime,
     _slot: tokio::sync::SemaphorePermit<'static>,
 }
@@ -589,7 +589,7 @@ impl std::ops::Deref for TestRuntime {
     }
 }
 
-fn test_rt() -> TestRuntime {
+pub(super) fn test_rt() -> TestRuntime {
     let waiter = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("slot waiter");
@@ -856,7 +856,7 @@ fn with_empty_meta_routes(app: Router, keepalive_stream: bool) -> Router {
     }
 }
 
-async fn wait_for_session_board<F>(
+pub(super) async fn wait_for_session_board<F>(
     rx: &mut UnboundedReceiver<SessionEvent>,
     ui: &UiState,
     mut pred: F,
@@ -1327,7 +1327,11 @@ async fn start_2000_events_server() -> String {
     serve_router(app).await
 }
 
-async fn wait_for_older_events_page(rx: &mut UnboundedReceiver<SessionEvent>, ui: &mut UiState, label: &str) {
+pub(super) async fn wait_for_older_events_page(
+    rx: &mut UnboundedReceiver<SessionEvent>,
+    ui: &mut UiState,
+    label: &str,
+) {
     tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             if !ui.accepts_session(msg.session_id) {
@@ -1369,7 +1373,7 @@ fn load_older_events_works_at_2000_event_cap_and_exhausts_when_empty() {
 
         assert!(ui.begin_load_older_events(101));
         backend.load_older_events(
-            None,
+            EventScope::default(),
             101,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -1382,7 +1386,7 @@ fn load_older_events_works_at_2000_event_cap_and_exhausts_when_empty() {
 
         assert!(ui.begin_load_older_events(51));
         backend.load_older_events(
-            None,
+            EventScope::default(),
             51,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -1393,7 +1397,7 @@ fn load_older_events_works_at_2000_event_cap_and_exhausts_when_empty() {
     });
 }
 
-fn connect_test_backend(base_url: &str) -> (DesktopBackend, UnboundedReceiver<SessionEvent>, UiState) {
+pub(super) fn connect_test_backend(base_url: &str) -> (DesktopBackend, UnboundedReceiver<SessionEvent>, UiState) {
     let backend = DesktopBackend::connect(ClientConfig::new(base_url), None, 24).expect("connect");
     let rx = backend.take_event_receiver().expect("rx");
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
@@ -1833,7 +1837,7 @@ fn repo_filtered_load_older_does_not_leave_holes_in_all_repos_logbook() {
         assert_eq!(cursor, 97);
         assert!(ui.begin_load_older_events(cursor));
         backend.load_older_events(
-            Some("repo-a".to_owned()),
+            EventScope::new("repo-a", "all", ""),
             cursor,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -1850,7 +1854,7 @@ fn repo_filtered_load_older_does_not_leave_holes_in_all_repos_logbook() {
         assert_eq!(ui.oldest_events_seq(), Some(97));
         assert!(ui.begin_load_older_events(97));
         backend.load_older_events(
-            None,
+            EventScope::default(),
             97,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -4430,7 +4434,7 @@ fn with_quiet_stream(app: Router) -> Router {
     )
 }
 
-fn empty_quiet_board_router() -> Router {
+pub(super) fn empty_quiet_board_router() -> Router {
     with_quiet_stream(
         Router::new()
             .route(
@@ -4444,7 +4448,7 @@ fn empty_quiet_board_router() -> Router {
     )
 }
 
-async fn spawn_test_router(app: Router) -> String {
+pub(super) async fn spawn_test_router(app: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
@@ -4654,7 +4658,7 @@ fn stale_older_events_page_is_dropped_after_sequence_gap_refresh() {
 
         assert!(ui.begin_load_older_events(96));
         backend.load_older_events(
-            None,
+            EventScope::default(),
             96,
             ui.prefs.max_paginated_events,
             gen_before_gap,
@@ -4684,7 +4688,7 @@ fn stale_older_events_page_is_dropped_after_sequence_gap_refresh() {
 
         assert!(ui.begin_load_older_events(496));
         backend.load_older_events(
-            None,
+            EventScope::default(),
             496,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -4771,7 +4775,7 @@ fn load_older_events_falls_back_when_older_server_ignores_before_seq() {
 
         assert!(ui.begin_load_older_events(251));
         backend.load_older_events(
-            None,
+            EventScope::default(),
             251,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -4790,7 +4794,7 @@ fn load_older_events_falls_back_when_older_server_ignores_before_seq() {
 
         assert!(ui.begin_load_older_events(101));
         backend.load_older_events(
-            None,
+            EventScope::default(),
             101,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -4817,7 +4821,7 @@ fn repo_filtered_load_older_events_falls_back_on_older_server_and_caps_at_500() 
         let cursor = ui.oldest_events_seq().expect("cursor");
         assert!(ui.begin_load_older_events(cursor));
         backend.load_older_events(
-            Some("repo-a".to_owned()),
+            EventScope::new("repo-a", "all", ""),
             cursor,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -4832,7 +4836,7 @@ fn repo_filtered_load_older_events_falls_back_on_older_server_and_caps_at_500() 
             let next_cursor = ui.oldest_events_seq().expect("cursor");
             assert!(ui.begin_load_older_events(next_cursor));
             backend.load_older_events(
-                Some("repo-a".to_owned()),
+                EventScope::new("repo-a", "all", ""),
                 next_cursor,
                 ui.prefs.max_paginated_events,
                 ui.board.events_history_gen,
@@ -4867,7 +4871,7 @@ fn older_server_fallback_pagination_survives_repo_filter_round_trip() {
     rt.block_on(async {
         assert!(ui.begin_load_older_events(251));
         backend.load_older_events(
-            None,
+            EventScope::default(),
             251,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -4887,7 +4891,7 @@ fn older_server_fallback_pagination_survives_repo_filter_round_trip() {
 
         assert!(ui.begin_load_older_events(101));
         backend.load_older_events(
-            None,
+            EventScope::default(),
             101,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -5155,14 +5159,17 @@ fn overlapping_sequence_reset_invalidates_outstanding_pagination_and_drops_obsol
     assert_eq!(seqs, (1..=10).rev().collect::<Vec<_>>());
 
     ui.apply_older_events_response(crate::model::controller::OlderEventsResponse {
-        repo: Some("drover-ui".to_owned()),
+        scope: EventScope::new("drover-ui", "all", ""),
         before_seq: 1,
         history_gen: 0,
         stale: false,
         exhausted: false,
         cap_reached: false,
         next_fallback_limit: None,
-        result: Ok(vec![make_seq_event(0, "drover-ui")]),
+        cursor: None,
+        reached: None,
+        page: vec![make_seq_event(0, "drover-ui")],
+        failed: None,
     });
     assert_eq!(ui.repo_older_events, Vec::new());
 

@@ -56,12 +56,57 @@ pub fn event_in_group(kind: &str, body: &str, group: &str) -> bool {
     }
 }
 
+/// The kinds that make up `group` exactly, or `None` when a new kind could still join it.
+#[must_use]
+pub fn event_group_kinds(group: &str) -> Option<Vec<String>> {
+    match group {
+        "all" => Some(Vec::new()),
+        "merges" => Some(vec!["merged".to_owned()]),
+        "important" | "asks" | "checks" | "lanes" | "queue" => None,
+        kind => Some(vec![kind.to_owned()]),
+    }
+}
+
 #[cfg(test)]
 #[allow(dead_code, reason = "shared harness: each test module uses a subset")]
 mod sim;
 
 #[cfg(test)]
 mod parity {
+    #[test]
+    fn exact_groups_name_every_kind_they_match() {
+        let cases: Vec<(String, String, Vec<String>)> =
+            serde_json::from_str(include_str!("../../../scripts/event-cases.json")).expect("valid event fixtures");
+        for group in [
+            "all",
+            "important",
+            "asks",
+            "merges",
+            "checks",
+            "lanes",
+            "queue",
+            "housekeep",
+        ] {
+            let Some(kinds) = super::event_group_kinds(group) else {
+                continue;
+            };
+            for (kind, body, _) in &cases {
+                assert_eq!(
+                    kinds.is_empty() || kinds.contains(kind),
+                    super::event_in_group(kind, body, group),
+                    "{kind} in {group}"
+                );
+            }
+        }
+        for group in ["important", "asks", "checks", "lanes", "queue"] {
+            assert_eq!(
+                super::event_group_kinds(group),
+                None,
+                "{group} must stay open to new kinds"
+            );
+        }
+    }
+
     #[test]
     fn shared_event_cases() {
         let cases: Vec<(String, String, Vec<String>)> =

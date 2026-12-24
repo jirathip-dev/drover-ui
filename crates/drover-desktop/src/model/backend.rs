@@ -8,13 +8,14 @@ use drover_client::{
     EventRecord, EventsQuery, HostIssue, HostPr, IssueCreateRequest, OpsRepoRequest, QueueAddRequest, ReducerAction,
     SetupSnapshot, SnapshotCache, SseEvent, StreamCallbacks, WatchOptions,
 };
+use drover_presentation::events::{EventLoad, EventScope, EventsEnd, SEARCH_PAUSE_MS};
 use drover_presentation::run::RunBinding;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::model::config::normalize_done_hours;
-use crate::model::controller::{JOB_RUN_HOLD_TIMEOUT, Mutation, OlderEventsResponse};
+use crate::model::config::{Tab, normalize_done_hours};
+use crate::model::controller::{JOB_RUN_HOLD_TIMEOUT, Mutation, OlderEventsResponse, UiState};
 use crate::model::fmt::board::is_verdict_event_kind;
 use crate::model::fmt::{Tone, ops_summary};
 use crate::model::updater::{
@@ -277,6 +278,7 @@ pub(crate) struct DesktopBackend {
     done_hours: Arc<AtomicU64>,
     next_job_run_id: AtomicU64,
     job_run_hold_timeout_ms: AtomicU64,
+    older_events_turn: Arc<AtomicU64>,
     update_installing: Arc<AtomicBool>,
     tx: mpsc::UnboundedSender<SessionEvent>,
     rx: Mutex<Option<mpsc::UnboundedReceiver<SessionEvent>>>,
@@ -307,6 +309,7 @@ impl DesktopBackend {
             done_hours: Arc::new(AtomicU64::new(normalize_done_hours(done_hours))),
             next_job_run_id: AtomicU64::new(0),
             job_run_hold_timeout_ms: AtomicU64::new(hold_ms),
+            older_events_turn: Arc::default(),
             update_installing: Arc::new(AtomicBool::new(false)),
             tx,
             rx: Mutex::new(Some(rx)),
@@ -346,35 +349,56 @@ impl DesktopBackend {
         });
     }
 
+    pub(crate) fn follow_events(&self, ui: &mut UiState, near_end: bool) -> bool {
+        let changed = ui.sync_events_scope();
+        if changed {
+            self.cancel_older_events();
+        }
+        let wanted = ui.prefs.tab == Tab::Events && ui.wants_older_events(near_end && !changed);
+        (wanted && self.request_older_events(ui)) || changed
+    }
+
+    pub(crate) fn request_older_events(&self, ui: &mut UiState) -> bool {
+        ui.sync_events_scope();
+        let Some(before) = ui.oldest_events_seq().filter(|seq| ui.begin_load_older_events(*seq)) else {
+            return false;
+        };
+        self.load_older_events(
+            ui.event_scope(),
+            before,
+            ui.prefs.max_paginated_events,
+            ui.board.events_history_gen,
+            ui.effective_events_fallback_limit(),
+        );
+        true
+    }
+
     pub(crate) fn load_older_events(
         &self,
-        repo: Option<String>,
+        scope: EventScope,
         before_seq: i64,
         max_paginated_events: usize,
         history_gen: u64,
         fallback_limit: usize,
     ) {
+        let turn = self.cancel_older_events();
+        let turns = Arc::clone(&self.older_events_turn);
         self.spawn_ctx(move |ctx| async move {
-            let fetched = fetch_older_events_page(&ctx.session, repo.as_deref(), before_seq, fallback_limit).await;
-            if !ctx.is_current() {
+            let wanted = || ctx.is_current() && turns.load(Ordering::SeqCst) == turn;
+            if scope.is_search() {
+                tokio::time::sleep(Duration::from_millis(SEARCH_PAUSE_MS)).await;
+            }
+            let fetched = fetch_older_events(&ctx.session, &scope, before_seq, fallback_limit, &wanted).await;
+            let Some(fetched) = fetched.filter(|_| wanted()) else {
                 return;
-            }
-            let mut resp = OlderEventsResponse {
-                repo,
-                before_seq,
-                history_gen,
-                stale: false,
-                exhausted: false,
-                cap_reached: false,
-                next_fallback_limit: None,
-                result: Ok(Vec::new()),
             };
-            match fetched {
-                Ok(page) => apply_fetched_older_events(&ctx, &mut resp, max_paginated_events, page).await,
-                Err(err) => resp.result = Err(err),
-            }
-            ctx.send(BackendEvent::OlderEventsLoaded(resp));
+            let resp = apply_fetched_older_events(&ctx, scope, before_seq, history_gen, max_paginated_events, fetched);
+            ctx.send(BackendEvent::OlderEventsLoaded(resp.await));
         });
+    }
+
+    pub(crate) fn cancel_older_events(&self) -> u64 {
+        self.older_events_turn.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
     }
 
     pub(crate) fn answer_ask(&self, ask_id: String, choice: String, actor: String) {
@@ -777,34 +801,94 @@ async fn run_install_and_relaunch(
     Ok(())
 }
 
-struct FetchedOlderEvents {
+struct FetchedOlderPage {
     page: Vec<EventRecord>,
     exhausted: bool,
     fallback_limit: Option<usize>,
 }
 
-fn events_query(repo: Option<&str>, limit: usize, before_seq: Option<i64>) -> EventsQuery {
+struct FetchedOlderEvents {
+    page: Vec<EventRecord>,
+    end: EventsEnd,
+    cursor: Option<i64>,
+    fallback_limit: Option<usize>,
+    failed: Option<String>,
+}
+
+fn issue_events_query(repo: &str, before_seq: Option<i64>) -> EventsQuery {
     EventsQuery {
-        repo: repo.map(str::to_owned),
-        limit: Some(limit),
+        repo: Some(repo.to_owned()),
+        limit: Some(ISSUE_EVENTS_PAGE_LIMIT),
         before_seq,
         kinds: Vec::new(),
     }
 }
 
-async fn fetch_older_events_page(
+async fn fetch_older_events(
     session: &Session,
-    repo: Option<&str>,
+    scope: &EventScope,
     before_seq: i64,
     fallback_limit: usize,
-) -> Result<FetchedOlderEvents, String> {
-    if !session.ignores_before_seq.load(Ordering::SeqCst) {
-        let query = events_query(repo, DEFAULT_EVENTS_LIMIT, Some(before_seq));
-        let page = session.store.client().events(&query).await.map_err(reason)?;
+    wanted: &impl Fn() -> bool,
+) -> Option<FetchedOlderEvents> {
+    let mut load = EventLoad::new(scope.clone(), Some(before_seq), DEFAULT_EVENTS_LIMIT);
+    let mut page = Vec::new();
+    while let Some(query) = load.request() {
+        if !wanted() {
+            return None;
+        }
+        let fetched = match fetch_older_events_page(session, query, fallback_limit).await {
+            Ok(fetched) => fetched,
+            Err(err) => {
+                return Some(FetchedOlderEvents {
+                    page,
+                    end: EventsEnd::Failed,
+                    cursor: load.cursor(),
+                    fallback_limit: None,
+                    failed: Some(err),
+                });
+            }
+        };
+        if fetched.fallback_limit.is_some() {
+            page.extend(fetched.page);
+            let end = if fetched.exhausted {
+                EventsEnd::History
+            } else {
+                EventsEnd::More
+            };
+            return Some(FetchedOlderEvents {
+                page,
+                end,
+                cursor: None,
+                fallback_limit: fetched.fallback_limit,
+                failed: None,
+            });
+        }
+        page.extend(load.accept(fetched.page));
+    }
+    Some(FetchedOlderEvents {
+        page,
+        end: load.end().unwrap_or_default(),
+        cursor: load.cursor(),
+        fallback_limit: None,
+        failed: None,
+    })
+}
+
+async fn fetch_older_events_page(
+    session: &Session,
+    query: EventsQuery,
+    fallback_limit: usize,
+) -> Result<FetchedOlderPage, String> {
+    let client = session.store.client();
+    if let Some(before_seq) = query.before_seq
+        && !session.ignores_before_seq.load(Ordering::SeqCst)
+    {
+        let page = client.events(&query).await.map_err(reason)?;
         let honoured = page_honours_before_seq(&page, before_seq);
         session.ignores_before_seq.fetch_or(!honoured, Ordering::SeqCst);
-        if honoured || page.len() < DEFAULT_EVENTS_LIMIT {
-            return Ok(FetchedOlderEvents {
+        if honoured || page.len() < query.limit.unwrap_or_default() {
+            return Ok(FetchedOlderPage {
                 page,
                 exhausted: !honoured,
                 fallback_limit: (!honoured).then_some(DEFAULT_EVENTS_LIMIT),
@@ -815,10 +899,14 @@ async fn fetch_older_events_page(
         (FALLBACK_EVENTS_LIMIT_MAX, Vec::new())
     } else {
         let limit = next_fallback_events_limit(fallback_limit);
-        let query = events_query(repo, limit, None);
-        (limit, session.store.client().events(&query).await.map_err(reason)?)
+        let query = EventsQuery {
+            limit: Some(limit),
+            before_seq: None,
+            ..query
+        };
+        (limit, client.events(&query).await.map_err(reason)?)
     };
-    Ok(FetchedOlderEvents {
+    Ok(FetchedOlderPage {
         exhausted: page.len() < limit || limit >= FALLBACK_EVENTS_LIMIT_MAX,
         page,
         fallback_limit: Some(limit),
@@ -827,13 +915,17 @@ async fn fetch_older_events_page(
 
 async fn apply_fetched_older_events(
     ctx: &SessionCtx,
-    resp: &mut OlderEventsResponse,
+    scope: EventScope,
+    before_seq: i64,
+    history_gen: u64,
     max_paginated_events: usize,
     fetched: FetchedOlderEvents,
-) {
-    if resp.repo.is_some() {
-        resp.stale = ctx.session.store.lock().events_history_gen != resp.history_gen;
-        resp.exhausted = !resp.stale && (fetched.page.is_empty() || fetched.exhausted);
+) -> OlderEventsResponse {
+    let ended = fetched.end == EventsEnd::History;
+    let failed_empty = fetched.failed.is_some() && fetched.page.is_empty();
+    let (stale, exhausted, cap_reached) = if failed_empty || !scope.is_everything() {
+        let stale = ctx.session.store.lock().events_history_gen != history_gen;
+        (stale, ended && !stale, false)
     } else {
         let callbacks = ctx.callbacks();
         let page_applied = ctx.session.store.update(&callbacks, |guard| {
@@ -845,22 +937,32 @@ async fn apply_fetched_older_events(
                     .map(|ev| ev.seq)
                     .max()
                     .is_some_and(|max| max.saturating_add(1) < oldest),
-                None => oldest > resp.before_seq,
+                None => oldest > before_seq,
             });
-            if moved || guard.events_history_gen != resp.history_gen {
+            if moved || guard.events_history_gen != history_gen {
                 return (false, None);
             }
             let outcome = guard.apply_older_events_page(&fetched.page, max_paginated_events);
             (outcome.changed, Some(outcome))
         });
         let outcome = page_applied.await;
-        resp.stale = outcome.is_none();
-        resp.exhausted = outcome.as_ref().is_some_and(|o| o.exhausted || fetched.exhausted);
-        resp.cap_reached = outcome.is_some_and(|o| o.cap_reached);
-    }
-    if !resp.stale {
-        resp.next_fallback_limit = fetched.fallback_limit;
-        resp.result = Ok(fetched.page);
+        outcome.map_or((true, false, false), |o| (false, o.exhausted || ended, o.cap_reached))
+    };
+    OlderEventsResponse {
+        scope,
+        before_seq,
+        history_gen,
+        stale,
+        exhausted,
+        cap_reached,
+        next_fallback_limit: fetched.fallback_limit,
+        cursor: fetched.cursor,
+        reached: match fetched.end {
+            EventsEnd::PageLimit { reached } => Some(reached),
+            _ => None,
+        },
+        page: fetched.page,
+        failed: fetched.failed,
     }
 }
 
@@ -877,7 +979,7 @@ async fn fetch_issue_events(ctx: &SessionCtx, repo: &str, issue: u64) -> (Vec<Ev
         if !ctx.is_current() {
             break;
         }
-        let query = events_query(Some(repo), ISSUE_EVENTS_PAGE_LIMIT, before_seq);
+        let query = issue_events_query(repo, before_seq);
         let page = match ctx.client().events(&query).await {
             Ok(page) => page,
             Err(err) if matches.is_empty() => return (matches, Some(err.to_string())),

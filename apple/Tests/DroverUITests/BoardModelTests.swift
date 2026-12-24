@@ -3330,6 +3330,206 @@ private final class PaginationGate: @unchecked Sendable {
     }
 }
 
+private struct EventQuery: Equatable, Sendable {
+    let repo: String?
+    let limit: UInt32?
+    let beforeSeq: Int64?
+    let kinds: [String]
+}
+
+/// A log of `total` events with one merge every `mergedEvery`, served the way Drover pages it.
+private final class PagedLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var queries: [EventQuery] = []
+    private var failures = 0
+    private let total: Int64
+    private let mergedEvery: Int64
+
+    init(total: Int64, mergedEvery: Int64) {
+        self.total = total
+        self.mergedEvery = mergedEvery
+    }
+
+    var seen: [EventQuery] { lock.withLock { queries } }
+    func forget() { lock.withLock { queries = [] } }
+    func failNext() { lock.withLock { failures = 1 } }
+
+    func event(_ seq: Int64) -> FfiEventRecord {
+        makeEvent(
+            seq: seq, repo: seq % 4 == 0 ? "atlas" : "beta", kind: seq % mergedEvery == 0 ? "merged" : "update-failed"
+        )
+    }
+
+    func page(_ query: EventQuery) throws -> [FfiEventRecord] {
+        let fails = lock.withLock {
+            queries.append(query)
+            defer { failures = 0 }
+            return failures > 0
+        }
+        if fails { throw FfiError.Http(status: 500, message: "synthetic failure") }
+        var rows: [FfiEventRecord] = []
+        var seq = min(total, (query.beforeSeq ?? .max) - 1)
+        while seq > 0, rows.count < Int(min(query.limit ?? 50, 500)) {
+            let kind = seq % mergedEvery == 0 ? "merged" : "update-failed"
+            let repo = seq % 4 == 0 ? "atlas" : "beta"
+            if query.kinds.isEmpty || query.kinds.contains(kind), query.repo == nil || query.repo == repo {
+                rows.append(event(seq))
+            }
+            seq -= 1
+        }
+        return rows
+    }
+
+    @MainActor func board(live: Int64 = 80) async -> (BoardModel, ControlledBoardService) {
+        let window = ((total - live + 1)...total).reversed().map(event)
+        let service = ControlledBoardService(url: "https://log.example", state: makeStateWithEvents(window))
+        service.setEventsHandler { [self] repo, limit, beforeSeq, kinds in
+            try page(EventQuery(repo: repo, limit: limit, beforeSeq: beforeSeq, kinds: kinds))
+        }
+        let model = makeModel(service: service)
+        model.selectedTab = .events
+        await model.start()
+        return (model, service)
+    }
+}
+
+/// Loads by itself until the list is full or waits for the reader, as the Events tab does.
+@MainActor private func settle(_ model: BoardModel) async {
+    for _ in 0..<20 {
+        let end = model.eventsEnd
+        let shown = model.filteredEvents.count
+        await model.loadOlderEventsIfNeeded(nearEnd: false)
+        if model.eventsEnd == end, model.filteredEvents.count == shown { return }
+    }
+    Issue.record("the list never stopped loading by itself")
+}
+
+/// Waits for the observed state that `done` reads to make it true.
+@MainActor private func until(_ done: @escaping @MainActor () -> Bool) async {
+    while !done() {
+        await withCheckedContinuation { (changed: CheckedContinuation<Void, Never>) in
+            withObservationTracking {
+                _ = done()
+            } onChange: {
+                changed.resume()
+            }
+        }
+        await Task.yield()
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func pickingMergesAsksForThatKindAndFillsTheListWithoutATap() async {
+    let log = PagedLog(total: 100_000, mergedEvery: 1_200)
+    let (model, _) = await log.board()
+    defer { model.stop() }
+    // The hosted view, not the test, starts the load.
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 390, height: 700), styleMask: .borderless, backing: .buffered, defer: false
+    )
+    window.contentView = NSHostingView(rootView: EventsView(model: model).frame(width: 390, height: 700))
+    window.layoutIfNeeded()
+    model.selectedEventKind = "merges"
+    #expect(model.eventsPending)
+    await until { model.filteredEvents.count >= 50 && !model.isLoadingOlderEvents }
+    #expect(model.filteredEvents.count >= 50)
+    #expect(model.filteredEvents.allSatisfy { $0.kind == "merged" })
+    #expect(log.seen.first?.kinds == ["merged"])
+    #expect(log.seen.allSatisfy { $0.kinds == ["merged"] })
+}
+
+@Test @MainActor func allHasNoMissingEventsAfterLoadingMerges() async {
+    let log = PagedLog(total: 5_000, mergedEvery: 100)
+    let (model, _) = await log.board()
+    defer { model.stop() }
+    let live = model.filteredEvents.map(\.seq)
+    model.selectedEventKind = "merges"
+    await settle(model)
+    #expect(model.filteredEvents.count >= 50)
+
+    model.selectedEventKind = nil
+    #expect(model.filteredEvents.map(\.seq) == live)
+    log.forget()
+    await model.loadOlderEvents()
+    #expect(log.seen == [EventQuery(repo: nil, limit: 50, beforeSeq: live.last, kinds: [])])
+    let seqs = model.filteredEvents.map(\.seq)
+    #expect(seqs == Array(((5_000 - Int64(seqs.count) + 1)...5_000).reversed()))
+    #expect(seqs.count == live.count + 50)
+}
+
+@Test @MainActor func changingTheFilterDuringALoadIgnoresTheOldResult() async {
+    let log = PagedLog(total: 5_000, mergedEvery: 50)
+    let (model, service) = await log.board()
+    defer { model.stop() }
+    let gate = PaginationGate()
+    service.setEventsHandler { repo, limit, beforeSeq, kinds in
+        if kinds.isEmpty { await gate.enterAndWait() }
+        return try log.page(EventQuery(repo: repo, limit: limit, beforeSeq: beforeSeq, kinds: kinds))
+    }
+    model.selectedEventKind = "queue"
+    let old = Task { await model.loadOlderEventsIfNeeded(nearEnd: false) }
+    await gate.waitUntilEntered()
+    #expect(model.isLoadingOlderEvents)
+
+    model.selectedEventKind = "merges"
+    #expect(!model.isLoadingOlderEvents)
+    await model.loadOlderEventsIfNeeded(nearEnd: false)
+    let merges = model.filteredEvents
+    gate.release()
+    await old.value
+    #expect(!model.isLoadingOlderEvents)
+    #expect(model.filteredEvents == merges)
+    #expect(merges.count >= 50 && merges.allSatisfy { $0.kind == "merged" })
+    #expect(log.seen.count { $0.kinds.isEmpty } == 1, "the old load must stop after its running page")
+}
+
+@Test @MainActor func thePageLimitSaysHowFarBackItLookedAndContinues() async throws {
+    let log = PagedLog(total: 20_000, mergedEvery: 100_000)
+    let (model, _) = await log.board()
+    defer { model.stop() }
+    model.selectedEventKind = "asks"
+    await settle(model)
+    #expect(model.filteredEvents.isEmpty)
+    #expect(log.seen.count == 8)
+    guard case .pageLimit(let reached) = model.eventsEnd else {
+        Issue.record("expected the page limit, got \(model.eventsEnd)")
+        return
+    }
+    let note = try #require(eventsNote(end: model.eventsEnd, now: reached + 7_200))
+    #expect(note == "Searched back 2h. Older events may match.")
+    #expect(model.toast?.text.contains("No older events") != true)
+    #expect(eventsCanLoad(end: model.eventsEnd) && !model.eventsPending)
+
+    log.forget()
+    await model.loadOlderEvents()
+    let resumed: Int64 = 20_000 - 80 - 3_200 + 1
+    #expect(log.seen.first?.beforeSeq == resumed)
+}
+
+@Test @MainActor func repoAndSearchApplyToEveryPageAndAFailedLoadWaitsForARetry() async {
+    let log = PagedLog(total: 8_000, mergedEvery: 8)
+    let (model, _) = await log.board()
+    defer { model.stop() }
+    model.selectedRepo = "atlas"
+    model.selectedEventKind = "merges"
+    model.searchText = "Absent"
+    await settle(model)
+    #expect(log.seen.count > 1)
+    #expect(log.seen.allSatisfy { $0.repo == "atlas" && $0.kinds == ["merged"] })
+    #expect(model.filteredEvents.isEmpty)
+
+    model.searchText = ""
+    log.failNext()
+    await model.loadOlderEventsIfNeeded(nearEnd: false)
+    #expect(model.eventsEnd == .failed)
+    #expect(!model.isLoadingOlderEvents)
+    let calls = log.seen.count
+    await model.loadOlderEventsIfNeeded(nearEnd: true)
+    #expect(log.seen.count == calls, "an error waits for the reader")
+    await model.loadOlderEvents()
+    #expect(model.eventsEnd == .more)
+    #expect(model.filteredEvents.count >= 50)
+}
+
 @Test @MainActor func snoozeIsLocalReversibleAndLeavesGlobalCountIntact() throws {
     let model = makeModel()
     let ask = try #require(model.openAsks.first)

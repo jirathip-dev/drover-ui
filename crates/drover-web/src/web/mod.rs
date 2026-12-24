@@ -44,8 +44,7 @@ struct AppState {
     snooze_minutes: RwSignal<u32>,
     appearance: RwSignal<String>,
     gallery: RwSignal<Option<(Vec<String>, usize)>>,
-    older: RwSignal<bool>,
-    page_busy: RwSignal<bool>,
+    older: RwSignal<events::OlderEvents>,
     jobs: RwSignal<HashSet<String>>,
     submitting: RwSignal<usize>,
     dirty: RwSignal<bool>,
@@ -246,7 +245,6 @@ impl AppState {
             snoozed: RwSignal::new(serde_json::from_str(&load("ask-snooze")).unwrap_or_default()),
             snooze_minutes: RwSignal::new(load("snooze-mins").parse::<u32>().unwrap_or(15).clamp(1, 1440)),
             appearance: RwSignal::new(scheme(&load("scheme")).to_string()),
-            older: RwSignal::new(true),
             epics: pref("epic-group", false),
             tab: RwSignal::new(tab),
             sheets: RwSignal::new(jobs.then_some(Sheet::Jobs).into_iter().collect()),
@@ -384,9 +382,15 @@ impl AppState {
         build::observe(self, 0, header);
         build::observe(self, 1, status);
         let previous = self.generation();
+        let at_risk = self
+            .board
+            .with_untracked(|b| self.older.with_untracked(|older| older.at_risk(b, snap.events.len())));
         self.reduce(ReducerAction::SnapshotReceived(snap));
         if previous != self.generation() {
-            self.older.set(true);
+            self.older.update(events::OlderEvents::restart);
+        } else if !at_risk.is_empty() {
+            self.older
+                .update(|older| self.read_untracked(|s| older.keep_dropped(at_risk, s)));
         }
         self.board
             .with_untracked(|board| self.edit_toast(|slot| slot.recover(board)));

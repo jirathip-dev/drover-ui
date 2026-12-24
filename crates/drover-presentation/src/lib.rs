@@ -1,4 +1,5 @@
 pub mod board;
+pub mod events;
 pub mod fleet;
 pub mod forge;
 pub mod gates;

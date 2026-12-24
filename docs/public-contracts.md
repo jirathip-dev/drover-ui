@@ -140,6 +140,25 @@ toast it was started for, so it can never dismiss a newer one, even with the sam
 error-free clears it. `Notice` covers everything else, including a failed action: a recovered connection does not
 carry the action out, so its message stays for its full time.
 
+## [`crates/drover-presentation/src/events.rs`](../crates/drover-presentation/src/events.rs)
+
+**`EventLoad`**
+
+One load of older events, without the network calls, so every client pages the same way. The Apple app drives it through
+`EventLoader`.
+
+- All, Merges and raw kinds are exact: the server filters them, so one page is one load. Other groups and any search text
+  can gain kinds later, so they read unfiltered pages of 100 up to 500 events and keep the matches.
+- A load ends at about a screenful of matches (`More`), at an empty page (`History`) or after `PAGES_PER_LOAD` pages
+  (`PageLimit`). `PageLimit` means older events may still match.
+- `cursor()` is the oldest event read, matching or not. It belongs to that `EventScope` only. Moving the whole log's
+  cursor from a filtered load would leave holes in All.
+- A server that ignores `before_seq` gets one page of 500 without it, and that ends the load.
+
+**`EventsEnd::loads_by_itself`**
+
+Only `More` loads without a tap. The page limit, an error and the end of history wait for the reader.
+
 ## [`crates/drover-presentation/src/fleet.rs`](../crates/drover-presentation/src/fleet.rs)
 
 **`Dependencies`**

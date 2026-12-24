@@ -102,6 +102,8 @@ public final class BoardModel {
     public private(set) var isDemoMode: Bool = false
     public private(set) var isRefreshing: Bool = false
     public private(set) var isLoadingOlderEvents: Bool = false
+    /// What lies past the oldest event loaded for the current filter.
+    public private(set) var eventsEnd: FfiEventsEnd = .more
     public private(set) var busyIDs: Set<String> = []
     public private(set) var toast: ToastNotice?
     private var lastToastID: UInt64 = 0
@@ -110,9 +112,9 @@ public final class BoardModel {
     public private(set) var serverURL: String?
 
     public var selectedTab: BoardTab = .queue
-    public var selectedRepo: String? = nil
-    public var searchText: String = ""
-    public var selectedEventKind: String? = nil
+    public var selectedRepo: String? = nil { didSet { leaveEventsFilter() } }
+    public var searchText: String = "" { didSet { leaveEventsFilter() } }
+    public var selectedEventKind: String? = nil { didSet { leaveEventsFilter() } }
 
     public var preferences: UserPreferences {
         didSet {
@@ -176,14 +178,18 @@ public final class BoardModel {
     private var pendingConnectAttempt: UInt64?
     private var wantsLiveStream: Bool = false
     private let serviceFactory: @Sendable (FfiServerConfig) throws -> any BoardService
-    private struct EventsFilterKey: Hashable {
+    /// Repo, group or raw kind, and search text. Each filter keeps its own cursor into the log.
+    struct EventsFilterKey: Hashable {
         let repo: String?
-        let kind: String?
+        let group: String?
+        let search: String
+
+        var isEverything: Bool { repo == nil && group == nil && search.isEmpty }
 
         func matches(_ event: FfiEventRecord) -> Bool {
             if let repo, event.repo != repo { return false }
-            if let kind, event.kind != kind { return false }
-            return true
+            if let group, !eventInGroup(kind: event.kind, dataJson: event.dataJson, group: group) { return false }
+            return search.isEmpty || eventHasText(event: event, search: search)
         }
     }
 
@@ -208,6 +214,7 @@ public final class BoardModel {
     private var eventCursors: [EventsFilterKey: Int64] = [:]
     private var eventHistoryEpoch: UInt64 = 0
     private var olderEventsRequestToken: UInt64 = 0
+    private var loadedEventsFilter = EventsFilterKey(repo: nil, group: nil, search: "")
     private var inFlightOlderEvents: InFlightOlderEventsRequest?
     private var snoozedUntil: [String: Date] = [:]
     private var askImageCache: [String: Data] = [:]
@@ -440,18 +447,53 @@ public final class BoardModel {
         ["important", "asks", "merges", "checks", "lanes", "queue"]
     }
 
+    /// Events matching the current filter, down to where that filter has read the log without gaps.
+    /// Rows another filter loaded from further back stay out until this one reaches them.
     public var filteredEvents: [FfiEventRecord] {
-        allEvents.filter { ev in
-            if let repo = selectedRepo, ev.repo != repo { return false }
-            if let kind = selectedEventKind, !eventInGroup(kind: ev.kind, dataJson: ev.dataJson, group: kind) { return false }
-            guard !searchText.isEmpty else { return true }
-            let q = searchText.lowercased()
-            return ev.repo.lowercased().contains(q)
-                || ev.kind.lowercased().contains(q)
-                || ev.actor.lowercased().contains(q)
-                || ev.dataJson.lowercased().contains(q)
-                || (ev.issue.map { "#\($0)".contains(q) } ?? false)
+        let filter = eventsFilter
+        let floor = coverageFloor(for: filter)
+        return allEvents.filter { ev in
+            if let floor, ev.seq < floor { return false }
+            return filter.matches(ev)
         }
+    }
+
+    var eventsFilter: EventsFilterKey {
+        EventsFilterKey(
+            repo: selectedRepo,
+            group: selectedEventKind,
+            search: searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        )
+    }
+
+    /// Whether an empty list is still being filled rather than known to have no matches.
+    public var eventsPending: Bool {
+        isLoadingOlderEvents || wantsOlderEvents(shown: 0, nearEnd: false)
+    }
+
+    private func wantsOlderEvents(shown: Int, nearEnd: Bool) -> Bool {
+        service != nil && !isLoadingOlderEvents && liveWindowOldestSeq != nil
+            && eventsLoadByThemselves(end: eventsEnd, shown: UInt64(shown), nearEnd: nearEnd)
+    }
+
+    private func coverageFloor(for filter: EventsFilterKey) -> Int64? {
+        [liveWindowOldestSeq, eventCursors[filter], unfilteredCoverageOldestSeq].compactMap { $0 }.min()
+    }
+
+    /// Ignores the load still running for the previous filter.
+    private func leaveEventsFilter() {
+        let filter = eventsFilter
+        guard filter != loadedEventsFilter else { return }
+        loadedEventsFilter = filter
+        cancelOlderEvents()
+        eventCursors = eventCursors.filter { $0.key.search.isEmpty || $0.key == filter }
+    }
+
+    private func cancelOlderEvents() {
+        olderEventsRequestToken &+= 1
+        inFlightOlderEvents = nil
+        isLoadingOlderEvents = false
+        eventsEnd = .more
     }
 
     public var filteredLanes: [FfiLaneInfo] {
@@ -583,6 +625,7 @@ public final class BoardModel {
     private func resetEventHistory() {
         eventHistoryEpoch &+= 1
         inFlightOlderEvents?.lostCoverage = true
+        eventsEnd = .more
         liveRetainedEvents = [:]
         pagedEvents = [:]
         pagedEventOrder = 0
@@ -655,6 +698,7 @@ public final class BoardModel {
         for key in Array(eventCursors.keys) {
             if evicted.contains(where: { key.matches($0) }) {
                 eventCursors.removeValue(forKey: key)
+                if key == loadedEventsFilter { eventsEnd = .more }
             }
         }
         if let inFlight = inFlightOlderEvents,
@@ -1053,11 +1097,9 @@ public final class BoardModel {
         appliedStateRevision = 0
         refreshToken &+= 1
         manualRefreshToken &+= 1
-        olderEventsRequestToken &+= 1
+        cancelOlderEvents()
         notifications.reset()
         isRefreshing = false
-        isLoadingOlderEvents = false
-        inFlightOlderEvents = nil
         busyIDs.removeAll()
         runningJobKeys.removeAll()
         invalidateOfflineCache()
@@ -1114,11 +1156,9 @@ public final class BoardModel {
         appliedStateRevision = 0
         refreshToken &+= 1
         manualRefreshToken &+= 1
-        olderEventsRequestToken &+= 1
+        cancelOlderEvents()
         notifications.reset()
         isRefreshing = false
-        isLoadingOlderEvents = false
-        inFlightOlderEvents = nil
         busyIDs.removeAll()
         runningJobKeys.removeAll()
         service = next
@@ -1494,72 +1534,85 @@ public final class BoardModel {
         return try await captured.repoPrs(repo: repo, open: open)
     }
 
+    /// Loads older events without a tap when the current filter shows too few, or the reader is near the end.
+    public func loadOlderEventsIfNeeded(nearEnd: Bool) async {
+        let shown = filteredEvents.count
+        guard wantsOlderEvents(shown: shown, nearEnd: nearEnd) else { return }
+        // A full cache would drop newer rows of this list to make room, so past it only a tap loads more.
+        guard shown < Int(eventsScreenful()) || pagedEvents.count < maxPagedEvents else { return }
+        await loadOlderEvents()
+    }
+
+    /// Loads about a screenful of older matches. The shared `EventLoader` picks each page and when to stop.
     public func loadOlderEvents() async {
         guard let captured = service, !isLoadingOlderEvents else { return }
         let gen = generation
         let historyEpoch = eventHistoryEpoch
         olderEventsRequestToken &+= 1
         let requestToken = olderEventsRequestToken
-        // Multi-kind groups use a broad cursor so new event kinds remain reachable.
-        let rawKind = selectedEventKind.flatMap { eventKinds.contains($0) ? nil : $0 }
-        let filter = EventsFilterKey(repo: selectedRepo, kind: rawKind)
-        let cursorCandidates = [
-            liveWindowOldestSeq,
-            eventCursors[filter],
-            unfilteredCoverageOldestSeq,
-        ].compactMap { $0 }
-        let oldest = cursorCandidates.min()
-        let pageLimit = UInt32(min(50, maxPagedEvents))
-        isLoadingOlderEvents = true
-        inFlightOlderEvents = InFlightOlderEventsRequest(
-            token: requestToken,
-            generation: gen,
-            filter: filter
+        let filter = eventsFilter
+        let oldest = coverageFloor(for: filter)
+        let loader = EventLoader(
+            repo: filter.repo,
+            group: filter.group,
+            search: filter.search,
+            beforeSeq: oldest,
+            page: UInt32(min(Int(eventsScreenful()), maxPagedEvents))
         )
+        isLoadingOlderEvents = true
+        eventsEnd = .more
+        inFlightOlderEvents = InFlightOlderEventsRequest(token: requestToken, generation: gen, filter: filter)
         defer {
             if generation == gen, inFlightOlderEvents?.token == requestToken {
                 inFlightOlderEvents = nil
                 isLoadingOlderEvents = false
             }
         }
+        func isCurrent() -> Bool {
+            isCurrentConnection(captured, generation: gen) && eventHistoryEpoch == historyEpoch
+                && inFlightOlderEvents?.token == requestToken
+        }
         do {
-            let kinds = filter.kind.map { [$0] } ?? []
-            let page = try await captured.events(
-                repo: filter.repo,
-                limit: pageLimit,
-                beforeSeq: oldest,
-                kinds: kinds
-            )
-            guard isCurrentConnection(captured, generation: gen),
-                eventHistoryEpoch == historyEpoch,
-                let inFlight = inFlightOlderEvents,
-                inFlight.token == requestToken
-            else { return }
-            if page.isEmpty {
-                showToast("No older events", tone: .neutral)
-            } else {
-                for ev in page {
-                    pagedEventOrder &+= 1
-                    pagedEvents[ev.seq] = PagedEventEntry(event: ev, order: pagedEventOrder)
-                }
-                if !inFlight.lostCoverage, let minSeq = page.map(\.seq).min() {
-                    eventCursors[filter] = min(eventCursors[filter] ?? minSeq, minSeq)
-                    if filter == EventsFilterKey(repo: nil, kind: nil) {
-                        if let existing = unfilteredCoverageOldestSeq {
-                            unfilteredCoverageOldestSeq = min(existing, minSeq)
-                        } else if oldest == liveWindowOldestSeq {
-                            unfilteredCoverageOldestSeq = minSeq
-                        }
-                    }
-                }
-                trimPagedEventsIfNeeded(activeFilter: filter)
+            if !filter.search.isEmpty {
+                try await Task.sleep(for: .milliseconds(eventsSearchPauseMs()))
             }
+            while isCurrent(), let request = loader.request() {
+                let page = try await captured.events(
+                    repo: request.repo,
+                    limit: request.limit,
+                    beforeSeq: request.beforeSeq,
+                    kinds: request.kinds
+                )
+                guard isCurrent() else { return }
+                keepOlderEvents(loader.accept(page: page), readTo: loader.cursor(), from: oldest, filter: filter)
+                if inFlightOlderEvents?.lostCoverage == true { return }
+            }
+            if isCurrent() { eventsEnd = loader.end() ?? .more }
         } catch {
-            guard isCurrentConnection(captured, generation: gen),
-                inFlightOlderEvents?.token == requestToken
-            else { return }
+            guard isCurrent() else { return }
+            eventsEnd = .failed
             showToast(error.localizedDescription, tone: .bad, cause: .boardRead)
         }
+    }
+
+    private func keepOlderEvents(
+        _ events: [FfiEventRecord], readTo cursor: Int64?, from oldest: Int64?, filter: EventsFilterKey
+    ) {
+        for ev in events {
+            pagedEventOrder &+= 1
+            pagedEvents[ev.seq] = PagedEventEntry(event: ev, order: pagedEventOrder)
+        }
+        if inFlightOlderEvents?.lostCoverage != true, let cursor {
+            eventCursors[filter] = min(eventCursors[filter] ?? cursor, cursor)
+            if filter.isEverything {
+                if let existing = unfilteredCoverageOldestSeq {
+                    unfilteredCoverageOldestSeq = min(existing, cursor)
+                } else if oldest == liveWindowOldestSeq {
+                    unfilteredCoverageOldestSeq = cursor
+                }
+            }
+        }
+        trimPagedEventsIfNeeded(activeFilter: filter)
     }
 
     public func runOp(_ op: FleetOpKind, repo: String? = nil) async {

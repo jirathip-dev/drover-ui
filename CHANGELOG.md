@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Load older events that match the Events filter on Web, desktop and Apple. Merges now asks the server for merges, and
+  the other groups and search read further back until about a screenful matches. Older events load by themselves when a
+  filter shows too few or you near the end of the list. A load that stops early says how far back it looked (#129).
 - Offer the newest published desktop build in `Drover.app`'s updater. It could pick an older one because GitHub does not
   list same-day releases in publish order (#123).
 - Give `Drover.app` a dark Dock and Finder icon that follows the system appearance on macOS 26 and later. Older macOS

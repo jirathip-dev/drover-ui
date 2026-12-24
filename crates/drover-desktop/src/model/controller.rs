@@ -7,6 +7,7 @@ use drover_client::{
     IssueStage, JobInfo, LaneInfo, QueueEntry, RecentDoneItem, RepoStatus, SetupSnapshot, merge_events,
 };
 use drover_presentation::{
+    events::{EventScope, EventsEnd},
     fleet::{self, PullRow},
     forge::{self, ForgeItem},
     run::RunBinding,
@@ -327,10 +328,16 @@ pub(crate) struct UiState {
     pub events_loading_before: Option<i64>,
     pub events_exhausted: bool,
     pub events_cap_reached: bool,
+    /// Time of the oldest event a load looked at before it stopped at the page limit.
+    pub events_reached: Option<i64>,
+    pub events_failed: bool,
+    /// Oldest event looked at for `events_scope`, whether or not it matched.
+    pub events_cursor: Option<i64>,
+    events_scope: EventScope,
     /// Widest fallback `limit` queried for the active event filter when an older server ignores `before_seq`.
     pub events_fallback_limit: usize,
     all_repos_events_fallback_limit: usize,
-    /// Older events loaded while `repo_filter` is non-empty, kept separate from the all-repos `board.snapshot.events` so filtered pagination never leaves cross-repo holes.
+    /// Older events loaded for a filtered list, kept separate from `board.snapshot.events` so filtered pagination never leaves holes in the whole log.
     pub repo_older_events: Vec<EventRecord>,
     pub toast: ToastSlot,
     timed_toast: Option<u64>,
@@ -351,14 +358,17 @@ pub(crate) struct UiState {
 
 #[derive(Debug)]
 pub(crate) struct OlderEventsResponse {
-    pub repo: Option<String>,
+    pub scope: EventScope,
     pub before_seq: i64,
     pub history_gen: u64,
     pub stale: bool,
     pub exhausted: bool,
     pub cap_reached: bool,
     pub next_fallback_limit: Option<usize>,
-    pub result: Result<Vec<EventRecord>, String>,
+    pub cursor: Option<i64>,
+    pub reached: Option<i64>,
+    pub page: Vec<EventRecord>,
+    pub failed: Option<String>,
 }
 
 impl UiState {
@@ -659,8 +669,7 @@ impl UiState {
         let next = repo.as_ref();
         if self.repo_filter != next {
             next.clone_into(&mut self.repo_filter);
-            self.reset_event_pagination();
-            self.events_fallback_limit = self.baseline_fallback_limit_for_active_filter();
+            self.sync_events_scope();
         }
     }
 
@@ -668,8 +677,48 @@ impl UiState {
         self.set_repo_filter("");
     }
 
+    pub(crate) fn event_scope(&self) -> EventScope {
+        EventScope::new(&self.repo_filter, self.event_filter.label(), &self.search)
+    }
+
+    pub(crate) fn sync_events_scope(&mut self) -> bool {
+        let scope = self.event_scope();
+        let changed = scope != self.events_scope;
+        if changed {
+            self.events_scope = scope;
+            self.reset_event_pagination();
+            self.events_fallback_limit = self.baseline_fallback_limit_for_active_filter();
+        }
+        changed
+    }
+
+    pub(crate) const fn events_end(&self) -> EventsEnd {
+        if self.events_cap_reached {
+            EventsEnd::Full
+        } else if self.events_exhausted {
+            EventsEnd::History
+        } else if self.events_failed {
+            EventsEnd::Failed
+        } else if let Some(reached) = self.events_reached {
+            EventsEnd::PageLimit { reached }
+        } else {
+            EventsEnd::More
+        }
+    }
+
+    pub(crate) fn wants_older_events(&self, near_end: bool) -> bool {
+        self.events_loading_before.is_none()
+            && self.oldest_events_seq().is_some()
+            && self.events_end().loads_by_itself(self.events_in_view().len(), near_end)
+    }
+
+    pub(crate) fn older_events_pending(&self) -> bool {
+        self.is_loading_older_events() || self.event_scope() != self.events_scope || self.wants_older_events(false)
+    }
+
     fn reset_event_pagination(&mut self) {
         self.end_of_events(false, false);
+        self.events_cursor = None;
         self.events_loading_before = None;
         self.events_fallback_limit = 0;
         self.repo_older_events.clear();
@@ -678,6 +727,8 @@ impl UiState {
     fn end_of_events(&mut self, exhausted: bool, cap_reached: bool) {
         self.events_exhausted = exhausted;
         self.events_cap_reached = cap_reached;
+        self.events_reached = None;
+        self.events_failed = false;
     }
 
     fn baseline_fallback_limit_for_active_filter(&self) -> usize {
@@ -741,7 +792,7 @@ impl UiState {
     }
 
     fn on_live_events_trimmed(&mut self, next: &BoardState, next_min: i64) {
-        if self.repo_filter.is_empty() {
+        if self.events_scope.is_everything() {
             let ended = self.events_cap_reached || self.events_exhausted;
             let at_ceiling = self.unfiltered_events_at_ceiling(next);
             if ended || !at_ceiling {
@@ -749,12 +800,12 @@ impl UiState {
             }
             return;
         }
-        let mut trimmed = self.live_events_for(&self.repo_filter);
+        let mut trimmed = self.live_events_in(&self.events_scope);
         trimmed.retain(|ev| ev.seq < next_min);
         if trimmed.is_empty() {
             return;
         }
-        if self.repo_older_events.is_empty() && self.events_loading_before.is_none() {
+        if self.repo_older_events.is_empty() && self.events_cursor.is_none() && self.events_loading_before.is_none() {
             self.end_of_events(false, false);
             return;
         }
@@ -776,9 +827,9 @@ impl UiState {
         (fill, changed)
     }
 
-    fn live_events_for(&self, repo: &str) -> Vec<EventRecord> {
+    fn live_events_in(&self, scope: &EventScope) -> Vec<EventRecord> {
         let events = self.board.snapshot.events.iter();
-        events.filter(|ev| ev.repo == repo).cloned().collect()
+        events.filter(|ev| scope.matches(ev)).cloned().collect()
     }
 
     pub(crate) fn active_repo(&self) -> Option<&str> {
@@ -789,7 +840,7 @@ impl UiState {
         if self.repo_filter.is_empty() {
             return self.board.snapshot.events.clone();
         }
-        let live = self.live_events_for(&self.repo_filter);
+        let live = self.live_events_in(&EventScope::new(&self.repo_filter, EventFilter::All.label(), ""));
         if self.repo_older_events.is_empty() {
             live
         } else {
@@ -797,13 +848,23 @@ impl UiState {
         }
     }
 
+    pub(crate) fn events_in_view(&self) -> Vec<EventRecord> {
+        let scope = self.event_scope();
+        let live = self.live_events_in(&scope);
+        if scope == self.events_scope && !self.repo_older_events.is_empty() {
+            merge_events(&live, &self.repo_older_events)
+        } else {
+            live
+        }
+    }
+
     pub(crate) fn oldest_events_seq(&self) -> Option<i64> {
         let board_min = self.board.snapshot.events.iter().map(|e| e.seq).min();
-        if self.repo_filter.is_empty() {
+        if self.event_scope().is_everything() {
             return board_min;
         }
-        let repo_min = self.repo_older_events.iter().map(|e| e.seq).min();
-        board_min.into_iter().chain(repo_min).min()
+        let older_min = self.repo_older_events.iter().map(|e| e.seq).min();
+        board_min.into_iter().chain(older_min).chain(self.events_cursor).min()
     }
 
     pub(crate) const fn is_loading_older_events(&self) -> bool {
@@ -814,7 +875,7 @@ impl UiState {
         if self.is_loading_older_events() {
             "loading older…".to_owned()
         } else if self.events_cap_reached {
-            let limit = if self.repo_filter.is_empty() {
+            let limit = if self.events_scope.is_everything() {
                 self.prefs.max_paginated_events.max(self.board.max_events)
             } else {
                 self.prefs.max_paginated_events
@@ -822,22 +883,26 @@ impl UiState {
             format!("event limit reached ({limit})")
         } else if self.events_exhausted {
             "all older events loaded".to_owned()
+        } else if self.events_failed || self.events_reached.is_some() {
+            self.events_end().button().to_lowercase()
         } else {
             "load older".to_owned()
         }
     }
 
     pub(crate) fn begin_load_older_events(&mut self, before_seq: i64) -> bool {
+        self.sync_events_scope();
         if self.events_loading_before.is_some() || self.events_exhausted {
             return false;
         }
+        self.end_of_events(false, false);
         self.events_loading_before = Some(before_seq);
         true
     }
 
     pub(crate) fn apply_older_events_response(&mut self, resp: OlderEventsResponse) {
         if resp.history_gen != self.board.events_history_gen
-            || self.active_repo() != resp.repo.as_deref()
+            || self.event_scope() != resp.scope
             || self.events_loading_before != Some(resp.before_seq)
         {
             return;
@@ -846,36 +911,34 @@ impl UiState {
         if resp.stale {
             return;
         }
+        let everything = resp.scope.is_everything();
         if let Some(limit) = resp.next_fallback_limit {
             self.events_fallback_limit = self.events_fallback_limit.max(limit);
-            if resp.repo.is_none() {
+            if everything {
                 self.all_repos_events_fallback_limit = self.all_repos_events_fallback_limit.max(limit);
             }
         }
-        match resp.result {
-            Ok(page) => {
-                if let Some(active_repo) = resp.repo.as_deref() {
-                    self.apply_repo_older_page(active_repo, page, resp.exhausted);
-                } else if page.is_empty() || resp.exhausted || resp.cap_reached {
-                    self.end_of_events(true, resp.cap_reached);
-                }
-            }
-            Err(err) => self.show_read_failure(format!("load older failed: {err}")),
+        if !everything {
+            self.apply_filtered_older_page(&resp);
+        } else if resp.exhausted || resp.cap_reached {
+            self.end_of_events(true, resp.cap_reached);
+        }
+        if let Some(err) = resp.failed {
+            self.events_failed = true;
+            self.show_read_failure(format!("load older failed: {err}"));
         }
     }
 
-    fn apply_repo_older_page(&mut self, active_repo: &str, page: Vec<EventRecord>, exhausted: bool) {
-        let live = self.live_events_for(active_repo);
-        let known: HashSet<i64> = live.iter().map(|ev| ev.seq).collect();
-        let mut matching = page;
-        matching.retain(|ev| ev.repo == active_repo && !known.contains(&ev.seq));
-        if matching.is_empty() {
-            return self.end_of_events(true, false);
-        }
+    fn apply_filtered_older_page(&mut self, resp: &OlderEventsResponse) {
+        self.events_cursor = resp.cursor.or(self.events_cursor);
+        self.events_reached = resp.reached;
+        let known: HashSet<i64> = self.board.snapshot.events.iter().map(|ev| ev.seq).collect();
+        let mut matching = resp.page.clone();
+        matching.retain(|ev| resp.scope.matches(ev) && !known.contains(&ev.seq));
         let (fill, changed) = self.keep_older_events(&matching);
         if fill.is_ge() {
             self.end_of_events(true, true);
-        } else if exhausted || !changed {
+        } else if resp.exhausted || (resp.next_fallback_limit.is_some() && !changed) {
             self.end_of_events(true, false);
         }
     }
@@ -1887,15 +1950,22 @@ impl UiState {
         cap_reached: bool,
         res: Result<Vec<EventRecord>, String>,
     ) {
+        let (page, failed) = match res {
+            Ok(page) => (page, None),
+            Err(err) => (Vec::new(), Some(err)),
+        };
         self.apply_older_events_response(OlderEventsResponse {
-            repo: repo.map(str::to_owned),
+            scope: EventScope::new(repo.unwrap_or_default(), EventFilter::All.label(), ""),
             before_seq,
             history_gen: self.board.events_history_gen,
             stale: false,
             exhausted,
             cap_reached,
             next_fallback_limit: None,
-            result: res,
+            cursor: None,
+            reached: None,
+            page,
+            failed,
         });
     }
 

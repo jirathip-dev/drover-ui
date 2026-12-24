@@ -11,6 +11,8 @@ pub(crate) use drover_updater as updater;
 #[cfg(test)]
 mod bug_tests;
 #[cfg(test)]
+mod events_tests;
+#[cfg(test)]
 mod menubar_tests;
 #[cfg(test)]
 mod tests;

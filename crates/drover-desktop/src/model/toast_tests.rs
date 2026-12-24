@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use drover_client::{BoardState, ConnectionState};
+use drover_presentation::events::EventScope;
 
 use crate::model::backend::BackendEvent;
 use crate::model::config::{LaunchOverrides, Prefs};
@@ -60,14 +61,17 @@ fn board(connection: ConnectionState, last_error: Option<&str>) -> BackendEvent 
 
 fn failed_older_events() -> BackendEvent {
     BackendEvent::OlderEventsLoaded(OlderEventsResponse {
-        repo: None,
+        scope: EventScope::default(),
         before_seq: 9,
         history_gen: 0,
         stale: false,
         exhausted: false,
         cap_reached: false,
         next_fallback_limit: None,
-        result: Err("connection refused".to_owned()),
+        cursor: None,
+        reached: None,
+        page: Vec::new(),
+        failed: Some("connection refused".to_owned()),
     })
 }
 

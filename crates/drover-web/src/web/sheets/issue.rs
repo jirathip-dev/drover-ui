@@ -169,7 +169,7 @@ pub(super) fn detail(a: App, repo: String, n: u64) -> AnyView {
     };
     let additional = RwSignal::new(Vec::new());
     spawn_local(async move {
-        if let Ok(list) = events::fetch(Some(repo), None, 500).await {
+        if let Ok(list) = events::fetch(repo, 500).await {
             additional.set(list);
         }
     });

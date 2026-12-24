@@ -7,11 +7,22 @@ export const largePatch=Array.from({length:100},(_,n)=>`diff --git a/${n}.rs b/$
   +`+let long = "${'x'.repeat(300)}";\n`+'+++ new\n'.repeat(94)).join('');
 export const domain = 'https://drover.invalid';
 const mime={html:'text/html',js:'text/javascript',css:'text/css',wasm:'application/octet-stream',png:'image/png',svg:'image/svg+xml',txt:'text/plain',webmanifest:'application/manifest+json'};
+const earlier={seq:1024,kind:'older-event',repo:'atlas',data:{title:'Loaded earlier activity'}};
+function olderEvents(state,params) {
+  const first=state.board.events[0], before=Number(params.get('before_seq')), kinds=params.get('kind')?.split(',');
+  const wanted=e=>e.seq<before&&(!kinds||kinds.includes(e.kind))&&(!params.has('repo')||e.repo===params.get('repo'));
+  const rows=[], limit=Math.min(Number(params.get('limit')||50),500);
+  for (let seq=Math.min(state.log?.total??0,before-1);seq>0&&rows.length<limit;seq--) {
+    const row={...first,seq,ts:first.ts-(state.log.total-seq)*10,...state.log.event(seq)};
+    if (wanted(row)) rows.push(row);
+  }
+  return state.log?rows:[{...first,...earlier}].filter(wanted);
+}
 export function boardResponse(state,path,params) {
   const b=state.board;
   if (path==='/status') return {...b.status,ui_build:state.version??'status-one',now:Math.floor(Date.now()/1000)};
   if (path==='/queue') return {items:b.queue,recent_done:b.recent_done,done_hours:Number(params.get('done_hours')||24)};
-  if (path==='/events'&&params.has('before_seq')) return [{...b.events[0],seq:1024,kind:'older-event',data:{title:'Loaded earlier activity'}}];
+  if (path==='/events'&&params.has('before_seq')) return olderEvents(state,params);
   if (/^\/(?:issues|stats|jobs|lanes|asks|events|setup)$/.test(path)) return b[path.slice(1)];
   if (path.endsWith('/tail')) return {name:path.split('/')[2],tail:state.tail};
   if (path.endsWith('/diff')) return {diff:state.patch??patch};
@@ -68,6 +79,7 @@ export async function mock(page) {
         await state.beforeWrite?.(path);
         return route.fulfill({json:mutation(state,path,data)});
       }
+      if (path==='/events'&&u.searchParams.has('before_seq')) await state.holdEvents;
       const json=boardResponse(state,path,u.searchParams);
       if(json!==null)return route.fulfill({json,headers:{'x-build':state.header??'header-one'}});
       state.errors.push('unexpected read '+path);

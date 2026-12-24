@@ -46,6 +46,8 @@ token use. The captures need visual review for layout, clipping, text, and tap t
 - Check that a toast leaves by itself, that its dismiss button works on the board and inside a sheet, and that swiping
   up dismisses it on Apple.
 - Check event groups, search, paging, detail, raw payload, PR diff, failed and empty states.
+  Merges fills without a tap, a running load never reads as "No matching events", and a load that stops at the page
+  limit says how far back it looked. All has no missing events after another filter loaded older ones.
   A PR diff over the shared line limit shows whole-diff totals, how much is drawn and a link to the rest beside them.
   The end of a long line stays reachable on a phone and in the smallest desktop window.
 - Compare references, phase, age and PR on Lanes, and provider, account, model, effort, CPU, memory and throughput in detail.
