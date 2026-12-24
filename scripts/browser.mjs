@@ -122,6 +122,48 @@ const history=async()=>{
   await page.locator('#search').fill('');await repos();await click('All repos',modal);
   state.board.events=live;delete state.log;await tab('Queue');await tick();
 };
+const places=async()=>{
+  const status=state.board.status,saved=structuredClone(status),queue=state.board.queue;
+  const cloud='Runs on Nimbus North, cloud machine',badge=(row,name)=>row.getByRole('img',{name,exact:true});
+  const visible=async el=>{
+    const [inside,text]=await el.evaluate(e=>{
+      const box=e.getBoundingClientRect(),line=e.parentElement.getBoundingClientRect(),name=e.lastElementChild;
+      return [box.left>=0&&box.right<=Math.min(line.right,innerWidth)+1,[name.scrollWidth,name.clientWidth]];
+    });
+    assert(inside,'the machine must fit its row');return text[0]<=text[1]+1;
+  };
+  const host=badge(item('Serialize offline'),'Runs on Mini, host machine'),check=badge(item('Follow the selected lane'),cloud);
+  assert.equal(await host.innerText(),'Mini');assert(await visible(host));assert(await visible(check));
+  assert.notEqual(await host.locator('path').getAttribute('d'),await check.locator('path').getAttribute('d'));
+  assert(await host.locator('.icon').isVisible());
+  assert.equal(await main.locator('.compact-row .badge').count(),2,'idle work must not name a machine');
+  await item('Follow the selected lane').click();await wait(modal.getByText('Runs on Nimbus North'));await wait(modal.getByText('Hosted on Anvil'));assert.match(await modal.locator('.places').innerText(),/Runs on Nimbus North\s+Hosted on Anvil/);
+  for(const name of [cloud,'Hosted on Anvil'])assert.equal(await badge(modal.locator('.places'),name).count(),1,'issue detail must read '+name);
+  await snap('issue-places');await close();
+  await item('Move live output').click();await wait(modal.getByText('Hosted on Anvil'));assert.equal(await modal.getByText('Runs on').count(),0);await close();
+  await click('Fleet status');
+  for(const text of ['heavy 1/4','checks Mini 2/3','checks Nimbus North 1/3','checks Rack 9 2/2'])await wait(modal.locator('.quota').getByText(text,{exact:true}));
+  assert.equal(await modal.locator('.quota .warn').first().innerText(),'checks Rack 9 2/2');await snap('slots');await close();
+  await repos();
+  for(const [repo,name] of [['atlas','Anvil'],['beta','GitHub'],['ledger','new-forge']])await wait(badge(item(repo,modal),'Hosted on '+name));
+  assert.equal(await item('ledger',modal).locator('.badge .icon').count(),0);assert.equal(await item('idle',modal).locator('.badge').count(),0);
+  await snap('hosts');await close();
+  await tab('Lanes');
+  await wait(badge(main.locator('.lane').nth(0),cloud));assert(await visible(badge(main.locator('.lane').nth(0),cloud)),'a paused lane must still name its machine');await wait(badge(item('Serialize offline'),'Runs on Mini, host machine'));
+  assert.equal(await main.locator('.lane .badge').count(),2);await snap('lanes-places');
+  await page.locator('#search').fill('nimbus');await page.waitForFunction(()=>document.querySelectorAll('main .lane').length===1);await page.locator('#search').fill('');
+  await tab('Queue');
+  const long='Extremely long machine name '.repeat(5).trim();
+  status.active_lanes[0].runs_on.name=long;status.repos[0].provider=long;await tick();
+  assert.equal(await visible(badge(item('Serialize offline'),'Runs on '+long+', host machine')),false);await snap('long-machine');
+  await repos();await wait(badge(item('atlas',modal),'Hosted on '+long));await snap('long-host');await close();
+  for(const key of ['queue_items','check_slots','active_lanes'])delete status[key];
+  for(const repo of status.repos)delete repo.provider;
+  await tick();assert.equal(await main.locator('.badge').count(),0,'an older server names no machine');
+  await item('Follow the selected lane').click();await wait(modal.locator('.issue-title'));assert.equal(await modal.getByText(/Runs on|Hosted on/).count(),0);await close();
+  await click('Fleet status');await wait(modal.getByText('heavy 1/4',{exact:true}));assert.equal(await modal.getByText(/^checks /).count(),0);await close();
+  assert.equal(state.board.queue,queue);state.board.status=saved;await tick();
+};
 const actions=async()=>{
   state.board.issues[0].body += '\n\n1. **Bold _inside_**\n   - [x] Done\n\n|Client|Result|\n|:--|--:|\n|Web|~~Fail~~|\n\n[Unsafe](javascript:alert(1))';
   await page.goto(domain+'/');
@@ -137,7 +179,7 @@ const actions=async()=>{
   assert.equal(await item('Move live output').locator('.reason').innerText(),'Blocked by #1');
   assert.equal(await item('Improve retry').locator('.reason').count(),0);
   assert.match(await item('Improve retry').innerText(),/needs you/i);
-  await phases();
+  await phases();await places();
   const checking=item('Follow the selected lane');
   assert.doesNotMatch(await checking.innerText(),/Running ·/);
   const started={...state.board.events[0],seq:2001,kind:'checks-started',issue:5,

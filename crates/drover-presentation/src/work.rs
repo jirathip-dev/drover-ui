@@ -1,3 +1,4 @@
+use super::machines::{self, Badge};
 use super::{Tone, filled, fleet, gates, text};
 use drover_protocol::{BoardSnapshot, EventRecord, IssueStage, LaneInfo, QueueEntry, icons::Icon};
 
@@ -53,6 +54,7 @@ pub struct QueueStatus {
     pub reason: Option<String>,
     pub reason_tone: Tone,
     pub started: Option<i64>,
+    pub machine: Option<Badge>,
 }
 
 #[must_use]
@@ -133,6 +135,7 @@ pub fn queue_status(s: &BoardSnapshot, q: &QueueEntry, checking: bool, fresh: bo
         reason,
         reason_tone,
         started,
+        machine: machines::queue_machine(s, q),
     }
 }
 

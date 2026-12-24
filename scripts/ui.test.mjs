@@ -84,6 +84,14 @@ test("adapters reject appearance and behavioral drift",()=>{
     ["dist/board.css",".toast>button{pointer-events:auto;",".toast>button{",/must receive clicks/],
     ["web/queue.rs","work::queue_status(","local_queue(",/work::queue_status/],
     ["src/web/sheets/issue.rs","work::checks(","other_checks(",/work::checks/],
+    ["web/queue.rs","work.machine.map(badge)","()",/must show machines and hosts/],
+    ["ui/queue.rs","status.machine.map(","None::<Badge>.map(",/must show machines and hosts/],
+    ["Views/LimitsSheet.swift","presentation?.slots","presentation?.pulls",/must show machines and hosts/],
+    ["Views/Presentation.swift","Text(verbatim: spoken)","Text(verbatim: label)",/must show machines and hosts/],
+    ["src/web/mod.rs","aria-label=on.spoken>",">",/must show machines and hosts/],
+    ["ui/style.rs",".aria_label(on.spoken)","",/must show machines and hosts/],
+    ["Views/LanesView.swift","field.spoken != nil ||","",/must show machines and hosts/],
+    ["ui/lanes.rs","use ",'const HOST: &str = "Mini";\nuse ',/machine and host text from the shared client/],
     ["ui/shell.rs","use ",'.child("drover")\nuse ',/repeats the launcher/]
   ];
   for(const [suffix,from,to,message] of cases){

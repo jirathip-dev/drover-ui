@@ -57,7 +57,7 @@ Settings,
 Copy,
 Graph,
 Repo,
-Search, Fix, Review, Merge, Inbox, Jobs, Code, } }
+Search, Fix, Review, Merge, Inbox, Jobs, Code, Host, Cloud, Anvil, Github, Gitlab, } }
 ffi_unit_enum! { FfiRhythm from drover_presentation::work::Rhythm { Wave, Steps, Breathe } }
 
 macro_rules! ffi_field {
@@ -167,9 +167,19 @@ ffi_record! {
 }
 
 ffi_record! {
+    FfiBadge from drover_presentation::machines::Badge {
+        caption: String, label: String, icon: Option<FfiIcon> => opt, spoken: String
+    }
+}
+
+ffi_record! {
+    FfiSlotCount from drover_presentation::machines::SlotCount { label: String, tone: FfiTone => into }
+}
+
+ffi_record! {
     FfiQueueStatus from drover_presentation::work::QueueStatus {
         label: String, phase: FfiPhase => into, moving: bool, reason: Option<String>, reason_tone: FfiTone => into,
-        started: Option<i64>
+        started: Option<i64>, machine: Option<FfiBadge> => opt
     }
 }
 

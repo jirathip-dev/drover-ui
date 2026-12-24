@@ -1,4 +1,5 @@
 use super::board::{self, LaneGroup, classify_lane, is_active, pick_queue_entry};
+use super::machines::{self, Badge};
 use super::repos::RepoView;
 use super::work::{self, Phase};
 use super::{Tone, filled, fmt_bytes, fmt_tok_s, in_repo, queue_key};
@@ -203,6 +204,8 @@ pub struct LaneField {
     pub tone: Tone,
     pub icon: Option<Icon>,
     pub detail_only: bool,
+    /// What a screen reader says instead of the icon and label. Only the machine field sets it.
+    pub spoken: Option<String>,
 }
 impl LaneField {
     fn new(label: String, tone: Tone, icon: Option<Icon>) -> Self {
@@ -211,6 +214,7 @@ impl LaneField {
             tone,
             icon,
             detail_only: false,
+            spoken: None,
         }
     }
 
@@ -302,7 +306,9 @@ pub fn lane_row(s: &BoardSnapshot, lane: &LaneInfo, fresh: bool) -> LaneRow {
         details: {
             let paused = lane.repo.as_deref().is_some_and(|r| repo_paused(s, r));
             let mark = paused.then(|| LaneField::new(REPO_PAUSED.into(), Tone::Warn, None));
-            mark.into_iter().chain(lane_details(lane, q)).collect()
+            mark.into_iter()
+                .chain(lane_details(lane, q, machines::lane_machine(s, lane)))
+                .collect()
         },
     }
 }
@@ -317,7 +323,7 @@ pub fn lane_pr<'a>(lane: &LaneInfo, q: Option<&'a QueueEntry>) -> Option<(u64, O
     Some((number, url))
 }
 
-fn lane_details(lane: &LaneInfo, q: Option<&QueueEntry>) -> Vec<LaneField> {
+fn lane_details(lane: &LaneInfo, q: Option<&QueueEntry>, machine: Option<Badge>) -> Vec<LaneField> {
     let role = match lane.role.as_deref().unwrap_or_default() {
         "arch" => "architect",
         "rev" => "review",
@@ -340,6 +346,10 @@ fn lane_details(lane: &LaneInfo, q: Option<&QueueEntry>) -> Vec<LaneField> {
             ..phased(stage)
         }),
         lane_pr(lane, q).map(|(pr, _)| LaneField::new(format!("PR #{pr}"), Tone::Accent, Some(Icon::Pull))),
+        machine.map(|on| LaneField {
+            spoken: Some(on.spoken),
+            ..LaneField::new(on.label, Tone::Muted, on.icon)
+        }),
         (!identity.is_empty()).then(|| LaneField::new(identity, Tone::Muted, Some(glyph))),
         lane.model.clone().map(LaneField::muted),
         filled(lane.effort.as_deref()).map(|effort| LaneField::muted(effort.to_owned())),
@@ -485,7 +495,7 @@ mod tests {
             pr_number: Some(11),
             ..QueueEntry::default()
         };
-        let tags = lane_details(&lane, Some(&q));
+        let tags = lane_details(&lane, Some(&q), None);
         assert_eq!(tags.iter().filter(|v| v.label == "fix").count(), 1);
         for value in ["claude/primary", "model", "high", "PR #11", "0% CPU"] {
             assert!(tags.iter().any(|v| v.label == value));
@@ -505,7 +515,7 @@ mod tests {
             ..LaneInfo::default()
         };
         assert_eq!(lane_pr(&own, Some(&q)), Some((14, None)));
-        assert!(lane_details(&own, Some(&q)).iter().any(|v| v.label == "PR #14"));
+        assert!(lane_details(&own, Some(&q), None).iter().any(|v| v.label == "PR #14"));
         let same = LaneInfo {
             pr_number: Some(42),
             ..LaneInfo::default()

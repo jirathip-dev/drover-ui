@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use super::*;
 
-const ALL: [Icon; 19] = [
+const ALL: [Icon; 24] = [
     Icon::Pull,
     Icon::Branch,
     Icon::Queue,
@@ -22,6 +22,11 @@ const ALL: [Icon; 19] = [
     Icon::Graph,
     Icon::Repo,
     Icon::Search,
+    Icon::Host,
+    Icon::Cloud,
+    Icon::Anvil,
+    Icon::Github,
+    Icon::Gitlab,
 ];
 
 #[test]

@@ -4,6 +4,7 @@ pub mod fleet;
 pub mod forge;
 pub mod gates;
 mod highlight;
+pub mod machines;
 pub mod ops;
 pub mod rails;
 pub mod repos;

@@ -81,6 +81,7 @@ fn sample_queue_entry(now: i64) -> QueueEntry {
         waiting: None,
         last_verdict: Some("approve".to_owned()),
         workflow: drover_client::WorkflowState::default(),
+        check: None,
         updated_at: now,
     }
 }
@@ -4224,6 +4225,7 @@ fn make_queue_entry(repo: &str, issue: u64, position: i64, stage: IssueStage, ti
         waiting: None,
         last_verdict: None,
         workflow: drover_client::WorkflowState::default(),
+        check: None,
         updated_at: 100,
     }
 }

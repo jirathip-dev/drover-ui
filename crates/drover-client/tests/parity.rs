@@ -1,4 +1,4 @@
-use drover_client::BoardSnapshot;
+use drover_client::{BoardSnapshot, icons::Icon};
 use drover_presentation::{
     Tone,
     board::{self, EventFilter},
@@ -76,6 +76,55 @@ fn cross_client_lane_states() -> Result<(), Box<dyn Error>> {
     assert_eq!(summary, ["fix", "PR #14"]);
     assert!(s.lanes.iter().skip(1).all(|l| !fleet::lane_row(&s, l, true).moving));
     assert!(s.lanes.iter().all(|l| !fleet::lane_row(&s, l, false).moving));
+    Ok(())
+}
+#[test]
+fn cross_client_machines_slots_and_hosts() -> Result<(), Box<dyn Error>> {
+    use drover_presentation::{machines, work};
+    let s = board()?;
+    let lanes: Vec<_> = s
+        .lanes
+        .iter()
+        .map(|l| machines::lane_machine(&s, l).map(|m| (m.label, m.icon)))
+        .collect();
+    let mini = Some(("Mini".to_owned(), Some(Icon::Host)));
+    let cloud = Some(("Nimbus North".to_owned(), Some(Icon::Cloud)));
+    assert_eq!(lanes, [mini.clone(), cloud.clone(), None, None]);
+    let queue: Vec<_> = s
+        .queue
+        .iter()
+        .map(|q| {
+            work::queue_status(&s, q, false, true)
+                .machine
+                .map(|m| (m.label, m.icon))
+        })
+        .collect();
+    assert_eq!(queue, [mini, None, None, None, cloud, None]);
+    let status = s.status.as_ref().ok_or("no status")?;
+    let slots: Vec<_> = machines::slot_counts(status).into_iter().map(|c| c.label).collect();
+    assert_eq!(
+        slots,
+        [
+            "heavy 1/4",
+            "checks Mini 2/3",
+            "checks Nimbus North 1/3",
+            "checks Rack 9 2/2"
+        ]
+    );
+    let hosts: Vec<_> = status
+        .repos
+        .iter()
+        .map(|r| machines::repo_host(&r.provider).map(|h| (h.label, h.icon)))
+        .collect();
+    assert_eq!(
+        hosts,
+        [
+            Some(("Anvil".to_owned(), Some(Icon::Anvil))),
+            Some(("GitHub".to_owned(), Some(Icon::Github))),
+            None,
+            Some(("new-forge".to_owned(), None)),
+        ]
+    );
     Ok(())
 }
 #[test]

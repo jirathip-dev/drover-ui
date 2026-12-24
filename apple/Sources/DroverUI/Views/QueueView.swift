@@ -234,9 +234,24 @@ struct QueueReasons: View {
 
 struct QueueRowCard: View {
     @Environment(\.look) private var look
+    @Environment(\.dynamicTypeSize) private var typeSize
     let entry: FfiQueueEntry
     let model: BoardModel
     @State private var removing = false
+
+    @ViewBuilder private func facts(_ status: FfiQueueStatus?, color: Color) -> some View {
+        Text(status?.label ?? entry.stage.label.capitalized).foregroundStyle(color).fontWeight(.medium)
+        if let pr = entry.prNumber {
+            Label("PR #\(pr)", systemImage: FfiIcon.pull.symbol).foregroundStyle(look.palette.link)
+        }
+        if let machine = status?.machine {
+            PlaceBadge(machine).foregroundStyle(look.palette.mute)
+        }
+        if let reason = status?.reason {
+            Text(verbatim: reason).foregroundStyle(status?.reasonTone.color(look.palette) ?? look.palette.mute)
+                .layoutPriority(-1)
+        }
+    }
 
     private func age(_ ui: FfiQueueRow?) -> String {
         if ui?.checksRunning == true, let since = ui?.status.started, model.fresh(at: .now) {
@@ -260,17 +275,11 @@ struct QueueRowCard: View {
                     .foregroundStyle(color).padding(.top, 2)
                 VStack(alignment: .leading, spacing: 4) {
                     RowTitle(title: title, state: "", tone: color, age: age(ui), reference: entry.id)
-                    HStack(spacing: 7) {
-                        Text(status?.label ?? entry.stage.label.capitalized).foregroundStyle(color).fontWeight(.medium)
-                        if let pr = entry.prNumber {
-                            Label("PR #\(pr)", systemImage: FfiIcon.pull.symbol).foregroundStyle(look.palette.link)
-                        }
-                        if let reason = status?.reason {
-                            Text(verbatim: reason).foregroundStyle(status?.reasonTone.color(look.palette) ?? look.palette.mute)
-                                .layoutPriority(-1)
-                        }
+                    if typeSize.isAccessibilitySize {
+                        FieldLine { facts(status, color: color) }.font(.footnote)
+                    } else {
+                        HStack(spacing: 7) { facts(status, color: color) }.font(.footnote).lineLimit(1)
                     }
-                    .font(.footnote).lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -1,7 +1,7 @@
 use super::{
-    App, BTreeMap, BoardSnapshot, ForgeItem, Icon, Sheet, alerts, api, asks, clipboard, confirm, contains, empty,
-    events, fleet, fmt, forge_url, html, icon, lanes, link, model, opens, ops, pressed, queue, rich, rows_or, save,
-    section, spawn_local, toast, tone,
+    App, BTreeMap, BoardSnapshot, ForgeItem, Icon, Sheet, alerts, api, asks, badge, captioned, clipboard, confirm,
+    contains, empty, events, fleet, fmt, forge_url, html, icon, lanes, link, machines, model, opens, ops, pressed,
+    queue, rich, rows_or, save, section, spawn_local, toast, tone,
 };
 use drover_client::{HostIssue, IssueCreateRequest, IssueStage, QueueAddRequest, QueueEntry};
 use drover_presentation::repos::RepoFilter;
@@ -88,7 +88,7 @@ fn repositories(a: App) -> AnyView {
                     let picked=a.repo.with(|v|*v==choice);
                     let info=format!("{} queued · {} in flight · {} slots · {} asks · {} unlinked PRs",r.queued,r.in_flight,r.effective_cap,r.open_asks,r.external_prs.len());
                     view!{<div class="split item"><button class="stretch" aria-current=picked.then_some("true") on:click=move|_|a.select_repo(choice.clone())>
-                        <b>{icon(Icon::Repo)}{r.name.clone()}{tick(picked)}</b><small>{info}</small></button>{ops::pause(a,&r.name,r.paused)}</div>}.into_any()
+                        <b>{icon(Icon::Repo)}{r.name.clone()}{tick(picked)}</b>{machines::repo_host(&r.provider).map(badge)}<small>{info}</small></button>{ops::pause(a,&r.name,r.paused)}</div>}.into_any()
                 }).collect();
                 section(view!{<h3>{label}</h3>},rows)
             }).collect();

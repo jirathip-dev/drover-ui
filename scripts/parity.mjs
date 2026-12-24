@@ -28,6 +28,15 @@ export function checkAdapters(read = source) {
                        "presentation?.graph", "presentation?.pulls", "presentation?.lanes"]) {
     assert(swift.includes(field), "Swift missing "+field);
   }
+  for (const [dir, uses] of [
+    [web, ["work.machine.map(badge)", "field.spoken", "machines::slot_counts(", "machines::repo_host(", "machines::issue_places(", "aria-label=on.spoken.clone()", "aria-label=on.spoken>"]],
+    [desktop, ["status.machine.map(", "f.spoken", "machines::slot_counts(", "machines::repo_host(", "machines::issue_places(", ".aria_label(spoken)", ".aria_label(on.spoken)"]],
+    [apple, ["status?.machine", "field.spoken", "field.spoken != nil ||", "presentation?.slots", "repoHost(provider: repo.provider)", "info?.status.machine", "accessibilityLabel(Text(verbatim: spoken))"]],
+  ]) {
+    const code = clients.get(dir) ?? swift;
+    for (const use of uses) assert(code.includes(use),dir+" must show machines and hosts with "+use);
+    assert.doesNotMatch(code,/"(?:Mini|Boat)"|"(?:Runs|Hosted) on\b/,dir+" must take machine and host text from the shared client");
+  }
   const sheets=read(apple+"BoardSheet.swift");
   assert.equal(swift.match(/\.sheet\(|(?<![\w.])sheet\((item|isPresented)|\.fullScreenCover\(/g)?.length,2,"Swift sheets must use boardSheet");
   assert.equal(sheets.match(/\.modifier\(SheetNotice\(model: model\)\)/g)?.length,2,"Swift sheets must show notices");

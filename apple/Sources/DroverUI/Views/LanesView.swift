@@ -102,17 +102,24 @@ struct LaneHeading: View {
 
     private func fields(_ row: FfiLaneRow, compact: Bool) -> some View {
         let items = row.details.filter { field in
-            expanded || (!field.detailOnly && (!compact || field.icon != nil || field.tone != .muted))
+            expanded || (!field.detailOnly
+                && (!compact || field.spoken != nil || field.icon != nil || field.tone != .muted))
         }
         return ForEach(Array(items.enumerated()), id: \.offset) { _, field in
-            HStack(spacing: 3) {
-                if let icon = field.icon {
-                    Image(systemName: icon.symbol).accessibilityHidden(true)
+            Group {
+                if let spoken = field.spoken {
+                    PlaceBadge(icon: field.icon, label: field.label, spoken: spoken)
+                } else {
+                    HStack(spacing: 3) {
+                        if let icon = field.icon {
+                            Image(systemName: icon.symbol).accessibilityHidden(true)
+                        }
+                        Text(verbatim: field.label).monospacedDigit()
+                    }
                 }
-                Text(verbatim: field.label).monospacedDigit()
             }
             .foregroundStyle(field.tone.color(look.palette))
-            .layoutPriority(field.tone == .muted ? 0 : 1)
+            .layoutPriority(field.tone == .muted && field.spoken == nil ? 0 : 1)
         }
     }
 

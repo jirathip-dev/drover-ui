@@ -343,7 +343,12 @@ private struct Repositories: View {
                             dismiss()
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(repo.name).font(.body.weight(.medium)).foregroundStyle(look.palette.foreground)
+                                FieldLine {
+                                    Text(repo.name).font(.body.weight(.medium)).foregroundStyle(look.palette.foreground)
+                                    if let host = repoHost(provider: repo.provider) {
+                                        PlaceBadge(host).font(.footnote).foregroundStyle(look.palette.mute)
+                                    }
+                                }
                                 Text("\(repo.inFlight)/\(repo.effectiveCap) slots · \(model.queuedCount(for: repo.name)) queued · \(repo.integration)")
                                     .font(.caption).foregroundStyle(.secondary)
                                 if repo.recoveryActive { Text("Recovery").foregroundStyle(look.palette.amber) }

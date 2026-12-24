@@ -68,9 +68,14 @@ impl Ui<'_> {
             .children((!age.is_empty()).then(|| self.muted(age, 12.0)));
         let details = item.details.iter().filter(|f| expanded || !f.detail_only);
         let fields = wrap_row(10.0).pl(px(20.0)).children(details.map(|f| {
+            if let Some(spoken) = f.spoken.clone() {
+                let id = format!("machine-{}-{expanded}", lane.name);
+                return self.badge(id, f.icon, f.label.clone(), spoken).into_any_element();
+            }
             row(4.0)
                 .children(f.icon.map(|icon| self.icon(icon, f.tone, 14.0)))
                 .child(self.toned(f.label.clone(), 12.0, f.tone))
+                .into_any_element()
         }));
         let ids = expanded.then(|| {
             wrap_row(8.0)

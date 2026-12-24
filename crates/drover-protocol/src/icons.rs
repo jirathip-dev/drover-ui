@@ -34,6 +34,11 @@ pub const fn named(key: Icon) -> &'static str {
         Icon::Jobs => "M12 3a9 9 0 1 0 .01 0M12 7v5l4 2",
         Icon::Code => "m7 6-5 6 5 6m10-12 5 6-5 6m-3-15-4 18",
         Icon::Search => "M20 20l-5-5M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0",
+        Icon::Host => "M4 4h16v12H4zM12 16v4M8 20h8",
+        Icon::Cloud => "M7 19a5 5 0 0 1 0-10 6 6 0 0 1 11 1 4.5 4.5 0 0 1-1 9z",
+        Icon::Anvil => "M8 5h13q0 5-6 6v3l3 5H7l3-5v-3Q4 11 2 7h6z",
+        Icon::Github => "M5 3l4 2q3-1 6 0l4-2v6q3 8-7 8T5 9zM9 11v1m6-1v1M9 17q-1 2 0 4m6-4q1 2 0 4",
+        Icon::Gitlab => "M12 21 2 13 5 3l3 7h8l3-7 3 10zM8 10l4 11 4-11",
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +68,11 @@ pub enum Icon {
     Inbox,
     Jobs,
     Code,
+    Host,
+    Cloud,
+    Anvil,
+    Github,
+    Gitlab,
 }
 
 #[must_use]
@@ -74,6 +84,18 @@ pub fn provider(name: &str) -> Icon {
         _ => Icon::Provider,
     }
 }
+
+/// Icon for a repository host, or `None` for one this build does not know.
+#[must_use]
+pub fn repo_host(provider: &str) -> Option<Icon> {
+    match provider {
+        "anvil" => Some(Icon::Anvil),
+        "github" => Some(Icon::Github),
+        "gitlab" => Some(Icon::Gitlab),
+        _ => None,
+    }
+}
+
 #[must_use]
 pub fn svg(icon: Icon) -> String {
     format!(

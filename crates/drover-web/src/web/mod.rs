@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use drover_client::{BoardSnapshot, BoardState, ClientError, ConnectionState, DroverClient, LiveStream, ReducerAction};
 use drover_presentation::forge::{self, ForgeItem};
+use drover_presentation::machines::{self, Badge};
 use drover_presentation::repos::{RepoFilter, RepoView};
 use drover_presentation::toast::{ToastCause, ToastSlot};
 use drover_presentation::{self as fmt, Tone, board as model, fleet};
@@ -177,6 +178,13 @@ fn pressed(
 }
 fn opens(a: App, sheet: Sheet, label: impl IntoView + 'static) -> AnyView {
     view! {<button on:click=move|_|a.show(sheet.clone())>{label}</button>}.into_any()
+}
+fn badge(on: Badge) -> AnyView {
+    view! {<span class="badge" role="img" aria-label=on.spoken.clone() title=on.spoken>{on.icon.map(icon)}<span>{on.label}</span></span>}
+        .into_any()
+}
+fn captioned(on: Badge) -> AnyView {
+    view! {<span role="img" aria-label=on.spoken>{on.caption}" "{on.icon.map(icon)}{on.label}</span>}.into_any()
 }
 fn pull_tag(number: u64) -> AnyView {
     view! {<span class="link">{icon(Icon::Pull)}{format!("PR #{number}")}</span>}.into_any()

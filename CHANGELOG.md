@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Show the machine beside running work on Queue and Lanes, and `Runs on` in issue detail, on Web, desktop and Apple.
+  Fleet status counts check slots for each machine, for example `checks Mini 2/3`. The repo picker and issue detail show
+  which service hosts a repo. Machine labels and check counts stay hidden until the server sends them (#139).
 - Show only active repos by default on every client. Active means not paused, or paused with a live lane. The repo
   picker offers Active repos, All repos or one repo for Queue, Lanes and Events, and a line says how many paused repos
   are hidden. Asks still cover every repo, and fleet actions say All repos when that is what they run on (#130).

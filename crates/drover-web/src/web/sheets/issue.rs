@@ -1,6 +1,6 @@
 use super::{
-    App, BoardSnapshot, ForgeItem, Icon, IssueStage, QueueEntry, Sheet, api, clipboard, confirm, enqueue, events,
-    fleet, fmt, forge_url, icon, link, model, opens, queue, rich, spawn_local, tone,
+    App, BoardSnapshot, ForgeItem, Icon, IssueStage, QueueEntry, Sheet, api, captioned, clipboard, confirm, enqueue,
+    events, fleet, fmt, forge_url, icon, link, machines, model, opens, queue, rich, spawn_local, tone,
 };
 use drover_client::FleetIssue;
 use drover_presentation::{Tone, work};
@@ -157,6 +157,7 @@ fn overview(a: App, s: &BoardSnapshot, target: Target) -> AnyView {
     let url = forge_url(s, ForgeItem::Issue, &repo, n, raw);
     view! {<h3 class="issue-title">{link(fleet::issue_title(s,&repo,n),&url)}</h3>
         {queued.map(|q|queued_meta(a,s,q))}
+        <div class="meta places">{machines::issue_places(s,&repo,queued).into_iter().map(captioned).collect_view()}</div>
         {fleet::done_record(s,&repo,n).is_some().then(||view!{<small class="role">{icon(Icon::Merge)}" Merged"</small>})}
     }
     .into_any()

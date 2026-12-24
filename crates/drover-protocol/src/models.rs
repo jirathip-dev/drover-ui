@@ -26,11 +26,13 @@ macro_rules! wire_struct {
 }
 
 mod jobs;
+mod machines;
 mod requests;
 
 #[doc(hidden)]
 pub use jobs::JobsWire;
 pub use jobs::{JobInfo, JobMetric, JobOpenIssue};
+pub use machines::{CheckRun, CheckSlots, CheckedIssue, Place, RunsOn};
 pub use requests::{EventsQuery, IssueCreateRequest, OpsRepoRequest, QueueAddRequest};
 
 /// Lifecycle stage of a queued Drover issue.
@@ -192,6 +194,7 @@ wire_struct! {
         pub pr_draft: bool, pub issue_url: Option<String>, pub title: Option<String>,
         pub head_sha: Option<String>, pub failed_heads: Vec<String>, pub last_verdict: Option<String>,
         pub waiting: Option<String>, pub updated_at: i64, pub workflow: WorkflowState,
+        #[serde(skip_serializing_if = "Option::is_none")] pub check: Option<CheckRun>,
     }
 }
 
@@ -252,6 +255,7 @@ wire_struct! {
         #[serde(skip_serializing_if = "Option::is_none")] pub cpu_pct: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")] pub branch: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")] pub pr_number: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub runs_on: Option<RunsOn>,
     }
 }
 
@@ -418,6 +422,10 @@ pub struct StatusSnapshot {
     pub heavy_cap: usize,
     pub repos: Vec<RepoStatus>,
     pub active_lanes: Vec<LaneInfo>,
+    #[serde(deserialize_with = "machines::checked_only", skip_serializing_if = "Vec::is_empty")]
+    pub queue_items: Vec<CheckedIssue>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub check_slots: Vec<CheckSlots>,
     pub open_asks: Vec<AskRecord>,
     pub recent_events: Vec<EventRecord>,
     pub recent_done: Vec<RecentDoneItem>,

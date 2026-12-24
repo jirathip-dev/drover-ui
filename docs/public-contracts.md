@@ -114,6 +114,11 @@ titles and questions never enter it. Writes replace the file atomically and are 
 
 - `IssueStage::Unknown` — Forward-compatible fallback for stages introduced by newer Drover servers.
 
+- `Place::Unknown` — Forward-compatible fallback for a machine that is neither `host` nor `cloud`. Its name shows
+  without an icon.
+
+- `StatusSnapshot::queue_items` keeps only issues whose check is running. The full queue comes from `GET /api/v1/queue`.
+
 ## [`crates/drover-presentation/src/lib.rs`](../crates/drover-presentation/src/lib.rs)
 
 **`approval_choice`**
@@ -160,6 +165,19 @@ One load of older events, without the network calls, so every client pages the s
 **`EventsEnd::loads_by_itself`**
 
 Only `More` loads without a tap. The page limit, an error and the end of history wait for the reader.
+
+## [`crates/drover-presentation/src/machines.rs`](../crates/drover-presentation/src/machines.rs)
+
+**`Badge`**
+
+A machine or repository host. The icon of a machine follows `place`, never the name, and no code names a cloud provider.
+A machine shows only while its lane or check runs. A server that omits `runs_on`, `check` or `check_slots` hides the
+label or count, and no client guesses a name.
+
+**`queue_machine`**
+
+A running check wins over the issue's lane. Both are read from the queue and lane lists first, then from the status
+feed, because Drover adds `check` and `runs_on` to `GET /api/v1/status`.
 
 ## [`crates/drover-presentation/src/fleet.rs`](../crates/drover-presentation/src/fleet.rs)
 

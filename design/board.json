@@ -26,12 +26,14 @@
             "issue": 8,
             "draft": true
           }
-        ]
+        ],
+        "provider": "anvil"
       },
       {
         "name": "beta",
         "open_asks": 1,
-        "paused": true
+        "paused": true,
+        "provider": "github"
       },
       {
         "name": "idle"
@@ -45,7 +47,8 @@
             "title": "Add coverage",
             "head_branch": "topic/new"
           }
-        ]
+        ],
+        "provider": "new-forge"
       }
     ],
     "heavy": {
@@ -145,6 +148,75 @@
         "title": "Align the last refresh",
         "pr_number": 69,
         "merge_sha": "123456789abcdef"
+      }
+    ],
+    "active_lanes": [
+      {
+        "name": "drv-atlas-1-fix",
+        "runs_on": {
+          "place": "host",
+          "name": "Mini"
+        }
+      },
+      {
+        "name": "drv-beta-2-review",
+        "runs_on": {
+          "place": "cloud",
+          "name": "Nimbus North"
+        }
+      },
+      {
+        "name": "drv-beta-4-review",
+        "runs_on": {
+          "place": "host",
+          "name": "Mini"
+        }
+      }
+    ],
+    "queue_items": [
+      {
+        "repo": "atlas",
+        "issue": 2
+      },
+      {
+        "repo": "atlas",
+        "issue": 5,
+        "check": {
+          "runs_on": {
+            "place": "cloud",
+            "name": "Nimbus North"
+          },
+          "since": 1797847020
+        }
+      }
+    ],
+    "check_slots": [
+      {
+        "runs_on": {
+          "place": "host",
+          "name": "Mini"
+        },
+        "active": 2,
+        "max": 3,
+        "waiting": 4
+      },
+      {
+        "runs_on": {
+          "place": "cloud",
+          "name": "Nimbus North"
+        },
+        "active": 1,
+        "max": 3,
+        "waiting": 0
+      },
+      {
+        "runs_on": {
+          "place": "edge",
+          "name": "Rack 9"
+        },
+        "active": 2,
+        "max": 2,
+        "waiting": 0
       }
     ]
   },

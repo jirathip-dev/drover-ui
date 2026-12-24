@@ -153,6 +153,13 @@ internal struct IssueDetailSheet: View {
                     Link(destination: url) { Label("PR #\(number)", systemImage: FfiIcon.pull.symbol) }.foregroundStyle(look.palette.link)
                 }
             }.foregroundStyle(look.palette.mute).font(.footnote)
+            let provider = model.repos.first { $0.name == liveEntry.repo }?.provider ?? ""
+            let places = [info?.status.machine, repoHost(provider: provider)].compactMap(\.self)
+            if !places.isEmpty {
+                FieldLine(spacing: Metrics.row) {
+                    ForEach(places, id: \.caption) { PlaceBadge($0, captioned: true) }
+                }.foregroundStyle(look.palette.mute).font(.footnote)
+            }
             QueueReasons(model: model, entry: liveEntry)
             if let info, info.checksRunning, info.status.moving, model.fresh(at: .now) {
                 let age = info.status.started.map { " · " + Formatting.relativeAge(from: $0, now: model.referenceNow) } ?? ""

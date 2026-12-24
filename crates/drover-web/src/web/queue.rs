@@ -1,7 +1,7 @@
 use super::{
-    App, BTreeSet, BoardSnapshot, ForgeItem, Icon, Sheet, Tone, api, confirm, contains, empty, fleet, fmt, forge_url,
-    icon, link, listen, load, model, opens, ops, pref, pressed, pull_tag, rhythm, rich, rows_or, save, selected,
-    short_sha, tone,
+    App, BTreeSet, BoardSnapshot, ForgeItem, Icon, Sheet, Tone, api, badge, confirm, contains, empty, fleet, fmt,
+    forge_url, icon, link, listen, load, model, opens, ops, pref, pressed, pull_tag, rhythm, rich, rows_or, save,
+    selected, short_sha, tone,
 };
 use drover_client::{FleetIssue, LaneInfo, QueueAddRequest, QueueEntry};
 use drover_presentation::rails::{self, QueueLine, RailRow, Stroke};
@@ -247,6 +247,7 @@ fn entry(a: App, s: &BoardSnapshot, item: &model::RankedQueueEntry<'_>) -> AnyVi
         <div class="grow"><div class="headline"><strong>{reference.clone()}</strong>{(title!=reference).then(||format!("  {title}"))}</div>
             <div class="meta"><b class=tint>{work.label}</b>
                 {q.pr_number.map(pull_tag)}
+                {work.machine.map(badge)}
                 {work.reason.map(|reason|view!{<span class=format!("reason {}",tone(work.reason_tone))>{reason}</span>})}
             </div>
         </div>

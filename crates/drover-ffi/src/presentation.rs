@@ -1,7 +1,7 @@
 use crate::FfiError;
 use crate::models::{FfiAskRecord, FfiIcon, FfiTone, to_u64};
 use drover_client::{BoardSnapshot, LaneInfo, QueueEntry};
-use drover_presentation::{board, fleet, transcript, work};
+use drover_presentation::{board, fleet, machines, transcript, work};
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiPresentation {
@@ -13,6 +13,7 @@ pub struct FfiPresentation {
     pub graph: Vec<FfiEdge>,
     pub pulls: Vec<FfiPullRow>,
     pub epics: Vec<FfiEpicProgress>,
+    pub slots: Vec<crate::models::FfiSlotCount>,
 }
 /// Epic header count: members merged out of every known member, open or closed.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -77,6 +78,7 @@ ffi_record! {
         tone: FfiTone => into,
         icon: Option<FfiIcon> => opt,
         detail_only: bool,
+        spoken: Option<String>,
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -171,6 +173,12 @@ impl From<&BoardSnapshot> for FfiPresentation {
             entries: ranked_entries(s),
             pulls: fleet::pull_rows(s).into_iter().map(Into::into).collect(),
             graph: fleet::edges(s, ""),
+            slots: s
+                .status
+                .iter()
+                .flat_map(machines::slot_counts)
+                .map(Into::into)
+                .collect(),
             epics: {
                 let progress = board::epic_progress(&s.issues, &s.closed_epic_issues, &s.queue);
                 let mut epics = progress
@@ -245,6 +253,13 @@ pub fn activity_blocks(raw: &str, lane: bool) -> Vec<FfiActivityBlock> {
     transcript::parse(raw, lane).into_iter().map(Into::into).collect()
 }
 
+/// Name and icon of a repository host, or `None` when the server names none.
+#[uniffi::export]
+#[must_use]
+pub fn repo_host(provider: &str) -> Option<crate::models::FfiBadge> {
+    machines::repo_host(provider).map(Into::into)
+}
+
 ffi_record! {
     FfiAskButton from drover_presentation::AskOptionPick {
         label: String,
@@ -309,6 +324,25 @@ mod tests {
         let blocks = activity_blocks(include_str!("../../../design/output.txt"), true);
         assert!(blocks.iter().any(|b| b.kind == "tool" && b.status == "failed"));
         assert!(blocks.iter().flat_map(|b| &b.lines).any(|l| l.kind == "add"));
+        Ok(())
+    }
+    #[test]
+    fn native_rows_carry_machines_slots_and_hosts() -> Result<(), Box<dyn std::error::Error>> {
+        let s: BoardSnapshot = serde_json::from_str(include_str!("../../../design/board.json"))?;
+        let ui = FfiPresentation::from(&s);
+        let spoken = |row: &FfiLaneRow| row.details.iter().find_map(|f| f.spoken.clone());
+        let lanes: Vec<_> = ui.lanes.iter().map(spoken).collect();
+        let cloud = Some("Runs on Nimbus North, cloud machine".to_owned());
+        assert_eq!(
+            lanes,
+            [Some("Runs on Mini, host machine".to_owned()), cloud.clone(), None, None]
+        );
+        let check = ui.entries.iter().find(|e| e.issue == 5).ok_or("no check")?;
+        assert_eq!(check.status.machine.as_ref().map(|m| m.spoken.clone()), cloud);
+        assert_eq!(ui.slots.len(), 4);
+        assert_eq!(repo_host("github").and_then(|h| h.icon), Some(FfiIcon::Github));
+        assert_eq!(repo_host("new-forge").and_then(|h| h.icon), None);
+        assert_eq!(repo_host(""), None);
         Ok(())
     }
     #[test]

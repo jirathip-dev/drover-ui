@@ -1,6 +1,6 @@
 use super::{
-    App, BoardSnapshot, ForgeItem, Icon, Sheet, Tone, activity, api, clipboard, confirm, contains, empty, every, fleet,
-    fmt, forge_url, icon, link, model, pressed, rich, rows_or, section, spawn_local, tone,
+    App, Badge, BoardSnapshot, ForgeItem, Icon, Sheet, Tone, activity, api, badge, clipboard, confirm, contains, empty,
+    every, fleet, fmt, forge_url, icon, link, model, pressed, rich, rows_or, section, spawn_local, tone,
 };
 use drover_client::LaneInfo;
 use drover_presentation::run::{RunBinding, TailFollow};
@@ -15,13 +15,21 @@ fn metadata(row: &fleet::LaneRow, url: &str, expanded: bool) -> AnyView {
             let label = &field.label;
             let glyph = field.icon;
             let pr = glyph == Some(Icon::Pull);
+            if let Some(spoken) = &field.spoken {
+                return badge(Badge {
+                    caption: String::new(),
+                    label: label.clone(),
+                    icon: glyph,
+                    spoken: spoken.clone(),
+                });
+            }
             let secondary = glyph.is_none() && field.tone == fmt::Tone::Muted;
             let item = if pr && !url.is_empty() {
                 link(label, url)
             } else {
                 label.clone().into_any()
             };
-            view! {<span class=tone(field.tone) class:secondary=secondary>{glyph.map(icon)}{item}</span>}
+            view! {<span class=tone(field.tone) class:secondary=secondary>{glyph.map(icon)}{item}</span>}.into_any()
         })
         .collect_view();
     view! {<div class="meta">{parts}</div>}.into_any()

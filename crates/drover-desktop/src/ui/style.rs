@@ -5,6 +5,7 @@ use drover_client::{
 };
 use drover_presentation::{
     fleet,
+    machines::{self, Badge},
     work::{self, Phase, Rhythm},
 };
 use gpui::prelude::*;
@@ -143,6 +144,27 @@ impl<'a> Ui<'a> {
             .flex_shrink_0()
             .child(self.icon(Icon::Pull, Tone::Accent, 14.))
             .child(self.toned(format!("PR #{number}"), 12., Tone::Accent))
+    }
+
+    pub(super) fn badge(self, id: String, icon: Option<Icon>, label: String, spoken: String) -> Stateful<Div> {
+        row(4.)
+            .id(id)
+            .role(gpui::Role::Image)
+            .aria_label(spoken)
+            .min_w(px(0.))
+            .max_w(px(200.))
+            .children(icon.map(|icon| self.icon(icon, Tone::Muted, 14.)))
+            .child(self.muted(label, 12.).min_w(px(0.)).truncate())
+    }
+
+    pub(super) fn captioned(self, on: Badge) -> Stateful<Div> {
+        row(4.)
+            .id(format!("place-{}", on.caption))
+            .role(gpui::Role::Image)
+            .aria_label(on.spoken)
+            .child(self.muted(on.caption, 12.))
+            .children(on.icon.map(|icon| self.icon(icon, Tone::Muted, 14.)))
+            .child(self.fg(on.label, 12.))
     }
 
     pub(crate) fn empty(self, msg: impl Into<SharedString>) -> Div {
@@ -455,16 +477,11 @@ pub(crate) fn host_strip_summary(status: Option<&StatusSnapshot>) -> Vec<(String
             parts.push((label, bk.tone));
         }
     }
-    let heavy_max = st.heavy.max.max(st.heavy_cap);
-    let heavy_act = st.heavy.active.max(st.heavy_in_flight);
-    if heavy_max > 0 || heavy_act > 0 {
-        let tone = if heavy_max > 0 && heavy_act >= heavy_max {
-            Tone::Warn
-        } else {
-            Tone::Muted
-        };
-        parts.push((format!("heavy {heavy_act}/{heavy_max}"), tone));
-    }
+    parts.extend(
+        machines::slot_counts(st)
+            .into_iter()
+            .map(|slot| (slot.label, slot.tone)),
+    );
     for group in &st.accounts {
         if let Some(lead) = provider_lead_account(group) {
             let short = provider_short(&group.provider);
@@ -504,3 +521,7 @@ impl gpui::Render for Tip {
             .child(self.0)
     }
 }
+
+#[cfg(test)]
+#[path = "style_tests.rs"]
+mod tests;

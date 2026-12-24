@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use drover_client::{AccountInfo, AccountSummary, EventRecord, JobInfo, LaneInfo, StatusSnapshot, UsageWindow};
 use drover_presentation::board::event_tone;
-use drover_presentation::fleet;
+use drover_presentation::{fleet, machines};
 use gpui::prelude::*;
 use gpui::{Div, Stateful, div, px};
 
@@ -94,8 +94,7 @@ impl Ui<'_> {
     }
 
     fn heavy_card(self, st: &StatusSnapshot) -> Div {
-        let max = st.heavy.max.max(st.heavy_cap);
-        let active = st.heavy.active.max(st.heavy_in_flight);
+        let (active, max) = machines::heavy_slots(st);
         let holders = st.heavy.holders.iter().enumerate().map(|(idx, h)| {
             let label = format!("slot {} · {} ({}/{})", idx + 1, h.lane, h.repo, h.role);
             between(8.0).child(self.fg(label, 11.0)).child(self.lane_link(

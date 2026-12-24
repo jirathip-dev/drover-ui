@@ -1,6 +1,6 @@
 use super::{
     App, BoardSnapshot, ClientError, Duration, Icon, Sheet, Tone, activity, api, clipboard, confirm, contains, empty,
-    events, fleet, fmt, icon, icons, queue, rich, rows_or, section, spawn_local, tone,
+    events, fleet, fmt, icon, icons, machines, queue, rich, rows_or, section, spawn_local, tone,
 };
 use drover_client::{AccountInfo, JobInfo, OpsRepoRequest, StatusSnapshot};
 use drover_presentation::ops as jobs;
@@ -34,11 +34,7 @@ fn left(account: Option<&AccountInfo>) -> AnyView {
     view! {<b class=tone(fmt::quota_tone(n))>{n}"%"</b>}.into_any()
 }
 fn heavy(s: &StatusSnapshot) -> String {
-    let (used, max) = if s.heavy.max > 0 {
-        (s.heavy.active, s.heavy.max)
-    } else {
-        (s.heavy_in_flight, s.heavy_cap)
-    };
+    let (used, max) = machines::heavy_slots(s);
     if max > 0 {
         format!("Heavy {used}/{max}")
     } else {
@@ -47,7 +43,7 @@ fn heavy(s: &StatusSnapshot) -> String {
 }
 pub(super) fn limits_strip(a: App) -> impl IntoView {
     view! {<div class="quota" aria-label="Limits and quotas">
-        {move||a.read(|s|s.status.as_ref().map(|st|view!{<strong>{heavy(st)}</strong>
+        {move||a.read(|s|s.status.as_ref().map(|st|view!{{machines::slot_counts(st).into_iter().map(|slot|view!{<span class=tone(slot.tone)>{slot.label}</span>}).collect_view()}
         {st.accounts.iter().map(|group|view!{<span title=group.provider.clone()>{icon(icons::provider(&group.provider))}{fmt::provider_short(&group.provider).to_owned()}" "{left(fmt::provider_lead_account(group))}</span>}).collect_view()}
         <small>"remaining"</small>}))}
     </div>}

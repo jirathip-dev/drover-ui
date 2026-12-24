@@ -1,6 +1,6 @@
 use drover_client::{HostIssue, IssueStage, QueueAddRequest, QueueEntry, icons::Icon};
 use drover_presentation::board::VerdictEntry;
-use drover_presentation::{fleet, work};
+use drover_presentation::{fleet, machines, work};
 use gpui::prelude::*;
 use gpui::{Div, FontWeight, Stateful, div, px};
 
@@ -198,7 +198,13 @@ impl Ui<'_> {
                 age.filter(|age| !age.is_empty())
                     .map(|age| self.muted(format!("{age} ago"), 11.0)),
             );
-        col(6.0).child(self.bold(sheet.title.clone(), 17.0)).child(badges)
+        let places = machines::issue_places(self.snap(), &sheet.repo, q);
+        let shown = !places.is_empty();
+        let places = || wrap_row(14.).children(places.into_iter().map(|on| self.captioned(on)));
+        col(6.0)
+            .child(self.bold(sheet.title.clone(), 17.0))
+            .child(badges)
+            .children(shown.then(places))
     }
 
     fn workflow_bar(self, q: &QueueEntry) -> Div {

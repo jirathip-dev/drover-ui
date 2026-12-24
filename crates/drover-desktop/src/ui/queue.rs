@@ -283,6 +283,10 @@ impl Ui<'_> {
             .overflow_hidden()
             .child(self.pill(status.label, status.phase.tone).flex_shrink_0())
             .children(q.pr_number.map(|n| self.pull_ref(n)))
+            .children(status.machine.map(|on| {
+                self.badge(format!("machine-{reference}"), on.icon, on.label, on.spoken)
+                    .flex_shrink_0()
+            }))
             .children(
                 status
                     .reason

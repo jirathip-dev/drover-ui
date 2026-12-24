@@ -91,6 +91,13 @@ button.primary,button.primary:hover{color:var(--background);background:var(--tex
 .icon{vertical-align:-.16em;flex:none}
 .tools .icon{width:18px;height:18px}
 :is(h3,.meta,.quota,strong,b)>.icon:not(:only-child){margin-right:5px}
+.badge{display:inline-flex;align-items:center;max-width:min(14em,100%);color:var(--muted);font-size:.865rem;white-space:nowrap;vertical-align:bottom}
+.badge>.icon{margin-right:4px}
+.meta .badge{font-size:inherit}
+.badge>span,.meta .badge>span{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.stretch>.badge{margin-left:10px}
+.places:empty{display:none}
+.meta.places>span{display:inline-block}
 a,.link,.patch{color:var(--reference);text-decoration:none}
 .muted,.empty,.comment{color:var(--muted)}
 .good,.success,.add,.string{color:var(--success)}
@@ -113,7 +120,6 @@ a,.link,.patch{color:var(--reference);text-decoration:none}
 .spark{color:var(--reference);max-width:100%}
 .quota{width:100%;min-height:42px;display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap;border-radius:10px;background:var(--surface);padding:8px 12px}
 .quota:empty{display:none}
-.quota strong{color:var(--text)}
 .quota small{margin-left:auto;font-size:.81rem}
 .chips{flex-wrap:wrap;gap:4px;margin:12px -3px}
 .chips button{white-space:nowrap;border-radius:20px;color:var(--muted);font-size:.9rem}
@@ -138,7 +144,8 @@ label :is(input,textarea,select){margin-top:5px}
 .phase-icon svg{width:17px;height:17px}
 .compact-row .meta,.lane .meta{flex-wrap:nowrap;white-space:nowrap;overflow:hidden}
 .compact-row .meta>:not(.reason),.lane .meta>span{flex:none}
-.compact-row .meta .reason{min-width:0;flex-shrink:1}
+.compact-row .meta>.badge,.lane .meta>.badge{flex:0 1 auto}
+.compact-row .meta .reason{min-width:0;flex-shrink:99}
 .compact-row .meta b,.lane .meta>span:first-child{font-weight:580}
 .lane .reason{font-size:.875rem}
 .compact-row .rank{min-width:1em;margin-right:-4px;text-align:center;font-variant-numeric:tabular-nums}
@@ -299,8 +306,9 @@ details+details{margin-top:-8px}
   .queue-toolbar .view-switch{min-width:38px}
   .queue-toolbar .repo-select{flex:1;max-width:none;justify-content:flex-start!important}
   .compact-row,.lane{gap:7px}
+  .lane .meta:has(>.warn:first-child){flex-wrap:wrap}
   .lane .meta>.secondary{display:none}
-  .lane .meta>span.muted{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .lane .meta>span.muted{flex:0 99 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .lane .meta>span.muted .icon{flex:none}
   .compact-row .age{font-size:.78rem}
   .compact-row .meta{font-size:.81rem}
@@ -330,7 +338,7 @@ details+details{margin-top:-8px}
   .queue-toolbar button{padding-inline:5px}
   .queue-toolbar .graph-switch .icon,.queue-toolbar button:not(.view-switch) .icon{display:none}
   header .tools button{min-width:34px;padding-inline:4px}
-  .compact-row .meta .icon{display:none}
+  .compact-row .meta>:not(.badge)>.icon{display:none}
   .queue-line .rank{display:none}
   .tools .live{max-width:68px;overflow:hidden}
 

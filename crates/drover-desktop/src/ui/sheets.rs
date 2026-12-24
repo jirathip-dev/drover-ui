@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use drover_client::RepoStatus;
 use drover_client::icons::Icon;
-use drover_presentation::fleet;
 use drover_presentation::repos::RepoFilter;
+use drover_presentation::{fleet, machines};
 use gpui::prelude::*;
 use gpui::{AnyElement, Div, Image, ImageFormat, Stateful, div, img, px};
 
@@ -181,15 +181,17 @@ impl Ui<'_> {
     fn repo_choice(self, r: &RepoStatus) -> Stateful<Div> {
         let (name, select, paused) = (r.name.clone(), r.name.clone(), r.paused);
         let counts = format!("{} in progress · {} queued", r.in_flight, r.queued);
-        let mut meta = vec![r.provider.as_str(), r.integration.as_str(), counts.as_str()];
+        let mut meta = vec![r.integration.as_str(), counts.as_str()];
         meta.retain(|value| !value.trim().is_empty());
         let (label, tone) = if paused {
             ("Resume", Tone::Ok)
         } else {
             ("Pause", Tone::Warn)
         };
+        let host = machines::repo_host(&r.provider);
         let title = row(6.0)
             .child(self.bold(name.clone(), 13.0))
+            .children(host.map(|on| self.badge(format!("repo-host-{name}"), on.icon, on.label, on.spoken)))
             .children(paused.then(|| self.pill("paused", Tone::Warn)))
             .children(self.tick(self.s.selected_repo() == Some(name.as_str())));
         self.list_row(format!("repo-item-{name}"))
