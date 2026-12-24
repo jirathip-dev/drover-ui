@@ -160,6 +160,8 @@ label :is(input,textarea,select){margin-top:5px}
 .waiting,.grow>.warn{padding-top:4px;font-size:.91rem}
 .grow>strong{font-size:1rem}
 .empty{padding:22px 0;text-align:center;font-size:.96rem}
+.hidden-repos:not(.empty){margin:0 0 6px;color:var(--muted);font-size:.9rem}
+.hidden-repos .link{padding-inline:4px;font-size:inherit}
 .more{display:block;width:100%;margin-top:10px}
 .disclosure,.epic{text-align:left;padding-left:0}
 .epic{margin:6px 0 0}

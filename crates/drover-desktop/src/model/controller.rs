@@ -10,6 +10,7 @@ use drover_presentation::{
     events::{EventScope, EventsEnd},
     fleet::{self, PullRow},
     forge::{self, ForgeItem},
+    repos::{RepoFilter, RepoView},
     run::RunBinding,
     toast::{Toast, ToastCause, ToastSlot},
     transcript::{self, Patch, safe_link},
@@ -297,7 +298,7 @@ pub(crate) struct UiState {
     pub overrides: LaunchOverrides,
     pub credential: Option<OriginToken>,
     pub queue_filter: QueueFilter,
-    pub repo_filter: String,
+    pub repo_filter: RepoFilter,
     pub search: String,
     pub issue_limit: usize,
     pub open_expanded: bool,
@@ -578,8 +579,8 @@ impl UiState {
         normalize_setup(self.board.snapshot.setup.as_ref(), &self.board.snapshot.issues)
     }
 
-    pub(crate) fn shows_repo(&self, repo: &str) -> bool {
-        self.repo_filter.is_empty() || self.repo_filter == repo
+    pub(crate) fn repo_view(&self) -> RepoView {
+        self.repo_filter.view(&self.board.snapshot)
     }
 
     pub(crate) fn lists_pull(&self, pull: &PullRow) -> bool {
@@ -647,7 +648,7 @@ impl UiState {
     }
 
     pub(crate) fn graph_visible(&self) -> bool {
-        if self.repo_filter.is_empty() {
+        if self.selected_repo().is_none() {
             self.all_graph
         } else {
             !self.hide_repo_graph
@@ -655,7 +656,7 @@ impl UiState {
     }
 
     pub(crate) fn toggle_graph(&mut self) {
-        if self.repo_filter.is_empty() {
+        if self.selected_repo().is_none() {
             self.all_graph = !self.all_graph;
         } else {
             self.hide_repo_graph = !self.hide_repo_graph;
@@ -663,22 +664,23 @@ impl UiState {
         self.focused_node = None;
     }
 
-    pub(crate) fn set_repo_filter(&mut self, repo: impl AsRef<str>) {
+    pub(crate) fn set_repo_filter(&mut self, next: RepoFilter) {
         self.focused_node = None;
         self.cancel_pull_confirm();
-        let next = repo.as_ref();
-        if self.repo_filter != next {
-            next.clone_into(&mut self.repo_filter);
-            self.sync_events_scope();
-        }
+        self.repo_filter = next;
+        self.sync_events_scope();
+    }
+
+    pub(crate) fn select_repo(&mut self, repo: impl Into<String>) {
+        self.set_repo_filter(RepoFilter::One(repo.into()));
     }
 
     pub(crate) fn clear_repo_filter(&mut self) {
-        self.set_repo_filter("");
+        self.set_repo_filter(RepoFilter::default());
     }
 
     pub(crate) fn event_scope(&self) -> EventScope {
-        EventScope::new(&self.repo_filter, self.event_filter.label(), &self.search)
+        EventScope::new(self.repo_view(), self.event_filter.label(), &self.search)
     }
 
     pub(crate) fn sync_events_scope(&mut self) -> bool {
@@ -732,11 +734,12 @@ impl UiState {
     }
 
     fn baseline_fallback_limit_for_active_filter(&self) -> usize {
-        let all_repos = self.repo_filter.is_empty();
-        let (retained, known) = if all_repos {
+        let (retained, known) = if self.selected_repo().is_none() {
             (self.board.snapshot.events.len(), self.all_repos_events_fallback_limit)
         } else {
-            (self.events_for_active_repo().len(), 0)
+            let scope = EventScope::new(self.repo_view(), EventFilter::All.label(), "");
+            let retained = merge_events(&self.live_events_in(&scope), &self.repo_older_events);
+            (retained.len(), 0)
         };
         known.max(if retained > DEFAULT_EVENTS_LIMIT { retained } else { 0 })
     }
@@ -832,20 +835,8 @@ impl UiState {
         events.filter(|ev| scope.matches(ev)).cloned().collect()
     }
 
-    pub(crate) fn active_repo(&self) -> Option<&str> {
-        (!self.repo_filter.is_empty()).then_some(self.repo_filter.as_str())
-    }
-
-    pub(crate) fn events_for_active_repo(&self) -> Vec<EventRecord> {
-        if self.repo_filter.is_empty() {
-            return self.board.snapshot.events.clone();
-        }
-        let live = self.live_events_in(&EventScope::new(&self.repo_filter, EventFilter::All.label(), ""));
-        if self.repo_older_events.is_empty() {
-            live
-        } else {
-            merge_events(&live, &self.repo_older_events)
-        }
+    pub(crate) fn selected_repo(&self) -> Option<&str> {
+        self.repo_filter.repo()
     }
 
     pub(crate) fn events_in_view(&self) -> Vec<EventRecord> {
@@ -1300,7 +1291,7 @@ impl UiState {
 
     pub(crate) fn default_repo(&self) -> Option<String> {
         let repos = self.known_repos();
-        let selected = repos.iter().find(|r| r.name == self.repo_filter);
+        let selected = repos.iter().find(|r| Some(r.name.as_str()) == self.selected_repo());
         selected.or(repos.first()).map(|r| r.name.clone())
     }
 
@@ -1646,7 +1637,7 @@ impl UiState {
             self.dismiss();
             return;
         }
-        self.set_repo_filter(repo);
+        self.select_repo(repo);
         self.queue_filter = QueueFilter::All;
         self.select_tab(Tab::Queue);
     }
@@ -1954,8 +1945,9 @@ impl UiState {
             Ok(page) => (page, None),
             Err(err) => (Vec::new(), Some(err)),
         };
+        let filter = repo.map_or(RepoFilter::All, |name| RepoFilter::One(name.to_owned()));
         self.apply_older_events_response(OlderEventsResponse {
-            scope: EventScope::new(repo.unwrap_or_default(), EventFilter::All.label(), ""),
+            scope: EventScope::new(filter.view(&self.board.snapshot), EventFilter::All.label(), ""),
             before_seq,
             history_gen: self.board.events_history_gen,
             stale: false,

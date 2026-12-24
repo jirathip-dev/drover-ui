@@ -182,10 +182,12 @@ fn spike_requires_explicit_opt_in() {
 #[test]
 fn rail_follows_visible_rows_across_headers_and_ignores_hidden_and_completed_issues() -> Result<(), Box<dyn Error>> {
     use drover_presentation::rails::{self, QueueLine};
+    use drover_presentation::repos::RepoFilter;
     let s = board()?;
     let edges = fleet::edges(&s, "");
+    let atlas = RepoFilter::One("atlas".into()).view(&s);
     let render = |only, fold| {
-        let list = rails::lines(&s, "atlas", "", only, true, |_| fold);
+        let list = rails::lines(&s, &atlas, "", only, true, |_| fold);
         let keys = list.iter().map(QueueLine::key).collect::<Vec<_>>();
         let plan = rails::layout(&keys, &edges, Some("atlas#1"), false);
         keys.into_iter().zip(plan).collect::<Vec<_>>()

@@ -30,6 +30,7 @@ internal struct EventsView: View {
                     RepoPicker(model: model)
                     BoardSearch(model: model, prompt: "Search events")
                 }.padding(.horizontal, Metrics.sheet)
+                HiddenRepos(model: model).padding(.horizontal, Metrics.sheet)
 
                 if !events.isEmpty {
                     let early = events[max(0, events.count - 10)].seq
@@ -44,7 +45,7 @@ internal struct EventsView: View {
                     ProgressView("Loading older events…")
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 28)
-                } else {
+                } else if model.repoView.notice()?.noneActive != true {
                     EmptyStateCard(
                         icon: "text.alignleft",
                         title: "No matching events",

@@ -43,7 +43,7 @@ fn row(a: App, s: &BoardSnapshot, l: &LaneInfo, r: fleet::LaneRow) -> AnyView {
     }.into_any()
 }
 fn content(a: App, s: &BoardSnapshot) -> AnyView {
-    let filter = a.repo.get();
+    let view = a.repo_view(s);
     let search = a.query.get();
     let sorted = model::group_lanes(&s.lanes, &s.queue, &s.asks);
     let fresh = a.recent();
@@ -57,7 +57,7 @@ fn content(a: App, s: &BoardSnapshot) -> AnyView {
     .filter_map(|(group, lanes)| {
         let rows = lanes
             .into_iter()
-            .filter(|l| filter.is_empty() || l.repo.as_ref() == Some(&filter))
+            .filter(|l| view.shows(l.repo.as_deref().unwrap_or_default()))
             .filter_map(|l| {
                 let r = fleet::lane_row(s, l, fresh);
                 let named = [&l.name, &r.title, &r.reference, &l.state];
@@ -67,7 +67,10 @@ fn content(a: App, s: &BoardSnapshot) -> AnyView {
             .collect::<Vec<_>>();
         section(view! {<h2>{group.label()}" · "{rows.len()}</h2>}, rows)
     })
-    .collect();
+    .collect::<Vec<_>>();
+    if views.is_empty() && view.none_active() {
+        return ().into_any();
+    }
     rows_or(views, "No matching lanes")
 }
 pub(super) fn page(a: App) -> impl IntoView {

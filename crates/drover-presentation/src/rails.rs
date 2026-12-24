@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use super::board::{
     QueueSegment, RankedQueueEntry, epic_progress, epic_progress_label, group_queue_segments, partition_queue_sections,
 };
-use super::{Tone, fleet::Edge, queue_key};
+use super::{Tone, fleet::Edge, queue_key, repos::RepoView};
 use drover_protocol::BoardSnapshot;
 
 /// A section or collapsed epic consumes vertical space but cannot be an endpoint.
@@ -28,7 +28,7 @@ impl QueueLine<'_> {
 
 pub fn lines<'a>(
     board: &'a BoardSnapshot,
-    repo: &str,
+    view: &RepoView,
     query: &str,
     only_queued: bool,
     group: bool,
@@ -39,7 +39,7 @@ pub fn lines<'a>(
         .iter()
         .map(|i| (queue_key(&i.repo, i.number), i.labels.as_slice()))
         .collect::<HashMap<_, _>>();
-    let (active, queued) = partition_queue_sections(&board.queue, &labels, repo, query);
+    let (active, queued) = partition_queue_sections(&board.queue, &labels, view, query);
     let progress = if group {
         epic_progress(&board.issues, &board.closed_epic_issues, &board.queue)
     } else {

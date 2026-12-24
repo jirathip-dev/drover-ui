@@ -1,5 +1,6 @@
 use drover_client::{FleetIssue, QueueEntry, RecentDoneItem, icons::Icon};
 use drover_presentation::rails::{self, QueueLine};
+use drover_presentation::repos::{RepoFilter, RepoView};
 use drover_presentation::{fleet, work};
 use gpui::prelude::*;
 use gpui::{AnyElement, Div, Stateful, div, px};
@@ -15,6 +16,7 @@ impl Ui<'_> {
     pub(super) fn queue_tab(self, compact: bool) -> Div {
         let body = col(8.0)
             .child(self.queue_header(compact))
+            .children(self.hidden_repos())
             .child(self.queue_sections(compact));
         if self.s.queue_filter != QueueFilter::All {
             return body;
@@ -81,12 +83,13 @@ impl Ui<'_> {
                     app.persist_prefs();
                 }),
             );
+        let drive = format!("Drive now · {}", self.s.repo_filter.action_scope());
         let actions = wrap_row(8.)
             .child(self.btn("q-backlog-btn", "Backlog", Tone::Accent, |app, _| {
                 app.open_backlog_sheet();
             }))
-            .child(self.btn("q-drive", "Drive now", Tone::Ok, |app, _| {
-                let repo = app.ui.active_repo().map(str::to_owned);
+            .child(self.btn("q-drive", drive, Tone::Ok, |app, _| {
+                let repo = app.ui.selected_repo().map(str::to_owned);
                 app.drive(repo);
             }));
         col(12.).child(options).child(self.selected_repo()).child(actions)
@@ -94,7 +97,7 @@ impl Ui<'_> {
 
     fn selected_repo(self) -> Div {
         let r = wrap_row(6.);
-        let Some(selected) = self.s.active_repo().map(str::to_owned) else {
+        let Some(selected) = self.s.selected_repo().map(str::to_owned) else {
             return r;
         };
         let current = self.s.known_repos().iter().find(|repo| repo.name == selected);
@@ -154,7 +157,15 @@ impl Ui<'_> {
 
     fn more_stats(self) -> Div {
         let s = self.snap();
-        let done = recent_done_items(&s.recent_done, s.status.as_ref(), &s.events, "", "", 168, self.now);
+        let done = recent_done_items(
+            &s.recent_done,
+            s.status.as_ref(),
+            &s.events,
+            &RepoView::default(),
+            "",
+            168,
+            self.now,
+        );
         let stats = s.stats.as_ref();
         let spark = stats
             .map(|v| v.merged_daily.clone())
@@ -188,23 +199,38 @@ impl Ui<'_> {
     }
 
     pub(super) fn repo_filters(self) -> Div {
-        let label = format!("{} ▾", self.s.active_repo().unwrap_or("All repos"));
+        let label = format!("{} ▾", self.s.repo_filter.label());
         let picker = self.btn("show-repos", label, None, |app, _| {
             app.ui.open_sheet(ActiveSheet::Fleets);
         });
         row(4.).child(picker.aria_label("Select repository"))
     }
 
+    pub(super) fn hidden_repos(self) -> Option<Div> {
+        let notice = self.s.repo_view().notice()?;
+        let line = wrap_row(8.).child(self.muted(notice.text, 12.)).child(self.btn(
+            "show-all-repos",
+            notice.action,
+            Tone::Accent,
+            |app, _| {
+                app.ui.set_repo_filter(RepoFilter::All);
+            },
+        ));
+        Some(line.when(notice.none_active, |line| line.w_full().justify_center().py(px(24.))))
+    }
+
     fn queue_sections(self, compact: bool) -> Div {
-        let (s, snap) = (self.s, self.snap());
+        let (s, snap, view) = (self.s, self.snap(), self.s.repo_view());
         let queued = s.queue_filter == QueueFilter::Queued;
-        let lines = rails::lines(snap, &s.repo_filter, &s.search, queued, s.prefs.epic_group, |slug| {
+        let lines = rails::lines(snap, &view, &s.search, queued, s.prefs.epic_group, |slug| {
             s.epic_collapsed.contains(slug)
         });
         if lines.is_empty() {
-            return col(0.).child(self.empty("No matching queue items"));
+            return col(0.).children((!view.none_active()).then(|| self.empty("No matching queue items")));
         }
-        let edges = s.graph_visible().then(|| fleet::edges(snap, &s.repo_filter));
+        let edges = s
+            .graph_visible()
+            .then(|| fleet::edges(snap, view.repo().unwrap_or_default()));
         let keys = lines.iter().map(QueueLine::key).collect::<Vec<_>>();
         let plan = rails::layout(&keys, &edges.unwrap_or_default(), s.focused_node.as_deref(), compact);
         let rows = lines.into_iter().zip(keys).zip(plan).enumerate();
@@ -302,7 +328,7 @@ impl Ui<'_> {
             &snap.recent_done,
             snap.status.as_ref(),
             &snap.events,
-            &self.s.repo_filter,
+            &self.s.repo_view(),
             &self.s.search,
             hours,
             self.now,
@@ -383,10 +409,10 @@ impl Ui<'_> {
         let snap = self.snap();
         let queued: HashSet<String> = snap.queue.iter().map(|q| queue_key(&q.repo, q.issue)).collect();
         let query = self.s.search.trim().to_ascii_lowercase();
+        let view = self.s.repo_view();
         let shown = |it: &&FleetIssue| {
-            !it.paused
-                && !queued.contains(&queue_key(&it.repo, it.number))
-                && self.s.shows_repo(&it.repo)
+            !queued.contains(&queue_key(&it.repo, it.number))
+                && view.shows(&it.repo)
                 && format!("{}#{} {} {}", it.repo, it.number, it.title, it.labels.join(" "))
                     .to_ascii_lowercase()
                     .contains(&query)

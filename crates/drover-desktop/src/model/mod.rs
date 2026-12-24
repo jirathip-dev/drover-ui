@@ -15,6 +15,8 @@ mod events_tests;
 #[cfg(test)]
 mod menubar_tests;
 #[cfg(test)]
+mod repo_filter_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod toast_tests;

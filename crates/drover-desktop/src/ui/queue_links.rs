@@ -70,9 +70,10 @@ impl Ui<'_> {
 
     pub(super) fn pulls(self) -> Option<Div> {
         let needle = self.s.search.trim().to_lowercase();
+        let view = self.s.repo_view();
         let mut rows = fleet::pull_rows(self.snap());
         rows.retain(|pr| {
-            self.s.shows_repo(&pr.repo)
+            view.shows(&pr.repo)
                 && format!("{} #{} {} {}", pr.repo, pr.number, pr.title, pr.branch)
                     .to_lowercase()
                     .contains(&needle)

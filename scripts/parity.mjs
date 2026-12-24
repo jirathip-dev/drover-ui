@@ -38,6 +38,14 @@ export function checkAdapters(read = source) {
       assert(clients.get(dir).includes(use),dir+" toasts must use "+use);
     }
   }
+  for (const [dir, uses] of [[web, ["RepoFilter::Active", "RepoFilter::All", "repo_view(s).notice()", ".action_scope()"]],
+                             [desktop, ["RepoFilter::Active", "RepoFilter::All", "repo_view().notice()", ".action_scope()"]],
+                             [ffi, ["RepoView::new(", ".action_scope()"]]]) {
+    for (const use of uses) assert(clients.get(dir).includes(use),dir+" repo filter must use "+use);
+  }
+  assert.equal(model.match(/view\.shows\(repo: /g)?.length,4,"Swift tabs must use the shared repo filter");
+  assert.match(model,/FfiRepoView\(filter: repoFilter,/,"Swift must resolve the shared repo filter");
+  assert.equal(swift.match(/HiddenRepos\(model: model\)/g)?.length,3,"Swift tabs must say how many repos are hidden");
   for (const use of ["toastTimeoutMs(", "toastClearsOnRecovery(", "cause: .boardRead"]) {
     assert(model.includes(use),"Swift toasts must use "+use);
   }

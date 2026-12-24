@@ -8,6 +8,7 @@ pub mod events;
 pub mod links;
 pub mod presentation;
 pub mod push;
+pub mod repos;
 pub mod sse;
 pub mod stream;
 pub mod toast;

@@ -20,12 +20,12 @@ fn matches(lane: &LaneInfo, item: &LaneRow, needle: &str) -> bool {
 
 impl Ui<'_> {
     pub(super) fn lanes_tab(self) -> Div {
-        let snap = self.snap();
+        let (snap, view) = (self.snap(), self.s.repo_view());
         let query = self.s.search.trim().to_lowercase();
         let lanes = snap
             .lanes
             .iter()
-            .filter(|l| self.s.repo_filter.is_empty() || l.repo.as_ref() == Some(&self.s.repo_filter))
+            .filter(|l| view.shows(l.repo.as_deref().unwrap_or_default()))
             .map(|l| (l, fleet::lane_row(snap, l, self.app.fresh())))
             .filter(|(l, r)| matches(l, r, &query))
             .collect::<Vec<_>>();
@@ -36,7 +36,8 @@ impl Ui<'_> {
         let groups = [LaneGroup::Needs, LaneGroup::Working, LaneGroup::Gate, LaneGroup::Recent];
         col(fleet::INLINE_SPACE)
             .child(filters)
-            .children(lanes.is_empty().then(|| self.empty("No matching lanes")))
+            .children(self.hidden_repos())
+            .children((lanes.is_empty() && !view.none_active()).then(|| self.empty("No matching lanes")))
             .children(groups.into_iter().filter_map(|group| {
                 let rows = lanes.iter().filter(|(_, item)| item.group == group);
                 let count = rows.clone().count();

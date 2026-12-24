@@ -1,4 +1,5 @@
 use drover_client::JobInfo;
+use drover_presentation::repos::RepoFilter;
 use drover_presentation::{fleet, work};
 use gpui::prelude::*;
 use gpui::{Div, Stateful};
@@ -68,7 +69,7 @@ impl Ui<'_> {
                 });
                 !group.jobs.is_empty()
             });
-            selected.extend(groups.extract_if(.., |g| g.repo == self.s.repo_filter));
+            selected.extend(groups.extract_if(.., |g| Some(g.repo.as_str()) == self.s.selected_repo()));
         }
         body.children(selected.iter().chain(&active).map(|group| self.job_group(group)))
             .children((!paused.is_empty()).then(|| self.paused_jobs(&paused)))
@@ -77,9 +78,14 @@ impl Ui<'_> {
     fn fleet_op(self, op_id: &'static str, label: &'static str) -> Stateful<Div> {
         let busy = self.s.ops_busy.contains(op_id) || (op_id == "drive" && self.s.drive_busy);
         let confirm = self.s.confirm_op == Some(op_id);
-        let scope = self.s.active_repo().filter(|_| op_id != "housekeep").map(str::to_owned);
+        let narrow = if op_id == "housekeep" {
+            &RepoFilter::All
+        } else {
+            &self.s.repo_filter
+        };
+        let scope = narrow.repo().map(str::to_owned);
         let text = if confirm {
-            format!("Confirm {label} · {}", scope.as_deref().unwrap_or("all repos"))
+            format!("Confirm {label} · {}", narrow.action_scope())
         } else if busy {
             format!("{label}…")
         } else {

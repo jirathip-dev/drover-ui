@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use drover_client::{BoardSnapshot, BoardState, ClientError, ConnectionState, DroverClient, LiveStream, ReducerAction};
 use drover_presentation::forge::{self, ForgeItem};
+use drover_presentation::repos::{RepoFilter, RepoView};
 use drover_presentation::toast::{ToastCause, ToastSlot};
 use drover_presentation::{self as fmt, Tone, board as model, fleet};
 use leptos::{ev, leptos_dom::helpers::IntervalHandle, prelude::*, task::spawn_local};
@@ -56,7 +57,7 @@ struct AppState {
     drafts: RwSignal<BTreeMap<String, String>>,
     board: RwSignal<BoardState>,
     tab: RwSignal<Tab>,
-    repo: RwSignal<String>,
+    repo: RwSignal<RepoFilter>,
     query: RwSignal<String>,
     sheets: RwSignal<Vec<Sheet>>,
     notice: RwSignal<ToastSlot>,
@@ -259,6 +260,12 @@ impl AppState {
     fn read_untracked<T>(&self, f: impl FnOnce(&BoardSnapshot) -> T) -> T {
         self.board.with_untracked(|state| f(&state.snapshot))
     }
+    fn repo_view(&self, s: &BoardSnapshot) -> RepoView {
+        self.repo.with(|filter| filter.view(s))
+    }
+    fn selected_repo(&self) -> String {
+        self.repo.with_untracked(|v| v.repo().unwrap_or_default().to_owned())
+    }
     fn generation(&self) -> u64 {
         self.board.with_untracked(|b| b.events_history_gen)
     }
@@ -421,9 +428,9 @@ impl AppState {
             }
         });
     }
-    fn select_repo(&'static self, name: &str) {
+    fn select_repo(&'static self, filter: RepoFilter) {
         if self.can_leave() {
-            self.repo.set(name.to_owned());
+            self.repo.set(filter);
             self.query.set(String::new());
             self.close();
         }
@@ -509,19 +516,21 @@ fn search(a: App) -> impl IntoView {
 }
 
 fn filters(a: App) -> impl IntoView {
-    let name = move || {
-        a.repo.with(|v| {
-            if v.is_empty() {
-                "All repos".to_owned()
-            } else {
-                v.clone()
-            }
-        })
-    };
+    let name = move || a.repo.with(|filter| filter.label().to_owned());
     view! {<button class="repo-select" on:click=move|_|a.show(Sheet::Repos)
         aria-label=move||format!("Select repository · {}",name())>
         <span>{name}</span>" ▾"
     </button>}
+}
+
+fn hidden_repos(a: App) -> impl IntoView {
+    let notice = Memo::new(move |_| a.read(|s| a.repo_view(s).notice()));
+    move || {
+        notice.get().map(|hidden| {
+            view! {<p class="hidden-repos" class:empty=hidden.none_active>{hidden.text}" · "
+            <button class="link" on:click=move|_|a.repo.set(RepoFilter::All)>{hidden.action}</button></p>}
+        })
+    }
 }
 
 fn readiness(a: App) -> impl IntoView {
@@ -592,6 +601,7 @@ pub fn app() -> impl IntoView {
             <div class="searchbar">{filters(a)}{search(a)}
                 {(a.tab.get()==Tab::Lanes).then(||view!{<button on:click=move|_|ops::drive(a)>"Drive now"</button>})}
             </div>
+            {hidden_repos(a)}
         })}
         {move||match a.tab.get(){Tab::Queue=>queue::page(a).into_any(),Tab::Events=>events::page(a).into_any(),Tab::Lanes=>lanes::page(a).into_any()}}
         </main>

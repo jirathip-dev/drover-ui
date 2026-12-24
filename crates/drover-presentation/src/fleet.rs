@@ -1,4 +1,5 @@
 use super::board::{self, LaneGroup, classify_lane, is_active, pick_queue_entry};
+use super::repos::RepoView;
 use super::work::{self, Phase};
 use super::{Tone, filled, fmt_bytes, fmt_tok_s, in_repo, queue_key};
 use drover_protocol::icons::{self, Icon};
@@ -13,13 +14,15 @@ pub const INLINE_SPACE: f32 = 8.0;
 pub const ROW_SPACE: f32 = 12.0;
 pub const SHEET_SPACE: f32 = 16.0;
 
+pub(super) const REPO_PAUSED: &str = "Repo paused";
+
 pub const SUMMARY_LABELS: [&str; 4] = ["Live lanes", "Needs you", "Queued", "Merged · 24h"];
 
 pub(super) fn repos(s: &BoardSnapshot) -> impl Iterator<Item = &RepoStatus> {
     s.status.iter().flat_map(|status| &status.repos)
 }
 
-fn repo_paused(s: &BoardSnapshot, repo: &str) -> bool {
+pub(super) fn repo_paused(s: &BoardSnapshot, repo: &str) -> bool {
     repos(s).any(|r| r.name == repo && r.paused)
 }
 
@@ -54,7 +57,9 @@ pub fn summary(s: &BoardSnapshot) -> [usize; 4] {
     let (queued, merged) = s.stats.as_ref().map_or_else(
         || {
             let waiting = |q: &&QueueEntry| q.stage == IssueStage::Queued && q.lane.is_none();
-            let done = board::recent_done_items(&s.recent_done, s.status.as_ref(), &s.events, "", "", 24, s.fetched_at);
+            let all = RepoView::default();
+            let done =
+                board::recent_done_items(&s.recent_done, s.status.as_ref(), &s.events, &all, "", 24, s.fetched_at);
             (s.queue.iter().filter(waiting).count(), done.len())
         },
         |stats| (stats.queued, stats.done_today),
@@ -294,7 +299,11 @@ pub fn lane_row(s: &BoardSnapshot, lane: &LaneInfo, fresh: bool) -> LaneRow {
             && matches!(lane.state.as_str(), "running" | "working")
             && q.is_none_or(|entry| is_active(entry) && entry.stage != IssueStage::Parked),
         reason,
-        details: lane_details(lane, q),
+        details: {
+            let paused = lane.repo.as_deref().is_some_and(|r| repo_paused(s, r));
+            let mark = paused.then(|| LaneField::new(REPO_PAUSED.into(), Tone::Warn, None));
+            mark.into_iter().chain(lane_details(lane, q)).collect()
+        },
     }
 }
 

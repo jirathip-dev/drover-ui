@@ -92,7 +92,7 @@ impl OlderEvents {
 pub(super) fn page(a: App) -> impl IntoView {
     let filter = RwSignal::new(EventFilter::All);
     let chip = |group: EventFilter| pressed(group.label(), move || filter.get() == group, move || filter.set(group));
-    let scope = Memo::new(move |_| EventScope::new(&a.repo.get(), filter.get().label(), &a.query.get()));
+    let scope = Memo::new(move |_| a.read(|s| EventScope::new(a.repo_view(s), filter.get().label(), &a.query.get())));
     Effect::new(move |_| a.older.update(|older| older.show(scope.get())));
     Effect::new(move |_| {
         a.older.track();
@@ -110,6 +110,8 @@ pub(super) fn page(a: App) -> impl IntoView {
                 rows.iter().map(|e|row(a,e,s.fetched_at)).collect_view().into_any()
             }else if !current||older.busy||older.wants_more(s,0,false){
                 empty("Loading older events…")
+            }else if a.repo_view(s).none_active(){
+                ().into_any()
             }else{
                 empty("No matching events")
             }

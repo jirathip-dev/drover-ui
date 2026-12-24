@@ -16,6 +16,7 @@ internal struct QueueView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 filterRow.padding(.horizontal, Metrics.sheet)
+                HiddenRepos(model: model).padding(.horizontal, Metrics.sheet)
                 queueSection.padding(.horizontal, Metrics.sheet)
                 if !queuedOnly {
                     QueuePulls(model: model).padding(.horizontal, Metrics.sheet)
@@ -85,7 +86,7 @@ internal struct QueueView: View {
             if let name = model.selectedRepo, let repo = model.repoStatus(named: name) {
                 Button(repo.paused ? "Resume \(name)" : "Pause \(name)") { Task { await model.toggleRepoPause(repo) } }
             }
-            Button("Drive now", systemImage: "play") { Task { await model.drive(repo: model.selectedRepo) } }
+            Button("Drive now · \(model.actionScope)", systemImage: "play") { Task { await model.drive(repo: model.selectedRepo) } }
         } label: {
             Image(systemName: "slider.horizontal.3")
                 .frame(width: 44, height: 44)
@@ -103,12 +104,14 @@ internal struct QueueView: View {
             return !queuedOnly || !(model.presentation(for: entry)?.inProgress ?? (entry.stage != .queued))
         }
         if items.isEmpty {
-            EmptyStateCard(
-                icon: "checkmark.circle",
-                title: "Queue is clear",
-                subtitle: model.selectedRepo.map { "No queued issues in \($0). Open View → Backlog to enqueue work." }
-                    ?? "No active queued issues. Open View → Backlog or tap + to add work."
-            )
+            if model.repoView.notice()?.noneActive != true {
+                EmptyStateCard(
+                    icon: "checkmark.circle",
+                    title: "Queue is clear",
+                    subtitle: model.selectedRepo.map { "No queued issues in \($0). Open View → Backlog to enqueue work." }
+                        ?? "No active queued issues. Open View → Backlog or tap + to add work."
+                )
+            }
         } else if model.preferences.groupByRepo && model.selectedRepo == nil {
             let grouped = Dictionary(grouping: items, by: \.repo)
             let repoNames = grouped.keys.sorted()

@@ -24,7 +24,7 @@ impl DroverApp {
 
 impl Ui<'_> {
     pub(super) fn events_tab(self) -> Div {
-        let clear = self.s.active_repo().map(|repo| {
+        let clear = self.s.selected_repo().map(|repo| {
             self.chip("ev-clear-repo", format!("repo: {repo} ×"), true, |app, _| {
                 app.ui.clear_repo_filter();
             })
@@ -38,6 +38,7 @@ impl Ui<'_> {
         col(8.0)
             .child(between(8.0).child(self.bold("events", 14.0)).children(clear))
             .child(self.repo_filters())
+            .children(self.hidden_repos())
             .child(wrap_row(6.0).children(filters))
             .child(self.search("Search events, actors or output…"))
             .child(self.events_list())
@@ -49,6 +50,8 @@ impl Ui<'_> {
         if events.is_empty() {
             let text = if self.s.older_events_pending() {
                 "loading older events…"
+            } else if self.s.repo_view().none_active() {
+                return div();
             } else {
                 "no events match filter"
             };

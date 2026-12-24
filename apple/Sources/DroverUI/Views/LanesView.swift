@@ -12,7 +12,7 @@ struct LanesView: View {
                     RepoPicker(model: model)
                     BoardSearch(model: model, prompt: "Filter lanes or models")
                     Menu {
-                        Button("Drive now", systemImage: "play") {
+                        Button("Drive now · \(model.actionScope)", systemImage: "play") {
                             Task { await model.drive(repo: model.selectedRepo) }
                         }
                         Button("Setup", systemImage: "list.clipboard") { model.showSetup = true }
@@ -20,6 +20,7 @@ struct LanesView: View {
                         Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
                     }.accessibilityLabel("Lane actions")
                 }.padding(.horizontal, Metrics.sheet)
+                HiddenRepos(model: model).padding(.horizontal, Metrics.sheet)
                 laneSections
             }
             .padding(.bottom, 28)
@@ -34,9 +35,11 @@ struct LanesView: View {
             model.presentation(for: lane)?.section ?? (lane.isLive ? "working" : "recent")
         }
         if lanes.isEmpty {
-            EmptyStateCard(icon: "waveform.path.ecg", title: "No matching lanes",
-                           subtitle: "No active or recent lanes match these filters.")
-                .padding(.horizontal, Metrics.sheet)
+            if model.repoView.notice()?.noneActive != true {
+                EmptyStateCard(icon: "waveform.path.ecg", title: "No matching lanes",
+                               subtitle: "No active or recent lanes match these filters.")
+                    .padding(.horizontal, Metrics.sheet)
+            }
         } else {
             ForEach(["needs attention", "working", "at the gate", "recent"], id: \.self) { key in
                 if let rows = groups[key] {

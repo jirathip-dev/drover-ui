@@ -4,6 +4,7 @@ use super::{
 };
 use drover_client::{AccountInfo, JobInfo, OpsRepoRequest, StatusSnapshot};
 use drover_presentation::ops as jobs;
+use drover_presentation::repos::RepoFilter;
 use leptos::prelude::*;
 
 pub(super) fn spark(values: &[f64]) -> AnyView {
@@ -147,10 +148,17 @@ const ACTIONS: [(&str, &str); 5] = [
     ("Mirror watch", "Check for drift and pull remote updates"),
     ("Run due jobs", "Start scheduled jobs that are due"),
 ];
+fn scope(a: App, label: &str) -> RepoFilter {
+    if label == "Housekeep" {
+        RepoFilter::All
+    } else {
+        a.repo.get_untracked()
+    }
+}
 fn run_op(a: App, label: &'static str, summary: &'static str) {
-    let selected = a.repo.get_untracked();
-    let repo = (!selected.is_empty() && label != "Housekeep").then_some(selected);
-    let target = repo.as_deref().unwrap_or("the entire fleet");
+    let scope = scope(a, label);
+    let repo = scope.repo().map(str::to_owned);
+    let target = scope.action_scope();
     if a.request.get_untracked() || !confirm(&format!("{label} for {target}? {summary}.")) {
         return;
     }
@@ -261,7 +269,7 @@ fn list(a: App, s: &BoardSnapshot) -> AnyView {
     let Some(items) = s.jobs.as_ref() else {
         return empty("Scheduled jobs unavailable");
     };
-    let repo = a.repo.get();
+    let filter = a.repo.get();
     let query = a.jobs_query.get();
     let repos = s.status.as_ref().map_or(&[][..], |v| v.repos.as_slice());
     let now = a.clock.get();
@@ -269,7 +277,7 @@ fn list(a: App, s: &BoardSnapshot) -> AnyView {
         .jobs
         .with(|keys| jobs::group_jobs_by_repo(items, repos, &s.lanes, keys, now));
     let mut ordered = active.into_iter().chain(paused).collect::<Vec<_>>();
-    ordered.sort_by_key(|g| g.repo != repo);
+    ordered.sort_by_key(|g| Some(g.repo.as_str()) != filter.repo());
     let groups = ordered.into_iter().filter_map(|g| {
         let rows = g
             .jobs
@@ -285,14 +293,13 @@ fn list(a: App, s: &BoardSnapshot) -> AnyView {
 }
 pub(super) fn page(a: App) -> impl IntoView {
     let query = a.jobs_query;
-    let scope = a.repo.get_untracked();
     view! {
         <input type="search" aria-label="Filter jobs" placeholder="Filter jobs or repositories" prop:value=move||query.get() on:input=move|e|query.set(event_target_value(&e))/>
         {move||a.read(|s|s.jobs_error.clone().map(|v|view!{<p role="alert" class="warn">{v}</p>}))}
         {move||a.read(|s|list(a,s))}
         <details class="fleet-actions"><summary>"Fleet actions"</summary>
         <div class="ops">{ACTIONS.into_iter().map(|(label,summary)| {
-            let target = if label=="Housekeep" || scope.is_empty() { "All repos" } else { &scope };
+            let scope=scope(a,label);let target=scope.action_scope();
             view!{
             <button on:click=move|_|run_op(a,label,summary) disabled=move||a.request.get()>
                 <strong>{label}</strong><small>{format!("{target} · {summary}")}</small></button>

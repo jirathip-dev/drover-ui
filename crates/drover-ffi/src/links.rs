@@ -45,7 +45,7 @@ fn lane_info(l: FfiLaneInfo) -> LaneInfo {
     }
 }
 
-fn lane_infos(lanes: Vec<FfiLaneInfo>) -> Vec<LaneInfo> {
+pub(crate) fn lane_infos(lanes: Vec<FfiLaneInfo>) -> Vec<LaneInfo> {
     lanes.into_iter().map(lane_info).collect()
 }
 

@@ -1,6 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
+use super::repos::RepoView;
 use super::{Tone, epic_of, filled, fleet, in_repo, number, queue_key, text};
 use drover_protocol::{
     AskRecord, EventRecord, FleetIssue, HostIssue, IssueStage, LaneInfo, QueueEntry, RecentDoneItem, StatusSnapshot,
@@ -184,7 +185,7 @@ pub fn recent_done_items(
     recent_done: &[RecentDoneItem],
     status: Option<&StatusSnapshot>,
     events: &[EventRecord],
-    repo_filter: &str,
+    view: &RepoView,
     search: &str,
     hours: u64,
     now_sec: i64,
@@ -205,7 +206,7 @@ pub fn recent_done_items(
         .filter(|(key, it)| {
             let (title, sha) = (it.title.as_deref(), it.merge_sha.as_deref());
             let haystack = format!("{key} {} {}", title.unwrap_or_default(), sha.unwrap_or_default());
-            in_repo(repo_filter, &it.repo) && haystack.to_ascii_lowercase().contains(&query)
+            view.shows(&it.repo) && haystack.to_ascii_lowercase().contains(&query)
         })
         .map(|(_, it)| it)
         .collect();
@@ -677,14 +678,14 @@ pub fn queue_ranks(queue: &[QueueEntry], repo_filter: &str) -> HashMap<String, u
 pub fn partition_queue_sections<'a>(
     queue: &'a [QueueEntry],
     labels_by_key: &HashMap<String, &[String], impl std::hash::BuildHasher>,
-    repo_filter: &str,
+    view: &RepoView,
     search: &str,
 ) -> (Vec<RankedQueueEntry<'a>>, Vec<RankedQueueEntry<'a>>) {
-    let ranks = queue_ranks(queue, repo_filter);
+    let ranks = queue_ranks(queue, view.repo().unwrap_or_default());
     let query = search.trim().to_lowercase();
     let mut active = Vec::new();
     let mut queued = Vec::new();
-    for entry in queue.iter().filter(|q| is_active(q) && in_repo(repo_filter, &q.repo)) {
+    for entry in queue.iter().filter(|q| is_active(q) && view.shows(&q.repo)) {
         let key = queue_key(&entry.repo, entry.issue);
         let labels = labels_by_key.get(&key).copied().unwrap_or_default();
         if !query.is_empty() && !queue_search_text(entry, labels).contains(&query) {
@@ -858,7 +859,7 @@ mod tests {
         let queue = [held, blocked];
         let labels: HashMap<String, &[String]> = HashMap::new();
         let found = |query: &str| {
-            let (active, queued) = partition_queue_sections(&queue, &labels, "", query);
+            let (active, queued) = partition_queue_sections(&queue, &labels, &RepoView::default(), query);
             active.iter().chain(&queued).map(|r| r.entry.issue).collect::<Vec<_>>()
         };
         assert_eq!(found("Held behind"), [7]);

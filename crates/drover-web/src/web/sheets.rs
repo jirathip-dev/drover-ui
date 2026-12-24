@@ -4,6 +4,7 @@ use super::{
     section, spawn_local, toast, tone,
 };
 use drover_client::{HostIssue, IssueCreateRequest, IssueStage, QueueAddRequest, QueueEntry};
+use drover_presentation::repos::RepoFilter;
 use leptos::prelude::*;
 mod issue;
 fn body(a: App, route: Sheet) -> (String, AnyView) {
@@ -64,19 +65,30 @@ pub(super) fn container(a: App) -> impl IntoView {
 fn filter(q: RwSignal<String>, label: &'static str) -> impl IntoView {
     view! {<input type="search" placeholder=label aria-label=label prop:value=move||q.get() on:input=move|e|q.set(event_target_value(&e))/>}
 }
+fn tick(picked: bool) -> Option<AnyView> {
+    picked.then(|| icon(Icon::Check).into_any())
+}
+fn repo_group(a: App, choice: RepoFilter) -> impl IntoView {
+    let label = choice.label().to_owned();
+    let current = choice.clone();
+    let picked = Memo::new(move |_| a.repo.with(|v| *v == current));
+    view! {<button class="link" aria-current=move||picked.get().then_some("true") on:click=move|_|a.select_repo(choice.clone())>
+    {label}{move||tick(picked.get())}</button>}
+}
 fn repositories(a: App) -> AnyView {
     let query = RwSignal::new(String::new());
     view!{{filter(query,"Filter repositories")}
-        <button class="link" on:click=move|_|a.select_repo("")>"All repos"</button>
+        <div class="actions">{repo_group(a,RepoFilter::Active)}{repo_group(a,RepoFilter::All)}</div>
         {move||a.read(|s|{
             let q=query.get();
             let group = |r:&drover_client::RepoStatus| if r.paused {"Paused"} else if fleet::has_work(s,r) {"Active"} else {"Idle"};
             let sections=["Active","Idle","Paused"].into_iter().filter_map(|label| {
                 let rows=s.status.iter().flat_map(|v|&v.repos).filter(|r|group(r)==label&&contains(&r.name,&q)).map(|r|{
-                    let name=r.name.clone();
+                    let choice=RepoFilter::One(r.name.clone());
+                    let picked=a.repo.with(|v|*v==choice);
                     let info=format!("{} queued · {} in flight · {} slots · {} asks · {} unlinked PRs",r.queued,r.in_flight,r.effective_cap,r.open_asks,r.external_prs.len());
-                    view!{<div class="split item"><button class="stretch" on:click=move|_|a.select_repo(&name)>
-                        <b>{icon(Icon::Repo)}{r.name.clone()}</b><small>{info}</small></button>{ops::pause(a,&r.name,r.paused)}</div>}.into_any()
+                    view!{<div class="split item"><button class="stretch" aria-current=picked.then_some("true") on:click=move|_|a.select_repo(choice.clone())>
+                        <b>{icon(Icon::Repo)}{r.name.clone()}{tick(picked)}</b><small>{info}</small></button>{ops::pause(a,&r.name,r.paused)}</div>}.into_any()
                 }).collect();
                 section(view!{<h3>{label}</h3>},rows)
             }).collect();
@@ -115,14 +127,14 @@ fn choose_repo(a: App, selected: RwSignal<String>) -> AnyView {
     </select></label>}.into_any()
 }
 fn new_issue(a: App) -> AnyView {
-    let repo = RwSignal::new(a.repo.get_untracked());
+    let repo = RwSignal::new(a.selected_repo());
     let title = RwSignal::new(String::new());
     let body = RwSignal::new(String::new());
     let labels = RwSignal::new(String::new());
     let enqueue = RwSignal::new(false);
     Effect::new(move |_| {
         a.dirty.set(
-            repo.get() != a.repo.get_untracked()
+            repo.get() != a.selected_repo()
                 || enqueue.get()
                 || [title, body, labels].iter().any(|s| !s.with(String::is_empty)),
         );
@@ -148,7 +160,7 @@ fn enqueue(a: App, repo: String, issue: u64, close: bool, spike: bool) {
 }
 fn backlog(a: App) -> AnyView {
     let spike = RwSignal::new(false);
-    let repo = RwSignal::new(a.repo.get_untracked());
+    let repo = RwSignal::new(a.selected_repo());
     let query = RwSignal::new(String::new());
     let data = RwSignal::new(None::<Result<Vec<HostIssue>, String>>);
     let retry = RwSignal::new(0u32);

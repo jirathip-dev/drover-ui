@@ -266,15 +266,35 @@ struct RepoPicker: View {
             presented = true
         } label: {
             HStack(spacing: 4) {
-                Text(model.selectedRepo ?? "All repos").lineLimit(1).truncationMode(.tail)
+                Text(repoFilterLabel(filter: model.repoFilter)).lineLimit(1).truncationMode(.tail)
                 Image(systemName: "chevron.down").font(.caption2)
             }.font(.subheadline.weight(.medium))
                 .foregroundStyle(model.selectedRepo == nil ? look.palette.foreground : look.palette.link)
                 .frame(minHeight: 44)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Select repository · \(model.selectedRepo ?? "All repos")")
+        .accessibilityLabel("Select repository · \(repoFilterLabel(filter: model.repoFilter))")
         .boardSheet(isPresented: $presented, model: model) { Repositories(model: model).environment(\.look, look) }
+    }
+}
+
+/// Says how many paused repositories are hidden and switches to all of them. Stands in for the list when none is active.
+struct HiddenRepos: View {
+    @Environment(\.look) private var look
+    let model: BoardModel
+
+    var body: some View {
+        if let notice = model.repoView.notice() {
+            HStack(spacing: Metrics.inline) {
+                Text(notice.text).foregroundStyle(look.palette.mute)
+                Button(notice.action) { model.repoFilter = .all }
+                    .buttonStyle(.plain).foregroundStyle(look.palette.link)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .font(.footnote)
+            .frame(maxWidth: .infinity, alignment: notice.noneActive ? .center : .leading)
+            .padding(.vertical, notice.noneActive ? 24 : 0)
+        }
     }
 }
 
@@ -293,9 +313,8 @@ private struct Repositories: View {
         let repos = model.repos.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
         NavigationStack {
             List {
-                Button { model.selectedRepo = nil; dismiss() } label: {
-                    Label("All repos", systemImage: model.selectedRepo == nil ? "checkmark" : "square.stack")
-                }
+                choice(.active)
+                choice(.all)
                 section("Active", repos.filter { !$0.paused && active($0) })
                 section("Idle", repos.filter { !$0.paused && !active($0) })
                 section("Paused", repos.filter(\.paused))
@@ -307,13 +326,20 @@ private struct Repositories: View {
         }
     }
 
+    private func choice(_ filter: FfiRepoFilter) -> some View {
+        let picked = model.repoFilter == filter
+        return Button { model.repoFilter = filter; dismiss() } label: {
+            Label(repoFilterLabel(filter: filter), systemImage: picked ? "checkmark" : "square.stack")
+        }.accessibilityAddTraits(picked ? .isSelected : [])
+    }
+
     @ViewBuilder private func section(_ title: String, _ repos: [FfiRepoStatus]) -> some View {
         if !repos.isEmpty {
             Section(title) {
                 ForEach(repos) { repo in
                     HStack {
                         Button {
-                            model.selectedRepo = repo.name
+                            model.repoFilter = .one(repo.name)
                             dismiss()
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {

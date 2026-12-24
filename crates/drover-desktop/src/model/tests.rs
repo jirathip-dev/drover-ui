@@ -16,6 +16,7 @@ use drover_client::{
     FleetIssue, HostIssue, HostPr, IssueCreateRequest, IssueStage, JobInfo, JobMetric, LaneInfo, QueueEntry,
     RecentDoneItem, ReducerAction, RepoSetupSnapshot, RepoStatus, SetupGap, SetupSnapshot, UsageWindow,
 };
+use drover_presentation::repos::{RepoFilter, RepoView};
 use drover_presentation::{events::EventScope, fleet, transcript};
 use futures_util::stream;
 use serde_json::json;
@@ -350,7 +351,7 @@ fn done_and_backlog_helpers() {
         }],
         None,
         &[],
-        "",
+        &RepoView::default(),
         "wave",
         24,
         now,
@@ -694,7 +695,7 @@ fn desktop_backend_roundtrips_snapshot_and_commands_against_mock_server() {
 #[test]
 fn events_exhausted_clears_on_repo_filter_change_and_reconnect() {
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
-    ui.set_repo_filter("quiet-repo");
+    ui.select_repo("quiet-repo");
     assert!(ui.begin_load_older_events(100));
     ui.handle_older_events_loaded(Some("quiet-repo"), 50, true, false, Ok(Vec::new()));
     assert!(!ui.events_exhausted);
@@ -707,12 +708,12 @@ fn events_exhausted_clears_on_repo_filter_change_and_reconnect() {
     ui.clear_repo_filter();
     assert!(!ui.events_exhausted);
 
-    ui.set_repo_filter("repo-a");
+    ui.select_repo("repo-a");
     assert!(ui.begin_load_older_events(80));
     ui.handle_older_events_loaded(Some("repo-a"), 80, true, false, Ok(Vec::new()));
     assert!(ui.events_exhausted);
 
-    ui.set_repo_filter("repo-b");
+    ui.select_repo("repo-b");
     assert!(!ui.events_exhausted);
     assert!(ui.begin_load_older_events(60));
     ui.handle_older_events_loaded(Some("repo-a"), 60, true, false, Ok(Vec::new()));
@@ -1242,7 +1243,7 @@ fn active_input_clears_when_switching_or_closing_sheets_and_tabs() {
 
     ui.open_issue_sheet_for("drover-ui", 50);
     ui.active_input = Some(InputTarget::IssueBlockers);
-    ui.set_repo_filter("drover-ui");
+    ui.select_repo("drover-ui");
     ui.close_sheet();
     assert_eq!(ui.active_input, None);
 
@@ -1832,12 +1833,12 @@ fn repo_filtered_load_older_does_not_leave_holes_in_all_repos_logbook() {
         .await;
         ui.apply_board_update(initial);
 
-        ui.set_repo_filter("repo-a");
+        ui.select_repo("repo-a");
         let cursor = ui.oldest_events_seq().expect("cursor");
         assert_eq!(cursor, 97);
         assert!(ui.begin_load_older_events(cursor));
         backend.load_older_events(
-            EventScope::new("repo-a", "all", ""),
+            repo_scope("repo-a"),
             cursor,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -1845,7 +1846,7 @@ fn repo_filtered_load_older_does_not_leave_holes_in_all_repos_logbook() {
         );
         wait_for_older_events_page(&mut rx, &mut ui, "repo-a older events").await;
 
-        let filtered_seqs: Vec<i64> = ui.events_for_active_repo().iter().map(|e| e.seq).collect();
+        let filtered_seqs: Vec<i64> = ui.events_in_view().iter().map(|e| e.seq).collect();
         assert_eq!(filtered_seqs, vec![100, 98, 96, 94, 92]);
         let shared_seqs: Vec<i64> = ui.board.snapshot.events.iter().map(|e| e.seq).collect();
         assert_eq!(shared_seqs, vec![100, 99, 98, 97]);
@@ -1862,7 +1863,7 @@ fn repo_filtered_load_older_does_not_leave_holes_in_all_repos_logbook() {
         );
         wait_for_older_events_page(&mut rx, &mut ui, "all-repos older events").await;
 
-        let all_seqs: Vec<i64> = ui.events_for_active_repo().iter().map(|e| e.seq).collect();
+        let all_seqs: Vec<i64> = ui.events_in_view().iter().map(|e| e.seq).collect();
         assert_eq!(all_seqs, vec![100, 99, 98, 97, 96, 95, 94, 93, 92]);
     });
 }
@@ -2091,6 +2092,11 @@ fn ask_reply_input_remains_valid_and_prunes_on_overlay() {
     assert_eq!(ui.active_input, None);
 }
 
+fn repo_scope(repo: &str) -> EventScope {
+    let view = RepoFilter::One(repo.to_owned()).view(&BoardSnapshot::default());
+    EventScope::new(view, "all", "")
+}
+
 fn make_seq_event(seq: i64, repo: &str) -> EventRecord {
     EventRecord {
         seq,
@@ -2116,7 +2122,7 @@ fn rolling_2000_event_window_preserves_older_events_and_inflight_pagination() {
     };
 
     ui.apply_board_update(make_window(101, 2100));
-    ui.set_repo_filter("drover-ui");
+    ui.select_repo("drover-ui");
     assert_eq!(ui.oldest_events_seq(), Some(101));
 
     assert!(ui.begin_load_older_events(101));
@@ -2276,7 +2282,7 @@ fn repo_filtered_last_page_merges_events_before_marking_exhausted() {
     let mut board = BoardState::default();
     board.snapshot.events = vec![make_seq_event(100, "repo-a"), make_seq_event(99, "repo-b")];
     ui.apply_board_update(board);
-    ui.set_repo_filter("repo-a");
+    ui.select_repo("repo-a");
 
     assert!(ui.begin_load_older_events(99));
     ui.handle_older_events_loaded(
@@ -2290,7 +2296,7 @@ fn repo_filtered_last_page_merges_events_before_marking_exhausted() {
             make_seq_event(88, "repo-a"),
         ]),
     );
-    let seqs: Vec<i64> = ui.events_for_active_repo().iter().map(|ev| ev.seq).collect();
+    let seqs: Vec<i64> = ui.events_in_view().iter().map(|ev| ev.seq).collect();
     assert_eq!(seqs, vec![100, 90, 88]);
     assert!(ui.events_exhausted);
     assert!(!ui.events_cap_reached);
@@ -2304,7 +2310,7 @@ fn older_events_limit_is_configurable_and_distinguishes_cap_from_exhaustion() {
         ..Prefs::default()
     };
     let mut ui = UiState::new(prefs, LaunchOverrides::default(), None);
-    ui.set_repo_filter("repo-a");
+    ui.select_repo("repo-a");
     assert!(ui.begin_load_older_events(100));
     let page: Vec<EventRecord> = (91..=95).rev().map(|s| make_seq_event(s, "repo-a")).collect();
     ui.handle_older_events_loaded(Some("repo-a"), 100, false, false, Ok(page));
@@ -4264,7 +4270,7 @@ fn queue_grouping_preserves_first_occurrence_priority_and_ranks() {
     assert_eq!(ranks.get("r#10"), Some(&1));
     assert_eq!(ranks.get("r#15"), Some(&6));
 
-    let (active, queued) = partition_queue_sections(&queue, &labels_by_key, "", "");
+    let (active, queued) = partition_queue_sections(&queue, &labels_by_key, &RepoView::default(), "");
     assert_eq!(active.len(), 1);
     assert_eq!((active[0].entry.issue, active[0].rank), (9, None));
 
@@ -4292,7 +4298,7 @@ fn queue_grouping_preserves_first_occurrence_priority_and_ranks() {
         ]
     );
 
-    let (_, filtered) = partition_queue_sections(&queue, &labels_by_key, "", "alpha");
+    let (_, filtered) = partition_queue_sections(&queue, &labels_by_key, &RepoView::default(), "alpha");
     assert_eq!(
         filtered.iter().map(|i| (i.entry.issue, i.rank)).collect::<Vec<_>>(),
         vec![(13, Some(4)), (15, Some(6))]
@@ -4435,12 +4441,14 @@ fn with_quiet_stream(app: Router) -> Router {
 }
 
 pub(super) fn empty_quiet_board_router() -> Router {
+    quiet_board_router(&json!([]))
+}
+
+pub(super) fn quiet_board_router(repos: &serde_json::Value) -> Router {
+    let status = json!({"now": 1_700_000_000, "repos": repos});
     with_quiet_stream(
         Router::new()
-            .route(
-                "/api/v1/status",
-                get(|| async { axum::Json(json!({"now": 1_700_000_000, "repos": []})) }),
-            )
+            .route("/api/v1/status", get(|| async { axum::Json(status) }))
             .route("/api/v1/queue", get(|| async { axum::Json(json!([])) }))
             .route("/api/v1/lanes", get(|| async { axum::Json(json!([])) }))
             .route("/api/v1/asks", get(|| async { axum::Json(json!([])) }))
@@ -4815,20 +4823,20 @@ fn repo_filtered_load_older_events_falls_back_on_older_server_and_caps_at_500() 
     let (backend, mut rx, mut ui, seen_queries) = setup_older_server_ignoring_before_seq(&rt, 1_200);
 
     rt.block_on(async {
-        ui.set_repo_filter("repo-a");
-        assert_eq!(ui.events_for_active_repo().len(), 75);
+        ui.select_repo("repo-a");
+        assert_eq!(ui.events_in_view().len(), 75);
 
         let cursor = ui.oldest_events_seq().expect("cursor");
         assert!(ui.begin_load_older_events(cursor));
         backend.load_older_events(
-            EventScope::new("repo-a", "all", ""),
+            repo_scope("repo-a"),
             cursor,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
             ui.events_fallback_limit,
         );
         wait_for_older_events_page(&mut rx, &mut ui, "repo-a fallback page 1").await;
-        assert_eq!(ui.events_for_active_repo().len(), 300);
+        assert_eq!(ui.events_in_view().len(), 300);
         assert!(!ui.events_exhausted);
         assert_eq!(ui.events_fallback_limit, 300);
 
@@ -4836,14 +4844,14 @@ fn repo_filtered_load_older_events_falls_back_on_older_server_and_caps_at_500() 
             let next_cursor = ui.oldest_events_seq().expect("cursor");
             assert!(ui.begin_load_older_events(next_cursor));
             backend.load_older_events(
-                EventScope::new("repo-a", "all", ""),
+                repo_scope("repo-a"),
                 next_cursor,
                 ui.prefs.max_paginated_events,
                 ui.board.events_history_gen,
                 ui.events_fallback_limit,
             );
             wait_for_older_events_page(&mut rx, &mut ui, "repo-a fallback widen").await;
-            assert_eq!(ui.events_for_active_repo().len(), expected_len);
+            assert_eq!(ui.events_in_view().len(), expected_len);
             assert_eq!(ui.events_exhausted, expected_exhausted);
         }
         assert_eq!(
@@ -4882,7 +4890,7 @@ fn older_server_fallback_pagination_survives_repo_filter_round_trip() {
         assert_eq!(ui.events_fallback_limit, 300);
         assert!(!ui.events_exhausted);
 
-        ui.set_repo_filter("repo-a");
+        ui.select_repo("repo-a");
         assert_eq!(ui.events_fallback_limit, 0);
         ui.clear_repo_filter();
         assert_eq!(ui.events_fallback_limit, 300);
@@ -4903,8 +4911,8 @@ fn older_server_fallback_pagination_survives_repo_filter_round_trip() {
         assert!(ui.events_exhausted);
         assert_eq!(*seen_queries.lock().unwrap(), vec![(None, Some(450), None)]);
 
-        ui.set_repo_filter("repo-a");
-        assert_eq!(ui.events_for_active_repo().len(), 200);
+        ui.select_repo("repo-a");
+        assert_eq!(ui.events_in_view().len(), 200);
         assert_eq!(ui.events_fallback_limit, 200);
         assert_eq!(ui.effective_events_fallback_limit(), 200);
 
@@ -4962,7 +4970,7 @@ fn new_issue_form_mut(ui: &mut UiState) -> &mut NewIssueState {
 fn reconnect_clears_server_filters_and_selections() {
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
     ui.apply_board_update(board_with_repos(&["alpha", "shared"]));
-    ui.set_repo_filter("alpha");
+    ui.select_repo("alpha");
     ui.queue_filter = QueueFilter::Queued;
     ui.search = "old-search".to_owned();
     ui.event_filter = EventFilter::Merges;
@@ -4975,7 +4983,7 @@ fn reconnect_clears_server_filters_and_selections() {
     assert!(ui.can_submit_new_issue(new_issue_form(&ui)));
 
     ui.apply_settings_reconnect("http://127.0.0.1:7781".to_owned(), String::new(), None, 2);
-    assert_eq!(ui.repo_filter, "");
+    assert_eq!(ui.repo_filter, RepoFilter::Active);
     assert_eq!(ui.queue_filter, QueueFilter::All);
     assert_eq!(ui.search, "");
     assert_eq!(ui.event_filter, EventFilter::All);
@@ -4987,7 +4995,7 @@ fn reconnect_clears_server_filters_and_selections() {
 fn new_issue_validates_repo_across_reconnect() {
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
     ui.apply_board_update(board_with_repos(&["alpha", "shared"]));
-    ui.set_repo_filter("alpha");
+    ui.select_repo("alpha");
     ui.apply_settings_reconnect("http://127.0.0.1:7781".to_owned(), String::new(), None, 2);
 
     ui.open_new_issue_sheet();
@@ -5010,7 +5018,7 @@ fn new_issue_validates_repo_across_reconnect() {
     assert!(ui.begin_new_issue_submit().is_none());
     assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Warn));
 
-    ui.set_repo_filter("alpha");
+    ui.select_repo("alpha");
     assert_eq!(ui.default_repo().as_deref(), Some("beta"));
 
     {
@@ -5146,7 +5154,7 @@ fn overlapping_sequence_reset_invalidates_outstanding_pagination_and_drops_obsol
     };
 
     ui.apply_board_update(make_board(1, 100, 0));
-    ui.set_repo_filter("drover-ui");
+    ui.select_repo("drover-ui");
     ui.repo_older_events.push(make_seq_event(0, "drover-ui"));
     assert!(ui.begin_load_older_events(1));
     assert_eq!(ui.events_loading_before, Some(1));
@@ -5159,7 +5167,7 @@ fn overlapping_sequence_reset_invalidates_outstanding_pagination_and_drops_obsol
     assert_eq!(seqs, (1..=10).rev().collect::<Vec<_>>());
 
     ui.apply_older_events_response(crate::model::controller::OlderEventsResponse {
-        scope: EventScope::new("drover-ui", "all", ""),
+        scope: repo_scope("drover-ui"),
         before_seq: 1,
         history_gen: 0,
         stale: false,
@@ -6044,7 +6052,7 @@ fn filtering_the_queue_from_a_nested_issue_closes_every_sheet() {
     ui.show_repo_queue("atlas");
     assert!(ui.sheet.is_none() && ui.sheet_parents.is_empty());
     assert!(!ui.is_sheet_open(issue));
-    assert_eq!(ui.repo_filter, "atlas");
+    assert_eq!(ui.selected_repo(), Some("atlas"));
     assert_eq!(ui.prefs.tab, Tab::Queue);
     assert_eq!(ui.queue_filter, QueueFilter::All);
 }
@@ -6064,17 +6072,17 @@ fn filtering_the_queue_stops_at_a_covered_sheet_with_unsaved_edits() {
     ui.show_repo_queue("atlas");
     assert!(ui.confirm_discard && ui.sheet_parents.is_empty());
     assert!(matches!(&ui.sheet, Some(ActiveSheet::Settings(s)) if s.clear_token));
-    assert_eq!(ui.repo_filter, "");
+    assert_eq!(ui.repo_filter, RepoFilter::Active);
     ui.close_sheet();
     ui.show_repo_queue("atlas");
     assert!(ui.sheet.is_none());
-    assert_eq!(ui.repo_filter, "atlas");
+    assert_eq!(ui.selected_repo(), Some("atlas"));
 }
 
 #[test]
 fn sheet_dismissal_keeps_filter_and_closes_only_the_top_layer() {
     let mut ui = UiState::default();
-    ui.set_repo_filter("atlas");
+    ui.select_repo("atlas");
     ui.search = "cache".into();
     ui.open_sheet(ActiveSheet::Jobs);
     ui.sheet_search = "triage".into();
@@ -6087,7 +6095,7 @@ fn sheet_dismissal_keeps_filter_and_closes_only_the_top_layer() {
     assert_eq!(ui.sheet_search, "triage");
     ui.dismiss();
     assert!(ui.sheet.is_none());
-    assert_eq!((ui.repo_filter.as_str(), ui.search.as_str()), ("atlas", "cache"));
+    assert_eq!((ui.selected_repo(), ui.search.as_str()), (Some("atlas"), "cache"));
 }
 
 #[test]

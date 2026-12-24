@@ -60,7 +60,7 @@ pub(super) fn page(a: App) -> impl IntoView {
     let all_graph = pref("graph", matches!(load("dag").as_str(), "on" | "1"));
     let repo_graph = pref("repo-graph", true);
     let graph = move || {
-        if a.repo.with(String::is_empty) {
+        if a.repo.with(|v| v.repo().is_none()) {
             all_graph
         } else {
             repo_graph
@@ -102,6 +102,7 @@ pub(super) fn page(a: App) -> impl IntoView {
             <button on:click=move|_|a.open_jobs()>{icon(Icon::Jobs)}"Jobs"</button>
             <button class="primary" aria-label="New issue" title="New issue" on:click=move|_|a.show(Sheet::NewIssue)>"+"<span class="wide">"Issue"</span></button>
         </div>
+        {super::hidden_repos(a)}
         {move||a.read(|s|queue_list(a,s,folded,RailView{enabled:graph().get(),compact:compact.get(),focus}))}
         {move||(!mode.get()).then(||a.read(|s|external(a,s,outside)))}
         <section hidden=move||mode.get()>
@@ -127,7 +128,7 @@ pub(super) fn options(a: App) -> AnyView {
 }
 
 fn repo_details(a: App, s: &BoardSnapshot) -> Option<AnyView> {
-    let repo = a.repo.get();
+    let repo = a.repo.with(|v| v.repo().map(str::to_owned))?;
     let r = s.status.iter().flat_map(|st| &st.repos).find(|r| r.name == repo)?;
     let live = |l: &&LaneInfo| l.repo.as_ref() == Some(&repo) && l.is_live();
     let live = s.lanes.iter().filter(live).count();
@@ -167,13 +168,20 @@ fn rail(row: RailRow, key: String, focus: RwSignal<Option<String>>) -> AnyView {
 }
 
 fn queue_list(a: App, s: &BoardSnapshot, folded: RwSignal<BTreeSet<String>>, graph: RailView) -> AnyView {
-    let (repo, query) = (a.repo.get(), a.query.get());
+    let (view, query) = (a.repo_view(s), a.query.get());
     let (only, epic) = (a.queued_only.get(), a.epics.get());
-    let lines = folded.with(|keys| rails::lines(s, &repo, &query, only, epic, |slug| keys.contains(slug)));
+    let lines = folded.with(|keys| rails::lines(s, &view, &query, only, epic, |slug| keys.contains(slug)));
+    if lines.is_empty() && view.none_active() {
+        return ().into_any();
+    }
     if lines.is_empty() {
         return empty("No matching queue items");
     }
-    let edges = if graph.enabled { fleet::edges(s, &repo) } else { vec![] };
+    let edges = if graph.enabled {
+        fleet::edges(s, view.repo().unwrap_or_default())
+    } else {
+        vec![]
+    };
     let keys = lines.iter().map(QueueLine::key).collect::<Vec<_>>();
     let plan = rails::layout(&keys, &edges, graph.focus.get().as_deref(), graph.compact);
     let line_row = |((line, key), row): ((QueueLine<'_>, String), RailRow)| {
@@ -254,7 +262,7 @@ fn recent(a: App, s: &BoardSnapshot) -> AnyView {
         &s.recent_done,
         s.status.as_ref(),
         &s.events,
-        &a.repo.get(),
+        &a.repo_view(s),
         &a.query.get(),
         s.done_hours,
         s.fetched_at,
@@ -277,11 +285,11 @@ fn recent(a: App, s: &BoardSnapshot) -> AnyView {
     rows_or(rows.collect(), "No matching merges in this window")
 }
 fn open(a: App, s: &BoardSnapshot, limit: RwSignal<usize>) -> AnyView {
-    let repo = a.repo.get();
+    let view = a.repo_view(s);
     let query = a.query.get();
     let shown = |i: &&FleetIssue| {
         let text = format!("{}#{} {} {}", i.repo, i.number, i.title, i.labels.join(" "));
-        !i.queued && (repo.is_empty() || i.repo == repo) && contains(&text, &query)
+        !i.queued && view.shows(&i.repo) && contains(&text, &query)
     };
     let issues = s.issues.iter().filter(shown).collect::<Vec<_>>();
     let n = issues.len();
@@ -344,11 +352,11 @@ fn adopt(a: App, repo: String, issue: u64, pr: u64) {
     a.action(async move { api().queue_add(&request).await }, "PR linked", false);
 }
 fn external(a: App, s: &BoardSnapshot, expanded: RwSignal<bool>) -> AnyView {
-    let filter = a.repo.get();
+    let view = a.repo_view(s);
     let search = a.query.get();
     let shown = |p: &fleet::PullRow| {
         let text = format!("{} #{} {} {}", p.repo, p.number, p.title, p.branch);
-        (filter.is_empty() || filter == p.repo) && contains(&text, &search)
+        view.shows(&p.repo) && contains(&text, &search)
     };
     let rows = fleet::pull_rows(s).into_iter().filter(shown).map(|p| {
         let n = p.number;

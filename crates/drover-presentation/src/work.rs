@@ -86,11 +86,22 @@ fn reason(s: &BoardSnapshot, q: &QueueEntry, deps: &fleet::Dependencies) -> (Opt
     (Some(reason), tone)
 }
 
+fn mark_paused(s: &BoardSnapshot, q: &QueueEntry, held: (Option<String>, Tone)) -> (Option<String>, Tone) {
+    if !fleet::repo_paused(s, &q.repo) {
+        return held;
+    }
+    match held {
+        (Some(text), tone) if text.to_ascii_lowercase().contains("paused") => (Some(text), tone),
+        (Some(text), tone) => (Some(format!("{} · {text}", fleet::REPO_PAUSED)), tone),
+        (None, _) => (Some(fleet::REPO_PAUSED.to_owned()), Tone::Warn),
+    }
+}
+
 #[must_use]
 pub fn queue_status(s: &BoardSnapshot, q: &QueueEntry, checking: bool, fresh: bool) -> QueueStatus {
     let phase = phase(q.stage.as_str());
     let deps = fleet::dependencies(s, q);
-    let (reason, reason_tone) = reason(s, q, &deps);
+    let (reason, reason_tone) = mark_paused(s, q, reason(s, q, &deps));
     let moving = fresh
         && phase.cycle_ms > 0
         && !q.pr_draft

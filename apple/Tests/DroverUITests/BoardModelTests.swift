@@ -852,6 +852,7 @@ private func makeStateWithEvents(_ events: [FfiEventRecord], revision: UInt64? =
         eventArchive: fullArchive
     )
     let model = makeModel(service: service)
+    model.repoFilter = .all
     await model.start()
     defer { model.stop() }
 
@@ -1208,6 +1209,7 @@ final class TestReconnectClock: @unchecked Sendable {
         maxRetainedEvents: 100,
         maxPagedEvents: 100
     )
+    model.repoFilter = .all
     await model.start()
     defer { model.stop() }
     #expect(model.allEvents.count == 100)
@@ -1235,7 +1237,7 @@ final class TestReconnectClock: @unchecked Sendable {
 
     // With a repo filter returning zero matches in the live window, pagination still fetches older matches
     // and survives subsequent live updates sliding past maxRetainedEvents.
-    model.selectedRepo = "anvil"
+    model.repoFilter = .one("anvil")
     #expect(model.filteredEvents.isEmpty)
     await model.loadOlderEvents()
     #expect(model.filteredEvents.count == 20)
@@ -1346,7 +1348,7 @@ final class TestReconnectClock: @unchecked Sendable {
     defer { model.stop() }
 
     // 1. Fill maxPagedEvents (100) with older history from a sparse repository (`anvil`: seqs 1...100).
-    model.selectedRepo = "anvil"
+    model.repoFilter = .one("anvil")
     await model.loadOlderEvents()
     #expect(model.filteredEvents.map(\.seq) == Array((51...100).reversed()))
     await model.loadOlderEvents()
@@ -1354,7 +1356,7 @@ final class TestReconnectClock: @unchecked Sendable {
 
     // 2. Switch to a repository with newer history (`drover-ui`: seqs 301...500) and paginate.
     // The newly fetched page (451...500) must be retained instead of evicted behind `anvil` (1...100).
-    model.selectedRepo = "drover-ui"
+    model.repoFilter = .one("drover-ui")
     await model.loadOlderEvents()
     #expect(model.filteredEvents.contains(where: { $0.seq == 500 }))
     #expect(model.filteredEvents.contains(where: { $0.seq == 451 }))
@@ -1367,7 +1369,7 @@ final class TestReconnectClock: @unchecked Sendable {
 
     // 3. Switching back to `anvil` (whose paged events were evicted) must reset its cursor so
     // loading older re-fetches `anvil` history instead of reporting "No older events".
-    model.selectedRepo = "anvil"
+    model.repoFilter = .one("anvil")
     #expect(model.filteredEvents.isEmpty)
     await model.loadOlderEvents()
     #expect(model.filteredEvents.map(\.seq) == Array((51...100).reversed()))
@@ -1390,7 +1392,7 @@ final class TestReconnectClock: @unchecked Sendable {
     )
 
     // Apply connection-specific filters and selections on server A.
-    model.selectedRepo = "repo-only-on-server-a"
+    model.repoFilter = .one("repo-only-on-server-a")
     model.selectedEventKind = "custom-kind"
     model.searchText = "needle"
     model.selectedQueueItem = serverA.currentState().snapshot.queue.first
@@ -1403,7 +1405,7 @@ final class TestReconnectClock: @unchecked Sendable {
     try await model.connect(url: "https://server-b.example", token: "tok-b")
     defer { model.stop() }
     #expect(model.serverURL == "https://server-b.example")
-    #expect(model.selectedRepo == nil)
+    #expect(model.repoFilter == .active)
     #expect(model.selectedEventKind == nil)
     #expect(model.searchText.isEmpty)
     #expect(model.selectedQueueItem == nil)
@@ -1413,22 +1415,22 @@ final class TestReconnectClock: @unchecked Sendable {
     #expect(!model.openAsks.isEmpty)
 
     // Switching to demo fixtures must also clear stale filters.
-    model.selectedRepo = "repo-only-on-server-b"
+    model.repoFilter = .one("repo-only-on-server-b")
     model.selectedEventKind = "merged"
     model.searchText = "filter"
     await model.useDemoFixtures()
     #expect(model.isDemoMode)
-    #expect(model.selectedRepo == nil)
+    #expect(model.repoFilter == .active)
     #expect(model.selectedEventKind == nil)
     #expect(model.searchText.isEmpty)
     #expect(!model.filteredQueue.isEmpty)
 
     // Disconnecting must clear connection-specific filters too.
-    model.selectedRepo = "drover-ui"
+    model.repoFilter = .one("drover-ui")
     model.selectedEventKind = "checks"
     model.searchText = "query"
     model.disconnect()
-    #expect(model.selectedRepo == nil)
+    #expect(model.repoFilter == .active)
     #expect(model.selectedEventKind == nil)
     #expect(model.searchText.isEmpty)
     #expect(model.service == nil)
@@ -1458,7 +1460,7 @@ final class TestReconnectClock: @unchecked Sendable {
         }
     )
     model.showServerSetup = true
-    model.selectedRepo = "drover-ui"
+    model.repoFilter = .one("drover-ui")
 
     // HTTP 200 with {"ok": false} must throw and leave existing connection, credentials, and UI untouched.
     await #expect(throws: FfiError.self) {
@@ -1479,7 +1481,7 @@ final class TestReconnectClock: @unchecked Sendable {
     #expect(creds.load() == StoredServer(url: "https://healthy-c.example", token: "tok-c"))
     #expect(!model.showServerSetup)
     #expect(model.toast?.tone == .good)
-    #expect(model.selectedRepo == nil)
+    #expect(model.repoFilter == .active)
 }
 
 @Test @MainActor func liveWindowTrimInvalidatesAffectedPaginationCursorsWithoutSkippingHistory() async throws {
@@ -1502,6 +1504,7 @@ final class TestReconnectClock: @unchecked Sendable {
         maxRetainedEvents: 100,
         maxPagedEvents: 100
     )
+    model.repoFilter = .all
     await model.start()
     defer { model.stop() }
     #expect(model.allEvents.map(\.seq) == Array((121...220).reversed()))
@@ -1512,10 +1515,10 @@ final class TestReconnectClock: @unchecked Sendable {
     #expect(model.allEvents.map(\.seq) == Array((71...220).reversed()))
 
     // Also paginate sparse `anvil` events (5, 10, ..., 50) while live window has only `drover-ui`.
-    model.selectedRepo = "anvil"
+    model.repoFilter = .one("anvil")
     await model.loadOlderEvents()
     #expect(model.filteredEvents.map(\.seq) == stride(from: 50, through: 5, by: -5).map { Int64($0) })
-    model.selectedRepo = nil
+    model.repoFilter = .all
 
     // Live window advances to 171...270 (all `drover-ui`), trimming live events 121...170.
     let advancedWindow = fullArchive.filter { $0.seq >= 171 && $0.seq <= 270 }
@@ -1534,7 +1537,7 @@ final class TestReconnectClock: @unchecked Sendable {
     }
 
     // Unaffected sparse `anvil` cursor (5) stays intact because no `anvil` events were trimmed from 121...170.
-    model.selectedRepo = "anvil"
+    model.repoFilter = .one("anvil")
     await model.loadOlderEvents()
     #expect(service.fetchedBeforeSeqs.last == 5)
 }
@@ -3388,6 +3391,7 @@ private final class PagedLog: @unchecked Sendable {
         }
         let model = makeModel(service: service)
         model.selectedTab = .events
+        model.repoFilter = .all
         await model.start()
         return (model, service)
     }
@@ -3509,7 +3513,7 @@ private final class PagedLog: @unchecked Sendable {
     let log = PagedLog(total: 8_000, mergedEvery: 8)
     let (model, _) = await log.board()
     defer { model.stop() }
-    model.selectedRepo = "atlas"
+    model.repoFilter = .one("atlas")
     model.selectedEventKind = "merges"
     model.searchText = "Absent"
     await settle(model)
@@ -3528,6 +3532,43 @@ private final class PagedLog: @unchecked Sendable {
     await model.loadOlderEvents()
     #expect(model.eventsEnd == .more)
     #expect(model.filteredEvents.count >= 50)
+}
+
+@Test @MainActor func hiddenReposDoNotCountTowardsAFullList() async throws {
+    let log = PagedLog(total: 5_000, mergedEvery: 100)
+    let (model, service) = await log.board()
+    defer { model.stop() }
+    let live = model.filteredEvents
+    #expect(live.count == 80)
+    model.repoFilter = .active
+
+    var next = service.currentState()
+    next.revision = nextTestStateRevision()
+    var status = try #require(next.snapshot.status)
+    var atlas = try #require(status.repos.first)
+    atlas.name = "atlas"
+    atlas.paused = false
+    var beta = atlas
+    beta.name = "beta"
+    beta.paused = true
+    status.repos = [atlas, beta]
+    next.snapshot.status = status
+    next.snapshot.lanes = []
+    let paused = next
+    service.setRefreshHandler { _, _ in paused }
+    await model.refresh()
+    #expect(model.repoView.notice() != nil)
+    #expect(model.filteredEvents.count == 20)
+    await settle(model)
+    #expect(model.filteredEvents.count >= 50)
+    #expect(model.filteredEvents.allSatisfy { $0.repo == "atlas" })
+    #expect(!log.seen.isEmpty && log.seen.allSatisfy { $0.repo == nil })
+
+    model.repoFilter = .all
+    #expect(model.filteredEvents == live)
+    await model.loadOlderEvents()
+    let seqs = model.filteredEvents.map(\.seq)
+    #expect(seqs == Array(((5_000 - Int64(seqs.count) + 1)...5_000).reversed()))
 }
 
 @Test @MainActor func snoozeIsLocalReversibleAndLeavesGlobalCountIntact() throws {

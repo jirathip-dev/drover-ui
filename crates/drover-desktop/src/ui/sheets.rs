@@ -6,6 +6,7 @@ use std::sync::Arc;
 use drover_client::RepoStatus;
 use drover_client::icons::Icon;
 use drover_presentation::fleet;
+use drover_presentation::repos::RepoFilter;
 use gpui::prelude::*;
 use gpui::{AnyElement, Div, Image, ImageFormat, Stateful, div, img, px};
 
@@ -151,15 +152,8 @@ impl Ui<'_> {
             false if fleet::has_work(self.snap(), r) => "Active",
             false => "Idle",
         };
-        let stack = col(4.).child(self.sheet_search("Find repository")).child(self.btn(
-            "clear-repo",
-            "All repos",
-            Tone::Accent,
-            |app, _| {
-                app.ui.clear_repo_filter();
-                app.ui.close_sheet();
-            },
-        ));
+        let several = [RepoFilter::Active, RepoFilter::All].map(|choice| self.repo_group(choice));
+        let stack = col(4.).child(self.sheet_search("Find repository")).children(several);
         ["Active", "Idle", "Paused"].into_iter().fold(stack, |stack, label| {
             let repos = self.s.known_repos().iter();
             let repos = repos.filter(|r| group(r) == label && r.name.to_lowercase().contains(&query));
@@ -167,6 +161,21 @@ impl Ui<'_> {
             let heading = rows.peek().map(|_| self.heading(label, Tone::Muted));
             stack.children(heading).children(rows)
         })
+    }
+
+    fn repo_group(self, choice: RepoFilter) -> Stateful<Div> {
+        let picked = self.s.repo_filter == choice;
+        self.list_row(format!("repo-group-{}", choice.label()))
+            .child(self.bold(choice.label().to_owned(), 13.0))
+            .children(self.tick(picked))
+            .on_click(self.on(move |app, _| {
+                app.ui.set_repo_filter(choice.clone());
+                app.ui.close_sheet();
+            }))
+    }
+
+    fn tick(self, picked: bool) -> Option<Div> {
+        picked.then(|| div().child(self.icon(Icon::Check, Tone::Accent, 14.)))
     }
 
     fn repo_choice(self, r: &RepoStatus) -> Stateful<Div> {
@@ -181,10 +190,11 @@ impl Ui<'_> {
         };
         let title = row(6.0)
             .child(self.bold(name.clone(), 13.0))
-            .children(paused.then(|| self.pill("paused", Tone::Warn)));
+            .children(paused.then(|| self.pill("paused", Tone::Warn)))
+            .children(self.tick(self.s.selected_repo() == Some(name.as_str())));
         self.list_row(format!("repo-item-{name}"))
             .on_click(self.on(move |app, _| {
-                app.ui.set_repo_filter(&select);
+                app.ui.select_repo(&select);
                 app.ui.close_sheet();
             }))
             .gap(px(8.0))

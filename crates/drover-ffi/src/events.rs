@@ -4,6 +4,7 @@ use drover_client::EventRecord;
 use drover_presentation::events::{self, EventLoad, EventScope, EventsEnd};
 
 use crate::models::{FfiEventRecord, to_u64};
+use crate::repos::FfiRepoView;
 
 /// One page to fetch with `DroverFfiClient.events`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -38,17 +39,13 @@ impl EventLoader {
     #[uniffi::constructor]
     #[must_use]
     pub fn new(
-        repo: Option<String>,
+        view: &FfiRepoView,
         group: Option<String>,
         search: &str,
         before_seq: Option<i64>,
         page: u32,
     ) -> Arc<Self> {
-        let scope = EventScope::new(
-            &repo.unwrap_or_default(),
-            &group.unwrap_or_else(|| "all".to_owned()),
-            search,
-        );
+        let scope = EventScope::new(view.0.clone(), &group.unwrap_or_else(|| "all".to_owned()), search);
         let page = usize::try_from(page).unwrap_or(usize::MAX);
         Arc::new(Self {
             load: Mutex::new(EventLoad::new(scope, before_seq, page)),
@@ -164,7 +161,13 @@ pub fn events_search_pause_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use drover_presentation::repos::RepoFilter;
+
     use super::*;
+
+    fn view(filter: &RepoFilter) -> Arc<FfiRepoView> {
+        FfiRepoView::new(filter, vec![], vec![])
+    }
 
     fn row(seq: i64, kind: &str, data_json: &str) -> FfiEventRecord {
         FfiEventRecord {
@@ -180,7 +183,13 @@ mod tests {
 
     #[test]
     fn merges_ask_the_server_for_their_kind() {
-        let loader = EventLoader::new(Some("atlas".to_owned()), Some("merges".to_owned()), "", Some(90), 50);
+        let loader = EventLoader::new(
+            &view(&RepoFilter::One("atlas".to_owned())),
+            Some("merges".to_owned()),
+            "",
+            Some(90),
+            50,
+        );
         let request = loader.request().unwrap();
         assert_eq!(request.kinds, ["merged"]);
         assert_eq!(request.repo.as_deref(), Some("atlas"));
@@ -194,7 +203,7 @@ mod tests {
 
     #[test]
     fn a_group_reads_the_verdict_text_and_goes_on() {
-        let loader = EventLoader::new(None, Some("important".to_owned()), "", Some(90), 50);
+        let loader = EventLoader::new(&view(&RepoFilter::All), Some("important".to_owned()), "", Some(90), 50);
         let page = vec![
             row(80, "verdict", r#"{"body":"PASS"}"#),
             row(79, "verdict", r#"{"body":"FAIL tests"}"#),

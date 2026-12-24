@@ -149,6 +149,8 @@ One load of older events, without the network calls, so every client pages the s
 
 - All, Merges and raw kinds are exact: the server filters them, so one page is one load. Other groups and any search text
   can gain kinds later, so they read unfiltered pages of 100 up to 500 events and keep the matches.
+- The server cannot leave repos out. While Active repos hides a paused one, every group reads pages that way, hidden rows
+  do not count towards the screenful, and a repo joining or leaving the hidden ones starts a new `EventScope`.
 - A load ends at about a screenful of matches (`More`), at an empty page (`History`) or after `PAGES_PER_LOAD` pages
   (`PageLimit`). `PageLimit` means older events may still match.
 - `cursor()` is the oldest event read, matching or not. It belongs to that `EventScope` only. Moving the whole log's

@@ -144,8 +144,9 @@ struct QueuePulls: View {
     let model: BoardModel
     @State private var expanded = false
     private var rows: [FfiPullRow] {
-        (model.snapshot.presentation?.pulls ?? []).filter { p in
-            let matches = model.selectedRepo == nil || p.repo == model.selectedRepo
+        let view = model.repoView
+        return (model.snapshot.presentation?.pulls ?? []).filter { p in
+            let matches = view.shows(repo: p.repo)
             let text = "\(p.repo) #\(p.number) \(p.title) \(p.branch)"
             return matches && (model.searchText.isEmpty || text.localizedCaseInsensitiveContains(model.searchText))
         }

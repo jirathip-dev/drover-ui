@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Show only active repos by default on every client. Active means not paused, or paused with a live lane. The repo
+  picker offers Active repos, All repos or one repo for Queue, Lanes and Events, and a line says how many paused repos
+  are hidden. Asks still cover every repo, and fleet actions say All repos when that is what they run on (#130).
 - Load older events that match the Events filter on Web, desktop and Apple. Merges now asks the server for merges, and
   the other groups and search read further back until about a screenful matches. Older events load by themselves when a
   filter shows too few or you near the end of the list. A load that stops early says how far back it looked (#129).

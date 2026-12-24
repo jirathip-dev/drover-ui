@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use drover_presentation::events::{EventsEnd, PAGES_PER_LOAD, SCREENFUL};
+use drover_presentation::repos::RepoFilter;
 use serde_json::json;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -16,8 +17,8 @@ use super::config::Tab;
 use super::controller::UiState;
 use super::fmt::board::EventFilter;
 use super::tests::{
-    TestRuntime, connect_test_backend, empty_quiet_board_router, spawn_test_router, test_rt,
-    wait_for_older_events_page, wait_for_session_board,
+    TestRuntime, connect_test_backend, quiet_board_router, spawn_test_router, test_rt, wait_for_older_events_page,
+    wait_for_session_board,
 };
 
 type Params = HashMap<String, String>;
@@ -26,6 +27,7 @@ type Params = HashMap<String, String>;
 struct Log {
     total: i64,
     merged_every: i64,
+    repos: serde_json::Value,
     older: Arc<Mutex<Vec<Params>>>,
     hold_kindless: bool,
     entered: Arc<Notify>,
@@ -38,6 +40,7 @@ impl Log {
         Self {
             total,
             merged_every,
+            repos: json!([]),
             older: Arc::default(),
             hold_kindless: false,
             entered: Arc::default(),
@@ -86,7 +89,7 @@ impl Board {
     fn open(log: Log) -> Self {
         let rt = test_rt();
         let served = log.clone();
-        let app = empty_quiet_board_router().route(
+        let app = quiet_board_router(&log.repos).route(
             "/api/v1/events",
             get(move |Query(params): Query<Params>| {
                 let log = served.clone();
@@ -259,7 +262,7 @@ fn the_page_limit_says_so_and_continues_from_where_it_stopped() {
 #[test]
 fn the_repo_and_search_apply_to_every_page() {
     let mut board = Board::open(Log::new(8_000, 8));
-    board.ui.set_repo_filter("atlas");
+    board.ui.select_repo("atlas");
     board.ui.event_filter = EventFilter::Merges;
     board.ui.search = "Absent".to_owned();
     board.settle();
@@ -287,4 +290,23 @@ fn a_failed_load_keeps_what_it_read_and_waits_for_a_retry() {
     board.wait();
     assert_eq!(board.ui.events_end(), EventsEnd::More);
     assert!(board.seqs().len() >= 48);
+}
+
+#[test]
+fn hidden_repos_do_not_count_towards_a_full_list() {
+    let mut log = Log::new(5_000, 100);
+    log.repos = json!([{"name": "atlas"}, {"name": "beta", "paused": true}]);
+    let mut board = Board::open(log);
+    assert!(board.seqs().len() < SCREENFUL);
+    let whole_log = board.ui.board.snapshot.events.len();
+    board.settle();
+    assert!(board.seqs().len() >= SCREENFUL);
+    assert!(board.ui.events_in_view().iter().all(|ev| ev.repo == "atlas"));
+    assert_eq!(board.ui.board.snapshot.events.len(), whole_log);
+    assert!(board.log.take_queries().iter().all(|query| !query.contains_key("repo")));
+
+    board.ui.set_repo_filter(RepoFilter::All);
+    assert!(board.backend.request_older_events(&mut board.ui));
+    board.wait();
+    assert_no_gap(&board.seqs());
 }

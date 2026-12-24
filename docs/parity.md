@@ -35,6 +35,9 @@ token use. The captures need visual review for layout, clipping, text, and tap t
 - Check totals under Live, rolling merge windows, searchable active, idle and paused repos, global asks
   outside the current filter, PR holds, graph focus and epic grouping separately. Historical
   prerequisites must not be shown as active blockers. Check both untracked and draft PRs.
+- Check that a fresh start shows Active repos, that All repos and one paused repo can be chosen, and that Queue, Lanes
+  and Events agree. The hidden line counts paused repos and Show all reveals them. Asks still cover hidden repos, and a
+  fleet action started from Active repos says All repos.
 - Check automatic single-repo Graph, manual overrides, filtering and rails through section headers.
   Check dense graphs where a rail would cross another. Overflow endpoints remain selectable.
   Check two-line Queue rows and short blocker lists. Verify per-phase motion on fresh work in Queue
@@ -48,6 +51,7 @@ token use. The captures need visual review for layout, clipping, text, and tap t
 - Check event groups, search, paging, detail, raw payload, PR diff, failed and empty states.
   Merges fills without a tap, a running load never reads as "No matching events", and a load that stops at the page
   limit says how far back it looked. All has no missing events after another filter loaded older ones.
+  Active repos fills the list from the repos it shows, not from hidden ones.
   A PR diff over the shared line limit shows whole-diff totals, how much is drawn and a link to the rest beside them.
   The end of a long line stays reachable on a phone and in the smallest desktop window.
 - Compare references, phase, age and PR on Lanes, and provider, account, model, effort, CPU, memory and throughput in detail.

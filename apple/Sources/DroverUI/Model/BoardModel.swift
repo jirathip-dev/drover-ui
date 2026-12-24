@@ -112,7 +112,18 @@ public final class BoardModel {
     public private(set) var serverURL: String?
 
     public var selectedTab: BoardTab = .queue
-    public var selectedRepo: String? = nil { didSet { leaveEventsFilter() } }
+    /// Which repositories Queue, Lanes and Events show. Not saved, so every start and server shows the active ones.
+    public var repoFilter: FfiRepoFilter = .active { didSet { leaveEventsFilter() } }
+    /// The single selected repository, or `nil` while several are shown.
+    public var selectedRepo: String? {
+        if case .one(let name) = repoFilter { name } else { nil }
+    }
+    /// The filter resolved by the shared Active rule against the current repositories and lanes.
+    var repoView: FfiRepoView {
+        FfiRepoView(filter: repoFilter, repos: repos, lanes: snapshot.lanes)
+    }
+    /// What fleet actions cover. The active view never narrows them.
+    var actionScope: String { repoFilterScope(filter: repoFilter) }
     public var searchText: String = "" { didSet { leaveEventsFilter() } }
     public var selectedEventKind: String? = nil { didSet { leaveEventsFilter() } }
 
@@ -178,16 +189,16 @@ public final class BoardModel {
     private var pendingConnectAttempt: UInt64?
     private var wantsLiveStream: Bool = false
     private let serviceFactory: @Sendable (FfiServerConfig) throws -> any BoardService
-    /// Repo, group or raw kind, and search text. Each filter keeps its own cursor into the log.
+    /// Repos in view, group or raw kind, and search text. Each filter keeps its own cursor into the log.
     struct EventsFilterKey: Hashable {
-        let repo: String?
+        let view: FfiRepoView
         let group: String?
         let search: String
 
-        var isEverything: Bool { repo == nil && group == nil && search.isEmpty }
+        var isEverything: Bool { view.showsAll() && group == nil && search.isEmpty }
 
         func matches(_ event: FfiEventRecord) -> Bool {
-            if let repo, event.repo != repo { return false }
+            guard view.shows(repo: event.repo) else { return false }
             if let group, !eventInGroup(kind: event.kind, dataJson: event.dataJson, group: group) { return false }
             return search.isEmpty || eventHasText(event: event, search: search)
         }
@@ -214,7 +225,9 @@ public final class BoardModel {
     private var eventCursors: [EventsFilterKey: Int64] = [:]
     private var eventHistoryEpoch: UInt64 = 0
     private var olderEventsRequestToken: UInt64 = 0
-    private var loadedEventsFilter = EventsFilterKey(repo: nil, group: nil, search: "")
+    private var loadedEventsFilter = EventsFilterKey(
+        view: FfiRepoView(filter: .active, repos: [], lanes: []), group: nil, search: ""
+    )
     private var inFlightOlderEvents: InFlightOlderEventsRequest?
     private var snoozedUntil: [String: Date] = [:]
     private var askImageCache: [String: Data] = [:]
@@ -413,8 +426,9 @@ public final class BoardModel {
     }
 
     public var filteredQueue: [FfiQueueEntry] {
-        snapshot.queue.filter { entry in
-            if let repo = selectedRepo, entry.repo != repo { return false }
+        let view = repoView
+        return snapshot.queue.filter { entry in
+            guard view.shows(repo: entry.repo) else { return false }
             guard !searchText.isEmpty else { return true }
             let q = searchText.trimmingCharacters(in: .whitespaces).lowercased()
             let row = snapshot.presentation?.entries.first { $0.repo == entry.repo && $0.issue == entry.issue }
@@ -427,8 +441,9 @@ public final class BoardModel {
     }
 
     public var filteredRecentDone: [FfiRecentDone] {
-        snapshot.recentDone.filter { done in
-            if let repo = selectedRepo, done.repo != repo { return false }
+        let view = repoView
+        return snapshot.recentDone.filter { done in
+            guard view.shows(repo: done.repo) else { return false }
             guard !searchText.isEmpty else { return true }
             let q = searchText.lowercased()
             return done.repo.lowercased().contains(q)
@@ -460,7 +475,7 @@ public final class BoardModel {
 
     var eventsFilter: EventsFilterKey {
         EventsFilterKey(
-            repo: selectedRepo,
+            view: repoView,
             group: selectedEventKind,
             search: searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         )
@@ -497,9 +512,10 @@ public final class BoardModel {
     }
 
     public var filteredLanes: [FfiLaneInfo] {
-        snapshot.lanes
+        let view = repoView
+        return snapshot.lanes
             .filter { lane in
-                if let repo = selectedRepo, lane.repo != repo { return false }
+                guard view.shows(repo: lane.repo) else { return false }
                 guard !searchText.isEmpty else { return true }
                 let q = searchText.lowercased()
                 let row = presentation(for: lane)
@@ -611,6 +627,7 @@ public final class BoardModel {
             lastSnapshotReceipt = .now
         }
         boardState = next
+        leaveEventsFilter()
         mergeLiveEvents(next.snapshot.events)
         if let openJob = selectedJob,
             let latest = next.snapshot.jobs?.first(where: { $0.id == openJob.id })
@@ -1175,7 +1192,7 @@ public final class BoardModel {
 
     private func resetConnectionScopedUIState() {
         showAllRequests()
-        selectedRepo = nil
+        repoFilter = .active
         selectedEventKind = nil
         searchText = ""
         selectedQueueItem = nil
@@ -1477,7 +1494,7 @@ public final class BoardModel {
             let reports = try await captured.drive(repo: repo)
             guard self.isCurrentConnection(captured, generation: gen) else { return }
             let actions = reports.reduce(0) { $0 + $1.actions.count }
-            let target = repo ?? "fleet"
+            let target = repo ?? repoFilterLabel(filter: .all)
             self.showToast("Drive \(target): \(actions) action(s)", tone: .good)
             await self.refresh()
         }
@@ -1553,7 +1570,7 @@ public final class BoardModel {
         let filter = eventsFilter
         let oldest = coverageFloor(for: filter)
         let loader = EventLoader(
-            repo: filter.repo,
+            view: filter.view,
             group: filter.group,
             search: filter.search,
             beforeSeq: oldest,

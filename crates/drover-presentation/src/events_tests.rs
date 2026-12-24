@@ -1,4 +1,6 @@
+use super::super::repos::RepoFilter;
 use super::*;
+use drover_protocol::BoardSnapshot;
 use serde_json::json;
 
 fn event(seq: i64, kind: &str) -> EventRecord {
@@ -47,8 +49,16 @@ fn run(log: &[EventRecord], scope: EventScope, before: i64) -> Run {
     Run { rows, queries, load }
 }
 
+fn scope(repo: &str, group: &str, search: &str) -> EventScope {
+    let filter = match repo {
+        "" => RepoFilter::All,
+        name => RepoFilter::One(name.to_owned()),
+    };
+    EventScope::new(filter.view(&BoardSnapshot::default()), group, search)
+}
+
 fn group(name: &str) -> EventScope {
-    EventScope::new("", name, "")
+    scope("", name, "")
 }
 
 #[test]
@@ -99,7 +109,7 @@ fn sparse_groups_stop_at_the_page_limit_and_continue_from_there() {
 #[test]
 fn search_pages_on_and_keeps_the_kind_and_repo_filters() {
     let log = log(4_000, 2, "merged");
-    let run = run(&log, EventScope::new("atlas", "merges", "  ROW 12\" "), 4_001);
+    let run = run(&log, scope("atlas", "merges", "  ROW 12\" "), 4_001);
     assert_eq!(run.rows.iter().map(|ev| ev.seq).collect::<Vec<_>>(), [12]);
     assert!(run.queries.len() > 1);
     assert!(run.queries.iter().all(|query| query.kinds == ["merged"]));
@@ -187,8 +197,41 @@ fn the_page_limit_says_how_far_back_it_looked() {
 fn text_search_covers_every_field_and_both_issue_forms() {
     let ev = event(8, "merged");
     for needle in ["atlas#7", "atlas #7", "#7", "MERGED", "drover", "row 8", ""] {
-        assert!(EventScope::new("", "all", needle).matches(&ev), "{needle}");
+        assert!(scope("", "all", needle).matches(&ev), "{needle}");
     }
-    assert!(!EventScope::new("", "all", "absent").matches(&ev));
-    assert!(!EventScope::new("beta", "all", "").matches(&ev));
+    assert!(!scope("", "all", "absent").matches(&ev));
+    assert!(!scope("beta", "all", "").matches(&ev));
+}
+
+fn hiding(repo: &str, group: &str) -> EventScope {
+    let status = json!({"now": 0, "repos": [{"name": "atlas"}, {"name": "beta"}]});
+    let mut board: BoardSnapshot = serde_json::from_value(json!({"status": status})).unwrap();
+    for listed in board.status.iter_mut().flat_map(|status| &mut status.repos) {
+        listed.paused = listed.name == repo;
+    }
+    EventScope::new(RepoFilter::Active.view(&board), group, "")
+}
+
+#[test]
+fn hidden_repos_do_not_fill_a_load_or_count_as_the_whole_log() {
+    let log = log(4_000, 4, "merged");
+    let active = hiding("atlas", "all");
+    assert!(!active.is_everything());
+    let all = run(&log, active, 4_001);
+    assert!(all.rows.len() >= SCREENFUL);
+    assert!(all.rows.iter().all(|ev| ev.repo == "beta"));
+    assert_eq!((&all.queries[0].repo, all.queries[0].limit), (&None, Some(100)));
+    assert_eq!(all.load.end(), Some(EventsEnd::More));
+
+    let merges = run(&log, hiding("atlas", "merges"), 4_001);
+    assert_eq!(merges.rows, Vec::<EventRecord>::new());
+    assert!(merges.queries.len() > 1);
+    assert!(merges.queries.iter().all(|query| query.kinds == ["merged"]));
+    assert_eq!(merges.load.end(), Some(EventsEnd::History));
+}
+
+#[test]
+fn an_active_view_that_hides_nothing_is_the_whole_log() {
+    assert_eq!(hiding("absent", "all"), EventScope::default());
+    assert!(hiding("absent", "all").is_everything());
 }

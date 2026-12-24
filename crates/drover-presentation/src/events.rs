@@ -1,6 +1,6 @@
 use drover_protocol::{EventRecord, EventsQuery, event_group_kinds, event_in_group};
 
-use super::{fmt_age, text};
+use super::{fmt_age, repos::RepoView, text};
 
 /// Matches one load aims for, and the fewest a filtered list shows before it loads more by itself.
 pub const SCREENFUL: usize = 50;
@@ -12,26 +12,25 @@ pub const PAGES_PER_LOAD: usize = 8;
 pub const SEARCH_PAUSE_MS: u64 = 300;
 const FIRST_SCAN: usize = 100;
 
-/// What one event list shows: a repo, a group or raw kind, and search text.
+/// What one event list shows: the repos in view, a group or raw kind, and search text.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EventScope {
-    repo: String,
+    repos: RepoView,
     group: String,
     search: String,
 }
 
 impl Default for EventScope {
     fn default() -> Self {
-        Self::new("", "all", "")
+        Self::new(RepoView::default(), "all", "")
     }
 }
 
 impl EventScope {
-    /// An empty `repo` means every repo.
     #[must_use]
-    pub fn new(repo: &str, group: &str, search: &str) -> Self {
+    pub fn new(repos: RepoView, group: &str, search: &str) -> Self {
         Self {
-            repo: repo.to_owned(),
+            repos,
             group: group.to_owned(),
             search: search.trim().to_lowercase(),
         }
@@ -40,7 +39,7 @@ impl EventScope {
     /// Whether the list is the whole log, the only case that may move its cursor.
     #[must_use]
     pub fn is_everything(&self) -> bool {
-        self.repo.is_empty() && self.group == "all" && self.search.is_empty()
+        self.repos.shows_all() && self.group == "all" && self.search.is_empty()
     }
 
     #[must_use]
@@ -50,7 +49,7 @@ impl EventScope {
 
     #[must_use]
     pub fn matches(&self, ev: &EventRecord) -> bool {
-        (self.repo.is_empty() || ev.repo == self.repo)
+        self.repos.shows(&ev.repo)
             && event_in_group(&ev.kind, text(&ev.data, &["body"]).unwrap_or_default(), &self.group)
             && (self.search.is_empty()
                 || event_has_text(
@@ -166,7 +165,7 @@ impl EventLoad {
             (FIRST_SCAN << self.pages.min(3)).min(PAGE_MAX)
         };
         self.end.is_none().then(|| EventsQuery {
-            repo: Some(self.scope.repo.clone()).filter(|repo| !repo.is_empty()),
+            repo: self.scope.repos.repo().map(str::to_owned),
             limit: Some(limit),
             before_seq: self.cursor.filter(|_| !self.cursor_ignored),
             kinds: self.kinds.clone().unwrap_or_default(),
@@ -217,8 +216,8 @@ impl EventLoad {
         self.end
     }
 
-    const fn server_filters_all(&self) -> bool {
-        self.kinds.is_some() && self.scope.search.is_empty()
+    fn server_filters_all(&self) -> bool {
+        self.kinds.is_some() && self.scope.search.is_empty() && !self.scope.repos.hides_paused()
     }
 }
 
