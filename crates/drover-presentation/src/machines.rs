@@ -53,6 +53,10 @@ fn running_check<'a>(s: &'a BoardSnapshot, q: &'a QueueEntry) -> Option<&'a Chec
     })
 }
 
+pub(super) fn check_machine(s: &BoardSnapshot, q: &QueueEntry) -> Option<Badge> {
+    machine(running_check(s, q)?.runs_on.as_ref()?)
+}
+
 /// The machine of an issue's running check, else of its running lane.
 #[must_use]
 pub fn queue_machine(s: &BoardSnapshot, q: &QueueEntry) -> Option<Badge> {
@@ -67,9 +71,7 @@ pub fn queue_machine(s: &BoardSnapshot, q: &QueueEntry) -> Option<Badge> {
         };
         s.lanes.iter().filter(own).find_map(|l| lane_machine(s, l))
     };
-    running_check(s, q)
-        .and_then(|check| machine(check.runs_on.as_ref()?))
-        .or_else(lanes)
+    check_machine(s, q).or_else(lanes)
 }
 
 /// The service that hosts a repository, from `repos[].provider`.

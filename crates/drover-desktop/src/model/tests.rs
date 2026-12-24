@@ -16,6 +16,7 @@ use drover_client::{
     FleetIssue, HostIssue, HostPr, IssueCreateRequest, IssueStage, JobInfo, JobMetric, LaneInfo, QueueEntry,
     RecentDoneItem, ReducerAction, RepoSetupSnapshot, RepoStatus, SetupGap, SetupSnapshot, UsageWindow,
 };
+use drover_presentation::rails::{self, QueueLine};
 use drover_presentation::repos::{RepoFilter, RepoView};
 use drover_presentation::{events::EventScope, fleet, transcript};
 use futures_util::stream;
@@ -37,10 +38,10 @@ use crate::model::controller::{
     LightboxState, LoadedDiff, Mutation, NewIssueState, QueueFilter, ToastPlace, UiState,
 };
 use crate::model::fmt::board::{
-    DiffLineKind, EventFilter, IssueSheetActions, LaneGroup, QueueSegment, StepState, classify_diff_lines,
-    classify_lane, event_lane_name, event_matches_filter, event_pr_number, event_sha, event_summary,
-    filter_backlog_issues, group_lanes, group_queue_segments, issue_sheet_actions, issue_verdicts,
-    partition_queue_sections, pick_queue_entry, queue_map_by_key, queue_ranks, recent_done_items, workflow_steps,
+    DiffLineKind, EventFilter, IssueSheetActions, LaneGroup, StepState, classify_diff_lines, classify_lane,
+    event_lane_name, event_matches_filter, event_pr_number, event_sha, event_summary, filter_backlog_issues,
+    group_lanes, issue_sheet_actions, issue_verdicts, partition_queue_sections, pick_queue_entry, queue_map_by_key,
+    queue_ranks, recent_done_items, workflow_steps,
 };
 use crate::model::fmt::ops::{
     SetupFilter, effective_job_status, group_jobs_by_repo, job_events_for, job_open_issue, job_timing, job_tone_tag,
@@ -82,6 +83,8 @@ fn sample_queue_entry(now: i64) -> QueueEntry {
         last_verdict: Some("approve".to_owned()),
         workflow: drover_client::WorkflowState::default(),
         check: None,
+        batch: None,
+        checks_alone: None,
         updated_at: now,
     }
 }
@@ -4226,22 +4229,49 @@ fn make_queue_entry(repo: &str, issue: u64, position: i64, stage: IssueStage, ti
         last_verdict: None,
         workflow: drover_client::WorkflowState::default(),
         check: None,
+        batch: None,
+        checks_alone: None,
         updated_at: 100,
     }
 }
 
-type SegmentSummary<'a> = (&'a str, Vec<(u64, Option<usize>)>);
+type RankedGroup = (String, Vec<(u64, Option<usize>)>);
 
-fn summarize_segments<'a>(segments: &'a [QueueSegment<'a>]) -> Vec<SegmentSummary<'a>> {
-    segments
-        .iter()
-        .map(|seg| match seg {
-            QueueSegment::Single(item) => ("single", vec![(item.entry.issue, item.rank)]),
-            QueueSegment::Epic { slug, items } => {
-                (slug.as_str(), items.iter().map(|i| (i.entry.issue, i.rank)).collect())
+fn grouped_ranks(snapshot: &BoardSnapshot, epics: bool) -> Vec<RankedGroup> {
+    let mut groups = Vec::new();
+    for line in rails::lines(snapshot, &RepoView::default(), "", true, epics, |_| false) {
+        match line {
+            QueueLine::Epic { slug, .. } => groups.push((slug, Vec::new())),
+            QueueLine::Issue(item, nest) => {
+                if !nest.epic {
+                    groups.push(("single".to_owned(), Vec::new()));
+                }
+                groups.last_mut().unwrap().1.push((item.entry.issue, item.rank));
             }
-        })
-        .collect()
+            QueueLine::Section(..) | QueueLine::Bundle { .. } => {}
+        }
+    }
+    groups
+}
+
+fn epic_snapshot(queue: &[QueueEntry]) -> BoardSnapshot {
+    let issue = |(number, label): (u64, &str)| -> FleetIssue {
+        serde_json::from_value(serde_json::json!({
+            "repo": "r", "number": number, "title": "", "labels": [label]
+        }))
+        .unwrap()
+    };
+    let labels = [
+        (11, "EPIC:zebra"),
+        (13, "epic:alpha"),
+        (14, "epic:zebra"),
+        (15, "epic:alpha"),
+    ];
+    BoardSnapshot {
+        queue: queue.to_vec(),
+        issues: labels.map(issue).to_vec(),
+        ..BoardSnapshot::default()
+    }
 }
 
 #[test]
@@ -4276,29 +4306,20 @@ fn queue_grouping_preserves_first_occurrence_priority_and_ranks() {
     assert_eq!(active.len(), 1);
     assert_eq!((active[0].entry.issue, active[0].rank), (9, None));
 
-    let segments = group_queue_segments(&queued, &labels_by_key, true);
+    assert_eq!(queued.len(), 6);
+    let snapshot = epic_snapshot(&queue);
+    let single = |issue, rank| ("single".to_owned(), vec![(issue, Some(rank))]);
     assert_eq!(
-        summarize_segments(&segments),
+        grouped_ranks(&snapshot, true),
         vec![
-            ("single", vec![(10, Some(1))]),
-            ("zebra", vec![(11, Some(2)), (14, Some(5))]),
-            ("single", vec![(12, Some(3))]),
-            ("alpha", vec![(13, Some(4)), (15, Some(6))]),
+            single(10, 1),
+            ("zebra".to_owned(), vec![(11, Some(2)), (14, Some(5))]),
+            single(12, 3),
+            ("alpha".to_owned(), vec![(13, Some(4)), (15, Some(6))]),
         ]
     );
-
-    let flat = group_queue_segments(&queued, &labels_by_key, false);
-    assert_eq!(
-        summarize_segments(&flat),
-        vec![
-            ("single", vec![(10, Some(1))]),
-            ("single", vec![(11, Some(2))]),
-            ("single", vec![(12, Some(3))]),
-            ("single", vec![(13, Some(4))]),
-            ("single", vec![(14, Some(5))]),
-            ("single", vec![(15, Some(6))]),
-        ]
-    );
+    let flat = (10..=15).zip(1..).map(|(issue, rank)| single(issue, rank));
+    assert_eq!(grouped_ranks(&snapshot, false), flat.collect::<Vec<_>>());
 
     let (_, filtered) = partition_queue_sections(&queue, &labels_by_key, &RepoView::default(), "alpha");
     assert_eq!(

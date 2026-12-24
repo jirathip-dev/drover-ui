@@ -19,7 +19,7 @@ export function checkAdapters(read = source) {
   const clients = new Map([[web,files(web,".rs")],[desktop,files(desktop,".rs")],[ffi,files(ffi,".rs")]]);
   for (const [dir, code] of clients) {
     for (const fn of ["has_work", "summary", "blocked_count", "pr_wait", "pull_rows", "edges", "dependencies",
-                      "wait_reason", "lane_row", "active_check"]) {
+                      "lane_row", "active_check"]) {
       assert(code.includes("fleet::"+fn+"("),dir+" must use fleet::"+fn);
     }
     assert.match(code,/transcript::(parse\(|\{[^}]*\bparse\b)/,dir+" must use the shared transcript parser");
@@ -36,6 +36,16 @@ export function checkAdapters(read = source) {
     const code = clients.get(dir) ?? swift;
     for (const use of uses) assert(code.includes(use),dir+" must show machines and hosts with "+use);
     assert.doesNotMatch(code,/"(?:Mini|Boat)"|"(?:Runs|Hosted) on\b/,dir+" must take machine and host text from the shared client");
+  }
+  for (const [dir, uses] of [
+    [web, ["QueueLine::Bundle", "bundles::row_status(", "bundles::alone(", "bundles::companions(", "bundles::detail_wait(", ".heading(shown", "aria-label=move||heading().spoken", "why.note", "why.reason"]],
+    [desktop, ["QueueLine::Bundle", "bundles::row_status(", "bundles::alone(", "bundles::companions(", "bundles::detail_wait(", ".heading(shown", ".aria_label(heading.spoken)", ".aria_label(text)", "why.note", "why.reason"]],
+    [ffi, ["rails::arrange(", "bundles::row_status(", "bundles::alone(", "bundles::companions(", "bundles::detail_wait(", ".heading(shown"]],
+    [apple, ["queueLines(", "bundleHeading(", "ui?.rowStatus", "ui?.aloneNote", "ui?.aloneReason", "ui?.companions", "Text(verbatim: heading.spoken)", "accessibilityAddTraits(.isHeader)"]],
+  ]) {
+    const code = clients.get(dir) ?? swift;
+    for (const use of uses) assert(code.includes(use),dir+" must show bundles with "+use);
+    if (dir!==ffi) assert.doesNotMatch(code,/"Bundle of|"Checks alone|"[^"\n]*\bbatch(?:es)?\b[^"\n]*"/i,dir+" must take bundle text from the shared client");
   }
   const sheets=read(apple+"BoardSheet.swift");
   assert.equal(swift.match(/\.sheet\(|(?<![\w.])sheet\((item|isPresented)|\.fullScreenCover\(/g)?.length,2,"Swift sheets must use boardSheet");
@@ -91,7 +101,7 @@ export function checkAdapters(read = source) {
     }
   }
   for (const name of [desktop+"ui/queue.rs", web+"web/queue.rs"]) {
-    assert(read(name).includes("work::queue_status("),name+" must use work::queue_status");
+    assert(read(name).includes("bundles::row_status("),name+" must use bundles::row_status");
   }
   assert.match(swift,/queueRails\(/);
   assert.match(swift,/\.phase\.tone/);

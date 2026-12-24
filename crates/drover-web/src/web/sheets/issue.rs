@@ -146,6 +146,7 @@ fn queued_meta(a: App, s: &BoardSnapshot, q: &QueueEntry) -> AnyView {
             {lane_link(a,q)}
             {(running && status.moving).then(||view!{<strong class="cyan">"Checks running"{status.started.map(|ts|move||format!(" · {}",fmt::fmt_age(ts,a.clock.get())))}</strong>})}
         </div>
+        {queue::sharing(a,s,q)}
         {queue::reason(a,s,q)}
     }.into_any()
 }

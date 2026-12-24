@@ -2,6 +2,7 @@ uniffi::setup_scaffolding!();
 
 #[macro_use]
 pub mod models;
+pub mod bundles;
 pub mod client;
 pub mod error;
 pub mod events;

@@ -3,7 +3,7 @@
 Drover web, GPUI and the Apple apps use the same typed snapshot. Change user-visible rules in
 `crates/drover-presentation/src` before editing a renderer. The web client reads Rust
 directly. The Apple app reads the same rows, dependency edges, PRs and parsed activity through
-`drover-ffi`. Use `design/board.json` and `design/output.txt` for reviews. These files contain
+`drover-ffi`. Use `design/board.json`, `design/bundles.json` and `design/output.txt` for reviews. These files contain
 only synthetic identifiers.
 
 ## Checks for each change
@@ -61,6 +61,12 @@ token use. The captures need visual review for layout, clipping, text, and tap t
 - Check a running row on this host, one on a cloud machine with an unfamiliar name, and one without machine data.
   Idle work names no machine. Compare the slot counts in Fleet status, and the repo host in the picker and issue detail.
   Repeat with a long machine name on a phone and with large text.
+- Check a bundle and a PR left out of one with `design/bundles.json`. Members sit together under one heading, where the
+  first member would be, and their rows do not repeat its status. Search for one member and check that the heading keeps
+  the full size and says how many are shown. Repeat with Queued only, Group by epic and Graph.
+  The note `Checks alone` stays readable on a phone. Issue detail lists the other PRs or gives the full reason.
+  A screen reader hears the heading in full words, and the note as part of its row.
+  The apps say bundle, never batch, except in text the server wrote. An older server shows neither.
 - Check Jobs from Queue, the selected repo first, scope of fleet actions, job details and return.
   Check setup, limits, settings, server connection, stale and error recovery.
   Apple uses its own server and notification controls. Browser push and install behavior depend

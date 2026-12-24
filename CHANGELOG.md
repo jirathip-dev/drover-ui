@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Group pull requests that share one check on Queue, on Web, desktop and Apple. They sit under one heading, for example
+  `Bundle of 3 · checking on Boat · 12m`, and issue detail lists the others. A reviewed pull request that has to be
+  checked alone says why on its row, with the full reason in issue detail. Both stay hidden until the server sends
+  them (#140).
 - Show the machine beside running work on Queue and Lanes, and `Runs on` in issue detail, on Web, desktop and Apple.
   Fleet status counts check slots for each machine, for example `checks Mini 2/3`. The repo picker and issue detail show
   which service hosts a repo. Machine labels and check counts stay hidden until the server sends them (#139).

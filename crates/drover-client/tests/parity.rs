@@ -128,6 +128,37 @@ fn cross_client_machines_slots_and_hosts() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 #[test]
+fn cross_client_bundles_and_pull_requests_left_out() -> Result<(), Box<dyn Error>> {
+    use drover_presentation::{
+        bundles,
+        rails::{self, QueueLine},
+        repos::RepoView,
+    };
+    let s: BoardSnapshot = serde_json::from_str(include_str!("../../../design/bundles.json"))?;
+    let lines = rails::lines(&s, &RepoView::default(), "", false, false, |_| false);
+    let mut headings = Vec::new();
+    let mut bundled = Vec::new();
+    for line in &lines {
+        match line {
+            QueueLine::Bundle { bundle, shown, .. } => headings.push(bundle.heading(*shown, s.fetched_at).label),
+            QueueLine::Issue(item, nest) if nest.bundle => bundled.push(item.entry.issue),
+            _ => {}
+        }
+    }
+    assert_eq!(headings, ["Bundle of 3 · checking on Nimbus North · 12m"]);
+    assert_eq!(bundled, [5, 10, 11]);
+    let notes: Vec<_> = s
+        .queue
+        .iter()
+        .filter_map(|q| Some((q.issue, bundles::alone(&s, q)?.note)))
+        .collect();
+    assert_eq!(notes, [(9, "Checks alone: conflicts with staging".to_owned())]);
+    let older = board()?;
+    assert_eq!(bundles::bundles(&older), []);
+    assert!(older.queue.iter().all(|q| bundles::alone(&older, q).is_none()));
+    Ok(())
+}
+#[test]
 fn cross_client_transcript_and_event_groups() -> Result<(), Box<dyn Error>> {
     let s = board()?;
     let raw = include_str!("../../../design/output.txt");

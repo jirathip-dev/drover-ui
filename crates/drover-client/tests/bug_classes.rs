@@ -100,6 +100,8 @@ fn make_queue_entry(repo: &str, issue: u64, position: i64, stage: IssueStage) ->
         updated_at: 0,
         workflow: WorkflowState::default(),
         check: None,
+        batch: None,
+        checks_alone: None,
     }
 }
 

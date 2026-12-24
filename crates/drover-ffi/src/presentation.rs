@@ -1,7 +1,7 @@
 use crate::FfiError;
 use crate::models::{FfiAskRecord, FfiIcon, FfiTone, to_u64};
 use drover_client::{BoardSnapshot, LaneInfo, QueueEntry};
-use drover_presentation::{board, fleet, machines, transcript, work};
+use drover_presentation::{board, bundles, fleet, machines, transcript, work};
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiPresentation {
@@ -14,6 +14,8 @@ pub struct FfiPresentation {
     pub pulls: Vec<FfiPullRow>,
     pub epics: Vec<FfiEpicProgress>,
     pub slots: Vec<crate::models::FfiSlotCount>,
+    #[uniffi(default = [])]
+    pub bundles: Vec<crate::bundles::FfiBundle>,
 }
 /// Epic header count: members merged out of every known member, open or closed.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -65,6 +67,16 @@ pub struct FfiQueueRow {
     pub steps: Vec<FfiWorkflowStep>,
     pub search: String,
     pub verdicts: Vec<crate::models::FfiVerdict>,
+    /// What the row shows: `status` without the parts its bundle heading already says.
+    pub row_status: crate::models::FfiQueueStatus,
+    #[uniffi(default = None)]
+    pub bundle: Option<String>,
+    #[uniffi(default = [])]
+    pub companions: Vec<String>,
+    #[uniffi(default = None)]
+    pub alone_note: Option<String>,
+    #[uniffi(default = None)]
+    pub alone_reason: Option<String>,
 }
 ffi_record! {
     FfiWorkflowStep from |v: board::WorkflowStep| {
@@ -118,6 +130,7 @@ fn queue_entry(s: &BoardSnapshot, q: &QueueEntry) -> FfiQueueRow {
         .find(|i| i.repo == q.repo && i.number == q.issue)
         .map_or(&[][..], |i| i.labels.as_slice());
     let checks_running = fleet::active_check(s, q, true);
+    let (alone_note, alone_reason) = bundles::alone(s, q).map(|why| (why.note, why.reason)).unzip();
     FfiQueueRow {
         repo: q.repo.clone(),
         issue: q.issue,
@@ -130,7 +143,7 @@ fn queue_entry(s: &BoardSnapshot, q: &QueueEntry) -> FfiQueueRow {
         checks_running,
         status: work::queue_status(s, q, checks_running, true).into(),
         checks: work::checks(Some(q), s.events.iter(), &q.repo, q.issue).map(Into::into),
-        wait_reason: fleet::wait_reason(q).map(str::to_owned),
+        wait_reason: bundles::detail_wait(s, q).map(str::to_owned),
         pr_wait: fleet::pr_wait(s, q),
         tone: board::stage_tone(q.stage).into(),
         verdicts: board::issue_verdicts(Some(q), &s.events, &q.repo, q.issue)
@@ -140,6 +153,11 @@ fn queue_entry(s: &BoardSnapshot, q: &QueueEntry) -> FfiQueueRow {
             .collect(),
         steps: board::workflow_steps(q).into_iter().map(Into::into).collect(),
         search: board::queue_search_text(q, labels),
+        row_status: bundles::row_status(s, q, checks_running, true).into(),
+        bundle: bundles::bundle(s, q).map(|found| found.key),
+        companions: bundles::companions(s, q),
+        alone_note,
+        alone_reason,
     }
 }
 
@@ -179,6 +197,7 @@ impl From<&BoardSnapshot> for FfiPresentation {
                 .flat_map(machines::slot_counts)
                 .map(Into::into)
                 .collect(),
+            bundles: bundles::bundles(s),
             epics: {
                 let progress = board::epic_progress(&s.issues, &s.closed_epic_issues, &s.queue);
                 let mut epics = progress

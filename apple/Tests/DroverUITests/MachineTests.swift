@@ -13,14 +13,15 @@ private let rack = FfiBadge(caption: "Runs on", label: "Rack 9", icon: nil, spok
 private let phase = FfiPhase(icon: .code, tone: .ok, rhythm: .wave, cycleMs: 900)
 
 private func queueRow(_ entry: FfiQueueEntry, _ machine: FfiBadge?) -> FfiQueueRow {
-    FfiQueueRow(
+    let status = FfiQueueStatus(
+        label: "Impl", phase: phase, moving: false, reason: "Last review failed", reasonTone: .bad,
+        started: nil, machine: machine
+    )
+    return FfiQueueRow(
         repo: entry.repo, issue: entry.issue, inProgress: true, rank: 1, repoRank: 1, pending: [], completed: [],
         unknown: [], checksRunning: false,
-        status: FfiQueueStatus(
-            label: "Impl", phase: phase, moving: false, reason: "Last review failed", reasonTone: .bad,
-            started: nil, machine: machine
-        ),
-        checks: nil, waitReason: nil, prWait: false, tone: .ok, steps: [], search: "", verdicts: []
+        status: status,
+        checks: nil, waitReason: nil, prWait: false, tone: .ok, steps: [], search: "", verdicts: [], rowStatus: status
     )
 }
 
@@ -64,7 +65,7 @@ private func board(_ machine: FfiBadge?, slots: [FfiSlotCount] = []) -> BoardMod
 /// Every label VoiceOver would read in `view` at an iPhone's row width, and the height it needs.
 /// SwiftUI builds its accessibility tree only once an assistive app has announced itself, so this does that first.
 @MainActor
-private func spoken(_ view: some View, size: DynamicTypeSize = .large) -> (labels: [String], height: CGFloat) {
+func spoken(_ view: some View, size: DynamicTypeSize = .large) -> (labels: [String], height: CGFloat) {
     let flag = "AXEnhancedUserInterface"
     NSApplication.shared.perform(Selector(("accessibilitySetValue:forAttribute:")), with: true, with: flag)
     let host = NSHostingView(rootView: view.environment(\.dynamicTypeSize, size)

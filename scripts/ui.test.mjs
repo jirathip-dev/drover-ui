@@ -82,7 +82,7 @@ test("adapters reject appearance and behavioral drift",()=>{
     ["ui/mod.rs",".expire(id)",".dismiss()",/toasts must use \.expire/],
     ["src/web/mod.rs",".recover(",".local(",/toasts must use \.recover/],
     ["dist/board.css",".toast>button{pointer-events:auto;",".toast>button{",/must receive clicks/],
-    ["web/queue.rs","work::queue_status(","local_queue(",/work::queue_status/],
+    ["web/queue.rs","bundles::row_status(","local_queue(",/bundles::row_status/],
     ["src/web/sheets/issue.rs","work::checks(","other_checks(",/work::checks/],
     ["web/queue.rs","work.machine.map(badge)","()",/must show machines and hosts/],
     ["ui/queue.rs","status.machine.map(","None::<Badge>.map(",/must show machines and hosts/],
@@ -92,6 +92,15 @@ test("adapters reject appearance and behavioral drift",()=>{
     ["ui/style.rs",".aria_label(on.spoken)","",/must show machines and hosts/],
     ["Views/LanesView.swift","field.spoken != nil ||","",/must show machines and hosts/],
     ["ui/lanes.rs","use ",'const HOST: &str = "Mini";\nuse ',/machine and host text from the shared client/],
+    ["web/queue.rs","aria-label=move||heading().spoken","",/must show bundles/],
+    ["ui/queue.rs",".aria_label(heading.spoken)","",/must show bundles/],
+    ["ui/queue.rs","why.note","String::new()",/must show bundles/],
+    ["src/bundles.rs","rails::arrange(","local_order(",/must show bundles/],
+    ["Views/QueueLinks.swift","queueLines(","localLines(",/must show bundles/],
+    ["Views/QueueLinks.swift","Text(verbatim: heading.spoken)","Text(verbatim: heading.label)",/must show bundles/],
+    ["Views/QueueView.swift","ui?.aloneNote","ui?.waitReason",/must show bundles/],
+    ["web/queue.rs","use ",'const NAME: &str = "Bundle of";\nuse ',/bundle text from the shared client/],
+    ["ui/queue.rs","use ",'const NAME: &str = "in a batch";\nuse ',/bundle text from the shared client/],
     ["ui/shell.rs","use ",'.child("drover")\nuse ',/repeats the launcher/]
   ];
   for(const [suffix,from,to,message] of cases){

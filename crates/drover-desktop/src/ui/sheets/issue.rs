@@ -81,6 +81,7 @@ impl Ui<'_> {
 
     fn attention(self, content: Div, q: &QueueEntry) -> Div {
         let (snap, fresh) = (self.snap(), self.app.fresh());
+        let content = content.children(self.sharing(q));
         let running = fleet::active_check(snap, q, fresh);
         let status = work::queue_status(snap, q, running, fresh);
         let content = content

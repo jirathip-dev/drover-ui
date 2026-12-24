@@ -12,44 +12,46 @@ struct QueueRows: View {
     @State private var folded: Set<String> = []
 
     private enum Line {
-        case section(String, Int)
-        case epic(String, Int, String)
-        case issue(FfiQueueEntry)
+        case section(String, UInt64)
+        case epic(String, UInt64, folded: Bool, id: String)
+        case bundle(FfiBundle, UInt64)
+        case issue(FfiQueueEntry, bundled: Bool)
         var key: String {
-            if case let .issue(entry) = self { entry.id } else { "" }
+            if case let .issue(entry, _) = self { entry.id } else { "" }
         }
         var id: String {
             switch self {
             case .section(let name, _): "section-" + name
-            case .epic(_, _, let id): id
-            case .issue(let entry): entry.id
+            case .epic(_, _, _, let id): id
+            case .bundle(let bundle, _): "bundle-" + bundle.key
+            case .issue(let entry, _): entry.id
             }
         }
     }
 
     private var lines: [Line] {
         let labels = groupEpics ? model.epicNames : [:]
-        let active = Set((model.snapshot.presentation?.entries ?? []).filter(\.inProgress).map { "\($0.repo)#\($0.issue)" })
-        let sections = Dictionary(grouping: entries) { active.contains($0.id) }
-        var result: [Line] = []
-        for current in [true, false] {
-            guard var rows = sections[current] else { continue }
-            let name = current ? "In progress" : "Queued"
-            result.append(.section(name, rows.count))
-            if !current { rows.sort { $0.position < $1.position } }
-            let groups = Dictionary(grouping: rows) { labels[$0.id] ?? "" }
-            var seen: Set<String> = []
-            for row in rows {
-                guard let slug = labels[row.id], let items = groups[slug] else {
-                    result.append(.issue(row))
-                    continue
-                }
-                guard seen.insert(slug).inserted else { continue }
-                result.append(.epic(slug, items.count, name + "-" + slug))
-                if !folded.contains(slug) { result.append(contentsOf: items.map(Line.issue)) }
+        let rows = Dictionary((model.snapshot.presentation?.entries ?? []).map { ("\($0.repo)#\($0.issue)", $0) }) { first, _ in first }
+        let active = entries.filter { rows[$0.id]?.inProgress == true }
+        let queued = entries.filter { rows[$0.id]?.inProgress != true }.sorted { $0.position < $1.position }
+        let shown = active + queued
+        let slots = shown.map {
+            FfiQueueSlot(inProgress: rows[$0.id]?.inProgress == true, epic: labels[$0.id], bundle: rows[$0.id]?.bundle)
+        }
+        var section = ""
+        return queueLines(slots: slots, folded: Array(folded)).compactMap { line in
+            switch line {
+            case .section(let title, let count):
+                section = title
+                return .section(title, count)
+            case .epic(let slug, let visible, let folded):
+                return .epic(slug, visible, folded: folded, id: section + "-" + slug)
+            case .bundle(let key, let count, _):
+                return model.snapshot.presentation?.bundles.first { $0.key == key }.map { .bundle($0, count) }
+            case .row(let index, _, let bundled):
+                return .issue(shown[Int(index)], bundled: bundled)
             }
         }
-        return result
     }
 
     var body: some View {
@@ -79,16 +81,43 @@ struct QueueRows: View {
         case .section(let name, let count):
             Text("\(name) · \(count)").font(.subheadline.weight(.medium))
                 .foregroundStyle(look.palette.mute).padding(.vertical, Metrics.inline).accessibilityAddTraits(.isHeader)
-        case .epic(let slug, let count, _):
+        case .epic(let slug, let count, let closed, _):
             Button {
                 if !folded.insert(slug).inserted { folded.remove(slug) }
             } label: {
-                Label("\(slug) · \(model.epicProgressLabel(slug, visible: count))", systemImage: folded.contains(slug) ? "chevron.right" : "chevron.down")
+                Label("\(slug) · \(model.epicProgressLabel(slug, visible: Int(count)))", systemImage: closed ? "chevron.right" : "chevron.down")
                     .font(.subheadline.weight(.medium)).foregroundStyle(look.palette.purple).frame(minHeight: 44)
             }
-        case .issue(let entry):
+        case .bundle(let bundle, let shown):
+            BundleHeading(model: model, bundle: bundle, shown: shown).padding(.top, Metrics.inline)
+        case .issue(let entry, let bundled):
             QueueRowCard(entry: entry, model: model)
+                .padding(.leading, bundled ? Metrics.row : 0)
+                .overlay(alignment: .leading) {
+                    if bundled { look.palette.line.frame(width: 2).accessibilityHidden(true) }
+                }
         }
+    }
+}
+
+/// The shared status of pull requests that are checked together. VoiceOver hears it in full words.
+struct BundleHeading: View {
+    @Environment(\.look) private var look
+    let model: BoardModel
+    let bundle: FfiBundle
+    let shown: UInt64
+
+    var body: some View {
+        let heading = bundleHeading(bundle: bundle, shown: shown, now: model.referenceNow)
+        HStack(alignment: .firstTextBaseline, spacing: Metrics.inline) {
+            WorkSignal(model: model, moving: bundle.running, style: heading.phase, showIcon: true)
+                .foregroundStyle(heading.phase.tone.color(look.palette))
+            Text(verbatim: heading.label).font(.subheadline.weight(.medium))
+                .foregroundStyle(look.palette.mute).fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: heading.spoken))
+        .accessibilityAddTraits(.isHeader)
     }
 }
 

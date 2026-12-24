@@ -5,13 +5,13 @@ pub mod sse;
 pub mod state;
 
 pub use models::{
-    AccountInfo, AccountSummary, AskRecord, CheckRun, CheckSlots, CheckedIssue, DEFAULT_DONE_HOURS,
-    DEFAULT_EVENTS_LIMIT, DashboardStats, DriveReport, EventRecord, EventsQuery, ExternalPrInfo, FleetIssue,
-    HealthResponse, HeavyHolder, HeavySlots, HostIssue, HostPr, IssueCreateRequest, IssueStage, JobInfo, JobMetric,
-    JobOpenIssue, LaneActionResult, LaneInfo, LaneTail, OkResult, OpsRepoRequest, Place, PrDiff, QueueAddRequest,
-    QueueEntry, QueueParkResult, QueueRemoveResult, QueueResponse, RecentDoneItem, RepoSetupSnapshot, RepoStatus,
-    RunsOn, SetupGap, SetupSnapshot, SpikeDecision, SpikeState, StageVerdict, StatusSnapshot, UpdateConflict,
-    UsageWindow, WorkflowState,
+    AccountInfo, AccountSummary, AskRecord, Batch, BatchMember, CheckRun, CheckSlots, CheckedIssue, ChecksAlone,
+    DEFAULT_DONE_HOURS, DEFAULT_EVENTS_LIMIT, DashboardStats, DriveReport, EventRecord, EventsQuery, ExternalPrInfo,
+    FleetIssue, HealthResponse, HeavyHolder, HeavySlots, HostIssue, HostPr, IssueCreateRequest, IssueStage, JobInfo,
+    JobMetric, JobOpenIssue, LaneActionResult, LaneInfo, LaneTail, OkResult, OpsRepoRequest, Place, PrDiff,
+    QueueAddRequest, QueueEntry, QueueParkResult, QueueRemoveResult, QueueResponse, RecentDoneItem, RepoSetupSnapshot,
+    RepoStatus, RunsOn, SetupGap, SetupSnapshot, SpikeDecision, SpikeState, StageVerdict, StatusSnapshot,
+    UpdateConflict, UsageWindow, WorkflowState,
 };
 pub use sse::{MAX_FRAME, SseEvent, SseFrame, SseParser};
 pub use state::{

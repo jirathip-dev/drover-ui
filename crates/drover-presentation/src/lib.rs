@@ -1,4 +1,5 @@
 pub mod board;
+pub mod bundles;
 pub mod events;
 pub mod fleet;
 pub mod forge;
@@ -53,6 +54,10 @@ fn words(lower: &str) -> Vec<&str> {
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect()
+}
+
+fn to_u64(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 fn secs_between(from: i64, to: i64) -> u64 {

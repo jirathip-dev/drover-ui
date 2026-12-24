@@ -1,0 +1,244 @@
+{
+  "fetched_at": 1797847200,
+  "status": {
+    "now": 1797847200,
+    "repos": [
+      {
+        "name": "atlas",
+        "integration": "staging",
+        "provider": "anvil",
+        "queued": 1,
+        "in_flight": 5,
+        "effective_cap": 6,
+        "web_url": "https://example.org"
+      }
+    ],
+    "queue_items": [
+      {
+        "repo": "atlas",
+        "issue": 5,
+        "batch": {
+          "id": "b7f3",
+          "state": "checking",
+          "since": 1797846450,
+          "members": [
+            {
+              "issue": 5,
+              "pr": 19
+            },
+            {
+              "issue": 10,
+              "pr": 25
+            },
+            {
+              "issue": 11,
+              "pr": 26
+            }
+          ]
+        },
+        "check": {
+          "runs_on": {
+            "place": "cloud",
+            "name": "Nimbus North"
+          },
+          "since": 1797846450
+        }
+      },
+      {
+        "repo": "atlas",
+        "issue": 9,
+        "checks_alone": {
+          "code": "conflict",
+          "reason": "it does not merge into the integration branch"
+        }
+      },
+      {
+        "repo": "atlas",
+        "issue": 10,
+        "batch": {
+          "id": "b7f3",
+          "state": "checking",
+          "since": 1797846450,
+          "members": [
+            {
+              "issue": 5,
+              "pr": 19
+            },
+            {
+              "issue": 10,
+              "pr": 25
+            },
+            {
+              "issue": 11,
+              "pr": 26
+            }
+          ]
+        }
+      },
+      {
+        "repo": "atlas",
+        "issue": 11,
+        "batch": {
+          "id": "b7f3",
+          "state": "checking",
+          "since": 1797846450,
+          "members": [
+            {
+              "issue": 5,
+              "pr": 19
+            },
+            {
+              "issue": 10,
+              "pr": 25
+            },
+            {
+              "issue": 11,
+              "pr": 26
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "queue": [
+    {
+      "repo": "atlas",
+      "title": "Serialize offline cache writes",
+      "issue": 1,
+      "stage": "fix",
+      "position": 1,
+      "round": 1,
+      "pr_number": 14,
+      "head_sha": "abcdef01",
+      "updated_at": 1797847140,
+      "waiting": "lane working (fix)"
+    },
+    {
+      "repo": "atlas",
+      "title": "Follow the selected lane",
+      "issue": 5,
+      "stage": "checking",
+      "position": 2,
+      "round": 1,
+      "pr_number": 19,
+      "head_sha": "abcdef05",
+      "updated_at": 1797847080,
+      "waiting": "checks running (in batch b7f3 with #10, #11)"
+    },
+    {
+      "repo": "atlas",
+      "title": "Rename the release branch",
+      "issue": 9,
+      "stage": "checking",
+      "position": 3,
+      "round": 1,
+      "pr_number": 24,
+      "head_sha": "abcdef09",
+      "updated_at": 1797847020,
+      "waiting": "heavy build slot busy"
+    },
+    {
+      "repo": "atlas",
+      "title": "Keep the reading position on refresh",
+      "issue": 10,
+      "stage": "checking",
+      "position": 4,
+      "round": 1,
+      "pr_number": 25,
+      "head_sha": "abcdef10",
+      "updated_at": 1797846960,
+      "waiting": "checks running (in batch b7f3 with #5, #11)"
+    },
+    {
+      "repo": "atlas",
+      "title": "Show the merge window in local time",
+      "issue": 11,
+      "stage": "checking",
+      "position": 5,
+      "round": 1,
+      "pr_number": 26,
+      "head_sha": "abcdef11",
+      "updated_at": 1797846900,
+      "waiting": "checks running (in batch b7f3 with #5, #10)"
+    },
+    {
+      "repo": "atlas",
+      "title": "Treat project paths as text",
+      "issue": 12,
+      "stage": "queued",
+      "position": 6,
+      "round": 1,
+      "pr_number": null,
+      "head_sha": "abcdef12",
+      "updated_at": 1797846840,
+      "waiting": null
+    }
+  ],
+  "issues": [
+    {
+      "repo": "atlas",
+      "number": 1,
+      "title": "Serialize offline cache writes",
+      "state": "open",
+      "labels": [
+        "epic:board"
+      ],
+      "queued": true
+    },
+    {
+      "repo": "atlas",
+      "number": 5,
+      "title": "Follow the selected lane",
+      "state": "open",
+      "labels": [
+        "epic:board"
+      ],
+      "queued": true
+    },
+    {
+      "repo": "atlas",
+      "number": 9,
+      "title": "Rename the release branch",
+      "state": "open",
+      "labels": [
+        "epic:delivery"
+      ],
+      "queued": true
+    },
+    {
+      "repo": "atlas",
+      "number": 10,
+      "title": "Keep the reading position on refresh",
+      "state": "open",
+      "labels": [
+        "epic:delivery"
+      ],
+      "queued": true
+    },
+    {
+      "repo": "atlas",
+      "number": 11,
+      "title": "Show the merge window in local time",
+      "state": "open",
+      "labels": [
+        "epic:board"
+      ],
+      "queued": true
+    },
+    {
+      "repo": "atlas",
+      "number": 12,
+      "title": "Treat project paths as text",
+      "state": "open",
+      "labels": [
+        "epic:delivery"
+      ],
+      "queued": true
+    }
+  ],
+  "lanes": [],
+  "asks": [],
+  "events": [],
+  "recent_done": [],
+  "done_hours": 24
+}

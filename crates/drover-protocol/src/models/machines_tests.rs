@@ -31,7 +31,8 @@ fn status_reads_machines_checks_and_slots() -> Result<(), serde_json::Error> {
         [CheckedIssue {
             repo: "atlas".into(),
             issue: 3,
-            check: Some(check)
+            check: Some(check),
+            ..CheckedIssue::default()
         }]
     );
     let [slot] = status.check_slots.as_slice() else {

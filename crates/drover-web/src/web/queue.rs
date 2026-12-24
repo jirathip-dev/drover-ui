@@ -4,6 +4,7 @@ use super::{
     selected, short_sha, tone,
 };
 use drover_client::{FleetIssue, LaneInfo, QueueAddRequest, QueueEntry};
+use drover_presentation::bundles::{self, Bundle};
 use drover_presentation::rails::{self, QueueLine, RailRow, Stroke};
 use leptos::prelude::*;
 
@@ -187,7 +188,14 @@ fn queue_list(a: App, s: &BoardSnapshot, folded: RwSignal<BTreeSet<String>>, gra
     let line_row = |((line, key), row): ((QueueLine<'_>, String), RailRow)| {
         let content = match line {
             QueueLine::Section(label, count) => view! {<h2>{label}" · "{count}</h2>}.into_any(),
-            QueueLine::Issue(item, indented) => view! {<div class:indent=indented>{entry(a,s,&item)}</div>}.into_any(),
+            QueueLine::Issue(item, nest) => {
+                view! {<div class:indent=nest.epic class:bundled=nest.bundle>{entry(a,s,&item)}</div>}.into_any()
+            }
+            QueueLine::Bundle {
+                bundle,
+                shown,
+                indented,
+            } => view! {<div class:indent=indented>{bundle_heading(a,bundle,shown)}</div>}.into_any(),
             QueueLine::Epic {
                 slug,
                 progress,
@@ -214,9 +222,39 @@ fn queue_list(a: App, s: &BoardSnapshot, folded: RwSignal<BTreeSet<String>>, gra
     view! {<section class="queue-rows">{rows}</section>}.into_any()
 }
 
+pub(super) fn bundle_heading(a: App, bundle: Bundle, shown: u64) -> AnyView {
+    let bundle = StoredValue::new(bundle);
+    let heading = move || bundle.with_value(|b| b.heading(shown, a.clock.get()));
+    let phase = a
+        .clock
+        .with_untracked(|now| bundle.with_value(|b| b.heading(shown, *now).phase));
+    let motion = if a.recent() && bundle.with_value(|b| b.running) {
+        " moving"
+    } else {
+        ""
+    };
+    view! {<h3 class="bundle" aria-label=move||heading().spoken>
+        <span class=format!("phase-icon {} {}{motion}",tone(phase.tone),rhythm(phase))
+            style:--cycle=format!("{}ms",phase.cycle_ms)>{icon(phase.icon)}</span>
+        <span>{move||heading().label}</span>
+    </h3>}
+    .into_any()
+}
+
+pub(super) fn sharing(a: App, s: &BoardSnapshot, q: &QueueEntry) -> AnyView {
+    let peers = bundles::bundle(s, q).map(|bundle| {
+        let size = bundle.size;
+        let others = bundles::companions(s, q)
+            .into_iter()
+            .map(|name| view! {<li>{name}</li>});
+        view! {<div class="peers">{bundle_heading(a,bundle,size)}<ul>{others.collect_view()}</ul></div>}
+    });
+    view! {{peers}{bundles::alone(s,q).map(|why|view!{<div class="alone">{why.reason}</div>})}}.into_any()
+}
+
 pub(super) fn reason(a: App, s: &BoardSnapshot, q: &QueueEntry) -> AnyView {
     let deps = fleet::dependencies(s, q);
-    let detail = fleet::wait_reason(q).map(str::to_owned);
+    let detail = bundles::detail_wait(s, q).map(str::to_owned);
     let mut asks = s.asks.iter();
     let ask = asks.find(|x| x.repo == q.repo && x.issue == Some(q.issue) && x.is_open());
     view!{
@@ -233,7 +271,7 @@ fn entry(a: App, s: &BoardSnapshot, item: &model::RankedQueueEntry<'_>) -> AnyVi
     let reference = fmt::queue_key(&repo, number);
     let title = fleet::issue_title(s, &repo, number);
     let fresh = a.recent();
-    let work = fmt::work::queue_status(s, q, fleet::active_check(s, q, fresh), fresh);
+    let work = bundles::row_status(s, q, fleet::active_check(s, q, fresh), fresh);
     let tint = tone(work.phase.tone);
     let motion = if work.moving { " moving" } else { "" };
     let age = work.started.map_or_else(
@@ -245,11 +283,12 @@ fn entry(a: App, s: &BoardSnapshot, item: &model::RankedQueueEntry<'_>) -> AnyVi
         <span class=format!("phase-icon {tint} {}{motion}",rhythm(work.phase))
             style:--cycle=format!("{}ms",work.phase.cycle_ms)>{icon(work.phase.icon)}</span>
         <div class="grow"><div class="headline"><strong>{reference.clone()}</strong>{(title!=reference).then(||format!("  {title}"))}</div>
-            <div class="meta"><b class=tint>{work.label}</b>
+            <div class="meta">{(!work.label.is_empty()).then(||view!{<b class=tint>{work.label}</b>})}
                 {q.pr_number.map(pull_tag)}
                 {work.machine.map(badge)}
                 {work.reason.map(|reason|view!{<span class=format!("reason {}",tone(work.reason_tone))>{reason}</span>})}
             </div>
+            {bundles::alone(s,q).map(|why|view!{<div class="alone">{why.note}</div>})}
         </div>
         <small class="age">{age}</small>
     </button>}.into_any()

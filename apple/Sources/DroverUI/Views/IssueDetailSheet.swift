@@ -160,6 +160,7 @@ internal struct IssueDetailSheet: View {
                     ForEach(places, id: \.caption) { PlaceBadge($0, captioned: true) }
                 }.foregroundStyle(look.palette.mute).font(.footnote)
             }
+            BundleDetail(model: model, entry: liveEntry)
             QueueReasons(model: model, entry: liveEntry)
             if let info, info.checksRunning, info.status.moving, model.fresh(at: .now) {
                 let age = info.status.started.map { " · " + Formatting.relativeAge(from: $0, now: model.referenceNow) } ?? ""

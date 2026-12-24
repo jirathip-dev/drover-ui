@@ -177,6 +177,12 @@ label :is(input,textarea,select){margin-top:5px}
 .queue-line{display:flex;align-items:stretch}
 .queue-line.focused{background:var(--selected)}
 .queue-line .indent{padding-inline-start:10px}
+.queue-line .bundled{margin-inline-start:7px;padding-inline-start:10px;border-inline-start:2px solid var(--line)}
+.bundle{display:flex;align-items:baseline;gap:8px;margin:10px 0 2px;font-size:.88rem;line-height:1.4;font-weight:590;color:var(--muted)}
+.bundle .phase-icon{flex:none;align-self:center}
+.alone{color:var(--muted);font-size:.865rem;margin-top:2px}
+.peers ul{list-style:none;margin:2px 0 6px;padding:0}
+.peers li{padding:2px 0;overflow-wrap:anywhere}
 .rail{position:relative;flex:none}
 .track{position:absolute;left:7px;opacity:.65;pointer-events:none}
 .track.dim{opacity:.16}

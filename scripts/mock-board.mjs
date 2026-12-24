@@ -1,6 +1,7 @@
 // Synthetic board shared with the native renderer smoke tests. Never connects to a forge.
 import {readFileSync as read} from 'node:fs';
 export const board = JSON.parse(read('design/board.json','utf8'));
+export const bundles = JSON.parse(read('design/bundles.json','utf8'));
 export const output = read('design/output.txt','utf8');
 export const patch='diff --git a/main.rs b/main.rs\n--- a/main.rs\n+++ b/main.rs\n@@ -3 +3 @@\n-let hidden = true;\n+let visible = false;\n';
 export const largePatch=Array.from({length:100},(_,n)=>`diff --git a/${n}.rs b/${n}.rs\n--- a/${n}.rs\n+++ b/${n}.rs\n@@ -1 +1,95 @@\n--- old\n`
@@ -42,11 +43,13 @@ function mutation(state,path,data) {
   if (path.endsWith('/park')) return {ok:true,changed:true,parked:data.parked};
   return {ok:true,removed:true};
 }
-export async function mock(page) {
-  const shift=Math.floor(Date.now()/1000)-board.status.now;
-  const current=JSON.parse(JSON.stringify(board),(key,value)=>
+export function current(fixture) {
+  const shift=Math.floor(Date.now()/1000)-fixture.status.now;
+  return JSON.parse(JSON.stringify(fixture),(key,value)=>
     Number.isInteger(value)&&value>0&&/^(?:now|ts|since|\w+_at)$/.test(key)?value+shift:value);
-  const state={board:current,tail:output,requests:[],writes:[],fail:new Set(),errors:[],dialogs:[],accept:false};
+}
+export async function mock(page) {
+  const state={board:current(board),tail:output,requests:[],writes:[],fail:new Set(),errors:[],dialogs:[],accept:false};
   page.on('pageerror',err=>state.errors.push(err.message+'\n'+err.stack));
   page.on('dialog',async d=>{state.dialogs.push(d.message());await (state.accept?d.accept():d.dismiss());});
   await page.addInitScript(()=>{

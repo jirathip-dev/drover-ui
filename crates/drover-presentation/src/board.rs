@@ -644,15 +644,6 @@ pub struct RankedQueueEntry<'a> {
     pub rank: Option<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum QueueSegment<'a> {
-    Epic {
-        slug: String,
-        items: Vec<RankedQueueEntry<'a>>,
-    },
-    Single(RankedQueueEntry<'a>),
-}
-
 #[must_use]
 pub fn queue_order(queue: &[QueueEntry], repo_filter: &str) -> Vec<usize> {
     let mut waiting: Vec<_> = queue
@@ -724,34 +715,6 @@ pub fn queue_search_text(q: &QueueEntry, labels: &[String]) -> String {
         if q.pr_draft { "draft" } else { "" }
     )
     .to_lowercase()
-}
-
-#[must_use]
-pub fn group_queue_segments<'a>(
-    entries: &[RankedQueueEntry<'a>],
-    labels_by_key: &HashMap<String, &[String], impl std::hash::BuildHasher>,
-    epic_group: bool,
-) -> Vec<QueueSegment<'a>> {
-    let mut out: Vec<QueueSegment<'a>> = Vec::new();
-    for item in entries {
-        let labels = labels_by_key.get(&queue_key(&item.entry.repo, item.entry.issue));
-        let Some(epic) = labels.filter(|_| epic_group).and_then(|labels| epic_of(labels)) else {
-            out.push(QueueSegment::Single(item.clone()));
-            continue;
-        };
-        let group = out.iter_mut().find_map(|segment| match segment {
-            QueueSegment::Epic { slug, items } if slug == epic => Some(items),
-            _ => None,
-        });
-        match group {
-            Some(items) => items.push(item.clone()),
-            None => out.push(QueueSegment::Epic {
-                slug: epic.to_owned(),
-                items: vec![item.clone()],
-            }),
-        }
-    }
-    out
 }
 
 /// Merged and total member counts of one epic.

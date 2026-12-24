@@ -25,10 +25,12 @@ macro_rules! wire_struct {
     };
 }
 
+mod batches;
 mod jobs;
 mod machines;
 mod requests;
 
+pub use batches::{Batch, BatchMember, ChecksAlone};
 #[doc(hidden)]
 pub use jobs::JobsWire;
 pub use jobs::{JobInfo, JobMetric, JobOpenIssue};
@@ -195,6 +197,8 @@ wire_struct! {
         pub head_sha: Option<String>, pub failed_heads: Vec<String>, pub last_verdict: Option<String>,
         pub waiting: Option<String>, pub updated_at: i64, pub workflow: WorkflowState,
         #[serde(skip_serializing_if = "Option::is_none")] pub check: Option<CheckRun>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub batch: Option<Batch>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub checks_alone: Option<ChecksAlone>,
     }
 }
 
@@ -422,7 +426,7 @@ pub struct StatusSnapshot {
     pub heavy_cap: usize,
     pub repos: Vec<RepoStatus>,
     pub active_lanes: Vec<LaneInfo>,
-    #[serde(deserialize_with = "machines::checked_only", skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "machines::reported_only", skip_serializing_if = "Vec::is_empty")]
     pub queue_items: Vec<CheckedIssue>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub check_slots: Vec<CheckSlots>,

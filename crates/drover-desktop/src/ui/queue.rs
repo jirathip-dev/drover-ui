@@ -1,7 +1,8 @@
 use drover_client::{FleetIssue, QueueEntry, RecentDoneItem, icons::Icon};
+use drover_presentation::bundles::{self, Bundle};
+use drover_presentation::fleet;
 use drover_presentation::rails::{self, QueueLine};
 use drover_presentation::repos::{RepoFilter, RepoView};
-use drover_presentation::{fleet, work};
 use gpui::prelude::*;
 use gpui::{AnyElement, Div, Stateful, div, px};
 use std::collections::HashSet;
@@ -240,7 +241,22 @@ impl Ui<'_> {
                     .heading(format!("{label} · {count}"), Tone::Muted)
                     .into_any_element(),
                 QueueLine::Epic { slug, progress, folded } => self.epic_heading(idx, slug, &progress, folded),
-                QueueLine::Issue(item, indented) => self.queue_row(&item, indented).into_any_element(),
+                QueueLine::Bundle {
+                    bundle,
+                    shown,
+                    indented,
+                } => div()
+                    .when(indented, |d| d.pl(px(18.)))
+                    .child(self.bundle_heading(&bundle, shown))
+                    .into_any_element(),
+                QueueLine::Issue(item, nest) if nest.bundle => {
+                    let member = div().ml(px(7.)).pl(px(4.)).border_l_2().border_color(hsla(self.p.edge));
+                    div()
+                        .when(nest.epic, |d| d.pl(px(18.)))
+                        .child(member.child(self.queue_row(&item, false)))
+                        .into_any_element()
+                }
+                QueueLine::Issue(item, nest) => self.queue_row(&item, nest.epic).into_any_element(),
             };
             div()
                 .flex()
@@ -266,22 +282,57 @@ impl Ui<'_> {
             .into_any_element()
     }
 
+    fn bundle_heading(self, bundle: &Bundle, shown: u64) -> Stateful<Div> {
+        let heading = bundle.heading(shown, self.now);
+        let moving = bundle.running && self.app.fresh();
+        row(8.)
+            .id(format!("bundle-{}", bundle.key))
+            .role(gpui::Role::Heading)
+            .aria_label(heading.spoken)
+            .pt(px(8.))
+            .pb(px(2.))
+            .child(self.phase_icon(format!("bundle-work-{}", bundle.key), heading.phase, moving))
+            .child(self.pill(heading.label, Tone::Muted).min_w(px(0.)))
+    }
+
+    fn alone_note(self, id: String, text: String) -> Stateful<Div> {
+        self.muted(text.clone(), 12.)
+            .id(id)
+            .role(gpui::Role::Note)
+            .aria_label(text)
+    }
+
+    pub(super) fn sharing(self, q: &QueueEntry) -> Vec<Stateful<Div>> {
+        let snap = self.snap();
+        let others = bundles::companions(snap, q).into_iter().enumerate();
+        let others = others.map(|(idx, name)| {
+            self.fg(name.clone(), 12.)
+                .id(format!("bundle-peer-{idx}"))
+                .role(gpui::Role::ListItem)
+                .aria_label(name)
+                .pl(px(24.))
+        });
+        let heading = bundles::bundle(snap, q).map(|bundle| self.bundle_heading(&bundle, bundle.size));
+        let alone = bundles::alone(snap, q).map(|why| self.alone_note("alone-reason".to_owned(), why.reason));
+        heading.into_iter().chain(others).chain(alone).collect()
+    }
+
     fn queue_row(self, item: &RankedQueueEntry<'_>, indented: bool) -> Stateful<Div> {
         let q = item.entry;
         let (repo, issue) = (q.repo.clone(), q.issue);
         let reference = queue_key(&repo, issue);
         let (snap, fresh) = (self.snap(), self.app.fresh());
-        let status = work::queue_status(snap, q, fleet::active_check(snap, q, fresh), fresh);
+        let status = bundles::row_status(snap, q, fleet::active_check(snap, q, fresh), fresh);
         let title = fleet::issue_title(snap, &repo, issue);
         let age = status.started.map_or_else(
             || fmt_age(q.updated_at, self.now),
             |ts| format!("Running · {}", fmt_age(ts, self.now)),
         );
-        let signal = self.phase_icon(format!("work-{reference}"), &status);
+        let signal = self.phase_icon(format!("work-{reference}"), status.phase, status.moving);
         let info = row(10.)
             .min_w(px(0.))
             .overflow_hidden()
-            .child(self.pill(status.label, status.phase.tone).flex_shrink_0())
+            .children((!status.label.is_empty()).then(|| self.pill(status.label, status.phase.tone).flex_shrink_0()))
             .children(q.pr_number.map(|n| self.pull_ref(n)))
             .children(status.machine.map(|on| {
                 self.badge(format!("machine-{reference}"), on.icon, on.label, on.spoken)
@@ -292,6 +343,7 @@ impl Ui<'_> {
                     .reason
                     .map(|why| self.toned(why, 12., status.reason_tone).min_w(px(0.)).truncate()),
             );
+        let note = bundles::alone(snap, q).map(|why| self.alone_note(format!("alone-{reference}"), why.note));
         self.list_row(format!("qrow-{repo}-{issue}"))
             .when(indented, |r| r.pl(px(18.)))
             .on_click(self.on(move |app, _| app.open_issue_detail(&repo, issue)))
@@ -301,7 +353,8 @@ impl Ui<'_> {
                 col(3.)
                     .fill()
                     .child(self.headline(&reference, &title, false))
-                    .child(info),
+                    .child(info)
+                    .children(note),
             )
             .child(self.muted(age, 12.).flex_shrink_0())
     }
@@ -316,7 +369,7 @@ impl Ui<'_> {
         .into_iter()
         .filter(|(_, items, _)| !items.is_empty())
         .map(|(label, items, tone)| (format!("{label} {}", fleet::refs(&items)), tone))
-        .chain(fleet::wait_reason(q).map(|wait| (wait.to_owned(), Tone::Warn)))
+        .chain(bundles::detail_wait(self.snap(), q).map(|wait| (wait.to_owned(), Tone::Warn)))
         .map(move |(label, tone)| {
             let icon = if tone == Tone::Ok { Icon::Check } else { Icon::Alert };
             row(5.)

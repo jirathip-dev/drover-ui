@@ -359,10 +359,9 @@ impl<'a> Ui<'a> {
             }))
     }
 
-    pub(super) fn phase_icon(self, id: String, status: &work::QueueStatus) -> AnyElement {
-        let phase = status.phase;
+    pub(super) fn phase_icon(self, id: String, phase: work::Phase, moving: bool) -> AnyElement {
         let icon = self.icon(phase.icon, phase.tone, 16.);
-        if !status.moving || self.cx.reduce_motion() {
+        if !moving || self.cx.reduce_motion() {
             return icon.into_any_element();
         }
         icon.with_animation(SharedString::from(id), cycle(phase), move |icon, t| {

@@ -1,5 +1,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
+use super::{Batch, ChecksAlone};
+
 /// Where a machine is. It picks the icon; the name never does.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -39,18 +41,22 @@ pub struct CheckSlots {
     pub waiting: usize,
 }
 
-/// An issue from the status feed's `queue_items` whose check is running.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// An issue from the status feed's `queue_items` that has a running check, a batch or a reason to be checked alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckedIssue {
     pub repo: String,
     pub issue: u64,
     #[serde(default)]
     pub check: Option<CheckRun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<Batch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks_alone: Option<ChecksAlone>,
 }
 
-pub(super) fn checked_only<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<CheckedIssue>, D::Error> {
+pub(super) fn reported_only<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<CheckedIssue>, D::Error> {
     let mut items = Vec::<CheckedIssue>::deserialize(de)?;
-    items.retain(|item| item.check.is_some());
+    items.retain(|item| item.check.is_some() || item.batch.is_some() || item.checks_alone.is_some());
     Ok(items)
 }
 

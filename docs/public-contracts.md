@@ -117,7 +117,14 @@ titles and questions never enter it. Writes replace the file atomically and are 
 - `Place::Unknown` — Forward-compatible fallback for a machine that is neither `host` nor `cloud`. Its name shows
   without an icon.
 
-- `StatusSnapshot::queue_items` keeps only issues whose check is running. The full queue comes from `GET /api/v1/queue`.
+- `StatusSnapshot::queue_items` keeps only issues with a running check, a `batch` or a `checks_alone` reason. The full
+  queue comes from `GET /api/v1/queue`.
+
+- `Batch::state` — `waiting`, `checking` or `landing`. Any other value shows as the server wrote it.
+
+- `ChecksAlone::code` — `conflict`, `law`, `ci_edit`, `ratchet`, `failed_check` or `error`. Any other value shows as
+  text. `failed_check` covers a failed own check and a PR that broke a bundle. `reason` is the full sentence for issue
+  detail.
 
 ## [`crates/drover-presentation/src/lib.rs`](../crates/drover-presentation/src/lib.rs)
 
@@ -131,6 +138,14 @@ fallback label (`Approve and continue`, `Park issue`). `Revise` returns `None` f
 
 Approval asks need non-empty revision feedback and format it through `approval_choice`. Other asks send
 the trimmed reply, or nothing when it is blank.
+
+## [`crates/drover-presentation/src/rails.rs`](../crates/drover-presentation/src/rails.rs)
+
+**`arrange`**
+
+Every client groups the queue with it. Rows arrive with work in progress first. A bundle keeps all its visible rows
+together where the first one would be, even when they come from both sections. It sits inside an epic only when every
+row it shows belongs to that epic, so folding an epic never hides another epic's work.
 
 ## [`crates/drover-presentation/src/toast.rs`](../crates/drover-presentation/src/toast.rs)
 

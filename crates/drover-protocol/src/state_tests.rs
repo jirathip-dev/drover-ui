@@ -22,6 +22,8 @@ fn sample_entry(repo: &str, issue: u64, position: i64) -> QueueEntry {
         updated_at: 100,
         workflow: WorkflowState::default(),
         check: None,
+        batch: None,
+        checks_alone: None,
     }
 }
 
