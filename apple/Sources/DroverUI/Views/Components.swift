@@ -41,8 +41,8 @@ internal struct ConnectionBadge: View {
     private var tone: Tone {
         if isDemo { return .accent }
         switch state {
-        case .live: return stale ? .warn : .good
-        case .connecting, .reconnecting: return .warn
+        case .live: return stale ? .neutral : .good
+        case .connecting, .reconnecting: return .neutral
         case .offline, .disconnected: return .bad
         }
     }
@@ -138,7 +138,7 @@ internal struct StatsStripView: View {
                 Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                     GridRow {
                         statTile(title: "Live lanes", value: values.first ?? 0, tone: .good)
-                        statTile(title: "Needs you", value: values.dropFirst().first ?? 0, tone: .warn)
+                        statTile(title: "Needs you", value: values.dropFirst().first ?? 0, tone: .need)
                     }
                     Divider().gridCellUnsizedAxes(.horizontal)
                     GridRow {
@@ -146,7 +146,7 @@ internal struct StatsStripView: View {
                         statTile(title: "Merged · 24h", value: values.last ?? 0, tone: .good)
                     }
                 }
-                .background(look.palette.card, in: .rect(cornerRadius: 14))
+                .lifted(look, radius: look.soft.cardRadius)
             }.buttonStyle(.plain).accessibilityHint(expanded ? "Collapse statistics" : "Show statistics")
             if expanded {
                 FieldLine(spacing: 18, lineSpacing: 8) {
@@ -250,9 +250,9 @@ struct BoardSearch: View {
                     .labelStyle(.iconOnly).foregroundStyle(look.palette.mute)
             }
         }
-        .font(.subheadline).padding(.horizontal, 10)
+        .font(.subheadline).padding(.horizontal, 12)
         .frame(minHeight: 44)
-        .background(look.palette.card, in: .rect(cornerRadius: 10))
+        .sunk(look)
     }
 }
 
@@ -270,7 +270,9 @@ struct RepoPicker: View {
                 Image(systemName: "chevron.down").font(.caption2)
             }.font(.subheadline.weight(.medium))
                 .foregroundStyle(model.selectedRepo == nil ? look.palette.foreground : look.palette.link)
+                .padding(.horizontal, 9)
                 .frame(minHeight: 44)
+                .lifted(look, radius: look.soft.controlRadius)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Select repository · \(repoFilterLabel(filter: model.repoFilter))")
@@ -328,9 +330,15 @@ private struct Repositories: View {
 
     private func choice(_ filter: FfiRepoFilter) -> some View {
         let picked = model.repoFilter == filter
-        return Button { model.repoFilter = filter; dismiss() } label: {
+        return Button { pick(filter) } label: {
             Label(repoFilterLabel(filter: filter), systemImage: picked ? "checkmark" : "square.stack")
         }.accessibilityAddTraits(picked ? .isSelected : [])
+    }
+
+    private func pick(_ filter: FfiRepoFilter) {
+        if model.repoFilter != filter { model.haptics.play(.optionChosen) }
+        model.repoFilter = filter
+        dismiss()
     }
 
     @ViewBuilder private func section(_ title: String, _ repos: [FfiRepoStatus]) -> some View {
@@ -339,8 +347,7 @@ private struct Repositories: View {
                 ForEach(repos) { repo in
                     HStack {
                         Button {
-                            model.repoFilter = .one(repo.name)
-                            dismiss()
+                            pick(.one(repo.name))
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 FieldLine {
@@ -351,7 +358,7 @@ private struct Repositories: View {
                                 }
                                 Text("\(repo.inFlight)/\(repo.effectiveCap) slots · \(model.queuedCount(for: repo.name)) queued · \(repo.integration)")
                                     .font(.caption).foregroundStyle(.secondary)
-                                if repo.recoveryActive { Text("Recovery").foregroundStyle(look.palette.amber) }
+                                if repo.recoveryActive { Text("Recovery").foregroundStyle(look.palette.mute) }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }.buttonStyle(.plain)
@@ -383,7 +390,7 @@ internal struct DiffViewer: View {
                 FieldLine {
                     Text(diff.patch.totals).foregroundStyle(look.palette.mute)
                     if let notice = diff.patch.notice {
-                        Text(notice).foregroundStyle(look.palette.amber)
+                        Text(notice).foregroundStyle(look.palette.mute)
                         if let link { Link("Open full diff", destination: link).foregroundStyle(look.palette.link) }
                     }
                 }
@@ -400,7 +407,7 @@ internal struct DiffViewer: View {
             ActivitySource(block: diff.patch.block)
         }
         .padding(.vertical, 4)
-        .background(look.palette.card, in: .rect(cornerRadius: 9))
+        .background(look.palette.card, in: .rect(cornerRadius: 14))
         .textSelection(.enabled)
     }
 }

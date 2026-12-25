@@ -4,8 +4,8 @@
   "start_url": ".",
   "scope": ".",
   "display": "standalone",
-  "background_color": "#191b1e",
-  "theme_color": "#191b1e",
+  "background_color": "#161616",
+  "theme_color": "#161616",
   "icons": [
     {
       "src": "icon-180.png",
@@ -26,6 +26,10 @@
     }
   ],
   "shortcuts": [
+    {
+      "name": "Fleet",
+      "url": "/#fleet"
+    },
     {
       "name": "Queue",
       "url": "/#queue"

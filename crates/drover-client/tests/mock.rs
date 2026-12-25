@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, reason = "integration test mock server fails tests loudly")]
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -50,6 +51,10 @@ pub struct MockState {
     pub epic_issues: AtomicBool,
     pub closed_issue_hits: AtomicUsize,
     pub closed_issues_fail: AtomicBool,
+    pub needs_you: Mutex<Option<(StatusCode, Value)>>,
+    pub pets: Mutex<Option<(StatusCode, Value)>>,
+    pub sheet_bytes: AtomicUsize,
+    pub sheet_versions: Mutex<Vec<Option<String>>>,
     pub event_kinds: Mutex<Vec<Option<String>>>,
 }
 
@@ -96,6 +101,9 @@ pub async fn start_mock() -> (String, Arc<MockState>) {
 fn auxiliary_routes() -> Router<Arc<MockState>> {
     let op = |name: &'static str| post(move || async move { Json(json!({ "op": name })) });
     Router::new()
+        .route("/api/v1/needs-you", get(needs_you))
+        .route("/api/v1/pets", get(pets))
+        .route("/api/v1/pets/{id}/sheet", get(pet_sheet))
         .route("/api/v1/repos/{repo}/pulls/{number}/ready", post(pr_ready))
         .route(
             "/api/v1/push/vapid-key",
@@ -350,6 +358,24 @@ async fn setup(State(st): State<Arc<MockState>>) -> impl IntoResponse {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response();
     }
     Json(json!({ "repos": [{ "repo": "drover-ui", "scanned_at": 1_700_000_000, "gaps": [] }] })).into_response()
+}
+
+fn newer(answer: Option<&(StatusCode, Value)>) -> (StatusCode, Json<Value>) {
+    let missing = || (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" })));
+    answer.map_or_else(missing, |(status, body)| (*status, Json(body.clone())))
+}
+
+async fn needs_you(State(st): State<Arc<MockState>>) -> impl IntoResponse {
+    newer(st.needs_you.lock().await.as_ref())
+}
+
+async fn pets(State(st): State<Arc<MockState>>) -> impl IntoResponse {
+    newer(st.pets.lock().await.as_ref())
+}
+
+async fn pet_sheet(State(st): State<Arc<MockState>>, Query(q): Query<HashMap<String, String>>) -> Vec<u8> {
+    st.sheet_versions.lock().await.push(q.get("v").cloned());
+    vec![7; st.sheet_bytes.load(Ordering::SeqCst)]
 }
 
 async fn repo_issues() -> Json<Value> {

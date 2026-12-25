@@ -1,6 +1,6 @@
 import {createRequire} from 'node:module';
-import {mkdirSync} from 'node:fs';
-import {mock,domain,output,largePatch,bundles,current} from './mock-board.mjs';
+import {mkdirSync,readFileSync} from 'node:fs';
+import {mock,domain,listed,petZip,zip,output,largePatch,bundles,current,eventKinds} from './mock-board.mjs';
 import assert from 'node:assert/strict';
 const playwright=createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE||'playwright-core');
 const mode=process.argv[2]||'chromium';
@@ -28,6 +28,29 @@ const named=async(id)=>{await wait(modal.locator('#sheet-title'));await snap(id)
 const tab=async(name)=>{await click(name,nav);await wait(page.locator('header h1').getByText(name,{exact:true}));};
 const item=(text,root=main)=>root.locator('.item').filter({hasText:text}).first();
 const tick=async()=>{const done=page.waitForResponse(r=>r.url().includes('/api/v1/jobs'));await page.evaluate(()=>window.mockStream.dispatchEvent(new Event('update')));await done;await page.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));};
+const models=async()=>{
+  const lane=state.board.lanes[0],saved={...lane},row=item('Serialize offline'),search=page.locator('#search');
+  const height=async()=>(await row.boundingBox()).height;
+  for(const [model,name,shown,full] of [['zephyr','Breeze 12','Breeze 12','Breeze 12 · zephyr'],['zephyr-12','Breeze','zephyr-12','zephyr-12 · Breeze'],['zephyr',undefined,'zephyr',null]]){
+    Object.assign(lane,{model,model_name:name});await tick();
+    const field=row.locator('.meta>.secondary').first();
+    assert.equal(await field.textContent(),shown);assert.equal(await field.getAttribute('title'),full);
+    for(const text of ['zephyr',name].filter(Boolean)){
+      await search.fill(text);await page.waitForFunction(()=>document.querySelectorAll('main .lane').length===1);await wait(row);
+    }
+    await search.fill('');
+    await row.click();await wait(modal.getByText(full??shown,{exact:true}));await close();
+  }
+  const before=await height();
+  for(const long of ['zephyr-'.repeat(30),'Extremely long model '.repeat(10)]){
+    Object.assign(lane,{model:long,model_name:long+'12'});await tick();
+    assert.equal(await height(),before,'a long model must not make the row taller');
+    if(!mobile)for(const text of ['Mini',saved.effort,'62 tok/s'])assert(await row.locator('.meta').getByText(text,{exact:true}).evaluate(el=>el.clientWidth>0&&el.getBoundingClientRect().right<=el.closest('.meta').getBoundingClientRect().right),'a long model must not hide '+text);await snap('long-model');
+    await row.click();await wait(modal.locator('.meta').first());await snap('long-model-detail');await close();
+  }
+  for(const key of Object.keys(lane))delete lane[key];
+  Object.assign(lane,saved);await tick();
+};
 const outside=async()=>{
   const point=await modal.evaluate(el=>{
     const r=el.getBoundingClientRect();
@@ -79,7 +102,7 @@ const largeDiff=async()=>{
 const history=async()=>{
   const group=name=>click(name,main.locator('[aria-label="Event groups"]'));
   const asked=()=>state.requests.filter(r=>r.includes('before_seq=')).map(r=>new URLSearchParams(r.split('?')[1]));
-  const titles=()=>main.locator('.item strong').allInnerTexts();
+  const titles=()=>main.locator('.item .headline').allInnerTexts();
   const rows=n=>page.waitForFunction(n=>document.querySelectorAll('main .item').length>=n,n);
   const kinds=seq=>seq%1000===0?'merged':seq%400===1?'queue-added':'update-failed';
   state.log={total:90000,event:seq=>({kind:kinds(seq),repo:seq%4?'ledger':'atlas',data:{title:'Row '+seq}})};
@@ -143,7 +166,7 @@ const places=async()=>{
   await item('Move live output').click();await wait(modal.getByText('Hosted on Anvil'));assert.equal(await modal.getByText('Runs on').count(),0);await close();
   await click('Fleet status');
   for(const text of ['heavy 1/4','checks Mini 2/3','checks Nimbus North 1/3','checks Rack 9 2/2'])await wait(modal.locator('.quota').getByText(text,{exact:true}));
-  assert.equal(await modal.locator('.quota .warn').first().innerText(),'checks Rack 9 2/2');await snap('slots');await close();
+  assert.equal(await modal.locator('.quota .link').first().innerText(),'checks Rack 9 2/2');await snap('slots');await close();
   await repos();
   for(const [repo,name] of [['atlas','Anvil'],['beta','GitHub'],['ledger','new-forge']])await wait(badge(item(repo,modal),'Hosted on '+name));
   assert.equal(await item('ledger',modal).locator('.badge .icon').count(),0);assert.equal(await item('idle',modal).locator('.badge').count(),0);
@@ -163,6 +186,40 @@ const places=async()=>{
   await item('Follow the selected lane').click();await wait(modal.locator('.issue-title'));assert.equal(await modal.getByText(/Runs on|Hosted on/).count(),0);await close();
   await click('Fleet status');await wait(modal.getByText('heavy 1/4',{exact:true}));assert.equal(await modal.getByText(/^checks /).count(),0);await close();
   assert.equal(state.board.queue,queue);state.board.status=saved;await tick();
+};
+const stateIcon=(row,label)=>row.getByRole('img',{name:label,exact:true});
+const ends=async()=>{
+  const bad=await main.locator('.item .state-end').evaluateAll(all=>all.flatMap(end=>{
+    const row=end.closest('.item').getBoundingClientRect(),icon=end.querySelector('.phase-icon'),age=end.querySelector('.age');
+    const [i,a]=[icon,age].map(el=>el?.getBoundingClientRect()),title=end.closest('.item').querySelector('.headline').getBoundingClientRect();
+    const ok=icon.title&&icon.title===icon.getAttribute('aria-label')&&icon.querySelector('path')&&i.width>=17&&a&&a.width>0
+      &&a.top>=i.bottom-1&&i.right<=innerWidth&&a.right<=innerWidth&&i.left>=title.right-1&&a.left>=title.right-1&&a.bottom<=row.bottom+1;
+    return ok?[]:[end.closest('.item').innerText+' '+JSON.stringify([i,a,title,row])];
+  }));
+  assert.deepEqual(bad.slice(0,2),[],'the icon and age must stay beside the title');
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'rows must not scroll sideways');
+  return main.locator('.item .state-end').count();
+};
+const stateRows=async()=>{
+  const saved=state.board,long='A long title that does not fit beside its icon and age on a phone '.repeat(3).trim();
+  const events=eventKinds.map((kind,n)=>({...saved.events[0],seq:3000-n,ts:saved.events[0].ts-n*60,kind,issue:null,data:{title:n%2?'Row '+n:long}}));
+  const unknown={...events[0],seq:3001,kind:'moon-landed',data:{title:long}};
+  state.board={...saved,events:[unknown,...events],queue:saved.queue.map(q=>({...q,title:long})),issues:[]};
+  await tick();
+  const large=on=>page.evaluate(size=>{document.documentElement.style.fontSize=size;},on?'200%':'');
+  for(const [name,count] of [['Queue',6],['Lanes',2],['Events',eventKinds.length+1]]){
+    await tab(name);await wait(main.locator('.state-end'));
+    assert(await ends()>=count,name+' must show every row with an icon');await snap('icons-'+name);
+    await large(true);assert(await ends()>=count);await snap('icons-large-'+name);await large(false);
+  }
+  const row=main.locator('.item').first();
+  assert.match(await row.innerText(),/Moon landed/,'an unknown event keeps its text');await wait(stateIcon(row,'Moon landed'));
+  const shown=await main.locator('.item').evaluateAll(rows=>rows.map(row=>[row.querySelector('.phase-icon').title,row.querySelector('.word')?.innerText??'',row.querySelector('path').getAttribute('d'),row.querySelector('.phase-icon').className]));
+  for(const [label,word] of [['Merged',''],['Checks passed',''],['Pull request opened',''],['Checks failed','Checks failed'],['Needs you','Needs you'],['Moon landed','Moon landed']])
+    assert.equal(shown.find(row=>row[0]===label)?.[1],word,label);
+  const tones=new Map();for(const [,,path,tone] of shown)tones.set(path,(tones.get(path)??new Set()).add(tone));
+  assert([...tones.values()].every(set=>set.size===1),'colour must not be the only difference between two icons');
+  state.board=saved;await tab('Queue');await tick();await wait(item('Serialize offline'));
 };
 const sharing=async()=>{
   const saved=state.board,heads=main.locator('h3.bundle');
@@ -198,12 +255,12 @@ const sharing=async()=>{
 };
 const actions=async()=>{
   state.board.issues[0].body += '\n\n1. **Bold _inside_**\n   - [x] Done\n\n|Client|Result|\n|:--|--:|\n|Web|~~Fail~~|\n\n[Unsafe](javascript:alert(1))';
-  await page.goto(domain+'/');
+  await page.goto(domain+'/#queue');
   await wait(item("Serialize offline"));
   await snap('queue');assert.equal(await page.locator('header img,header .brand,header .logo').count(),0);
   assert.equal(await page.evaluate(()=>window.streamUrl),'/api/v1/stream');
   assert.equal(await main.locator('.summary').count(),0);
-  assert.equal(await nav.getByRole('button').count(),3);
+  assert.equal(await nav.getByRole('button').count(),4);
   assert.equal(await main.locator('.item.compact-row').count(),6);
   assert.equal(await item('Serialize offline').locator('.phase-icon.moving').count(),1);
   assert.equal(await item('Follow the selected lane').locator('.stepped.moving').count(),1);
@@ -211,15 +268,16 @@ const actions=async()=>{
   assert.equal(await item('Move live output').locator('.reason').innerText(),'Blocked by #1');
   assert.equal(await item('Improve retry').locator('.reason').count(),0);
   assert.match(await item('Improve retry').innerText(),/needs you/i);
-  await phases();await places();await sharing();
+  await phases();await places();await sharing();await stateRows();
   const checking=item('Follow the selected lane');
-  assert.doesNotMatch(await checking.innerText(),/Running ·/);
+  const running=stateIcon(checking,'Checking, running');
+  await wait(running);assert.doesNotMatch(await checking.innerText(),/Checking|Running/i,'a normal stage needs no word');
   const started={...state.board.events[0],seq:2001,kind:'checks-started',issue:5,
     ts:Math.floor(Date.now()/1000)-123,data:{head_sha:'abcdef01'}};
   state.board.events.unshift(started);
-  await tick();await wait(checking.getByText(/Running · 2m/));await snap('running');
+  await tick();await wait(checking.locator('.age').getByText('2m',{exact:true}));await snap('running');
   state.board.events.shift();await tick();
-  await checking.getByText(/Running ·/).waitFor({state:'detached'});
+  await checking.locator('.age').getByText('2m',{exact:true}).waitFor({state:'detached'});
   assert.equal(await main.locator('.activity').count(),0);
   assert.equal(await main.locator('.rail-node').count(),0);
   assert.equal(await button('beta',main).count(),0);
@@ -313,23 +371,34 @@ const actions=async()=>{
   await page.goBack();await wait(page.locator('header h1').getByText('Events',{exact:true}));await tab('Queue');
   await click(/▸ Merged/);await wait(item('Align the last refresh'));
   assert.equal(await item('Align the last refresh').locator('.moving,.activity').count(),0);
+  const merged=item('Align the last refresh');await wait(stateIcon(merged,'Merged'));assert.doesNotMatch(await merged.innerText(),/Merged|1234567/);
+  await merged.click();await wait(modal.getByText('Merged',{exact:true}));await wait(modal.locator('code').getByText('12345678',{exact:true}));await snap('merged-detail');await close();
   await click('72h');await click(/7d/);await click('24h');
   await tab('Events');await snap('events');
   for(const group of ['important','asks','merges','checks','lanes','queue','all'])await click(group,main.locator('[aria-label="Event groups"]'));
-  await main.locator('.item').first().click();await named('event');
+  assert.doesNotMatch(await main.locator('.item').first().innerText(),/fixture|merged/i);
+  await main.locator('.item').first().click();await named('event');await wait(modal.getByText(/merged · fixture · .* · Event #1900/));
   await click(/Load PR/,modal);await wait(modal.locator('.del'));await modal.getByText('Raw JSON',{exact:true}).click();await snap('event-diff');await close();
-  await wait(main.getByText(/earlier activity|older-event/i));await wait(main.getByText('No older events.'));
+  await wait(main.getByText(/earlier activity/i));await wait(main.getByText('No older events.'));
   await history();
   await tab('Lanes');await snap('lanes');
-  const working=item('Serialize offline');assert.equal(await working.locator('.activity i').count(),3);
+  await models();
+  const working=item('Serialize offline');const signal=working.locator('.phase-icon.moving');assert.equal(await signal.count(),1);await wait(stateIcon(working,'Fixing'));
+  assert.equal(await main.locator('.lane .activity').count(),0,'a lane row shows one icon');
   assert.doesNotMatch(await working.innerText(),/CPU|MiB|GiB/);
-  for (const [role,kind,name,ms] of [['review','breathe','working',1800],['checks','stepped','check-bars',1350],['fix','wave','working',900]]) {
+  for (const [role,label,kind,name,ms] of [['review','In review','breathe','phase-read',1800],['checks','Checking','stepped','phase-check',1350],['fix','Fixing','wave','phase-work',900]]) {
     state.board.lanes[0].role=role;await tick();
-    const bars=working.locator('.'+kind+' .activity i');
-    await wait(bars.first());assert.equal(await bars.count(),3);
-    assert.deepEqual(await motion(bars.first()),[name,ms]);
+    await wait(working.locator('.phase-icon.moving.'+kind));await wait(stateIcon(working,label));
+    assert.deepEqual(await motion(signal),[name,ms]);
   }
+  const job={...state.board.lanes[0],name:'drv-atlas-job-bug-tests',issue:0,role:'bug-tests',branch:null,pr_number:null};
+  state.board.lanes.push(job);await tick();
+  const jobRow=main.locator('.lane').filter({hasText:'Bug tests'});await wait(stateIcon(jobRow,'Bug tests'));
+  assert.deepEqual(await motion(jobRow.locator('.phase-icon.moving.wave.link')),['phase-work',900]);
+  state.board.lanes.pop();await tick();
   await working.click();await wait(modal.getByText('Ready to retry.',{exact:true}));await named('lane');
+  for(const text of ['fix','running'])await wait(modal.getByText(text,{exact:false}).first());
+  assert.equal(await modal.locator('.between .activity i').count(),3);
   await click('Raw',modal);assert.equal(await modal.locator('#tail pre').textContent(),output);await snap('raw');
   await click('Activity',modal);await modal.locator('select').selectOption('300');
   await click('Following',modal);await click('Follow latest',modal);
@@ -338,7 +407,15 @@ const actions=async()=>{
   await click('‹ Back',modal);assert.equal(await modal.locator('.ops').isVisible(),false);await fold('Fleet actions');
   for(const label of [/^Drive/,/^Housekeep/,/^Mirror sync/,/^Mirror watch/,/^Run due jobs/])await click(label,modal.locator('.ops'));
   assert.deepEqual(state.writes,[]);assert(state.dialogs.length>=9,JSON.stringify(state.dialogs));
-  await close();await page.keyboard.press('4');await top('Jobs');await close();await page.keyboard.press('1');await wait(main.locator('.queue-toolbar'));
+  await close();await page.keyboard.press('5');await top('Jobs');await close();await page.keyboard.press('1');await wait(main.locator('.fleet'));
+  const filterFocused=()=>page.waitForFunction(()=>document.activeElement.id==='search');
+  await page.keyboard.press('/');await wait(main.locator('.queue-toolbar'));await filterFocused();assert.equal(await page.evaluate(()=>location.hash),'#queue');
+  await page.keyboard.type('offline');assert.equal(await page.locator('#search').inputValue(),'offline');await page.locator('#search').blur();
+  for(const [key,hint] of [['3','Search events, actors or payloads'],['4','Filter lanes, models or repos'],['2','Filter issues, repos or labels']]){
+    await page.keyboard.press(key);await wait(page.getByPlaceholder(hint,{exact:true}));
+    await page.keyboard.press('/');await filterFocused();await page.locator('#search').blur();
+  }
+  await wait(main.locator('.queue-toolbar'));
   await page.keyboard.press('/');assert.equal(await page.evaluate(()=>document.activeElement.id),'search');await page.keyboard.type('no results 454');await snap('filtered');await page.locator('#search').fill('');await page.locator('#search').blur();
   const send=async (name,path,root=page)=>{
     const size=state.writes.length;
@@ -397,9 +474,9 @@ const actions=async()=>{
   await send('Kill…','/lanes/drv-atlas-1-fix/kill',modal);
   state.board.lanes[0].exit=0;state.board.lanes[0].state='exited';await tick();
   await button('Kill…',modal).waitFor({state:'detached'});await wait(modal.getByText(/exited/i).first());await close();
-  state.board.lanes[0].state='running';state.board.lanes[0].exit=null;await tick();await wait(main.locator('.activity i'));
+  state.board.lanes[0].state='running';state.board.lanes[0].exit=null;await tick();await wait(main.locator('.phase-icon.moving'));
   await page.emulateMedia({reducedMotion:'reduce'});
-  assert.equal(await main.locator('.activity i').first().evaluate(el=>getComputedStyle(el).animationName),'none');
+  assert.equal(await main.locator('.phase-icon.moving').first().evaluate(el=>getComputedStyle(el).animationName),'none');
   await page.emulateMedia({reducedMotion:'no-preference'});
   await tab('Queue');await jobs();await fold('Fleet actions');
   for(const [label,action] of [[/^Drive/,'/drive'],[/^Housekeep/,'/ops/housekeep'],[/^Mirror sync/,'/ops/mirror-sync'],[/^Mirror watch/,'/ops/mirror-watch'],[/^Run due jobs/,'/ops/jobs-run']])await send(label,action,modal.locator('.ops'));
@@ -407,10 +484,10 @@ const actions=async()=>{
   assert(await button('Run',item('nightly',modal)).isDisabled());await close();
   assert(!await page.evaluate(()=>window.testFail));
   await tab('Lanes');state.fail.add('/status');await page.evaluate(()=>window.mockStream.dispatchEvent(new Event('update')));
-  await wait(button('Retry'));assert.equal(await main.locator('.activity').count(),0);
-  await snap('stale');state.fail.clear();await click('Retry');await wait(main.locator('.activity'));
+  await wait(button('Retry'));assert.equal(await main.locator('.moving').count(),0);
+  await snap('stale');state.fail.clear();await click('Retry');await wait(main.locator('.moving'));
   state.board.issues=[];state.board.lanes=[];state.board.events=[];state.board.queue=[];state.board.jobs=[];state.board.asks=[];state.board.recent_done=[];state.board.status.repos=[];
-  await tick();for (const name of ['Events','Lanes','Queue']){await tab(name);await snap('empty-'+name);}
+  await tick();for (const name of ['Fleet','Events','Lanes','Queue']){await tab(name);await snap('empty-'+name);}
   await jobs();await named('empty-Jobs');await close();
   await click('Settings');await tick();
   assert.equal(await button(/Update available/).count(),0);
@@ -503,7 +580,7 @@ const repoFilter=async()=>{
   assert.equal(await root.locator('.item').filter({hasText:'vault'}).count(),0,'hidden repos must stay out of older events');
   assert(s.requests.filter(r=>r.includes('before_seq=')).every(r=>!r.includes('repo=')));await shot('repos-events');
   await go_tab('Lanes');delete s.log;assert.match(await root.locator('.item').filter({hasText:'beta#2'}).first().innerText(),/Repo paused/);
-  await go(/needs you/i);await wait(open.getByText('Open the vault?'));assert.match(await view.locator('header .tools .warn').first().innerText(),/2/);
+  await go(/needs you/i);await wait(open.getByText('Open the vault?'));assert.match(await view.locator('header .tools .need').first().innerText(),/2/);
   await go('Close',open);await open.waitFor({state:'detached'});
   await go_tab('Queue');await go('Show all');await label('All repos');assert.equal(await note.count(),0);
   await shows(1,1);await label('All repos');
@@ -528,7 +605,229 @@ const repoFilter=async()=>{
   assert.deepEqual(s.errors,[]);
   await view.close();
 };
+const softLook=async()=>{
+  const inks={Fixing:'--fix','Checking, running':'--model','Needs you':'--need'};
+  await Promise.all(['light','dark'].map(async scheme=>{
+    const view=await browser.newPage({viewport:{width,height:mobile?844:900},isMobile:mobile,hasTouch:mobile,colorScheme:scheme,deviceScaleFactor:1});
+    view.setDefaultTimeout(5000);
+    const s=await mock(view),bar=view.locator('nav.tabs'),height=()=>bar.evaluate(el=>el.offsetHeight);
+    s.board.events=Array.from({length:60},(_,n)=>({...s.board.events[0],seq:5000-n}));
+    s.board.lanes=Array.from({length:4},(_,n)=>s.board.lanes.map(lane=>({...lane,name:lane.name+'-'+n}))).flat();
+    const settle=()=>view.waitForTimeout(450);
+    for(const name of ['queue','lanes','events']){
+      await view.goto(domain+'/#'+name);await view.reload();await wait(view.locator('main .item'));await settle();
+      if(process.env.CAPTURES)await view.screenshot({path:process.env.CAPTURES+'/'+mode+width+'-'+name+'-'+scheme+'.png'});
+      if(name==='queue')for(const [text,ink] of Object.entries(inks)){
+        const [seen,want]=await view.locator('main .item').getByRole('img',{name:text,exact:true}).first().evaluate((el,ink)=>{
+          const probe=document.createElement('i');probe.style.color='var('+ink+')';el.append(probe);
+          const colors=[getComputedStyle(el).color,getComputedStyle(probe).color];probe.remove();return colors;
+        },ink);
+        assert.equal(seen,want,text+' in '+scheme);
+      }
+      const full=await height(),scrolls=await view.evaluate(()=>document.documentElement.scrollHeight-innerHeight);
+      if(name!=='queue')assert(scrolls>200,name+' must have enough rows to scroll');
+      if(scrolls>120){
+        await view.evaluate(()=>scrollTo(0,100));await settle();assert(await height()<full,name+' tab bar must shrink while scrolling down');
+        await view.evaluate(()=>scrollTo(0,60));await settle();assert.equal(await height(),full,name+' tab bar must grow back');
+      }
+      await view.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));await settle();
+      await view.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));await settle();
+      const [end,top,extra]=await view.evaluate(()=>[Math.max(...[...document.querySelectorAll('main :is(.item,summary,button,p)')].filter(el=>el.checkVisibility()).map(el=>el.getBoundingClientRect().bottom)),
+        document.querySelector('nav.tabs').getBoundingClientRect().top,document.documentElement.scrollWidth-innerWidth]);
+      assert(end<=top,name+' last row ends at '+end+' under the tab bar at '+top);
+      assert(extra<=0,name+' scrolls sideways by '+extra);
+    }
+    assert.deepEqual(s.errors,[]);await view.close();
+  }));
+};
+const pet=name=>readFileSync('dist/pet-'+name+'.png');
+const fleetView=async()=>{
+  await Promise.all(['light','dark'].map(async scheme=>{
+    const view=await browser.newPage({viewport:{width,height:mobile?844:900},isMobile:mobile,hasTouch:mobile,colorScheme:scheme,deviceScaleFactor:2});
+    view.setDefaultTimeout(5000);
+    const s=await mock(view),b=s.board,root=view.locator('main'),pets=root.locator('button.pet:not(.rest)'),open=view.locator('dialog[open]');
+    const base=b.lanes[0],roles=['fix','impl','review','checks'],agents=['claude-acp','antigravity-acp','codex-acp'];
+    const says=async(title,detail)=>{
+      await wait(root.locator('.verdict h2').getByText(title,{exact:true}));
+      assert.equal(await root.locator('.verdict p').innerText(),detail);
+    };
+    const live=async()=>{const done=view.waitForResponse(r=>r.url().includes('/api/v1/pets'));await view.evaluate(()=>window.mockStream.dispatchEvent(new Event('update')));await (await done).finished();await view.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));};
+    const drawn=n=>view.waitForFunction(n=>{const all=[...document.querySelectorAll('.pet .portrait')];
+      return all.length===n&&all.every(el=>el.width===192&&el.getContext('2d').getImageData(0,0,192,208).data.some(v=>v));},n);
+    const frames=()=>view.evaluate(()=>[...document.querySelectorAll('.pet .portrait')].map(el=>el.getContext('2d').getImageData(0,0,192,208).data.reduce((sum,v,n)=>(sum*31+v+n)>>>0,7)));
+    const moves=async want=>{const first=await frames();await view.waitForTimeout(700);const next=await frames();assert.equal(first.some((sum,n)=>sum!==next[n]),want,'pets move: '+want);};
+    const shot=async name=>{
+      if(process.env.CAPTURES)await view.screenshot({path:process.env.CAPTURES+'/'+mode+width+'-fleet-'+name+'-'+scheme+'.png'});
+      const extra=await view.evaluate(()=>document.documentElement.scrollWidth-innerWidth);assert(extra<=0,name+' scrolls sideways by '+extra);
+    };
+    const crew=n=>Array.from({length:n},(_,i)=>({...base,name:'drv-atlas-'+(200+i),repo:'atlas',issue:200+i,role:roles[i%4],acp:agents[i%3],state:'working',exit:null}));
+    const staff=async n=>{b.lanes=crew(n);await live();await drawn(Math.min(n,n>24?23:24));};
+    const ask={...b.asks[0]};
+    b.asks=[];b.queue=[];b.lanes=[];
+    await view.goto(domain+'/');await wait(view.locator('header h1').getByText('Fleet',{exact:true}));
+    assert.equal(await view.locator('nav button').first().innerText(),'Fleet');
+    await says('All good','');await wait(root.getByText('No lanes working'));assert.equal(await pets.count(),0);await shot('0');
+    await staff(1);await says('All good','1 lane working');await shot('1');
+    b.asks=[{...ask,id:'q207',repo:'atlas',issue:207,question:'Keep the old import format?'}];
+    await staff(8);await says('Needs a look','1 thing');await shot('8');
+    assert.equal(await root.locator('.pet .call').count(),1);assert.match(await pets.nth(7).getAttribute('aria-label'),/atlas#207.*needs you/);
+    await moves(true);
+    const asked=root.locator('.need-row').first();assert.match(await asked.innerText(),/atlas#207\s+Keep the old import format\?/);
+    await asked.click();await wait(open.getByText('Keep the old import format?'));await view.keyboard.press('Escape');await open.waitFor({state:'detached'});
+    await pets.first().click();await wait(open.locator('#tail'));await view.keyboard.press('Escape');await open.waitFor({state:'detached'});
+    await view.emulateMedia({colorScheme:scheme,reducedMotion:'reduce'});await staff(8);
+    await view.waitForFunction(()=>true);await view.waitForTimeout(5200);await moves(false);await shot('still');
+    await view.emulateMedia({colorScheme:scheme,reducedMotion:'no-preference'});await view.waitForTimeout(5200);await moves(true);
+    const hide=on=>view.evaluate(on=>{Object.defineProperty(document,'hidden',{configurable:true,get:()=>on});document.dispatchEvent(new Event('visibilitychange',{bubbles:true}));},on);
+    await hide(true);await moves(false);await hide(false);await moves(true);
+    await staff(30);assert.equal(await pets.count(),23);assert.equal(await root.locator('.rest').innerText(),'+7');await says('Needs a look','1 thing');await shot('30');
+    b.asks=Array.from({length:12},(_,n)=>({...ask,id:'q'+n,repo:'atlas',issue:200+n,question:'Question '+n}));
+    await staff(12);await says('Needs a look','12 things');assert.equal(await root.locator('.need-row').count(),12);await shot('many');
+    b.asks=[];await staff(8);
+    const since=Math.floor(Date.now()/1000)-700,sheet=id=>({id,name:id,rows:9,sheet:'/api/v1/pets/'+id+'/sheet?v=1'});
+    s.sheets={fox:pet('bunny')};s.pets={pets:[sheet('fox'),sheet('lost')],agents:{claude:'fox',codex:'lost'},default:'fox'};
+    s.needs={ok:false,items:[{id:'stuck-lane:drv-atlas-201',kind:'stuck-lane',repo:'atlas',issue:201,pr:38,title:'Import old recipes',since,agent:'antigravity'},
+      {id:'mirror:atlas:main:example.com',kind:'mirror',repo:'atlas',issue:null,pr:null,title:'The mirror refuses each push',since,agent:null}],unreadable:[{source:'lanes',repo:null,detail:'busy'}]};
+    await live();await says('Needs a look','2 things · Could not read lanes');await drawn(8);
+    assert.match(await root.locator('.need-row').first().innerText(),/Stuck\s+PR #38\s+11m/);assert.equal(await root.locator('div.need-row').count(),1);
+    const stacked=await root.locator('.need-row .state-end').evaluateAll(all=>all.map(end=>{
+      const [mark,age]=['.phase-icon','.age'].map(part=>end.querySelector(part).getBoundingClientRect());
+      return age.top>=mark.bottom-1&&Math.abs(age.right-mark.right)<=2&&mark.width>=17;
+    }));
+    assert.deepEqual(stacked,[true,true],'the age must stay below the icon');await shot('server');
+    s.needs={ok:true,items:[],unreadable:[]};await live();await says('All good','8 lanes working');
+    s.fail.add('/status');await view.evaluate(()=>window.mockStream.dispatchEvent(new Event('update')));
+    await wait(root.locator('.verdict h2').getByText('Out of date',{exact:true}));assert.match(await root.locator('.verdict p').innerText(),/^Last update/);
+    assert.equal(await root.getByText('All good').count(),0);await moves(false);await shot('stale');
+    assert.deepEqual(s.errors,[]);await view.close();
+  }));
+};
+const petsView=async()=>{
+  await Promise.all(['light','dark'].map(async scheme=>{
+    const view=await browser.newPage({viewport:{width,height:mobile?844:900},isMobile:mobile,hasTouch:mobile,colorScheme:scheme,deviceScaleFactor:2});
+    view.setDefaultTimeout(5000);
+    const s=await mock(view),b=s.board,open=view.locator('dialog[open]'),cards=open.locator('.agent-pet'),tiles=open.locator('.shelf button');
+    const go=(name,root=open)=>root.getByRole('button',{name,exact:typeof name==='string'}).first().click();
+    const title=text=>wait(open.locator('#sheet-title').getByText(text,{exact:true}));
+    const alarm=text=>wait(open.locator('[role=alert]').getByText(text));
+    const live=async()=>{const done=view.waitForResponse(r=>r.url().endsWith('/api/v1/pets'));await view.evaluate(()=>window.mockStream.dispatchEvent(new Event('update')));await (await done).finished();};
+    const writes=()=>s.writes.map(w=>w.method+' '+w.path);
+    const shows=async(...want)=>{for(const [n,text] of want.entries())await wait(cards.nth(n).filter({hasText:text}));};
+    const drawn=root=>view.waitForFunction(root=>{const all=[...document.querySelectorAll(root+' .portrait')];
+      return all.length>0&&all.every(el=>el.width===192&&el.getContext('2d').getImageData(0,0,192,208).data.some(v=>v));},root);
+    const shot=async name=>{
+      if(process.env.CAPTURES)await view.screenshot({path:process.env.CAPTURES+'/'+mode+width+'-pets-'+name+'-'+scheme+'.png'});
+      const extra=await open.evaluate(el=>el.scrollWidth-el.clientWidth);assert(extra<=0,name+' scrolls sideways by '+extra);
+    };
+    b.asks=[];b.queue=[];b.lanes=[{...b.lanes[0],name:'drv-atlas-207',acp:'codex-acp',state:'working',exit:null}];
+    await view.emulateMedia({colorScheme:scheme,reducedMotion:'reduce'});
+    await view.goto(domain+'/');await go('Settings',view.locator('header'));await title('Settings');
+    assert.equal(await open.getByRole('heading',{name:'Pets'}).count(),0,'an old server has no pets part');
+    s.sheets=Object.fromEntries(['horse','sheepdog','drop','bunny','fox','owl'].map(id=>[id,pet({fox:'bunny',owl:'drop'}[id]??id)]));
+    s.pets={pets:[...['horse','sheepdog','drop','bunny'].map(id=>listed(id,id[0].toUpperCase()+id.slice(1))),listed('aardvark','Aardvark')],agents:{antigravity:'drop',claude:'sheepdog',codex:'horse'},default:'horse'};
+    s.sheets.aardvark=pet('sheepdog');
+    await live();await wait(open.getByRole('heading',{name:'Pets'}));
+    await go('Pick an agent, then its pet');await title('Pets');await shows(/Claude\s*Sheepdog/,/Codex\s*Horse/,/Antigravity\s*Drop/);
+    assert.deepEqual((await tiles.allInnerTexts()).map(t=>t.trim().split(/\s+/).at(-1)),['Horse','Sheepdog','Drop','Bunny','Aardvark','pet']);
+    assert.match(await open.innerText(),/Added pets are made by other people\./);
+    await drawn('dialog');await shot('shelf');
+
+    const lane=()=>view.locator('.herd .portrait').first().evaluate(el=>el.getContext('2d').getImageData(0,0,192,208).data.reduce((sum,v,n)=>(sum*31+v+n)>>>0,7));
+    await drawn('.herd');const before=await lane();
+    await cards.nth(1).click();assert.equal(await cards.nth(1).getAttribute('aria-pressed'),'true');assert.equal(await tiles.nth(0).getAttribute('aria-pressed'),'true');
+    await tiles.nth(3).click();await shows(/Claude\s*Sheepdog/,/Codex\s*Bunny/);assert.deepEqual(writes(),['PUT /pets/agents/codex']);
+    assert.equal(await tiles.nth(3).getAttribute('aria-pressed'),'true');
+    await view.waitForTimeout(100);assert.notEqual(await lane(),before,'the open Fleet screen must show the new pet');
+    s.pets.agents.claude='drop';await live();await shows(/Claude\s*Drop/);
+
+    await tiles.last().click();await title('Add a pet');
+    const link=open.getByLabel('Link'),file=open.locator('input[type=file]'),get='Get the pet';
+    assert(await open.getByRole('button',{name:get}).isDisabled());
+    await link.fill('https://example.com/page');await go(get);await alarm('the link did not answer with a file');assert.equal(await open.locator('.toast').filter({hasText:'did not answer'}).count(),0,'one reason is enough');assert(await file.isHidden());await shot('refused');
+    await file.setInputFiles({name:'odd.zip',mimeType:'application/zip',buffer:zip([['a.txt',Buffer.from('a')]])});
+    await alarm('the zip must hold exactly 2 files, and holds 1');
+    await file.setInputFiles({name:'big.zip',mimeType:'application/zip',buffer:Buffer.alloc((16<<20)+1)});await alarm('larger than 16 MB');
+
+    s.writes.length=0;
+    const fox={name:'fox.zip',mimeType:'application/zip',buffer:petZip('fox','Fox',pet('bunny'))};
+    await file.setInputFiles(fox);await wait(open.getByText('It is not added yet.'));await drawn('.offered');await shot('file');
+    assert.deepEqual(writes(),[],'nothing is sent before you agree');
+    await go('Cancel');await wait(link);assert.deepEqual(writes(),[]);
+    await file.setInputFiles(fox);s.cutOff=true;await go('Add this pet');await title('Pets');s.cutOff=false;
+    assert.deepEqual(writes(),['POST /pets']);assert(s.writes[0].body.equals(fox.buffer)&&s.writes[0].type==='application/zip');
+    await wait(tiles.filter({hasText:'Fox'}));
+
+    s.writes.length=0;await go(/Add a pet/);await title('Add a pet');
+    await link.fill('https://codex-pets.net/#/pets/owl');await go(get);await wait(open.getByText('Keep it?'));await drawn('.offered');await shot('link');
+    await go("Don't keep it");await wait(link);assert.deepEqual(writes(),['POST /pets','DELETE /pets/owl']);
+    s.cutOff=true;await link.fill('https://codex-pets.net/#/pets/owl');await go(get);await alarm(/Drover may still have added the pet/);s.cutOff=false;
+    s.pets.pets=s.pets.pets.filter(p=>p.id!=='owl');
+    await go(get);await wait(open.getByText('Keep it?'));s.accept=false;await go('Close');await wait(open.getByText('Keep it?'));
+    s.accept=true;await go('Close');await title('Pets');await view.waitForFunction(()=>true);
+    for(let n=0;n<40&&s.pets.pets.some(p=>p.id==='owl');n++)await view.waitForTimeout(50);
+    assert(!s.pets.pets.some(p=>p.id==='owl'),'leaving without a decision keeps nothing');
+    await go(/Add a pet/);await link.fill('https://codex-pets.net/#/pets/owl');await go(get);await go('Keep it');await title('Pets');await wait(tiles.filter({hasText:'Owl'}));
+
+    await cards.nth(0).click();await tiles.filter({hasText:'Fox'}).click();await shows(/Claude\s*Fox/);
+    s.writes.length=0;s.accept=false;await go('Remove a pet');assert(await tiles.filter({hasText:'Horse'}).isDisabled());await shot('remove');
+    await go('Remove Fox');assert.match(s.dialogs.at(-1),/^Remove Fox\?\s+Claude uses it now and goes back to its default pet\./);assert.deepEqual(writes(),[]);
+    s.accept=true;await go('Remove Fox');await shows(/Claude\s*Horse/);await tiles.filter({hasText:'Fox'}).waitFor({state:'detached'});assert.deepEqual(writes(),['DELETE /pets/fox']);
+    assert.deepEqual(s.errors,[]);await view.close();
+  }));
+};
+const petRows=async()=>{
+  await Promise.all(['light','dark'].map(async scheme=>{
+    const view=await browser.newPage({viewport:{width,height:mobile?844:900},isMobile:mobile,hasTouch:mobile,colorScheme:scheme,deviceScaleFactor:2});
+    view.setDefaultTimeout(8000);
+    await view.addInitScript(()=>{
+      const draw=CanvasRenderingContext2D.prototype.drawImage;window.decoded=[];
+      CanvasRenderingContext2D.prototype.drawImage=function(image,...rest){if(image instanceof HTMLImageElement)window.decoded.push(new URL(image.src).pathname);return draw.call(this,image,...rest);};
+    });
+    const s=await mock(view),b=s.board,rows=view.locator('main .item'),lane=b.lanes[0],entry=b.queue[0];
+    const agents=['claude-acp','antigravity-acp','codex-acp','somebody-new'],roles=['fix','impl','review','checks'],stages=['fix','impl','review','checking'];
+    const live=async()=>{const done=view.waitForResponse(r=>r.url().includes('/api/v1/jobs'));await view.evaluate(()=>window.mockStream.dispatchEvent(new Event('update')));await done;await view.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));};
+    const fill=n=>{
+      b.asks=[];b.issues=[];b.recent_done=[];
+      b.lanes=Array.from({length:n},(_,i)=>({...lane,name:'drv-atlas-'+(200+i),repo:'atlas',issue:200+i,role:roles[i%4],acp:agents[i%4],account:null,state:'working',exit:null}));
+      b.queue=Array.from({length:n+1},(_,i)=>({...entry,repo:'atlas',issue:200+i,position:i+1,title:'Row '+i,stage:i<n?stages[i%4]:'queued',lane:i<n?'drv-atlas-'+(200+i):null,blocked_by:[],waiting:null,pr_number:null}));
+    };
+    const slots=()=>rows.evaluateAll(all=>all.map(row=>{
+      const slot=row.querySelector('.row-pet'),art=slot.querySelector('.portrait'),box=slot.getBoundingClientRect(),cell=art?.getBoundingClientRect();
+      const inside=!cell||cell.width>10&&cell.left>=0&&cell.right<=row.querySelector('.headline').getBoundingClientRect().left+4;
+      return {title:Math.round(row.querySelector('.headline').getBoundingClientRect().left),size:[box.width,box.height],agent:slot.getAttribute('aria-label'),inside,
+        drawn:!!art&&art.width===192&&art.getContext('2d').getImageData(0,0,192,208).data.some(v=>v)};
+    }));
+    const drawn=n=>view.waitForFunction(n=>{const all=[...document.querySelectorAll('.row-pet .portrait')];return all.length===n&&all.every(el=>el.width===192&&el.getContext('2d').getImageData(0,0,192,208).data.some(v=>v));},n);
+    fill(4);
+    for(const [name,pets] of [['queue',4],['lanes',4]]){
+      await view.goto('about:blank');await view.goto(domain+'/#'+name);await wait(rows);await drawn(pets);
+      const seen=await slots();
+      assert.equal(new Set(seen.map(row=>row.title)).size,1,name+' titles must line up '+JSON.stringify(seen));
+      assert(seen.every(row=>row.inside&&row.size[0]===38&&row.size[1]===36),name+' pets must stay in their space '+JSON.stringify(seen));
+      assert.deepEqual(seen.map(row=>row.agent).filter(Boolean).sort(),['Antigravity','Claude','Codex','Somebody new']);
+      assert.equal(seen.filter(row=>!row.drawn).length,seen.length-pets);
+      if(name==='queue')assert.equal(seen.length,5,'a row with no agent keeps its place');
+      if(process.env.CAPTURES)await view.screenshot({path:process.env.CAPTURES+'/'+mode+width+'-pets-'+name+'-'+scheme+'.png'});
+      const extra=await view.evaluate(()=>document.documentElement.scrollWidth-innerWidth);assert(extra<=0,name+' scrolls sideways by '+extra);
+    }
+    fill(200);await view.goto('about:blank');await view.goto(domain+'/#queue');await wait(rows);await drawn(200);await live();
+    const frames=await view.evaluate(async()=>{
+      const gaps=[];let last=performance.now();
+      for(let n=0;n<90;n++){await new Promise(ok=>requestAnimationFrame(ok));const now=performance.now();gaps.push(now-last);last=now;scrollBy(0,60);}
+      return gaps.sort((a,b)=>a-b);
+    });
+    const decoded=await view.evaluate(()=>window.decoded);
+    assert.deepEqual([...decoded].sort(),[...new Set(decoded)].sort(),'each picture must be decoded once for 200 rows');
+    assert.deepEqual(decoded.map(path=>path.replace(/\D*pet-|\.png/g,'')).sort(),['drop','horse']);
+    console.log(scheme+': 200 rows, '+decoded.length+' pictures decoded, frame '+frames[45].toFixed(1)+' ms (median), '+frames[85].toFixed(1)+' ms (95%)');
+    b.lanes=[];for(const waiting of b.queue)Object.assign(waiting,{stage:'queued',lane:null});
+    await live();if(!mobile)await wait(rows.locator('.rank').getByText('201',{exact:true}));
+    const lefts=await rows.evaluateAll(all=>[...new Set(all.map(row=>Math.round(row.querySelector('.headline').getBoundingClientRect().left)))]);
+    assert.equal(lefts.length,1,'titles must line up from rank 1 to 201, not at '+lefts);
+    assert.deepEqual(s.errors,[]);await view.close();
+  }));
+};
 const only=process.argv[4];
-try{if(!only)await actions();if(!only||only==='repos')await repoFilter();if(!only||only==='toasts')await toasts();console.log('ok',mode,width);}
+try{if(!only)await actions();if(!only||only==='repos')await repoFilter();if(!only||only==='toasts')await toasts();if(!only||only==='look')await softLook();if(!only||only==='fleet')await fleetView();if(!only||only==='pets'){await petsView();await petRows();}console.log('ok',mode,width);}
 catch(err){console.log(String(err.stack||err).slice(0,1400),state.errors.slice(0,2),state.requests.slice(-11),(await page.locator('body').innerText()).slice(0,560));process.exitCode=1;}
 finally{await browser.close();}

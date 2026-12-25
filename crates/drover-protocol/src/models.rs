@@ -28,6 +28,7 @@ macro_rules! wire_struct {
 mod batches;
 mod jobs;
 mod machines;
+mod needs;
 mod requests;
 
 pub use batches::{Batch, BatchMember, ChecksAlone};
@@ -35,6 +36,7 @@ pub use batches::{Batch, BatchMember, ChecksAlone};
 pub use jobs::JobsWire;
 pub use jobs::{JobInfo, JobMetric, JobOpenIssue};
 pub use machines::{CheckRun, CheckSlots, CheckedIssue, Place, RunsOn};
+pub use needs::{NeedItem, NeedKind, NeedsYou, Pet, PetList, Unreadable};
 pub use requests::{EventsQuery, IssueCreateRequest, OpsRepoRequest, QueueAddRequest};
 
 /// Lifecycle stage of a queued Drover issue.
@@ -252,6 +254,7 @@ wire_struct! {
         pub state: String, pub cwd: String, pub exit: Option<i32>, pub acp: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")] pub account: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")] pub model: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub model_name: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")] pub effort: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")] pub since: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")] pub tok_s: Option<u64>,

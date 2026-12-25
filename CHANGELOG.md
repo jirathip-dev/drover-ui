@@ -6,6 +6,46 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Show which model version a lane uses, for every provider. When the model's id has no version, such as `opus`, the row
+  shows the name that Drover sends, such as Opus 5.6. An id with a version stays as it is. Lane detail, and a tooltip on
+  Web and Mac, give both, and the lane filter finds both. Nothing changes until Drover sends the name (#155).
+- Make the Mac menu bar panel shorter. It has an amber card for each thing that needs you, then up to five lanes with
+  their pet, title and stage icon, then quota as small bars that are grey unless low. Refresh is at the top, and a
+  "..." menu holds Launch at login, Hide Dock icon when closed and Quit. The menu bar item shows a number only when
+  something needs you, and is dimmed while offline. The panel no longer shows free disk or the backup state. A full
+  disk shows as a card while it stops lanes. Tab, the arrow keys, Enter and Escape reach every control (#153).
+- Choose a pet for each agent in Settings > Pets, on Web, desktop and Apple. Drover saves it, so every device follows.
+  Add a pet from a link or a zip file, see it before you keep it, and remove an added pet after a question that names
+  the agents that use it. A pet that Drover refuses shows Drover's own reason. Drover must fetch a link before the app
+  can show it, so the pet is in Drover until you say no. The part is hidden when Drover has no pets call (#150).
+- Show the agent's pet at the left of each Queue and Lanes row on Web, desktop and Apple. An unknown agent gets the
+  default pet. A row with no agent yet shows none, and its title still lines up. The iPhone widgets and the Live
+  Activity show still pets with the icon of their stage, one amber number for what needs you and the age of the data.
+  They no longer show free disk. A widget opens the oldest question, or Fleet when there is none (#149).
+- On iPhone and iPad, swipe a row that needs you to **Answer** it, or a row that has a pull request to open its **PR**.
+  Answer only opens the question; a swipe never sends anything. VoiceOver lists the same actions, and they are also in
+  the row's long-press menu and on its detail. Changing tab or choosing an option gives a light vibration, an accepted
+  answer a success and a failed one an error. A new question is felt while the app is open, unless its repo is paused.
+  Vibrations are at least 0.6 seconds apart, and the same error stays silent for 10 seconds (#152).
+- Open on Fleet, a new first tab on Web, desktop and Apple. It shows one pet for each working lane, whose movement says
+  if the lane is building, in review or waiting for you, then "All good" or "Needs a look" with a row for each thing.
+  Pets keep still with Reduce Motion, in the background and on old data, which is never called good. The list and the
+  pets come from Drover when it has them. Until then the app uses open asks and its own horse, sheepdog, drop and bunny.
+  The number keys moved up by one: `1` is Fleet and `5` opens Jobs. On Fleet, `/` opens Queue and focuses its filter
+  (#148).
+- Show normal states as one coloured icon with the age below it on Queue, Lanes and Events, on Web, desktop and Apple.
+  Words stay for checks that failed, for what needs you and for rare events, and an unknown state shows its own text.
+  A job lane shows the Jobs icon and its job's name.
+  Every event kind the server sends has an icon, and a push that the leak scan blocked shows as a failure.
+  Every icon has a spoken label, and a tooltip on the web and the Mac. The actor and commit moved from the rows to
+  event and issue detail. On iPhone, a merged row now opens its issue detail. Add a Fleet icon of four rounded
+  squares to the shared set (#147).
+- Use neutral greys in Light and Dark on Web, desktop and Apple, and give each stage its own colour: building blue,
+  fixing pink, review purple, checking teal, merged green and failed red. Amber now only means something needs you.
+  Rows sit in soft rounded cards, and the tab bar floats and shrinks while you scroll down (#146).
+- Replace the logo with a slate horse on the iPhone, Mac, web and README, with a one-colour version in the menu bar. On
+  iPhone and iPad, Settings has an app icon choice: Match iPhone (the default), Light or Dark. The Mac app on macOS 26
+  and later and the browser tab icon follow the system, so they have no setting (#151).
 - Group pull requests that share one check on Queue, on Web, desktop and Apple. They sit under one heading, for example
   `Bundle of 3 · checking on Boat · 12m`, and issue detail lists the others. A reviewed pull request that has to be
   checked alone says why on its row, with the full reason in issue detail. Both stay hidden until the server sends
@@ -54,11 +94,11 @@ All notable changes to this project are documented here. The format follows
 - Move the browser board to Leptos with a shared Rust client. Keep the tab or repo name in the header,
   distinguish current dependencies from past holds, and show formatted lane Activity alongside Raw output.
 
-- Refresh Light and Dark appearance, navigation and Whisper app icons.
+- Refresh Light and Dark appearance, navigation and app icons.
 
 ### Added
 
-- A README in the style of the sibling tools, a horse logo (`assets/logo/drover.svg`), focused docs under `docs/`,
+- A README in the style of the sibling tools, a horse logo, focused docs under `docs/`,
   and the `MIT OR Apache-2.0` licence files, `CONTRIBUTING.md`, `SECURITY.md` and this changelog.
 - The issue sheet's stage stepper shows a `↻ ×N/M` pill on checks once an issue loops checks ↔ review, against the
   repo's `max_rounds` (#31).

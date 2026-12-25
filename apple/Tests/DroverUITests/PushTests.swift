@@ -20,7 +20,7 @@ private final class FakeHost: WatchHost {
 }
 
 private func counters(asks: UInt64 = 0) -> FfiFleetCounters {
-    FfiFleetCounters(openAsks: asks, activeLanes: 2, checking: 1, diskFreeGb: 0, alerts: 0)
+    FfiFleetCounters(openAsks: asks, activeLanes: 2, checking: 1, alerts: 0)
 }
 
 private func scratchDefaults() throws -> UserDefaults {
@@ -390,10 +390,10 @@ struct PushTests {
         var reloads = 0
         let share = FleetShare(path: path) { reloads += 1 }
         let service = ControlledBoardService()
-        service.setFleet(fleetCountersGlance(counters: counters(asks: 1), now: 5))
+        service.setFleet(fleetWatchGlance(path: nil, counters: counters(asks: 1), now: 5))
         var seen: [FfiFleetCounters] = []
-        share.publish(from: service) { seen.append($0) }
-        share.publish(from: service) { seen.append($0) }
+        share.publish(from: service) { counters, _ in seen.append(counters) }
+        share.publish(from: service) { counters, _ in seen.append(counters) }
         await share.idle()
         #expect(seen == [counters(asks: 1)] && reloads == 1)
         #expect(share.latest?.headline == "1 needs you")
@@ -402,11 +402,11 @@ struct PushTests {
         await share.idle()
         #expect(fleetGlance(path: path, now: 0)?.counters.openAsks == 3)
 
-        share.publish(from: service) { _ in }
+        share.publish(from: service) { _, _ in }
         share.leave()
         let next = ControlledBoardService(url: "https://server-b.example")
-        next.setFleet(fleetCountersGlance(counters: counters(), now: 6))
-        share.publish(from: next) { seen.append($0) }
+        next.setFleet(fleetWatchGlance(path: nil, counters: counters(), now: 6))
+        share.publish(from: next) { counters, _ in seen.append(counters) }
         await share.idle()
         #expect(seen.last == counters())
         #expect(fleetGlance(path: path, now: 0) == nil)
@@ -427,6 +427,9 @@ struct PushTests {
         #expect(model.showLimits && !model.showRequests && model.focusedAskID == nil)
         model.open(url: try #require(URL(string: "drover://lanes")))
         #expect(model.selectedTab == .lanes && !model.showLimits)
+        model.showLimits = true
+        model.open(url: try #require(URL(string: "drover://fleet")))
+        #expect(model.selectedTab == .fleet && !model.showLimits)
         model.showJobs = true
         model.open(url: try #require(URL(string: "https://example.com")))
         #expect(model.showJobs)
@@ -450,7 +453,7 @@ struct PushTests {
         model.hasUnsavedEdits = true
         model.open(.lanes)
         model.disconnect()
-        #expect(model.selectedTab == .queue)
+        #expect(model.selectedTab == .fleet)
     }
 
     @Test func startingRegistersTheDeviceExceptInDemoMode() async throws {

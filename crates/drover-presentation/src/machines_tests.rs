@@ -124,9 +124,9 @@ fn slot_counts_cover_any_number_of_machines() -> Checked {
     assert_eq!(
         counts,
         [
-            ("heavy 5/5", Tone::Warn),
+            ("heavy 5/5", Tone::Accent),
             ("checks Mini 2/3", Tone::Muted),
-            ("checks Boat 3/3", Tone::Warn),
+            ("checks Boat 3/3", Tone::Accent),
             ("checks Rack 9 0/1", Tone::Muted),
         ]
     );

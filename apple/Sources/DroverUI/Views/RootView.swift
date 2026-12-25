@@ -96,6 +96,7 @@ public struct RootView: View {
                 .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
         .environment(\.look, look)
+        .modifier(HapticFeedback(haptics: model.haptics))
         .task { await model.start() }
         .onOpenURL { model.open(url: $0) }
         .onChange(of: scenePhase) { _, phase in
@@ -107,10 +108,16 @@ public struct RootView: View {
         }
     }
 
+    private var tabSelection: Binding<BoardTab> { model.haptics.binding($model.selectedTab, plays: .tabChanged) }
+
     // MARK: - iPhone Compact Tab Layout
 
     private var compactLayout: some View {
-        TabView(selection: $model.selectedTab) {
+        TabView(selection: tabSelection) {
+            tabNavigation(.fleet) { FleetView(model: model) }
+                .tabItem { Label(BoardTab.fleet.title, systemImage: BoardTab.fleet.icon) }
+                .tag(BoardTab.fleet)
+
             tabNavigation(.queue) { QueueView(model: model) }
                 .tabItem { Label(BoardTab.queue.title, systemImage: BoardTab.queue.icon) }
                 .badge(model.allOpenAsksCount)
@@ -124,8 +131,10 @@ public struct RootView: View {
                 .tabItem { Label(BoardTab.lanes.title, systemImage: BoardTab.lanes.icon) }
                 .badge(model.liveLaneCount)
                 .tag(BoardTab.lanes)
-
         }
+        #if os(iOS)
+            .tabBarMinimizeBehavior(.onScrollDown)
+        #endif
     }
 
     private func tabNavigation<Content: View>(_ tab: BoardTab, @ViewBuilder content: () -> Content) -> some View {
@@ -134,8 +143,20 @@ public struct RootView: View {
                 .navigationTitle(tab.title)
                 #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)
+                    .toolbar(removing: .title)
                 #endif
-                .toolbar { boardToolbar }
+                .toolbar {
+                    #if os(iOS)
+                        ToolbarItem(placement: .topBarLeading) {
+                            Text(tab.title)
+                                .font(.title2.weight(.bold))
+                                .fixedSize()
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                        .sharedBackgroundVisibility(.hidden)
+                    #endif
+                    boardToolbar
+                }
         }
     }
 
@@ -147,7 +168,7 @@ public struct RootView: View {
                 Section("Board") {
                     ForEach(BoardTab.allCases) { tab in
                         Button {
-                            model.selectedTab = tab
+                            tabSelection.wrappedValue = tab
                         } label: {
                             HStack {
                                 Label(tab.title, systemImage: tab.icon)
@@ -156,7 +177,7 @@ public struct RootView: View {
                                     )
                                 Spacer()
                                 if let count = sidebarBadge(for: tab), count > 0 {
-                                    TagBadge(text: "\(count)", tone: tab == .queue ? .warn : .accent)
+                                    TagBadge(text: "\(count)", tone: tab == .queue ? .need : .accent)
                                 }
                             }
                         }
@@ -192,6 +213,7 @@ public struct RootView: View {
     @ViewBuilder
     private var activeTabContent: some View {
         switch model.selectedTab {
+        case .fleet: FleetView(model: model)
         case .queue: QueueView(model: model)
         case .events: EventsView(model: model)
         case .lanes: LanesView(model: model)
@@ -202,25 +224,23 @@ public struct RootView: View {
         switch tab {
         case .queue: model.allOpenAsksCount
         case .lanes: model.liveLaneCount
-        case .events: nil
+        case .fleet, .events: nil
         }
     }
 
     @ToolbarContentBuilder
     private var boardToolbar: some ToolbarContent {
-        ToolbarItem(placement: .navigation) {
+        ToolbarItemGroup(placement: .primaryAction) {
             Button { model.showLimits = true } label: {
                 ConnectionBadge(state: model.boardState.connection, stale: model.boardState.stale, isDemo: model.isDemoMode)
             }
             .accessibilityHint("Open fleet status")
-        }
-        ToolbarItemGroup(placement: .primaryAction) {
             Button { model.showRequests = true } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "exclamationmark.bubble")
                     Text("\(model.allOpenAsksCount)").font(.subheadline.weight(.medium))
                 }
-                .foregroundStyle(model.allOpenAsksCount > 0 ? look.palette.amber : look.palette.mute)
+                .foregroundStyle(model.allOpenAsksCount > 0 ? look.palette.need : look.palette.mute)
             }
             .accessibilityLabel("Needs you · \(model.allOpenAsksCount)")
             if horizontalSizeClass == .regular {
@@ -233,7 +253,7 @@ public struct RootView: View {
             if model.requiredSetupGaps > 0 {
                 Button("Setup · \(model.requiredSetupGaps) required", systemImage: FfiIcon.setup.symbol) {
                     model.showSetup = true
-                }.labelStyle(.iconOnly).foregroundStyle(look.palette.amber)
+                }.labelStyle(.iconOnly).foregroundStyle(look.palette.red)
             }
             Button("Settings", systemImage: "gearshape") { model.showSettings = true }
                 .labelStyle(.iconOnly)
@@ -255,7 +275,7 @@ private struct PinWatchButton: View {
         .foregroundStyle(pinned ? look.palette.link : look.palette.mute)
         .disabled(!pinned && model.share.latest == nil)
         .onChange(of: model.push.watchNote) { _, note in
-            if let note { model.showToast(note, tone: .warn) }
+            if let note { model.showToast(note, tone: .bad) }
         }
     }
 }

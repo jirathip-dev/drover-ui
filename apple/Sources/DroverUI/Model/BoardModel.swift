@@ -97,7 +97,12 @@ public enum SetupReadiness: Equatable, Sendable {
 @Observable
 public final class BoardModel {
     private(set) var lastSnapshotReceipt = Date.distantPast
-    public private(set) var boardState: FfiBoardState = .empty
+    public private(set) var boardState: FfiBoardState = .empty {
+        didSet {
+            let live = { (state: FfiBoardState) in state.connection == .live && !state.stale }
+            if live(boardState), !live(oldValue) { retryPets() }
+        }
+    }
     public private(set) var service: (any BoardService)?
     public private(set) var isDemoMode: Bool = false
     public private(set) var isRefreshing: Bool = false
@@ -111,7 +116,7 @@ public final class BoardModel {
     private let toastSleep: @Sendable (Duration) async throws -> Void
     public private(set) var serverURL: String?
 
-    public var selectedTab: BoardTab = .queue
+    public var selectedTab: BoardTab = .fleet
     /// Which repositories Queue, Lanes and Events show. Not saved, so every start and server shows the active ones.
     public var repoFilter: FfiRepoFilter = .active { didSet { leaveEventsFilter() } }
     /// The single selected repository, or `nil` while several are shown.
@@ -164,10 +169,14 @@ public final class BoardModel {
     private enum Presence { case here, away, returning }
     private var presence = Presence.here
     private var pushedAway = false
+    /// Open asks up to the last loaded board, or `nil` before the first one from this server.
+    private var knownAskIDs: Set<String>?
     /// Whether the server, not the board, alerts for asks that are new right now.
     private var serverAlerts: Bool { presence != .here && (pushedAway || push.status.on) }
 
     public let push: PushCoordinator
+    public let appIcon = AppIconSetting()
+    public let haptics = Haptics()
     public let share: FleetShare
     public let notifications: NotificationCoordinator
     private let credentials: any CredentialStore
@@ -231,6 +240,15 @@ public final class BoardModel {
     private var inFlightOlderEvents: InFlightOlderEventsRequest?
     private var snoozedUntil: [String: Date] = [:]
     private var askImageCache: [String: Data] = [:]
+    /// The pet on show in Add a pet, before anybody agreed to it.
+    var shownPet: ShownPet?
+    var petError: String?
+    /// Pet pictures by their key. `nil` inside means that the picture cannot be read.
+    private(set) var petArt: [String: PetArt?] = [:]
+    /// Pictures on their way, so that screens and widgets that need the same one read and cut it once.
+    @ObservationIgnored private var petLoads: [String: Task<Void, Never>] = [:]
+    /// Changes when a missing picture is worth another try.
+    private(set) var petRound = 0
     private let maxRetainedEvents: Int
     private let maxPagedEvents: Int
 
@@ -250,7 +268,7 @@ public final class BoardModel {
         share: FleetShare = FleetShare(),
         cachePath: String? = nil,
         actorName: String = "ios",
-        initialTab: BoardTab = .queue,
+        initialTab: BoardTab = .fleet,
         reconnectBaseDelay: Duration = .seconds(2),
         reconnectSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         toastSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
@@ -299,7 +317,8 @@ public final class BoardModel {
         actorName: String = "ios"
     ) -> BoardModel {
         let rawTab = flagValue("-tab", in: arguments)
-        let initialTab = rawTab.flatMap(BoardTab.init(rawValue:)) ?? .queue
+        let jobs = rawTab == "jobs" || rawTab == "ops"
+        let initialTab = rawTab.flatMap(BoardTab.init(rawValue:)) ?? (jobs ? .queue : .fleet)
         let schemeOverride = flagValue("-scheme", in: arguments).map(SchemeID.migrated)
 
         let model: BoardModel
@@ -366,7 +385,7 @@ public final class BoardModel {
         }
 
         if let schemeOverride { model.preferences.followSystem = false; model.preferences.scheme = schemeOverride }
-        if rawTab == "jobs" || rawTab == "ops" { model.showJobs = true }
+        if jobs { model.showJobs = true }
         if arguments.contains("-limits") { model.showLimits = true }
         if arguments.contains("-setup") { model.showSetup = true }
         if arguments.contains("-settings") { model.showSettings = true }
@@ -438,6 +457,14 @@ public final class BoardModel {
 
     public func epicProgressLabel(_ slug: String, visible: Int) -> String {
         snapshot.presentation?.epics.first { $0.slug == slug }?.label ?? "0/\(visible) merged"
+    }
+
+    /// The title of an issue the board knows, from its open issue, queue record or merge.
+    public func issueTitle(_ repo: String, _ issue: UInt64?) -> String? {
+        guard let issue else { return nil }
+        return snapshot.issues.first { $0.repo == repo && $0.number == issue }?.title
+            ?? snapshot.queue.first { $0.repo == repo && $0.issue == issue }?.title
+            ?? snapshot.recentDone.first { $0.repo == repo && $0.issue == issue }?.title
     }
 
     public var filteredRecentDone: [FfiRecentDone] {
@@ -521,13 +548,13 @@ public final class BoardModel {
                 let row = presentation(for: lane)
                 if row?.title.localizedCaseInsensitiveContains(q) == true
                     || row?.reference.localizedCaseInsensitiveContains(q) == true
-                    || row?.details.contains(where: { $0.label.localizedCaseInsensitiveContains(q) }) == true {
+                    || row?.details.contains(where: { ($0.full ?? $0.label).localizedCaseInsensitiveContains(q) }) == true {
                     return true
                 }
                 return lane.state.localizedCaseInsensitiveContains(q) || lane.name.lowercased().contains(q)
                     || (lane.repo?.lowercased().contains(q) ?? false)
                     || (lane.role?.lowercased().contains(q) ?? false)
-                    || (lane.model?.lowercased().contains(q) ?? false)
+                    || (laneModel(lane: lane).map { $0.full ?? $0.label }?.localizedCaseInsensitiveContains(q) ?? false)
                     || (lane.account?.lowercased().contains(q) ?? false)
             }
             .sorted { lhs, rhs in
@@ -615,12 +642,12 @@ public final class BoardModel {
 
     // MARK: - Lifecycle & Live SSE Stream
 
-    private func isCurrentConnection(_ captured: any BoardService, generation gen: UInt64) -> Bool {
+    func isCurrentConnection(_ captured: any BoardService, generation gen: UInt64) -> Bool {
         generation == gen && service === captured
     }
 
     @discardableResult
-    private func applyBoardState(_ next: FfiBoardState) -> Bool {
+    func applyBoardState(_ next: FfiBoardState) -> Bool {
         guard next.revision >= appliedStateRevision else { return false }
         appliedStateRevision = next.revision
         if next.snapshot.fetchedAt != snapshot.fetchedAt, !next.stale, next.snapshot.fetchedAt > 0 {
@@ -816,6 +843,7 @@ public final class BoardModel {
             if next.connection == .live {
                 reconnectAttempt = 0
             }
+            feelNewAsks(next)
             await announce(next)
         case .connection(let conn):
             if conn == .live {
@@ -946,8 +974,19 @@ public final class BoardModel {
     private func showRefreshed(_ next: FfiBoardState) async {
         let applied = applyBoardState(next)
         let pushed = serverAlerts
+        if applied { feelNewAsks(next) }
         if presence == .returning { presence = .here }
         if applied { await announce(next, asksPushed: pushed) }
+    }
+
+    /// The only board update that is felt: a new question while the app is open. Paused repositories stay quiet.
+    private func feelNewAsks(_ next: FfiBoardState) {
+        guard !next.stale, next.snapshot.fetchedAt > 0 else { return }
+        let new = openAsks.filter { knownAskIDs?.contains($0.id) == false }
+        knownAskIDs = (knownAskIDs ?? []).union(openAsks.map(\.id))
+        if presence == .here, new.contains(where: { repoStatus(named: $0.repo)?.paused != true }) {
+            haptics.play(.needsYou)
+        }
     }
 
     private func announce(_ next: FfiBoardState, asksPushed: Bool? = nil) async {
@@ -1116,6 +1155,7 @@ public final class BoardModel {
         manualRefreshToken &+= 1
         cancelOlderEvents()
         notifications.reset()
+        knownAskIDs = nil
         isRefreshing = false
         busyIDs.removeAll()
         runningJobKeys.removeAll()
@@ -1134,6 +1174,8 @@ public final class BoardModel {
         boardState = .empty
         resetEventHistory()
         askImageCache = [:]
+        petArt = [:]
+        petLoads = [:]
         resetConnectionScopedUIState()
         showSettings = false
         showServerSetup = true
@@ -1175,6 +1217,7 @@ public final class BoardModel {
         manualRefreshToken &+= 1
         cancelOlderEvents()
         notifications.reset()
+        knownAskIDs = nil
         isRefreshing = false
         busyIDs.removeAll()
         runningJobKeys.removeAll()
@@ -1185,6 +1228,8 @@ public final class BoardModel {
         serverURL = next.baseURLString
         resetEventHistory()
         askImageCache = [:]
+        petArt = [:]
+        petLoads = [:]
         resetConnectionScopedUIState()
         next.setMaxRetainedEvents(UInt32(min(self.maxRetainedEvents, Int(UInt32.max))))
         applyBoardState(next.currentState())
@@ -1209,6 +1254,8 @@ public final class BoardModel {
         showSetup = false
         focusedAskID = nil
         waitingLink = nil
+        shownPet = nil
+        petError = nil
         hasUnsavedEdits = false
     }
 
@@ -1227,9 +1274,9 @@ public final class BoardModel {
 
     private func shareFleet() {
         guard let service, !isDemoMode else { return }
-        share.publish(from: service) { [weak self] counters in
+        share.publish(from: service, still: { [weak self] in await self?.still($0, row: $1) }) { [weak self] counters, redraw in
             guard let self, !boardState.stale else { return }
-            push.fleetChanged(counters)
+            push.fleetChanged(counters, redraw: redraw)
         }
     }
 
@@ -1258,13 +1305,14 @@ public final class BoardModel {
         if case .ask(let id) = link { notifications.markAskSeen(id) }
         guard !hasUnsavedEdits else {
             waitingLink = link
-            showToast("Save or discard your edits to open the alert", tone: .warn)
+            showToast("Save or discard your edits to open the alert", tone: .bad)
             return
         }
         closeSheets()
         switch link {
         case .status: showLimits = true
         case .lanes: selectedTab = .lanes
+        case .fleet: selectedTab = .fleet
         case .ask(let id):
             focusedAskID = id
             snoozedUntil[id] = nil
@@ -1315,8 +1363,16 @@ public final class BoardModel {
         guard let captured = service, !trimmed.isEmpty else { return }
         let gen = generation
         await performBusy("ask:\(ask.id)", generation: gen) {
-            _ = try await captured.answerAsk(id: ask.id, choice: trimmed, actor: self.actorName)
+            do {
+                _ = try await captured.answerAsk(id: ask.id, choice: trimmed, actor: self.actorName)
+            } catch {
+                if self.isCurrentConnection(captured, generation: gen) {
+                    self.haptics.play(.failed(error.localizedDescription))
+                }
+                throw error
+            }
             guard self.isCurrentConnection(captured, generation: gen) else { return }
+            self.haptics.play(.answered)
             self.applyBoardState(captured.currentState())
             self.replyDrafts.removeValue(forKey: ask.id)
             self.showToast("Answered: \(trimmed)", tone: .good)
@@ -1333,6 +1389,41 @@ public final class BoardModel {
         guard isCurrentConnection(captured, generation: gen) else { return nil }
         askImageCache[key] = data
         return data
+    }
+
+    func loadPets(_ pictures: Set<FfiPicture>) async {
+        for picture in pictures where art(for: picture) == nil {
+            if petArt[picture.key] == nil { await loadPet(picture) }
+            if case .some(.none) = petArt[picture.key], petArt[picture.own.key] == nil { await loadPet(picture.own) }
+        }
+    }
+
+    private func loadPet(_ picture: FfiPicture) async {
+        let gen = generation
+        let load = petLoads[picture.key] ?? Task { await readPet(picture) }
+        petLoads[picture.key] = load
+        await load.value
+        if generation == gen { petLoads[picture.key] = nil }
+    }
+
+    private func readPet(_ picture: FfiPicture) async {
+        let (captured, gen) = (service, generation)
+        var data: Data?
+        if let sheet = picture.sheet {
+            data = try? await captured?.petSheet(sheet: sheet)
+        } else {
+            data = builtInPet(id: picture.id)
+        }
+        let art = await Task.detached { data.flatMap { PetArt(data: $0) } }.value
+        guard generation == gen else { return }
+        petArt[picture.key] = .some(art)
+    }
+
+    func keepArt(_ art: PetArt?, for picture: FfiPicture) { petArt[picture.key] = .some(art) }
+
+    private func retryPets() {
+        petArt = petArt.filter { $0.value != nil }
+        petRound += 1
     }
 
     public func moveToTop(_ entry: FfiQueueEntry) async {
@@ -1508,7 +1599,7 @@ public final class BoardModel {
             let result = try await captured.laneControlBound(run: bound, kill: false, actor: self.actorName)
             guard self.isCurrentConnection(captured, generation: gen) else { return }
             if result.ok {
-                self.showToast("Stop sent to \(lane.name)", tone: .warn)
+                self.showToast("Stop sent to \(lane.name)", tone: .neutral)
             } else {
                 self.showToast("Could not stop \(lane.name)", tone: .bad)
             }
@@ -1524,7 +1615,7 @@ public final class BoardModel {
             let result = try await captured.laneControlBound(run: bound, kill: true, actor: self.actorName)
             guard self.isCurrentConnection(captured, generation: gen) else { return }
             if result.ok {
-                self.showToast("Killed \(lane.name)", tone: .warn)
+                self.showToast("Killed \(lane.name)", tone: .neutral)
             } else {
                 self.showToast("Could not kill \(lane.name)", tone: .bad)
             }
@@ -1671,12 +1762,12 @@ public final class BoardModel {
             guard generation == gen else { return }
             if case .Http(let status, _) = err {
                 if status == 409 {
-                    showToast("\(job.repo)/\(job.job) is already running", tone: .warn)
+                    showToast("\(job.repo)/\(job.job) is already running", tone: .neutral)
                     await refresh()
                     return
                 }
                 if status == 404 || status == 405 || status == 501 {
-                    showToast("Single-job run is not available on this Drover server yet", tone: .warn)
+                    showToast("Single-job run is not available on this Drover server yet", tone: .bad)
                     return
                 }
             }
@@ -1719,6 +1810,15 @@ public final class BoardModel {
         }
     }
 
+    /// Changes the Home Screen icon and says why when the system refuses.
+    public func chooseAppIcon(_ choice: AppIconChoice) async {
+        do {
+            try await appIcon.choose(choice)
+        } catch {
+            showToast(error.localizedDescription, tone: .bad)
+        }
+    }
+
     private func clearRecoveredToast() {
         guard let toast,
             toastClearsOnRecovery(
@@ -1729,7 +1829,7 @@ public final class BoardModel {
         dismissToast()
     }
 
-    private func performBusy(_ id: String, generation gen: UInt64, work: () async throws -> Void) async {
+    func performBusy(_ id: String, generation gen: UInt64, work: () async throws -> Void) async {
         guard busyIDs.insert(id).inserted else { return }
         defer { if generation == gen { busyIDs.remove(id) } }
         do {

@@ -45,7 +45,7 @@ internal struct BacklogSheet: View {
                         Toggle("Spike · 30 min", isOn: $spikeMode)
                             .toggleStyle(.button)
                             .fixedSize(horizontal: false, vertical: true)
-                            .tint(look.palette.purple)
+                            .tint(look.palette.link)
                             .font(.footnote.weight(.semibold))
                     }
 
@@ -74,7 +74,7 @@ internal struct BacklogSheet: View {
                                         .font(.footnote.weight(.medium))
                                         .foregroundStyle(look.palette.link)
                                     if issue.paused {
-                                        TagBadge(text: "paused", tone: .warn)
+                                        TagBadge(text: "paused", tone: .neutral)
                                     }
                                     Spacer()
                                     Button(spikeMode ? "Queue Spike" : "Enqueue", systemImage: "plus") {
@@ -92,7 +92,7 @@ internal struct BacklogSheet: View {
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
                                     .background(
-                                        spikeMode ? look.palette.purple : look.palette.green,
+                                        spikeMode ? look.palette.link : look.palette.green,
                                         in: RoundedRectangle(cornerRadius: look.radius(8))
                                     )
                                     .buttonStyle(.plain)
@@ -141,7 +141,7 @@ internal struct BacklogSheet: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(
-                selected ? look.palette.lead : look.cardFill,
+                selected ? look.palette.lead : look.palette.card,
                 in: RoundedRectangle(cornerRadius: look.radius(10))
             )
             .buttonStyle(.plain)

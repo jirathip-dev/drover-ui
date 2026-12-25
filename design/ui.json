@@ -10,40 +10,78 @@
     "cycleMs": 900,
     "staleSeconds": 45
   },
+  "radius": {
+    "card": 20,
+    "control": 13,
+    "field": 14,
+    "bar": 26
+  },
   "light": {
-    "background": "fdfdfe",
-    "surface": "f2f4f7",
-    "edge": "cad3dd",
-    "line": "dce2e7",
-    "text": "1c222b",
-    "muted": "55616d",
-    "reference": "205db1",
-    "success": "186a41",
-    "warning": "8c5209",
+    "background": "f6f5f4",
+    "surface": "ebeae9",
+    "raised": "ffffff",
+    "raisedEnd": "fbfbfb",
+    "edge": "d2d2d2",
+    "line": "e6e6e6",
+    "text": "1c1c1c",
+    "muted": "5c5c5c",
+    "reference": "44525f",
+    "build": "1f5fb0",
+    "fix": "a8357c",
+    "role": "6846b8",
+    "model": "0b6b6b",
+    "success": "2b7040",
+    "need": "94580d",
     "error": "b4352f",
-    "role": "694bae",
-    "model": "00696d",
-    "code": "f2f4f7"
+    "code": "eeedec"
   },
   "dark": {
-    "background": "191b1e",
-    "surface": "22262b",
-    "edge": "474d55",
-    "line": "363a40",
-    "text": "f1f2f3",
-    "muted": "a6afb8",
-    "reference": "8bbcff",
-    "success": "86d0a2",
-    "warning": "ebbd7d",
+    "background": "161616",
+    "surface": "212121",
+    "raised": "262626",
+    "raisedEnd": "1f1f1f",
+    "edge": "4a4a4a",
+    "line": "2e2e2e",
+    "text": "f4f4f4",
+    "muted": "a6a6a6",
+    "reference": "c2cad3",
+    "build": "8ab8f2",
+    "fix": "ee9bc8",
+    "role": "b9a6f7",
+    "model": "6dd0c6",
+    "success": "8fd09b",
+    "need": "f0b45c",
     "error": "fb998e",
-    "role": "bbaafa",
-    "model": "76c6c8",
-    "code": "111316"
+    "code": "0f0f0f"
+  },
+  "shadows": {
+    "light": {
+      "raised": [
+        { "inset": true, "y": 1, "blur": 0, "spread": 0, "color": "ffffff", "opacity": 1000 },
+        { "inset": false, "y": 0, "blur": 0, "spread": 1, "color": "000000", "opacity": 35 },
+        { "inset": false, "y": 1, "blur": 2, "spread": 0, "color": "3c2d1e", "opacity": 70 },
+        { "inset": false, "y": 12, "blur": 28, "spread": -10, "color": "3c2d1e", "opacity": 180 }
+      ],
+      "sunk": [
+        { "inset": true, "y": 1, "blur": 4, "spread": 0, "color": "3c2d1e", "opacity": 120 }
+      ]
+    },
+    "dark": {
+      "raised": [
+        { "inset": true, "y": 1, "blur": 0, "spread": 0, "color": "ffffff", "opacity": 75 },
+        { "inset": false, "y": 1, "blur": 2, "spread": 0, "color": "000000", "opacity": 500 },
+        { "inset": false, "y": 10, "blur": 28, "spread": -8, "color": "000000", "opacity": 650 }
+      ],
+      "sunk": [
+        { "inset": true, "y": 2, "blur": 5, "spread": 0, "color": "000000", "opacity": 450 },
+        { "inset": true, "y": -1, "blur": 0, "spread": 0, "color": "ffffff", "opacity": 50 }
+      ]
+    }
   },
   "syntax": {
     "keyword": "role",
     "type": "model",
-    "number": "warning",
+    "number": "text",
     "string": "success",
     "comment": "muted",
     "macro": "reference",

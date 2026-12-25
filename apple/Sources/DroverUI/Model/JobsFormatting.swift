@@ -32,7 +32,7 @@ public struct EffectiveJobStatus: Equatable, Sendable {
         case "running": .accent
         case "ok": .good
         case "error": .bad
-        case "skipped": .warn
+        case "skipped": .neutral
         default: .neutral
         }
     }

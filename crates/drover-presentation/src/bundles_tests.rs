@@ -161,7 +161,10 @@ fn a_bundle_sits_in_an_epic_only_when_all_its_rows_do() -> Checked {
 fn rows_leave_the_shared_status_to_the_heading() -> Checked {
     let mut s = board()?;
     let row = row_status(&s, entry(&s, 5)?, true, true);
-    assert_eq!((row.label.as_str(), row.reason, row.machine), ("", None, None));
+    assert_eq!(
+        (row.label.as_str(), row.word, row.reason, row.machine),
+        ("Checking", None, None, None)
+    );
     assert_eq!((row.moving, row.started), (false, None));
     let outside = row_status(&s, entry(&s, 9)?, false, true);
     assert_eq!(outside, work::queue_status(&s, entry(&s, 9)?, false, true));
@@ -178,7 +181,7 @@ fn rows_leave_the_shared_status_to_the_heading() -> Checked {
     );
     let member = s.queue.iter_mut().find(|q| q.issue == 5).ok_or("no #5")?;
     member.stage = IssueStage::Fix;
-    assert_eq!(row_status(&s, entry(&s, 5)?, false, true).label, "Fix");
+    assert_eq!(row_status(&s, entry(&s, 5)?, false, true).label, "Fixing");
     Ok(())
 }
 

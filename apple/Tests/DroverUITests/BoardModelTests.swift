@@ -101,7 +101,7 @@ private func makeModel(
         )
         #expect(model.selectedTab == .queue)
         #expect(model.showJobs)
-        #expect(BoardTab.allCases == [.queue, .events, .lanes])
+        #expect(BoardTab.allCases == [.fleet, .queue, .events, .lanes])
     }
 }
 
@@ -268,6 +268,10 @@ final class ControlledBoardService: BoardService, @unchecked Sendable {
     private let inner: FixtureBoardService
     private let lock = NSLock()
     private var holdMutations = false
+    private var sheets: [String: Data] = [:]
+    private var writtenPets: [String] = []
+    private var pets: (@Sendable (String) throws -> FfiShelfPet)?
+    private var nextState: FfiBoardState?
     private var enteredContinuation: CheckedContinuation<Void, Never>?
     private var releaseContinuation: CheckedContinuation<Void, Never>?
     private var holdLaneStop = false
@@ -304,6 +308,7 @@ final class ControlledBoardService: BoardService, @unchecked Sendable {
     private var pushReply: Result<FfiApnsRegistration, FfiError> = .success(.init(registered: true, enabled: true))
     private var pushGate: (@Sendable () async -> Void)?
     private var fleet: FfiFleetGlance?
+    private var sheetReads: [String] = []
 
     init(
         url: String = "https://server-a.example",
@@ -548,7 +553,7 @@ final class ControlledBoardService: BoardService, @unchecked Sendable {
     var latestListener: BoardListener? { lock.withLock { listeners.last } }
     var latestSubscription: FakeSubscription? { lock.withLock { subscriptions.last } }
 
-    func currentState() -> FfiBoardState { inner.currentState() }
+    func currentState() -> FfiBoardState { shownState ?? inner.currentState() }
     func moveToTopOrder(repo: String, issue: UInt64) -> [UInt64] { inner.moveToTopOrder(repo: repo, issue: issue) }
     func clearCache() throws {
         lock.withLock { clearCacheCalls += 1 }
@@ -591,6 +596,34 @@ final class ControlledBoardService: BoardService, @unchecked Sendable {
     }
     func laneTail(name: String, lines: UInt32?) async throws -> FfiLaneTail { try await inner.laneTail(name: name, lines: lines) }
     func askImage(id: String, name: String) async throws -> Data { try await inner.askImage(id: id, name: name) }
+    var petSheets: [String: Data] {
+        get { lock.withLock { sheets } }
+        set { lock.withLock { sheets = newValue } }
+    }
+    var petReads: [String] { lock.withLock { sheetReads } }
+    var shownState: FfiBoardState? {
+        get { lock.withLock { nextState } }
+        set { lock.withLock { nextState = newValue } }
+    }
+    var petWrites: [String] { lock.withLock { writtenPets } }
+    func setPets(_ answer: @escaping @Sendable (String) throws -> FfiShelfPet) { lock.withLock { pets = answer } }
+    private func writePet(_ write: String) throws -> FfiShelfPet {
+        let answer = lock.withLock {
+            writtenPets.append(write)
+            return pets
+        }
+        guard let answer else { throw FfiError.Http(status: 404, message: "no such call") }
+        return try answer(write)
+    }
+    func choosePet(agent: String, pet: String) async throws { _ = try writePet("choose \(agent) \(pet)") }
+    func addPetLink(link: String) async throws -> FfiShelfPet { try writePet("link \(link)") }
+    func addPetFile(id: String?, zip: Data) async throws -> FfiShelfPet { try writePet("file \(id ?? "-")") }
+    func removePet(id: String) async throws { _ = try writePet("remove \(id)") }
+    func petSheet(sheet: String) async throws -> Data {
+        lock.withLock { sheetReads.append(sheet) }
+        guard let data = petSheets[sheet] else { throw FfiError.Http(status: 404, message: "no such pet") }
+        return data
+    }
     func events(repo: String?, limit: UInt32?, beforeSeq: Int64?, kinds: [String]) async throws -> [FfiEventRecord] {
         let (handler, archive) = lock.withLock {
             recordedBeforeSeqs.append(beforeSeq)
@@ -1973,14 +2006,14 @@ private func makeDoneWindowState(doneHours: UInt64, doneIssues: [UInt64], revisi
     let refreshesBefore409 = service.refreshCount
     service.setRunJobOverride(.failure(.Http(status: 409, message: "already running")))
     await model.runJob(ratchetJob)
-    #expect(model.toast?.tone == .warn)
+    #expect(model.toast?.tone == .neutral)
     #expect(model.toast?.text.contains("already running") == true)
     #expect(service.refreshCount == refreshesBefore409 + 1)
 
     // HTTP 404 / 501 unsupported -> warning toast without noisy error.
     service.setRunJobOverride(.failure(.Http(status: 404, message: "not found")))
     await model.runJob(ratchetJob)
-    #expect(model.toast?.tone == .warn)
+    #expect(model.toast?.tone == .bad)
     #expect(model.toast?.text.contains("not available") == true)
 
     // Explicit `{"ok":false}` body -> bad toast.

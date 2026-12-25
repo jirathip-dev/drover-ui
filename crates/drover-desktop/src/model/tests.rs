@@ -39,9 +39,9 @@ use crate::model::controller::{
 };
 use crate::model::fmt::board::{
     DiffLineKind, EventFilter, IssueSheetActions, LaneGroup, StepState, classify_diff_lines, classify_lane,
-    event_lane_name, event_matches_filter, event_pr_number, event_sha, event_summary, filter_backlog_issues,
-    group_lanes, issue_sheet_actions, issue_verdicts, partition_queue_sections, pick_queue_entry, queue_map_by_key,
-    queue_ranks, recent_done_items, workflow_steps,
+    event_lane_name, event_matches_filter, event_pr_number, event_sha, filter_backlog_issues, group_lanes,
+    issue_sheet_actions, issue_verdicts, partition_queue_sections, pick_queue_entry, queue_map_by_key, queue_ranks,
+    recent_done_items, workflow_steps,
 };
 use crate::model::fmt::ops::{
     SetupFilter, effective_job_status, group_jobs_by_repo, job_events_for, job_open_issue, job_timing, job_tone_tag,
@@ -177,10 +177,15 @@ fn keyboard_shortcuts_match_spec() {
         meta: false,
     };
     let board = KeyContext::default();
-    assert_eq!(map_key(plain("1"), board), Some(KeyAction::SwitchTab(Tab::Queue)));
-    assert_eq!(map_key(plain("2"), board), Some(KeyAction::SwitchTab(Tab::Events)));
-    assert_eq!(map_key(plain("3"), board), Some(KeyAction::SwitchTab(Tab::Lanes)));
-    assert_eq!(map_key(plain("4"), board), Some(KeyAction::OpenJobs));
+    for (key, tab) in [
+        ("1", Tab::Fleet),
+        ("2", Tab::Queue),
+        ("3", Tab::Events),
+        ("4", Tab::Lanes),
+    ] {
+        assert_eq!(map_key(plain(key), board), Some(KeyAction::SwitchTab(tab)));
+    }
+    assert_eq!(map_key(plain("5"), board), Some(KeyAction::OpenJobs));
     assert_eq!(map_key(plain("s"), board), None);
     assert_eq!(map_key(plain("/"), board), Some(KeyAction::FocusFilter));
     assert_eq!(map_key(plain("r"), board), Some(KeyAction::Refresh));
@@ -205,6 +210,7 @@ fn keyboard_shortcuts_match_spec() {
         Some(KeyAction::BlurInput)
     );
     assert_eq!(serde_json::from_str::<Tab>(r#""jobs""#).unwrap(), Tab::Queue);
+    assert_eq!((Tab::default(), Prefs::default().tab), (Tab::Fleet, Tab::Fleet));
 }
 
 #[test]
@@ -218,14 +224,14 @@ fn quota_and_account_helpers() {
     assert_eq!(window_left_pct(&win), 60);
     assert_eq!(pace_left_pct(&win, now), Some(50));
     assert_eq!(fmt_reset_in(win.resets_at, now).as_deref(), Some("resets in 2h 30m"));
-    assert_eq!(quota_tone(100), Tone::Ok);
-    assert_eq!(quota_tone(60), Tone::Ok);
-    assert_eq!(quota_tone(50), Tone::Ok);
-    assert_eq!(quota_tone(49), Tone::Warn);
-    assert_eq!(quota_tone(40), Tone::Warn);
-    assert_eq!(quota_tone(35), Tone::Warn);
-    assert_eq!(quota_tone(20), Tone::Warn);
-    assert_eq!(quota_tone(15), Tone::Warn);
+    assert_eq!(quota_tone(100), Tone::Muted);
+    assert_eq!(quota_tone(60), Tone::Muted);
+    assert_eq!(quota_tone(50), Tone::Muted);
+    assert_eq!(quota_tone(49), Tone::Muted);
+    assert_eq!(quota_tone(40), Tone::Muted);
+    assert_eq!(quota_tone(35), Tone::Muted);
+    assert_eq!(quota_tone(20), Tone::Muted);
+    assert_eq!(quota_tone(15), Tone::Muted);
     assert_eq!(quota_tone(14), Tone::Bad);
     assert_eq!(quota_tone(10), Tone::Bad);
     assert_eq!(quota_tone(0), Tone::Bad);
@@ -403,7 +409,6 @@ fn events_diff_and_transcript_helpers() {
     assert_eq!(event_pr_number(&ev), Some(99));
     assert_eq!(event_sha(&ev), Some("deadbeef"));
     assert_eq!(event_lane_name(&ev), Some("drv-ui-50"));
-    assert_eq!(event_summary(&ev).2, Tone::Ok);
 
     let diff = "diff --git a/a.rs b/a.rs\n@@ -1 +1 @@\n-old\n+new\n ctx\n";
     let classified = classify_diff_lines(diff);
@@ -526,7 +531,7 @@ fn controller_state_and_lightbox_navigation() {
     assert_eq!(lb.current_image(), Some("one.png"));
 }
 
-fn mock_board_routes() -> Router {
+pub(super) fn mock_board_routes() -> Router {
     Router::new()
         .route(
             "/api/v1/status",
@@ -556,10 +561,11 @@ fn mock_board_routes() -> Router {
         .route("/api/v1/lanes/{name}/kill", post(|| async { axum::Json(json!({"ok": true})) }))
         .route("/api/v1/asks", get(|| async { axum::Json(json!([{"id": "ask-1", "repo": "drover-ui", "issue": 50, "kind": "design-approval", "question": "Ship?", "status": "open", "images": ["mock.png"]}])) }))
         .route("/api/v1/asks/{id}/answer", post(|Path(id): Path<String>| async move { axum::Json(json!({"id": id, "repo": "drover-ui", "status": "answered", "answer": "Approve"})) }))
+        .route("/api/v1/pets/fox/sheet", get(|| async { b"\x89PNG fox".to_vec() }))
         .route("/api/v1/asks/{id}/images/{name}", get(|| async { ([("content-type", "image/png")], b"\x89PNG\r\n\x1a\n".to_vec()) }))
 }
 
-fn mock_ops_routes() -> Router {
+pub(super) fn mock_ops_routes() -> Router {
     Router::new()
         .route("/api/v1/events", get(|| async { axum::Json(json!([{"seq": 10, "ts": 1_700_000_000, "repo": "drover-ui", "issue": 50, "kind": "pr-opened", "data": {"pr_number": 99}}])) }))
         .route("/api/v1/stream", get(|| async { ([("content-type", "text/event-stream")], ": keepalive\n\n").into_response() }))
@@ -632,7 +638,7 @@ async fn wait_for_initial_snapshot(rx: &mut UnboundedReceiver<SessionEvent>) {
 }
 
 async fn verify_command_responses(rx: &mut UnboundedReceiver<SessionEvent>) {
-    let mut seen = [false; 7];
+    let mut seen = [false; 9];
     tokio::time::timeout(Duration::from_secs(15), async {
         while !seen.iter().all(|v| *v) {
             match rx.recv().await.map(|m| m.event) {
@@ -649,6 +655,10 @@ async fn verify_command_responses(rx: &mut UnboundedReceiver<SessionEvent>) {
                     ..
                 }) => seen[5] = true,
                 Some(BackendEvent::JobRunFinished { tone: Tone::Ok, .. }) => seen[6] = true,
+                Some(BackendEvent::PetSheetLoaded { sheet, result }) if sheet.contains("fox") => {
+                    seen[7] = result.is_ok_and(|bytes| bytes.ends_with(b"fox"));
+                }
+                Some(BackendEvent::PetSheetLoaded { result, .. }) => seen[8] = result.is_err(),
                 Some(_) => {}
                 None => break,
             }
@@ -656,7 +666,7 @@ async fn verify_command_responses(rx: &mut UnboundedReceiver<SessionEvent>) {
     })
     .await
     .expect("timed out waiting for command responses");
-    assert_eq!(seen, [true; 7], "missing command responses: {seen:?}");
+    assert_eq!(seen, [true; 9], "missing command responses: {seen:?}");
 }
 
 #[test]
@@ -676,6 +686,9 @@ fn desktop_backend_roundtrips_snapshot_and_commands_against_mock_server() {
         backend.load_event_pr(3, 10, "drover-ui".to_owned(), 99);
         backend.load_event_diff(3, 10, "drover-ui".to_owned(), 99);
         backend.load_ask_image(1, "ask-1".to_owned(), "mock.png".to_owned());
+        for sheet in ["fox", "lost"] {
+            backend.load_pet_sheet(format!("/api/v1/pets/{sheet}/sheet?v=1"));
+        }
         backend.run_fleet_op("housekeep".to_owned(), "housekeep".to_owned(), None);
         backend.run_job("drover-ui".to_owned(), "perf".to_owned());
         backend.answer_ask("ask-1".to_owned(), "Approve".to_owned(), "desktop".to_owned());
@@ -1929,8 +1942,8 @@ fn effective_job_status_uses_finished_lane_exit_code_and_custom_kind_tag() {
 
     assert_eq!(job_tone_tag(&base_job), Some(("backup".to_owned(), Tone::Muted)));
     for (kind, want) in [
-        ("ratchet", Some(("ratchet".to_owned(), Tone::Purple))),
-        ("builtin", Some(("built-in".to_owned(), Tone::Cyan))),
+        ("ratchet", Some(("ratchet".to_owned(), Tone::Accent))),
+        ("builtin", Some(("built-in".to_owned(), Tone::Accent))),
         ("agent", None),
         ("scheduled", None),
         ("", None),
@@ -3399,7 +3412,7 @@ fn job_run_409_conflict_retains_lock_until_hold_timeout_expires() {
         assert!(ui.begin_job_run("drover-ui", "perf"));
         backend.run_job("drover-ui".to_owned(), "perf".to_owned());
         let (tone, keep_running, hold_id) = wait_for_job_run_finished(&mut rx, &mut ui).await;
-        assert_eq!((tone, keep_running), (Tone::Warn, true));
+        assert_eq!((tone, keep_running), (Tone::Muted, true));
         let expected_hold = hold_id.expect("409 hold_id");
 
         tokio::time::timeout(Duration::from_secs(15), async {
@@ -5029,7 +5042,7 @@ fn new_issue_validates_repo_across_reconnect() {
     }
     assert!(!ui.can_submit_new_issue(new_issue_form(&ui)));
     assert!(ui.begin_new_issue_submit().is_none());
-    assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Warn));
+    assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Bad));
 
     ui.apply_board_update(board_with_repos(&["beta"]));
     assert_eq!(new_issue_form(&ui).repo, "beta");
@@ -5039,7 +5052,7 @@ fn new_issue_validates_repo_across_reconnect() {
     assert!(!ui.can_submit_new_issue(new_issue_form(&ui)));
     ui.toast.dismiss();
     assert!(ui.begin_new_issue_submit().is_none());
-    assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Warn));
+    assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Bad));
 
     ui.select_repo("alpha");
     assert_eq!(ui.default_repo().as_deref(), Some("beta"));

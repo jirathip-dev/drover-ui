@@ -1,56 +1,62 @@
 use super::{
     App, Badge, BoardSnapshot, ForgeItem, Icon, Sheet, Tone, activity, api, badge, clipboard, confirm, contains, empty,
-    every, fleet, fmt, forge_url, icon, link, model, pressed, rich, rows_or, section, spawn_local, tone,
+    every, fleet, fmt, forge_url, icon, link, model, pressed, rich, rows_or, section, spawn_local, state_end,
+    state_word, tone,
 };
 use drover_client::LaneInfo;
+use drover_presentation::row_pets;
 use drover_presentation::run::{RunBinding, TailFollow};
 use fmt::board::LaneGroup;
 use leptos::prelude::*;
+
+use super::pets::{Motion, motion, row_pet};
 fn metadata(row: &fleet::LaneRow, url: &str, expanded: bool) -> AnyView {
     let parts = row
         .details
         .iter()
         .filter(|field| expanded || !field.detail_only)
         .map(|field| {
-            let label = &field.label;
+            let label = if expanded { field.full_text() } else { &field.label };
+            let tip = field.full.clone().filter(|_| !expanded);
             let glyph = field.icon;
             let pr = glyph == Some(Icon::Pull);
             if let Some(spoken) = &field.spoken {
                 return badge(Badge {
                     caption: String::new(),
-                    label: label.clone(),
+                    label: field.label.clone(),
                     icon: glyph,
                     spoken: spoken.clone(),
                 });
             }
+            let mark = glyph.filter(|_| expanded || !field.agent);
             let secondary = glyph.is_none() && field.tone == fmt::Tone::Muted;
             let item = if pr && !url.is_empty() {
                 link(label, url)
             } else {
-                label.clone().into_any()
+                label.to_owned().into_any()
             };
-            view! {<span class=tone(field.tone) class:secondary=secondary>{glyph.map(icon)}{item}</span>}.into_any()
+            view! {<span class=tone(field.tone) class:secondary=secondary title=tip>{mark.map(icon)}{item}</span>}
+                .into_any()
         })
         .collect_view();
-    view! {<div class="meta">{parts}</div>}.into_any()
+    let word = if expanded { None } else { state_word(&row.signal) };
+    view! {<div class="meta">{word}{parts}</div>}.into_any()
 }
-fn row(a: App, s: &BoardSnapshot, l: &LaneInfo, r: fleet::LaneRow) -> AnyView {
+fn row(a: App, s: &BoardSnapshot, l: &LaneInfo, r: fleet::LaneRow, motion: Motion) -> AnyView {
     let name = l.name.clone();
+    let pet = row_pets::lane(s, l, &r);
     let meta = metadata(&r, "", false);
-    let age = l
-        .since
-        .map_or_else(|| "—".to_owned(), |t| fmt::fmt_age(t, s.fetched_at));
+    let age = l.since.map_or_else(String::new, |t| fmt::fmt_age(t, s.fetched_at));
     view!{
         <button class="item lane" on:click=move|_|a.show(Sheet::Lane(name.clone()))>
-            <span class=format!("{} {}",tone(if r.moving{r.phase.tone}else{r.tone}),super::rhythm(r.phase))
-                style:--cycle=format!("{}ms",r.phase.cycle_ms)>{activity(r.moving)}</span>
+            {row_pet(a,motion,pet)}
             <div class="grow"><div class="headline" title=r.title.clone()><strong>{r.reference}</strong>" "{r.title.clone()}</div>{meta}
-                {r.reason.map(|text|view!{<div class="reason warn">{text}</div>})}</div>
-            <div class="end">{(!r.moving).then(||view!{<small class=tone(r.tone)>{r.state}</small>})}<small>{age}</small></div>
+                {r.reason.map(|text|view!{<div class=format!("reason {}",tone(r.tone))>{text}</div>})}</div>
+            {state_end(r.signal,r.moving.then_some(r.phase),age)}
         </button>
     }.into_any()
 }
-fn content(a: App, s: &BoardSnapshot) -> AnyView {
+fn content(a: App, s: &BoardSnapshot, motion: Motion) -> AnyView {
     let view = a.repo_view(s);
     let search = a.query.get();
     let sorted = model::group_lanes(&s.lanes, &s.queue, &s.asks);
@@ -69,8 +75,9 @@ fn content(a: App, s: &BoardSnapshot) -> AnyView {
             .filter_map(|l| {
                 let r = fleet::lane_row(s, l, fresh);
                 let named = [&l.name, &r.title, &r.reference, &l.state];
-                let hit = |text: &String| contains(text, &search);
-                (named.into_iter().any(hit) || r.details.iter().any(|v| hit(&v.label))).then(|| row(a, s, l, r))
+                let hit = |text: &str| contains(text, &search);
+                (named.into_iter().any(|v| hit(v)) || r.details.iter().any(|v| hit(v.full_text())))
+                    .then(|| row(a, s, l, r, motion))
             })
             .collect::<Vec<_>>();
         section(view! {<h2>{group.label()}" · "{rows.len()}</h2>}, rows)
@@ -82,7 +89,8 @@ fn content(a: App, s: &BoardSnapshot) -> AnyView {
     rows_or(views, "No matching lanes")
 }
 pub(super) fn page(a: App) -> impl IntoView {
-    move || a.read(|s| content(a, s))
+    let motion = motion(a);
+    move || a.read(|s| content(a, s, motion))
 }
 #[derive(Clone, Copy, Default)]
 struct Tail {
@@ -214,7 +222,7 @@ fn lane_header(a: App, s: &BoardSnapshot, t: Tail) -> AnyView {
     let branch = lane.branch.clone().unwrap_or_default();
     let since = lane.since.map_or_else(String::new, |t| fmt::fmt_age(t, s.fetched_at));
     view!{<div class="between"><strong>{link(r.reference,issue.as_deref().unwrap_or_default())}" "{r.title}</strong><span class=tone(r.tone)>{activity(r.moving)}" "{r.state}" "{since}</span></div>
-        {meta}{r.reason.map(|text|view!{<p class="warn">{text}</p>})}
+        {meta}{r.reason.map(|text|view!{<p class=tone(r.tone)>{text}</p>})}
         <div class="meta">{(!branch.is_empty()).then(||view!{<span>{icon(Icon::Branch)}<code>{branch}</code></span>})}<code>{name}</code>
         {(!lane.cwd.is_empty()).then(||view!{<code>{lane.cwd.clone()}</code>})}</div>
     }.into_any()
@@ -226,7 +234,7 @@ fn stop(a: App, t: Tail, kill: bool) {
     if let Some(notice) = t.run.with_value(RunBinding::unconfirmed_notice) {
         t.run.update_value(RunBinding::acknowledge);
         t.fetch();
-        a.message(&notice, Tone::Warn);
+        a.message(&notice, Tone::Muted);
         return;
     }
     let name = t.name();
@@ -266,7 +274,7 @@ pub(super) fn detail(a: App, name: &str) -> AnyView {
             {move||if !t.loaded.get(){empty("Loading output…")}else if t.text.with(String::is_empty){empty("No output yet")}else if t.raw.get(){view!{<pre>{t.text.get()}</pre>}.into_any()}else{t.text.with(|text|rich::text(a,text,true))}}
         </div>
         {move||a.read(|s|t.live(s)).then(||view!{
-            <div class="actions"><button class="warn" disabled=move||!a.recent() on:click=move|_|stop(a,t,false)>"Stop gracefully"</button>
+            <div class="actions"><button disabled=move||!a.recent() on:click=move|_|stop(a,t,false)>"Stop gracefully"</button>
                 <button class="bad" disabled=move||!a.recent() on:click=move|_|stop(a,t,true)>"Kill…"</button></div>
         })}
     }.into_any()

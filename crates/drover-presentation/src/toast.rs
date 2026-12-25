@@ -23,8 +23,8 @@ impl ToastCause {
 #[must_use]
 pub const fn toast_timeout(tone: Tone) -> Duration {
     match tone {
-        Tone::Warn | Tone::Bad => Duration::from_secs(7),
-        Tone::Ok | Tone::Accent | Tone::Purple | Tone::Cyan | Tone::Muted => Duration::from_secs(4),
+        Tone::Need | Tone::Bad => Duration::from_secs(7),
+        _ => Duration::from_secs(4),
     }
 }
 
@@ -105,10 +105,18 @@ mod tests {
 
     #[test]
     fn problems_stay_longer_than_confirmations() {
-        for tone in [Tone::Ok, Tone::Muted, Tone::Accent, Tone::Purple, Tone::Cyan] {
+        for tone in [
+            Tone::Ok,
+            Tone::Muted,
+            Tone::Accent,
+            Tone::Blue,
+            Tone::Pink,
+            Tone::Purple,
+            Tone::Cyan,
+        ] {
             assert_eq!(toast_timeout(tone), Duration::from_secs(4), "{tone:?}");
         }
-        for tone in [Tone::Warn, Tone::Bad] {
+        for tone in [Tone::Need, Tone::Bad] {
             assert_eq!(toast_timeout(tone), Duration::from_secs(7), "{tone:?}");
         }
     }

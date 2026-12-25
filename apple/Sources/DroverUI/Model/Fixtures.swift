@@ -304,7 +304,8 @@ public final class FixtureBoardService: BoardService, @unchecked Sendable {
                     name: lane.name, repo: lane.repo, issue: lane.issue, role: lane.role,
                     state: "killed", cwd: lane.cwd, exit: 137, acp: lane.acp, account: lane.account,
                     model: lane.model, effort: lane.effort, since: lane.since, tokS: nil,
-                    rssBytes: nil, cpuPct: nil, branch: lane.branch, prNumber: lane.prNumber, isLive: false
+                    rssBytes: nil, cpuPct: nil, branch: lane.branch, prNumber: lane.prNumber, isLive: false,
+                    modelName: lane.modelName
                 )
             }
             mutateSnapshot { snap in

@@ -1,12 +1,15 @@
 use super::{
     App, BTreeSet, BoardSnapshot, ForgeItem, Icon, Sheet, Tone, api, badge, confirm, contains, empty, fleet, fmt,
     forge_url, icon, link, listen, load, model, opens, ops, pref, pressed, pull_tag, rhythm, rich, rows_or, save,
-    selected, short_sha, tone,
+    selected, soft, state_end, state_word, tone,
 };
 use drover_client::{FleetIssue, LaneInfo, QueueAddRequest, QueueEntry};
 use drover_presentation::bundles::{self, Bundle};
 use drover_presentation::rails::{self, QueueLine, RailRow, Stroke};
+use drover_presentation::{row_pets, signal};
 use leptos::prelude::*;
+
+use super::pets::{Motion, motion, row_pet};
 
 pub(super) fn summary(a: App) -> impl IntoView {
     let expanded = pref("show-stats", false);
@@ -73,6 +76,7 @@ pub(super) fn page(a: App) -> impl IntoView {
     let limit = RwSignal::new(80usize);
     let focus = RwSignal::new(None::<String>);
     let compact = compact_width();
+    let motion = motion(a);
     let folded = RwSignal::new(serde_json::from_str::<BTreeSet<String>>(&load("epics-collapsed")).unwrap_or_default());
     Effect::new(move |_| {
         a.repo.track();
@@ -97,14 +101,14 @@ pub(super) fn page(a: App) -> impl IntoView {
         pressed(fmt::done_window_label(h), move || a.hours.get() == h, choose)
     };
     view! {
-        <div class="searchbar queue-toolbar">{super::filters(a)}{super::search(a)}
+        <div class="searchbar queue-toolbar">{super::filters(a)}{super::search(a,"Filter issues, repos or labels")}
             <button class="graph-switch" aria-pressed=move||selected(graph().get()) on:click=move|_|graph().update(|x|*x= !*x)>{icon(Icon::Graph)}"Graph"</button>
             <button class="view-switch" class:active=move||mode.get()||a.epics.get() aria-label="View options" title="View options" on:click=move|_|a.show(Sheet::View)>{icon(Icon::Ops)}<span class="wide">"View"</span></button>
             <button on:click=move|_|a.open_jobs()>{icon(Icon::Jobs)}"Jobs"</button>
             <button class="primary" aria-label="New issue" title="New issue" on:click=move|_|a.show(Sheet::NewIssue)>"+"<span class="wide">"Issue"</span></button>
         </div>
         {super::hidden_repos(a)}
-        {move||a.read(|s|queue_list(a,s,folded,RailView{enabled:graph().get(),compact:compact.get(),focus}))}
+        {move||a.read(|s|queue_list(a,s,folded,RailView{enabled:graph().get(),compact:compact.get(),focus,motion}))}
         {move||(!mode.get()).then(||a.read(|s|external(a,s,outside)))}
         <section hidden=move||mode.get()>
         <div class="between"><button aria-expanded=move||selected(done.get()) on:click=move|_|done.update(|v|*v= !*v)>{move||if done.get(){"▾ Merged"}else{"▸ Merged"}}</button>
@@ -149,6 +153,7 @@ struct RailView {
     enabled: bool,
     compact: bool,
     focus: RwSignal<Option<String>>,
+    motion: Motion,
 }
 
 fn rail(row: RailRow, key: String, focus: RwSignal<Option<String>>) -> AnyView {
@@ -166,6 +171,18 @@ fn rail(row: RailRow, key: String, focus: RwSignal<Option<String>>) -> AnyView {
         {node.then(||view!{<button class="rail-node" class:blocked=row.blocked aria-label=label aria-pressed=selected(row.focused)
             on:click=move|_|focus.set((!row.focused).then(||key.clone()))/>})}
     </div>}.into_any()
+}
+
+fn epic_heading(slug: String, progress: &str, hidden: bool, folded: RwSignal<BTreeSet<String>>) -> AnyView {
+    let name = format!("{} {slug} · {progress}", if hidden { "▸" } else { "▾" });
+    let toggle = move |_| {
+        folded.update(|keys| {
+            if !keys.remove(&slug) {
+                keys.insert(slug.clone());
+            }
+        });
+    };
+    view! {<button class="epic" aria-expanded=selected(!hidden) on:click=toggle>{name}</button>}.into_any()
 }
 
 fn queue_list(a: App, s: &BoardSnapshot, folded: RwSignal<BTreeSet<String>>, graph: RailView) -> AnyView {
@@ -189,7 +206,8 @@ fn queue_list(a: App, s: &BoardSnapshot, folded: RwSignal<BTreeSet<String>>, gra
         let content = match line {
             QueueLine::Section(label, count) => view! {<h2>{label}" · "{count}</h2>}.into_any(),
             QueueLine::Issue(item, nest) => {
-                view! {<div class:indent=nest.epic class:bundled=nest.bundle>{entry(a,s,&item)}</div>}.into_any()
+                view! {<div class:indent=nest.epic class:bundled=nest.bundle>{entry(a,s,&item,graph.motion)}</div>}
+                    .into_any()
             }
             QueueLine::Bundle {
                 bundle,
@@ -200,26 +218,25 @@ fn queue_list(a: App, s: &BoardSnapshot, folded: RwSignal<BTreeSet<String>>, gra
                 slug,
                 progress,
                 folded: hidden,
-            } => {
-                let name = format!("{} {slug} · {progress}", if hidden { "▸" } else { "▾" });
-                let toggle = move |_| {
-                    folded.update(|keys| {
-                        if !keys.remove(&slug) {
-                            keys.insert(slug.clone());
-                        }
-                    });
-                };
-                view! {<button class="role epic" aria-expanded=selected(!hidden) on:click=toggle>{name}</button>}
-                    .into_any()
-            }
+            } => epic_heading(slug, &progress, hidden, folded),
         };
         let focused = row.focused;
         view! {<div class="queue-line" class:focused=focused>
             <div class="grow">{content}</div>{(row.width>0).then(||rail(row,key,graph.focus))}
         </div>}
     };
-    let rows = lines.into_iter().zip(keys).zip(plan).map(line_row).collect_view();
-    view! {<section class="queue-rows">{rows}</section>}.into_any()
+    let mut groups: Vec<(Option<AnyView>, Vec<AnyView>)> = Vec::new();
+    for line in lines.into_iter().zip(keys).zip(plan) {
+        let heading = matches!(line.0.0, QueueLine::Section(..));
+        let row = line_row(line).into_any();
+        match groups.last_mut() {
+            _ if heading => groups.push((Some(row), Vec::new())),
+            Some((_, rows)) => rows.push(row),
+            None => groups.push((None, vec![row])),
+        }
+    }
+    let cards = groups.into_iter().map(|(heading, rows)| (heading, soft(rows)));
+    view! {<section class="queue-rows">{cards.collect_view()}</section>}.into_any()
 }
 
 pub(super) fn bundle_heading(a: App, bundle: Bundle, shown: u64) -> AnyView {
@@ -258,13 +275,13 @@ pub(super) fn reason(a: App, s: &BoardSnapshot, q: &QueueEntry) -> AnyView {
     let mut asks = s.asks.iter();
     let ask = asks.find(|x| x.repo == q.repo && x.issue == Some(q.issue) && x.is_open());
     view!{
-        {(!deps.pending.is_empty()).then(||view!{<div class="warn">"Blocked by "{fleet::refs(&deps.pending)}</div>})}
+        {(!deps.pending.is_empty()).then(||view!{<div class="muted">"Blocked by "{fleet::refs(&deps.pending)}</div>})}
         {(!deps.unknown.is_empty()).then(||view!{<div class="muted">"Dependencies · "{fleet::refs(&deps.unknown)}</div>})}
         {detail.map(|w|view!{<div class="waiting">{w}</div>})}
-        {ask.map(|x|view!{<div class="attention"><button class="warn" on:click=move|_|a.show(Sheet::Requests)>"Needs you →"</button>{rich::text(a,&x.question,false)}</div>})}
+        {ask.map(|x|view!{<div class="attention"><button class="need" on:click=move|_|a.show(Sheet::Requests)>"Needs you →"</button>{rich::text(a,&x.question,false)}</div>})}
     }.into_any()
 }
-fn entry(a: App, s: &BoardSnapshot, item: &model::RankedQueueEntry<'_>) -> AnyView {
+fn entry(a: App, s: &BoardSnapshot, item: &model::RankedQueueEntry<'_>, motion: Motion) -> AnyView {
     let q = item.entry;
     let repo = q.repo.clone();
     let number = q.issue;
@@ -272,25 +289,24 @@ fn entry(a: App, s: &BoardSnapshot, item: &model::RankedQueueEntry<'_>) -> AnyVi
     let title = fleet::issue_title(s, &repo, number);
     let fresh = a.recent();
     let work = bundles::row_status(s, q, fleet::active_check(s, q, fresh), fresh);
-    let tint = tone(work.phase.tone);
-    let motion = if work.moving { " moving" } else { "" };
     let age = work.started.map_or_else(
         || fmt::fmt_age(q.updated_at, s.fetched_at),
-        |started| format!("Running · {}", fmt::fmt_age(started, a.clock.get_untracked())),
+        |started| fmt::fmt_age(started, a.clock.get_untracked()),
     );
+    let mark = work.signal();
+    let pet = row_pets::queue(s, q, &work);
     view!{<button class="item compact-row" title=title.clone() on:click=move|_|a.show(Sheet::Issue(repo.clone(),number))>
-        {item.rank.map(|n|view!{<small class="rank">{n}</small>})}
-        <span class=format!("phase-icon {tint} {}{motion}",rhythm(work.phase))
-            style:--cycle=format!("{}ms",work.phase.cycle_ms)>{icon(work.phase.icon)}</span>
+        <small class="rank">{item.rank}</small>
+        {row_pet(a,motion,pet)}
         <div class="grow"><div class="headline"><strong>{reference.clone()}</strong>{(title!=reference).then(||format!("  {title}"))}</div>
-            <div class="meta">{(!work.label.is_empty()).then(||view!{<b class=tint>{work.label}</b>})}
+            <div class="meta">{state_word(&mark)}
                 {q.pr_number.map(pull_tag)}
                 {work.machine.map(badge)}
                 {work.reason.map(|reason|view!{<span class=format!("reason {}",tone(work.reason_tone))>{reason}</span>})}
             </div>
             {bundles::alone(s,q).map(|why|view!{<div class="alone">{why.note}</div>})}
         </div>
-        <small class="age">{age}</small>
+        {state_end(mark,work.moving.then_some(work.phase),age)}
     </button>}.into_any()
 }
 
@@ -310,19 +326,13 @@ fn recent(a: App, s: &BoardSnapshot) -> AnyView {
     let rows = rows.into_iter().map(|i| {
         let title = i.title.unwrap_or_default();
         let age = fmt::fmt_age(i.merged_at, s.fetched_at);
-        let meta = view! {<span class="role">"Merged"</span>
-        {i.pr_number.map(pull_tag)}{i.merge_sha.as_deref().map(short_sha)}};
-        issue_item(
-            a,
-            &i.repo,
-            i.issue,
-            title,
-            (Icon::Merge, "role"),
-            meta,
-            view! {<small>{age}</small>},
-        )
+        let end = state_end(signal::stage("merged"), None, age);
+        issue_item(a, &i.repo, i.issue, &title, None, i.pr_number.map(pull_tag), end)
     });
-    rows_or(rows.collect(), "No matching merges in this window")
+    rows_or(
+        soft(rows.collect()).into_iter().collect(),
+        "No matching merges in this window",
+    )
 }
 fn open(a: App, s: &BoardSnapshot, limit: RwSignal<usize>) -> AnyView {
     let view = a.repo_view(s);
@@ -337,7 +347,7 @@ fn open(a: App, s: &BoardSnapshot, limit: RwSignal<usize>) -> AnyView {
         return ().into_any();
     }
     view!{<details open=!query.is_empty()><summary>"Open issues · "{n}</summary>
-        {issues.into_iter().take(limit.get()).map(|i|issue_button(a,&i.repo,i.number,&i.title,&i.labels)).collect_view()}
+        {soft(issues.into_iter().take(limit.get()).map(|i|issue_button(a,&i.repo,i.number,&i.title,&i.labels)).collect())}
         {(n>limit.get()).then(||view!{<button on:click=move|_|limit.update(|n|*n+=80)>"Show more"</button>})}
     </details>}.into_any()
 }
@@ -345,28 +355,20 @@ fn issue_item(
     a: App,
     repo: &str,
     n: u64,
-    title: String,
-    glyph: (Icon, &str),
+    title: &str,
+    glyph: Option<Icon>,
     meta: impl IntoView + 'static,
-    age: impl IntoView + 'static,
+    end: impl IntoView + 'static,
 ) -> AnyView {
     let target = Sheet::Issue(repo.to_owned(), n);
     view!{<button class="item" on:click=move|_|a.show(target.clone())>
-        <span class=format!("phase-icon {}",glyph.1)>{icon(glyph.0)}</span>
-        <div class="grow"><div class="headline"><strong>{fmt::queue_key(repo,n)}</strong>" "{title}</div><div class="meta">{meta}</div></div>
-        {age}
+        {glyph.map(|glyph|view!{<span class="phase-icon muted">{icon(glyph)}</span>})}
+        <div class="grow"><div class="headline" title=title.to_owned()><strong>{fmt::queue_key(repo,n)}</strong>" "{title.to_owned()}</div><div class="meta">{meta}</div></div>
+        {end}
     </button>}.into_any()
 }
 pub(super) fn issue_button(a: App, repo: &str, n: u64, title: &str, labels: &[String]) -> AnyView {
-    issue_item(
-        a,
-        repo,
-        n,
-        title.to_owned(),
-        (Icon::Inbox, "muted"),
-        labels.join(" · "),
-        (),
-    )
+    issue_item(a, repo, n, title, Some(Icon::Inbox), labels.join(" · "), ())
 }
 pub(super) fn ready(a: App, repo: &str, num: u64) -> AnyView {
     let repo = repo.to_owned();
@@ -381,7 +383,7 @@ fn adopt(a: App, repo: String, issue: u64, pr: u64) {
     let linkable = |p: fleet::PullRow| p.repo == repo && p.number == pr && p.link_target() == Some(issue);
     let eligible = a.read_untracked(|s| fleet::pull_rows(s).into_iter().any(linkable));
     if !eligible {
-        a.message("This issue is tracked, held, or no longer open", Tone::Warn);
+        a.message("This issue is tracked, held, or no longer open", Tone::Bad);
         return;
     }
     if !confirm(&format!("Link PR #{pr} to {repo}#{issue} in the queue?")) {
@@ -409,11 +411,11 @@ fn external(a: App, s: &BoardSnapshot, expanded: RwSignal<bool>) -> AnyView {
             {(!p.branch.is_empty()).then(||view!{<code>{p.branch}</code>})}
             {p.draft.then(||view!{<span>"Draft"</span>})}</div>
             {p.hold.map(|why|view!{<small>{why}</small>})}</div>
-            <div class="actions">{action}{p.draft.then(||ready(a,&p.repo,n))}</div></div>}
+            <div class="actions">{action}{p.draft.then(||ready(a,&p.repo,n))}</div></div>}.into_any()
     }).collect::<Vec<_>>();
     if rows.is_empty() {
         return ().into_any();
     }
     let title = format!("Untracked & draft PRs · {}", rows.len());
-    view!{<section><button class="disclosure" on:click=move|_|expanded.update(|v|*v= !*v) aria-expanded=selected(expanded.get())>{if expanded.get(){"▾ "}else{"▸ "}}{title}</button>{expanded.get().then_some(rows)}</section>}.into_any()
+    view!{<section><button class="disclosure" on:click=move|_|expanded.update(|v|*v= !*v) aria-expanded=selected(expanded.get())>{if expanded.get(){"▾ "}else{"▸ "}}{title}</button>{expanded.get().then(||soft(rows))}</section>}.into_any()
 }

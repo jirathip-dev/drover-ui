@@ -4,19 +4,41 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {readFileSync as read,readdirSync} from 'node:fs';
+import {inflateSync} from 'node:zlib';
 import {design,modes} from './design.mjs';
 import {board,boardResponse,output,patch} from './mock-board.mjs';
 
 const html=read('dist/index.html','utf8');
 const css=read('dist/board.css','utf8');
 const manifest=JSON.parse(read('dist/manifest.webmanifest','utf8'));
+const pixels=png=>{
+  const width=png.readUInt32BE(16),height=png.readUInt32BE(20),chunks=[];
+  assert.deepEqual([...png.subarray(24,26)],[8,2],'expects opaque 8-bit RGB');
+  for(let at=8;at<png.length;at+=png.readUInt32BE(at)+12){
+    if(png.toString('latin1',at+4,at+8)==='IDAT') chunks.push(png.subarray(at+8,at+8+png.readUInt32BE(at)));
+  }
+  const raw=inflateSync(Buffer.concat(chunks)),stride=width*3,out=Buffer.alloc(stride*height);
+  for(let y=0,to=0;y<height;y++){
+    const filter=raw[y*(stride+1)];
+    for(let x=0;x<stride;x++,to++){
+      const a=x>2?out[to-3]:0,b=y?out[to-stride]:0,c=x>2&&y?out[to-stride-3]:0;
+      const da=Math.abs(b-c),db=Math.abs(a-c),dc=Math.abs(a+b-2*c);
+      const guess=filter===0?0:filter===1?a:filter===2?b:filter===3?(a+b)>>1:da<=db&&da<=dc?a:db<=dc?b:c;
+      out[to]=raw[to+y+1]+guess;
+    }
+  }
+  return (x,y)=>{
+    const from=(Math.floor(y*height)*width+Math.floor(x*width))*3;
+    return '#'+out.toString('hex',from,from+3);
+  };
+};
 const lightness=hex=>hex.match(/../g).map(v=>parseInt(v,16)/255)
   .map(v=>v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4)
   .reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0);
 for(const mode of modes){
   const palette=design[mode];
-  for(const role of ['text','muted','reference','role','model','success','warning','error']){
-    for(const base of ['background','surface','code']){
+  for(const role of ['text','muted','reference','build','fix','role','model','success','need','error']){
+    for(const base of ['background','surface','raised','raisedEnd','code']){
       test(mode+' '+role+' legible on '+base,()=>{
         const a=lightness(palette[role]),b=lightness(palette[base]);
         assert((Math.max(a,b)+.05)/(Math.min(a,b)+.05)>=4.5,role+' has insufficient contrast');
@@ -31,6 +53,14 @@ test('styles honor motion preferences, flexible columns and zoom',()=>{
   assert.deepEqual(design.space,{inline:8,row:12,sheet:16});
   assert.deepEqual(design.activity,{bars:3,cycleMs:900,staleSeconds:45});
 });
+test('stages use the approved colors',()=>{
+  const roles=['build','fix','role','model','success','need','background'];
+  const approved={
+    dark:['8ab8f2','ee9bc8','b9a6f7','6dd0c6','8fd09b','f0b45c','161616'],
+    light:['1f5fb0','a8357c','6846b8','0b6b6b','2b7040','94580d','f6f5f4'],
+  };
+  for(const mode of modes) assert.deepEqual(roles.map(role=>design[mode][role]),approved[mode],mode);
+});
 test('WASM entry point, service worker and icons have distinct roles',async()=>{
   const root=readdirSync('dist');
   assert.deepEqual(root.filter(n=>n.endsWith('.js')),['drover_web.js']);
@@ -38,13 +68,48 @@ test('WASM entry point, service worker and icons have distinct roles',async()=>{
   const bundle=await WebAssembly.compile(read('dist/drover_web_bg.wasm'));
   assert(WebAssembly.Module.exports(bundle).some(e=>e.name==='__wbindgen_start'));
   assert.equal(manifest.display,'standalone');
-  assert.deepEqual(manifest.shortcuts.map(s=>s.url),['/#queue','/#events','/#lanes','/#jobs']);
+  assert.deepEqual(manifest.shortcuts.map(s=>s.url),['/#fleet','/#queue','/#events','/#lanes','/#jobs']);
   for(const mode of modes){
     const icon='favicon-'+mode+'.png';
-    assert(html.includes(icon));
+    assert(html.includes('sizes="32x32" media="(prefers-color-scheme: '+mode+')" href="/'+icon+'"'));
     const file=read('dist/'+icon);
-    assert.equal(file.readUInt32BE(16),16);assert.equal(file.readUInt32BE(20),16);
+    assert.equal(file.readUInt32BE(16),32);assert.equal(file.readUInt32BE(20),32);
   }
+});
+const pets=['bunny','drop','horse','sheepdog'];
+test('every icon is drawn from the approved horse and no old logo is left',()=>{
+  const catalog='apple/App/Drover/Assets.xcassets/';
+  assert.deepEqual(readdirSync('assets/logo').sort(),['drover-dark.svg','drover-light.svg','drover-menubar.svg']);
+  assert.deepEqual(readdirSync('dist').filter(n=>n.endsWith('.png')).sort(),
+    ['favicon-dark.png','favicon-light.png','icon-180.png','icon-192.png','icon-512.png',...pets.map(id=>'pet-'+id+'.png')]);
+  for(const id of pets){
+    const sheet=read('dist/pet-'+id+'.png');
+    assert.deepEqual([sheet.readUInt32BE(16),sheet.readUInt32BE(20)],[1536,1872],id);
+  }
+  assert.deepEqual(readdirSync(catalog,{recursive:true}).filter(n=>n.endsWith('.png')).sort(),
+    ['AppIcon.appiconset/icon-dark.png','AppIcon.appiconset/icon-light.png','AppIconDark.appiconset/icon-dark.png','AppIconLight.appiconset/icon-light.png']);
+  const drawn={light:['dist/favicon-light.png','dist/icon-180.png','dist/icon-192.png','dist/icon-512.png',catalog+'AppIcon.appiconset/icon-light.png',catalog+'AppIconLight.appiconset/icon-light.png'],
+    dark:['dist/favicon-dark.png',catalog+'AppIcon.appiconset/icon-dark.png',catalog+'AppIconDark.appiconset/icon-dark.png']};
+  for(const [mode,files] of Object.entries(drawn)){
+    const svg=read('assets/logo/drover-'+mode+'.svg','utf8');
+    const face=svg.match(/<path d="M50 24[^>]*fill="(#\w{6})"/)[1],nose=svg.match(/<path d="M50 65[^>]*fill="(#\w{6})"/)[1];
+    for(const file of files){
+      const at=pixels(read(file));
+      assert.equal(at(.5,.55),face,file+' face');
+      assert.equal(at(.5,.8),nose,file+' nose');
+    }
+  }
+});
+test('the iPhone icon follows the phone or stays light or dark',()=>{
+  const catalog='apple/App/Drover/Assets.xcassets/';
+  const icons=name=>JSON.parse(read(catalog+name+'.appiconset/Contents.json','utf8')).images.map(i=>[i.appearances?.[0].value??'any',i.filename]);
+  assert.deepEqual(icons('AppIcon'),[['any','icon-light.png'],['dark','icon-dark.png']]);
+  assert.deepEqual(icons('AppIconLight'),[['any','icon-light.png'],['dark','icon-light.png']]);
+  assert.deepEqual(icons('AppIconDark'),[['any','icon-dark.png'],['dark','icon-dark.png']]);
+  const names=[...read('apple/Sources/DroverUI/Model/AppIcon.swift','utf8').matchAll(/"(AppIcon\w+)"/g)].map(m=>m[1]).join(' ');
+  const project=read('apple/App/Drover.xcodeproj/project.pbxproj','utf8');
+  const built=[...project.matchAll(/ALTERNATE_APPICON_NAMES\[sdk=iphone\*\]" = "([^"]*)"/g)].map(m=>m[1]);
+  assert.deepEqual(built,[names,names]);
 });
 test('synthetic renderer inputs cover every tab and bounded history',()=>{
   const state={board,tail:output};
@@ -64,6 +129,10 @@ import {checkAdapters} from "./parity.mjs";
 
 test("adapters reject appearance and behavioral drift",()=>{
   const cases = [
+    ["Views/Presentation.swift",".help(Text(verbatim: signal.label))","",/must show states with/],
+    ["src/web/mod.rs","aria-label=mark.label.clone() title=mark.label","",/must show states with/],
+    ["ui/style.rs",".aria_label(tip.clone())","",/must show states with/],
+    ["ui/events.rs","signal::event_row(","local_row(",/must show states with/],
     ["Views/Presentation.swift","sheet: CGFloat = 16","sheet: CGFloat = 8",/Swift sheet/],
     ["Views/ActivityText.swift",'case "keyword": colors.purple','case "keyword": colors.link',/Swift keyword/],
     ["ui/activity.rs",'"type" => hsla(p.cyan)','"type" => hsla(p.fg)',/GPUI type/],
@@ -101,7 +170,42 @@ test("adapters reject appearance and behavioral drift",()=>{
     ["Views/QueueView.swift","ui?.aloneNote","ui?.waitReason",/must show bundles/],
     ["web/queue.rs","use ",'const NAME: &str = "Bundle of";\nuse ',/bundle text from the shared client/],
     ["ui/queue.rs","use ",'const NAME: &str = "in a batch";\nuse ',/bundle text from the shared client/],
-    ["ui/shell.rs","use ",'.child("drover")\nuse ',/repeats the launcher/]
+    ["ui/shell.rs","use ",'.child("drover")\nuse ',/repeats the launcher/],
+    ["dist/board.css",".need{color:var(--need)}",".need,.stale{color:var(--need)}",/amber only for what needs you/],
+    ["ui/shell.rs","use ","const LOW: Tone = Tone::Need;\nuse ",/amber only for what needs you/],
+    ["src/web/mod.rs","use ","const LOW: Tone = Tone::Need;\nuse ",/amber only for what needs you/],
+    ["Views/LimitsSheet.swift","import ","let low = Tone.need\nimport ",/amber only for what needs you/],
+    ["src/web/mod.rs","bar.scrolled(","local_bar(",/tab bar must use the shared rule/],
+    ["ui/mod.rs","self.tab_bar.scrolled(","local_bar(",/tab bar must use the shared rule/],
+    ["Views/RootView.swift",".tabBarMinimizeBehavior(.onScrollDown)","",/tab bar must shrink/],
+    ["Views/EventsView.swift",".softCard(look)","",/rows must sit in soft cards/],
+    ["web/pets.rs","prefers-reduced-motion","prefers-contrast",/must show the shared Fleet screen/],
+    ["ui/fleet.rs","window.is_window_active()","true",/must show the shared Fleet screen/],
+    ["ui/fleet.rs","screen.headline(link","local_headline(link",/must show the shared Fleet screen/],
+    ["Views/Pets.swift","petPose(","localPose(",/must show the shared Fleet screen/],
+    ["Views/FleetView.swift","fresh && !reduce","!reduce",/must show the shared Fleet screen/],
+    ["ui/menubar.rs","pets::pose(act, false, 0)","pets::pose(act, true, now)",/must show still pets/],
+    ["ui/menubar.rs","use ","fn spin() { self.beat(id, true) }\nuse ",/Nothing may move in the menu bar/],
+    ["ui/menubar.rs","window.focus(&this.focus, cx)","cx.notify()",/must keep the keyboard/],
+    ["ui/menubar.rs","self.close_menu(window, cx);\n            }","self.menu = false;\n            }",/must close through close_menu/],
+    ["ui/menubar.rs","window.focus(&self.more, cx);","",/must close through close_menu/],
+    ["web/queue.rs","row_pets::queue(","local_pet(",/must show the shared pet/],
+    ["ui/lanes.rs","row_pets::lane(","local_pet(",/must show the shared pet/],
+    ["ui/lanes.rs","LaneField::full_text","label_of",/must show the model of a lane/],
+    ["web/lanes.rs","title=tip","",/must show the model of a lane/],
+    ["Views/LanesView.swift","laneModel(lane: lane).map(text(of:))","lane.model",/must show the model of a lane|model text from the shared client/],
+    ["Model/BoardModel.swift","($0.full ?? $0.label).localized","$0.label.localized",/must match the model's name and id/],
+    ["Views/LanesView.swift","RowPet(model: model, pet: model.pet(for: lane))","",/must show the shared pet/],
+    ["Surfaces/FleetViews.swift","pet.icon.symbol","local.symbol",/widgets must show the shared pets/],
+    ["DroverWidgets.swift","What needs you, and the lanes at work.","What needs you and free disk.",/must not show disk/],
+    ["Views/FleetView.swift","import SwiftUI",'import SwiftUI\nlet good = "All good"',/Fleet text from the shared client/],
+    ["web/pets_page.rs","pet_file::read(","local_read(",/must share the Pets part/],
+    ["ui/sheets/pets.rs",".text()",".words()",/must share the Pets part/],
+    ["Views/SettingsSheet.swift","model.petSettings != nil","true",/must share the Pets part/],
+    ["Views/PetsView.swift","petRemoval(","localRemoval(",/must share the Pets part/],
+    ["Views/PetsView.swift","import SwiftUI",'import SwiftUI\nlet name = "Clawd"',/pet words from the shared client/],
+    ["Views/QueueLinks.swift","ForEach(card.rows) { row($0, last: $0.id ==","ForEach(card.rows.indices, id: \\.self) { row(card.rows[$0], last: $0 ==",/keep the ID of their issue/],
+    ["Views/QueueLinks.swift","ForEach(QueueCard.group(rows, rails))","ForEach(Array(QueueCard.group(rows, rails).enumerated()), id: \\.offset)",/keep the ID of their issue/]
   ];
   for(const [suffix,from,to,message] of cases){
     assert.throws(()=>checkAdapters(name=>{

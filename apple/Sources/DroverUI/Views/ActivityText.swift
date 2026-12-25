@@ -45,7 +45,7 @@ extension FfiActivityLine {
             case "type": colors.cyan
             case "comment": colors.mute
             case "string": colors.green
-            case "number": colors.amber
+            case "number": colors.foreground
             case "macro", "link", "inline": colors.link
             default: base
             }

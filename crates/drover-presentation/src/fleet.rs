@@ -1,11 +1,13 @@
 use super::board::{self, LaneGroup, classify_lane, is_active, pick_queue_entry};
 use super::machines::{self, Badge};
+use super::pets;
 use super::repos::RepoView;
+use super::signal::{self, Signal, humanize};
 use super::work::{self, Phase};
 use super::{Tone, filled, fmt_bytes, fmt_tok_s, in_repo, queue_key};
 use drover_protocol::icons::{self, Icon};
 use drover_protocol::{
-    AskRecord, BoardSnapshot, FleetIssue, IssueStage, LaneInfo, QueueEntry, RecentDoneItem, RepoStatus,
+    AskRecord, BoardSnapshot, EventRecord, FleetIssue, IssueStage, LaneInfo, QueueEntry, RecentDoneItem, RepoStatus,
 };
 
 /// A feed can stay open even while snapshot refreshes fail.
@@ -132,6 +134,16 @@ pub fn done_record<'a>(s: &'a BoardSnapshot, repo: &str, n: u64) -> Option<&'a R
         .find(|done| done.repo == repo && done.issue == n)
 }
 
+/// Merged record for issue detail, falling back to the merge event that also fills the Merged list.
+#[must_use]
+pub fn merged(s: &BoardSnapshot, repo: &str, n: u64) -> Option<RecentDoneItem> {
+    let event = || {
+        let of_issue = |e: &&EventRecord| e.repo == repo && e.issue == Some(n);
+        s.events.iter().filter(of_issue).find_map(board::merged_event_to_done)
+    };
+    done_record(s, repo, n).cloned().or_else(event)
+}
+
 /// Issue title from the fleet, the queue, then the merged record, falling back to its reference.
 #[must_use]
 pub fn issue_title(s: &BoardSnapshot, repo: &str, n: u64) -> String {
@@ -206,6 +218,10 @@ pub struct LaneField {
     pub detail_only: bool,
     /// What a screen reader says instead of the icon and label. Only the machine field sets it.
     pub spoken: Option<String>,
+    /// The pet at the left of the row already shows this agent, so the row leaves out the icon.
+    pub agent: bool,
+    /// The model's name and id when they differ. Lane detail, tooltips and the lane filter use it instead of the label.
+    pub full: Option<String>,
 }
 impl LaneField {
     fn new(label: String, tone: Tone, icon: Option<Icon>) -> Self {
@@ -215,7 +231,15 @@ impl LaneField {
             icon,
             detail_only: false,
             spoken: None,
+            agent: false,
+            full: None,
         }
+    }
+
+    /// The longest text of the field. It always contains the label, so a filter needs only this.
+    #[must_use]
+    pub fn full_text(&self) -> &str {
+        self.full.as_deref().unwrap_or(&self.label)
     }
 
     fn muted(label: String) -> Self {
@@ -230,10 +254,29 @@ impl LaneField {
     }
 }
 
+/// The model of a lane: an id with a digit already gives a version, so only an id without one gives way to the name.
+#[must_use]
+pub fn model_field(id: Option<&str>, name: Option<&str>) -> Option<LaneField> {
+    let present = |text: Option<&str>| filled(text.map(str::trim)).map(str::to_owned);
+    let id = present(id)?;
+    let versioned = id.contains(|c: char| c.is_ascii_digit());
+    let (label, other) = match present(name).filter(|name| *name != id) {
+        Some(name) if versioned => (id, Some(name)),
+        Some(name) => (name, Some(id)),
+        None => (id, None),
+    };
+    Some(LaneField {
+        full: other.map(|other| format!("{label} · {other}")),
+        ..LaneField::muted(label)
+    })
+}
+
 /// Names and tones are carried together. Output never depends on badge order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaneRow {
     pub phase: Phase,
+    /// What the row shows. Lane detail shows `state` and every field of `details`.
+    pub signal: Signal,
     pub title: String,
     pub reference: String,
     pub state: String,
@@ -252,6 +295,30 @@ pub fn job_moving(s: &BoardSnapshot, active_lane: Option<&str>, fresh: bool) -> 
         .is_some_and(|lane| lane_row(s, lane, fresh).moving)
 }
 
+fn lane_tone(lane: &LaneInfo, q: Option<&QueueEntry>, group: LaneGroup, asked: bool) -> Tone {
+    if group != LaneGroup::Needs {
+        return board::lane_state_tone(&lane.state);
+    }
+    let waits =
+        asked || lane.state == "waiting-approval" || q.is_some_and(|entry| entry.stage == IssueStage::WaitingAsk);
+    if waits { Tone::Need } else { Tone::Muted }
+}
+
+fn lane_signal(lane: &LaneInfo, row_state: &str, tone: Tone, needs: bool, work: &Signal) -> Signal {
+    let state = humanize(row_state);
+    let failed = tone == Tone::Bad || !lane.is_live() && lane.exit.is_some_and(|code| signal::exit_failed(code.into()));
+    match lane.state.as_str() {
+        _ if tone == Tone::Need => Signal::worded(Icon::Alert, signal::NEEDS_YOU),
+        "done" | "ended" | "exited" if failed => Signal::worded(Icon::Cross, "Failed"),
+        _ if failed => Signal::worded(Icon::Cross, &state),
+        _ if needs => Signal::worded(Icon::Pause, &state),
+        _ if lane.is_live() => work.clone(),
+        "stopped" | "asleep" => Signal::worded(Icon::Pause, &state),
+        "done" | "ended" | "exited" => Signal::quiet(Icon::Check, &state),
+        _ => Signal::worded(Icon::Dot, &state),
+    }
+}
+
 #[must_use]
 pub fn lane_row(s: &BoardSnapshot, lane: &LaneInfo, fresh: bool) -> LaneRow {
     let target = lane.repo.as_deref().zip(lane.issue);
@@ -263,7 +330,7 @@ pub fn lane_row(s: &BoardSnapshot, lane: &LaneInfo, fresh: bool) -> LaneRow {
         .map(|a| a.question.as_str())
         .or_else(|| board::lane_hold(q))
         .map(str::to_owned);
-    let phase = work::lane_phase(lane, q);
+    let (work, phase) = work::lane_work(s, lane, q);
     let needs = group == LaneGroup::Needs;
     let job = || {
         s.jobs
@@ -276,23 +343,25 @@ pub fn lane_row(s: &BoardSnapshot, lane: &LaneInfo, fresh: bool) -> LaneRow {
             .map(|i| i.title.as_str())
             .or_else(|| q.and_then(|entry| entry.title.as_deref())),
     );
+    let state = if needs && reason.is_some() {
+        "Waiting".into()
+    } else {
+        lane.state.replace('-', " ")
+    };
+    let tone = lane_tone(lane, q, group, ask.is_some());
+    let signal = lane_signal(lane, &state, tone, needs, &work);
+    let named = signal == work;
+    let machine = machines::lane_machine(s, lane);
     LaneRow {
         phase,
+        signal,
         title: title
             .or_else(|| job().map(|j| j.job.as_str()))
             .unwrap_or(if target.is_some() { "" } else { &lane.name })
             .to_owned(),
         reference: target.map_or_else(|| lane.repo.clone().unwrap_or_default(), |(r, n)| queue_key(r, n)),
-        state: if needs && reason.is_some() {
-            "Waiting".into()
-        } else {
-            lane.state.replace('-', " ")
-        },
-        tone: if needs {
-            Tone::Warn
-        } else {
-            board::lane_state_tone(&lane.state)
-        },
+        state,
+        tone,
         group,
         moving: fresh
             && phase.cycle_ms > 0
@@ -305,9 +374,9 @@ pub fn lane_row(s: &BoardSnapshot, lane: &LaneInfo, fresh: bool) -> LaneRow {
         reason,
         details: {
             let paused = lane.repo.as_deref().is_some_and(|r| repo_paused(s, r));
-            let mark = paused.then(|| LaneField::new(REPO_PAUSED.into(), Tone::Warn, None));
+            let mark = paused.then(|| LaneField::new(REPO_PAUSED.into(), Tone::Accent, None));
             mark.into_iter()
-                .chain(lane_details(lane, q, machines::lane_machine(s, lane)))
+                .chain(lane_details(lane, q, machine, named, phase.tone))
                 .collect()
         },
     }
@@ -323,7 +392,13 @@ pub fn lane_pr<'a>(lane: &LaneInfo, q: Option<&'a QueueEntry>) -> Option<(u64, O
     Some((number, url))
 }
 
-fn lane_details(lane: &LaneInfo, q: Option<&QueueEntry>, machine: Option<Badge>) -> Vec<LaneField> {
+fn lane_details(
+    lane: &LaneInfo,
+    q: Option<&QueueEntry>,
+    machine: Option<Badge>,
+    named: bool,
+    role_tone: Tone,
+) -> Vec<LaneField> {
     let role = match lane.role.as_deref().unwrap_or_default() {
         "arch" => "architect",
         "rev" => "review",
@@ -338,20 +413,25 @@ fn lane_details(lane: &LaneInfo, q: Option<&QueueEntry>, machine: Option<Badge>)
         (p, a) => format!("{p}/{a}"),
     };
     let glyph = icons::provider(if acp.is_empty() { &identity } else { acp });
-    let phased = |name: &str| LaneField::new(name.to_owned(), work::phase(name).tone, None);
     [
-        (!role.is_empty()).then(|| phased(role)),
+        (!role.is_empty()).then(|| LaneField {
+            detail_only: named,
+            ..LaneField::new(role.to_owned(), role_tone, None)
+        }),
         stage.map(|stage| LaneField {
-            detail_only: !role.is_empty(),
-            ..phased(stage)
+            detail_only: named || !role.is_empty(),
+            ..LaneField::new(stage.to_owned(), work::phase(stage).tone, None)
         }),
         lane_pr(lane, q).map(|(pr, _)| LaneField::new(format!("PR #{pr}"), Tone::Accent, Some(Icon::Pull))),
         machine.map(|on| LaneField {
             spoken: Some(on.spoken),
             ..LaneField::new(on.label, Tone::Muted, on.icon)
         }),
-        (!identity.is_empty()).then(|| LaneField::new(identity, Tone::Muted, Some(glyph))),
-        lane.model.clone().map(LaneField::muted),
+        (!identity.is_empty()).then(|| LaneField {
+            agent: pets::agent(lane).is_some(),
+            ..LaneField::new(identity, Tone::Muted, Some(glyph))
+        }),
+        model_field(lane.model.as_deref(), lane.model_name.as_deref()),
         filled(lane.effort.as_deref()).map(|effort| LaneField::muted(effort.to_owned())),
         lane.tok_s
             .filter(|&tok| tok > 0)
@@ -361,7 +441,11 @@ fn lane_details(lane: &LaneInfo, q: Option<&QueueEntry>, machine: Option<Badge>)
             .map(|rss| LaneField::resource(fmt_bytes(rss))),
         lane.cpu_pct.map(|cpu| LaneField::resource(format!("{cpu}% CPU"))),
         lane.exit.map(|code| {
-            let tone = if code == 0 { Tone::Ok } else { Tone::Bad };
+            let tone = match code {
+                0 => Tone::Ok,
+                _ if signal::exit_failed(code.into()) => Tone::Bad,
+                _ => Tone::Muted,
+            };
             LaneField::new(format!("Exit {code}"), tone, None)
         }),
     ]
@@ -477,6 +561,27 @@ pub fn edges(s: &BoardSnapshot, repo: &str) -> Vec<Edge> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_waiting_lane_is_amber_only_when_it_needs_the_owner() {
+        let lane = |state: &str| -> LaneInfo {
+            serde_json::from_value(serde_json::json!({"name": "a", "repo": "app", "issue": 1, "state": state})).unwrap()
+        };
+        let mut board = BoardSnapshot::default();
+        for (state, tone) in [
+            ("waiting-approval", Tone::Need),
+            ("blocked", Tone::Muted),
+            ("rate-limited", Tone::Muted),
+        ] {
+            assert_eq!(lane_row(&board, &lane(state), true).tone, tone, "{state}");
+        }
+        let ask = serde_json::json!({
+            "id": "q", "repo": "app", "issue": 1, "question": "Ship it?", "status": "open", "created_at": 1,
+        });
+        board.asks.push(serde_json::from_value(ask).unwrap());
+        assert_eq!(lane_row(&board, &lane("blocked"), true).tone, Tone::Need);
+    }
+
     #[test]
     fn identity_and_resources_are_visible_without_repeated_role() {
         let lane = LaneInfo {
@@ -495,13 +600,76 @@ mod tests {
             pr_number: Some(11),
             ..QueueEntry::default()
         };
-        let tags = lane_details(&lane, Some(&q), None);
+        let tags = lane_details(&lane, Some(&q), None, false, Tone::Muted);
         assert_eq!(tags.iter().filter(|v| v.label == "fix").count(), 1);
         for value in ["claude/primary", "model", "high", "PR #11", "0% CPU"] {
             assert!(tags.iter().any(|v| v.label == value));
         }
         assert!(tags.iter().any(|v| v.label == "1M"));
         assert!(tags.iter().any(|v| v.label.contains("tok/s")));
+    }
+    #[test]
+    fn a_lane_names_its_model_by_one_rule_for_every_provider() {
+        let both = |label, full| Some((label, Some(full)));
+        for (acp, model, name, shown) in [
+            (
+                "claude",
+                Some("opus"),
+                Some("Opus 5.6"),
+                both("Opus 5.6", "Opus 5.6 · opus"),
+            ),
+            (
+                "claude",
+                Some("claude-opus-5-5"),
+                Some("Opus 5.5"),
+                both("claude-opus-5-5", "claude-opus-5-5 · Opus 5.5"),
+            ),
+            (
+                "codex",
+                Some("gpt-6-luna"),
+                Some("6 Luna"),
+                both("gpt-6-luna", "gpt-6-luna · 6 Luna"),
+            ),
+            (
+                "antigravity",
+                Some("gemini-4-neon"),
+                Some("Gemini Neon"),
+                both("gemini-4-neon", "gemini-4-neon · Gemini Neon"),
+            ),
+            ("claude", Some("opus"), None, Some(("opus", None))),
+            ("claude", None, None, None),
+            (
+                "made-up",
+                Some("zephyr"),
+                Some("Zephyr 12"),
+                both("Zephyr 12", "Zephyr 12 · zephyr"),
+            ),
+            (
+                "made-up",
+                Some("zephyr-12"),
+                Some("Zephyr"),
+                both("zephyr-12", "zephyr-12 · Zephyr"),
+            ),
+            ("made-up", Some("zephyr"), Some("zephyr"), Some(("zephyr", None))),
+            ("made-up", Some("zephyr"), Some(" "), Some(("zephyr", None))),
+            ("made-up", Some(""), Some("Zephyr 12"), None),
+            ("made-up", None, Some("Zephyr 12"), None),
+        ] {
+            let lane = LaneInfo {
+                acp: Some(acp.into()),
+                model: model.map(str::to_owned),
+                model_name: name.map(str::to_owned),
+                ..LaneInfo::default()
+            };
+            let details = lane_row(&BoardSnapshot::default(), &lane, true).details;
+            let models: Vec<_> = details.iter().filter(|f| f.icon.is_none()).collect();
+            let found: Vec<_> = models.iter().map(|f| (f.label.as_str(), f.full.as_deref())).collect();
+            assert_eq!(found, shown.into_iter().collect::<Vec<_>>(), "{acp} {model:?} {name:?}");
+            for field in models {
+                assert!(field.full_text().contains(&field.label));
+                assert!(!field.detail_only);
+            }
+        }
     }
     #[test]
     fn lane_pr_label_and_url_name_the_same_pr() {
@@ -515,7 +683,11 @@ mod tests {
             ..LaneInfo::default()
         };
         assert_eq!(lane_pr(&own, Some(&q)), Some((14, None)));
-        assert!(lane_details(&own, Some(&q), None).iter().any(|v| v.label == "PR #14"));
+        assert!(
+            lane_details(&own, Some(&q), None, false, Tone::Muted)
+                .iter()
+                .any(|v| v.label == "PR #14")
+        );
         let same = LaneInfo {
             pr_number: Some(42),
             ..LaneInfo::default()

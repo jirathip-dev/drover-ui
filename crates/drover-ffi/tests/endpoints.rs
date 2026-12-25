@@ -8,6 +8,8 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use drover_ffi::links::{FfiRunPhase, run_bind_lane};
 use drover_ffi::models::FfiIssueStage;
+use drover_ffi::overview::built_in_pet;
+use drover_ffi::pet_settings::{FfiOffer, pet_agent, pet_offer_text, pet_removal, pet_words, read_pet_file};
 use drover_ffi::{DroverFfiClient, FfiError, FfiServerConfig};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -139,6 +141,7 @@ async fn spawn_fleet() -> String {
                 }
             }),
         )
+        .route("/api/v1/pets/{id}/sheet", get(|| async { [80_u8, 69, 84] }))
         .route(
             "/api/v1/asks/{id}/images/{name}",
             get(|| async { ([("content-type", "image/png")], vec![137_u8, 80, 78, 71]) }),
@@ -208,6 +211,8 @@ async fn ffi_read_endpoints_return_server_payloads() -> Result<(), FfiError> {
         Some("a1".into())
     );
     assert_eq!(c.ask_image("a1".into(), "m.png".into()).await?, [137, 80, 78, 71]);
+    assert_eq!(c.pet_sheet("/api/v1/pets/drop/sheet?v=1".into()).await?, [80, 69, 84]);
+    assert!(c.pet_sheet("https://example.com/sheet".into()).await.is_err());
     let events = c.events(None, Some(5), None, vec![]).await?;
     assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), [12]);
     assert_eq!(c.issues(None, true).await?.first().map(|i| i.number), Some(7));
@@ -278,5 +283,65 @@ async fn ffi_write_endpoints_return_results_and_update_reduced_state() -> Result
         c.run_job("atlas".into(), "speed-app".into(), true).await?,
         r#"{"started":6}"#
     );
+    Ok(())
+}
+
+#[path = "../../drover-client/tests/pet_server.rs"]
+#[allow(dead_code, reason = "shared harness: each test target uses a subset")]
+mod pet_server;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ffi_pets_change_the_reduced_state_at_once() -> Result<(), FfiError> {
+    let server = Arc::new(pet_server::PetServer::default());
+    let mut app = server.router();
+    for (path, body) in read_routes() {
+        app = app.route(path, get(move || async move { Json(body) }));
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.ok() });
+    let c = client(&url);
+    assert_eq!(c.state().snapshot.presentation.unwrap().pets, None);
+    let pets = |state: drover_ffi::FfiBoardState| state.snapshot.presentation.unwrap().pets.unwrap();
+    let before = pets(c.refresh(24, 10).await?);
+    assert_eq!(before.shelf.len(), 2);
+
+    let zip = pet_server::pet_zip("fox", "Fox", &built_in_pet("horse"));
+    let file = read_pet_file(&zip).unwrap();
+    assert_eq!(
+        (file.name.as_str(), file.picture.len()),
+        ("Fox", built_in_pet("horse").len())
+    );
+    assert_eq!(server.writes(), Vec::<String>::new());
+    c.add_pet_file(Some(file.id), zip).await?;
+    c.choose_pet("codex".into(), "fox".into()).await?;
+    let now = pets(c.state());
+    assert_eq!(pet_agent(&now, "codex").map(|card| card.pet), Some("Fox".into()));
+    let asked = pet_removal(&now, "fox").unwrap();
+    assert!(asked.detail.starts_with("Codex uses it now"), "{}", asked.detail);
+    c.remove_pet("fox".into()).await?;
+    assert_eq!(
+        pet_agent(&pets(c.state()), "codex").map(|card| card.pet),
+        Some("HORSE".into())
+    );
+
+    let owl = c.add_pet_link("https://pets.example/owl".into()).await?;
+    assert!(owl.removable && owl.picture.sheet.is_some());
+    assert_eq!(
+        pets(c.state()).shelf.len(),
+        2,
+        "a link is only on show until it is kept"
+    );
+    let offer = |in_drover| FfiOffer {
+        id: owl.id.clone(),
+        name: owl.name.clone(),
+        in_drover,
+    };
+    assert_ne!(pet_offer_text(&offer(true)), pet_offer_text(&offer(false)));
+    let refused = c.add_pet_link("https://example.com".into()).await.unwrap_err();
+    assert_eq!(refused.to_string(), pet_server::NO_FILE);
+    let refused = c.add_pet_file(None, pet_server::zip(&[("a", b"a")])).await.unwrap_err();
+    assert_eq!(refused.to_string(), pet_server::NOT_TWO_FILES);
+    assert_eq!(pet_words().max_bytes, 16 << 20);
     Ok(())
 }

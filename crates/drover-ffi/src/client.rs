@@ -189,6 +189,11 @@ impl DroverFfiClient {
         self.call(async move |c| c.ask_image(&id, &name).await, list).await
     }
 
+    /// The picture at a pet's `sheet` path.
+    pub async fn pet_sheet(&self, sheet: String) -> Result<Vec<u8>, FfiError> {
+        self.call(async move |c| c.pet_sheet(&sheet).await, list).await
+    }
+
     /// `GET /api/v1/events`.
     pub async fn events(
         &self,
@@ -449,7 +454,7 @@ impl DroverFfiClient {
         self.mutate(request, |_| None, convert).await
     }
 
-    async fn mutate<T, R, Fut>(
+    pub(crate) async fn mutate<T, R, Fut>(
         &self,
         request: impl FnOnce(DroverClient) -> Fut + Send + 'static,
         action: impl FnOnce(&T) -> Option<ReducerAction> + Send + 'static,

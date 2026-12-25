@@ -2,21 +2,25 @@
 import DroverFFI
 import SwiftUI
 
-/// Semantic status tone mapped onto the active palette.
+/// Semantic status tone mapped onto the active palette. `need` is amber and only says that something needs the owner.
 public enum Tone: Sendable, Equatable {
-    case neutral, good, warn, bad, accent, purple, cyan
+    case neutral, good, need, bad, accent, blue, pink, purple, cyan
 
-    public func color(in palette: Palette) -> Color {
-        switch self {
-        case .neutral: palette.mute
-        case .good: palette.green
-        case .warn: palette.amber
-        case .bad: palette.red
-        case .accent: palette.link
-        case .purple: palette.purple
-        case .cyan: palette.cyan
+    init(_ shared: FfiTone) {
+        self = switch shared {
+        case .muted: .neutral
+        case .ok: .good
+        case .need: .need
+        case .bad: .bad
+        case .accent: .accent
+        case .blue: .blue
+        case .pink: .pink
+        case .purple: .purple
+        case .cyan: .cyan
         }
     }
+
+    public func color(in palette: Palette) -> Color { shared.color(palette) }
 }
 
 extension View {
@@ -36,11 +40,56 @@ extension View {
         modifier(SurfaceModifier(look: look, radius: radius, interactive: interactive))
     }
 
-    /// Flat hairline-bordered card for dense tabular lists and sheets.
+    /// A raised card or button: soft gradient and shadow from the shared look.
+    internal func lifted(_ look: Look, radius: Int16) -> some View {
+        background { SoftShape(look: look, radius: CGFloat(radius)) }
+    }
+
+    /// The card around a list of rows. A row that is swiped aside stays inside it.
+    internal func softCard(_ look: Look) -> some View {
+        padding(.horizontal, 14).clipped().lifted(look, radius: look.soft.cardRadius)
+    }
+
+    /// The slightly sunk search field.
+    internal func sunk(_ look: Look) -> some View {
+        let shape = RoundedRectangle(cornerRadius: CGFloat(look.soft.fieldRadius), style: .continuous)
+        return background {
+            shape.fill(look.soft.sunk.reduce(AnyShapeStyle(Color.gray.opacity(0.1))) { AnyShapeStyle($0.shadow($1.inner)) })
+        }
+    }
+
+    /// Raised card for dense tabular lists and sheets.
     internal func panelCard(_ look: Look, radius: CGFloat = 14) -> some View {
-        let shape = RoundedRectangle(cornerRadius: look.radius(radius))
-        return background(look.cardFill, in: shape)
-            .overlay(shape.strokeBorder(look.cardEdge, lineWidth: 1))
+        background { SoftShape(look: look, radius: look.radius(radius)) }
+    }
+}
+
+extension FfiShadow {
+    fileprivate var color: Color { .hex(rgb).opacity(Double(opacity) / 1000) }
+    fileprivate var inner: ShadowStyle { .inner(color: color, radius: CGFloat(blur) / 2, y: CGFloat(y)) }
+}
+
+private struct SoftShape: View {
+    let look: Look
+    let radius: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let palette = look.palette
+        let lift = LinearGradient(colors: [palette.raised, palette.raisedEnd], startPoint: .top, endPoint: .bottom)
+        let fill = look.soft.raised.filter(\.inset).reduce(AnyShapeStyle(lift)) { AnyShapeStyle($0.shadow($1.inner)) }
+        ZStack {
+            ForEach(Array(look.soft.raised.filter { !$0.inset }.enumerated()), id: \.offset) { _, layer in
+                let base = shape.inset(by: CGFloat(-layer.spread))
+                if layer.blur == 0 {
+                    base.fill(layer.color)
+                } else {
+                    base.fill(palette.raisedEnd)
+                        .shadow(color: layer.color, radius: CGFloat(layer.blur) / 2, y: CGFloat(layer.y))
+                }
+            }
+            shape.fill(fill)
+        }
     }
 }
 
@@ -121,41 +170,6 @@ internal struct TagBadge: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .foregroundStyle(filled ? look.palette.background : tint)
-            .background(filled ? tint : tint.opacity(0.14), in: shape)
-            .overlay(shape.strokeBorder(tint.opacity(filled ? 0 : 0.45), lineWidth: 1))
-    }
-}
-
-extension FfiIssueStage {
-    public var label: String {
-        switch self {
-        case .queued: "queued"
-        case .spike: "spike"
-        case .design: "design"
-        case .architect: "architect"
-        case .impl: "impl"
-        case .checking: "checking"
-        case .review: "review"
-        case .verify: "verify"
-        case .fix: "fix"
-        case .readyToMerge: "ready"
-        case .merged: "merged"
-        case .waitingAsk: "waiting ask"
-        case .parked: "parked"
-        case .closed: "closed"
-        case .unknown: "unknown"
-        }
-    }
-
-    public var tone: Tone {
-        switch self {
-        case .queued: .neutral
-        case .spike, .design, .architect: .purple
-        case .impl, .fix: .accent
-        case .checking, .verify: .cyan
-        case .review, .waitingAsk: .warn
-        case .readyToMerge, .merged: .good
-        case .parked, .closed, .unknown: .neutral
-        }
+            .background(filled ? tint : look.palette.card, in: shape)
     }
 }

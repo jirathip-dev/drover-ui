@@ -656,6 +656,7 @@
       "acp": "claude",
       "account": "test",
       "model": "opus",
+      "model_name": "Opus 5.6",
       "effort": "high",
       "rss_bytes": 1825281143,
       "cpu_pct": 42,

@@ -54,7 +54,7 @@ internal struct LimitsSheet: View {
 
     private func heavySlotsCard(_ heavy: FfiHeavySlots) -> some View {
         let ratio = heavy.max > 0 ? min(1.0, Double(heavy.active) / Double(heavy.max)) : 0
-        let tone: Tone = heavy.max > 0 && heavy.active >= heavy.max ? .warn : .good
+        let tone: Tone = heavy.max > 0 && heavy.active >= heavy.max ? .accent : .neutral
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Heavy build slots")
@@ -75,7 +75,7 @@ internal struct LimitsSheet: View {
             } else {
                 ForEach(heavy.holders) { holder in
                     HStack(spacing: 6) {
-                        TagBadge(text: holder.role, tone: .purple)
+                        TagBadge(text: holder.role, tone: .neutral)
                         Text(holder.issue.map { "\(holder.repo)#\($0)" } ?? holder.repo)
                             .mono(12, .semibold)
                             .foregroundStyle(look.palette.foreground)
@@ -163,7 +163,7 @@ internal struct AccountQuotaRow: View {
                     TagBadge(text: "active", tone: .good, filled: true)
                 }
                 if account.ending {
-                    TagBadge(text: "ending", tone: .warn)
+                    TagBadge(text: "ending", tone: .neutral)
                 }
                 if account.limitedUntil != nil || account.state.lowercased().contains("limit") {
                     TagBadge(text: "limited", tone: .bad)

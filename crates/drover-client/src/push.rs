@@ -118,10 +118,11 @@ pub enum DeepLink {
     Ask { id: String },
     Status,
     Lanes,
+    Fleet,
 }
 
 impl DeepLink {
-    /// Parses `drover://asks/<id>`, `drover://status` or `drover://lanes`, refusing anything else.
+    /// Parses `drover://asks/<id>`, `drover://status`, `drover://lanes` or `drover://fleet`, refusing anything else.
     #[must_use]
     pub fn parse(url: &str) -> Option<Self> {
         let (scheme, rest) = url.split_once("://")?;
@@ -131,6 +132,7 @@ impl DeepLink {
         match rest.strip_suffix('/').unwrap_or(rest) {
             "status" => Some(Self::Status),
             "lanes" => Some(Self::Lanes),
+            "fleet" => Some(Self::Fleet),
             path => Self::ask(path.strip_prefix("asks/")?),
         }
     }
@@ -142,6 +144,7 @@ impl DeepLink {
             Self::Ask { id } => format!("drover://asks/{id}"),
             Self::Status => "drover://status".to_owned(),
             Self::Lanes => "drover://lanes".to_owned(),
+            Self::Fleet => "drover://fleet".to_owned(),
         }
     }
 

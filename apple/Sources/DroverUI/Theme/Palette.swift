@@ -1,10 +1,13 @@
 // Shared Light and Dark colours.
+import DroverFFI
 import SwiftUI
 
 /// One colour scheme's semantic tokens, mirroring `dist/schemes/*.json`.
 public struct Palette: Sendable, Hashable {
     public var background: Color
     public var card: Color
+    public var raised: Color
+    public var raisedEnd: Color
     public var edge: Color
     public var line: Color
     public var foreground: Color
@@ -12,19 +15,23 @@ public struct Palette: Sendable, Hashable {
     public var lead: Color
     public var link: Color
     public var green: Color
-    public var amber: Color
+    public var need: Color
     public var red: Color
+    public var blue: Color
+    public var pink: Color
     public var purple: Color
     public var cyan: Color
     public var dark: Bool
 
     public init(
-        background: Color, card: Color, edge: Color, line: Color,
+        background: Color, card: Color, raised: Color, raisedEnd: Color, edge: Color, line: Color,
         foreground: Color, mute: Color, lead: Color, link: Color,
-        green: Color, amber: Color, red: Color, purple: Color, cyan: Color, dark: Bool
+        green: Color, need: Color, red: Color, blue: Color, pink: Color, purple: Color, cyan: Color, dark: Bool
     ) {
         self.background = background
         self.card = card
+        self.raised = raised
+        self.raisedEnd = raisedEnd
         self.edge = edge
         self.line = line
         self.foreground = foreground
@@ -32,22 +39,24 @@ public struct Palette: Sendable, Hashable {
         self.lead = lead
         self.link = link
         self.green = green
-        self.amber = amber
+        self.need = need
         self.red = red
+        self.blue = blue
+        self.pink = pink
         self.purple = purple
         self.cyan = cyan
         self.dark = dark
     }
 
     internal static func make(
-        bg: UInt32, card: UInt32, edge: UInt32, line: UInt32,
+        bg: UInt32, card: UInt32, raised: UInt32, raisedEnd: UInt32, edge: UInt32, line: UInt32,
         fg: UInt32, mute: UInt32, lead: UInt32, link: UInt32,
-        g: UInt32, a: UInt32, r: UInt32, p: UInt32, c: UInt32, dark: Bool
+        g: UInt32, a: UInt32, r: UInt32, b: UInt32, f: UInt32, p: UInt32, c: UInt32, dark: Bool
     ) -> Palette {
         Palette(
-            background: .hex(bg), card: .hex(card), edge: .hex(edge), line: .hex(line),
+            background: .hex(bg), card: .hex(card), raised: .hex(raised), raisedEnd: .hex(raisedEnd), edge: .hex(edge), line: .hex(line),
             foreground: .hex(fg), mute: .hex(mute), lead: .hex(lead), link: .hex(link),
-            green: .hex(g), amber: .hex(a), red: .hex(r), purple: .hex(p), cyan: .hex(c), dark: dark
+            green: .hex(g), need: .hex(a), red: .hex(r), blue: .hex(b), pink: .hex(f), purple: .hex(p), cyan: .hex(c), dark: dark
         )
     }
 }
@@ -78,11 +87,11 @@ public enum SchemeID: String, Sendable, CaseIterable, Identifiable, Codable {
     public var palette: Palette {
         switch self {
         case .cleanDark:
-            .make(bg: 0x191b1e, card: 0x22262b, edge: 0x474d55, line: 0x363a40, fg: 0xf1f2f3, mute: 0xa6afb8,
-                  lead: 0xf1f2f3, link: 0x8bbcff, g: 0x86d0a2, a: 0xebbd7d, r: 0xfb998e, p: 0xbbaafa, c: 0x76c6c8, dark: true)
+            .make(bg: 0x161616, card: 0x212121, raised: 0x262626, raisedEnd: 0x1f1f1f, edge: 0x4a4a4a, line: 0x2e2e2e, fg: 0xf4f4f4, mute: 0xa6a6a6,
+                  lead: 0xf4f4f4, link: 0xc2cad3, g: 0x8fd09b, a: 0xf0b45c, r: 0xfb998e, b: 0x8ab8f2, f: 0xee9bc8, p: 0xb9a6f7, c: 0x6dd0c6, dark: true)
         case .cleanLight:
-            .make(bg: 0xfdfdfe, card: 0xf2f4f7, edge: 0xcad3dd, line: 0xdce2e7, fg: 0x1c222b, mute: 0x55616d,
-                  lead: 0x1c222b, link: 0x205db1, g: 0x186a41, a: 0x8c5209, r: 0xb4352f, p: 0x694bae, c: 0x00696d, dark: false)
+            .make(bg: 0xf6f5f4, card: 0xebeae9, raised: 0xffffff, raisedEnd: 0xfbfbfb, edge: 0xd2d2d2, line: 0xe6e6e6, fg: 0x1c1c1c, mute: 0x5c5c5c,
+                  lead: 0x1c1c1c, link: 0x44525f, g: 0x2b7040, a: 0x94580d, r: 0xb4352f, b: 0x1f5fb0, f: 0xa8357c, p: 0x6846b8, c: 0x0b6b6b, dark: false)
         }
     }
 
@@ -103,9 +112,11 @@ public struct Look: Sendable {
     public var palette: Palette { scheme.palette }
     public var design: Font.Design { .default }
     public var preferredColorScheme: ColorScheme { palette.dark ? .dark : .light }
-    public var cardFill: Color { palette.card }
-    public var cardEdge: Color { palette.edge }
+    public var soft: FfiSoftLook { palette.dark ? Self.softDark : Self.softLight }
     public func radius(_ value: CGFloat) -> CGFloat { value }
+
+    private static let softDark = softLook(dark: true)
+    private static let softLight = softLook(dark: false)
 }
 
 private struct LookKey: EnvironmentKey {

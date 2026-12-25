@@ -23,14 +23,16 @@ macro_rules! ffi_unit_enum {
     };
 }
 
-ffi_unit_enum! { FfiTone from drover_presentation::Tone { Ok, Warn, Bad, Accent, Purple, Cyan, Muted } }
+ffi_unit_enum! { FfiTone from drover_presentation::Tone { Ok, Need, Bad, Accent, Blue, Pink, Purple, Cyan, Muted } }
 impl From<FfiTone> for drover_presentation::Tone {
     fn from(tone: FfiTone) -> Self {
         match tone {
             FfiTone::Ok => Self::Ok,
-            FfiTone::Warn => Self::Warn,
+            FfiTone::Need => Self::Need,
             FfiTone::Bad => Self::Bad,
             FfiTone::Accent => Self::Accent,
+            FfiTone::Blue => Self::Blue,
+            FfiTone::Pink => Self::Pink,
             FfiTone::Purple => Self::Purple,
             FfiTone::Cyan => Self::Cyan,
             FfiTone::Muted => Self::Muted,
@@ -57,7 +59,15 @@ Settings,
 Copy,
 Graph,
 Repo,
-Search, Fix, Review, Merge, Inbox, Jobs, Code, Host, Cloud, Anvil, Github, Gitlab, } }
+Search, Fix, Review, Merge, Inbox, Jobs, Code, Host, Cloud, Anvil, Github, Gitlab,
+Pass,
+Fail,
+Tick,
+Cross,
+Talk,
+Pause,
+Dot,
+Fleet } }
 ffi_unit_enum! { FfiRhythm from drover_presentation::work::Rhythm { Wave, Steps, Breathe } }
 
 macro_rules! ffi_field {
@@ -155,6 +165,27 @@ ffi_unit_enum! {
         ReadyToMerge, Merged, WaitingAsk, Parked, Closed, Unknown,
     }
 }
+impl From<FfiIssueStage> for IssueStage {
+    fn from(stage: FfiIssueStage) -> Self {
+        match stage {
+            FfiIssueStage::Queued => Self::Queued,
+            FfiIssueStage::Spike => Self::Spike,
+            FfiIssueStage::Design => Self::Design,
+            FfiIssueStage::Architect => Self::Architect,
+            FfiIssueStage::Impl => Self::Impl,
+            FfiIssueStage::Checking => Self::Checking,
+            FfiIssueStage::Review => Self::Review,
+            FfiIssueStage::Verify => Self::Verify,
+            FfiIssueStage::Fix => Self::Fix,
+            FfiIssueStage::ReadyToMerge => Self::ReadyToMerge,
+            FfiIssueStage::Merged => Self::Merged,
+            FfiIssueStage::WaitingAsk => Self::WaitingAsk,
+            FfiIssueStage::Parked => Self::Parked,
+            FfiIssueStage::Closed => Self::Closed,
+            FfiIssueStage::Unknown => Self::Unknown,
+        }
+    }
+}
 
 ffi_record! {
     FfiHealth from HealthResponse { ok: bool, version: String, sha: String }
@@ -177,9 +208,21 @@ ffi_record! {
 }
 
 ffi_record! {
-    FfiQueueStatus from drover_presentation::work::QueueStatus {
-        label: String, phase: FfiPhase => into, moving: bool, reason: Option<String>, reason_tone: FfiTone => into,
-        started: Option<i64>, machine: Option<FfiBadge> => opt
+    FfiSignal from drover_presentation::signal::Signal {
+        icon: FfiIcon => into, tone: FfiTone => into, label: String, word: Option<String>
+    }
+}
+
+ffi_record! {
+    FfiEventRow from drover_presentation::signal::EventRow {
+        signal: FfiSignal => into, title: String, text: String, reference: String, pr: Option<u64>
+    }
+}
+
+ffi_record! {
+    FfiQueueStatus from |v: drover_presentation::work::QueueStatus| pre { let signal = v.signal(); } {
+        signal: FfiSignal = signal.into(), label: String, phase: FfiPhase => into, moving: bool, reason: Option<String>, reason_tone: FfiTone => into,
+        started: Option<i64>, machine: Option<FfiBadge> => opt,
     }
 }
 
@@ -244,6 +287,7 @@ ffi_record! {
         account: Option<String>, model: Option<String>, effort: Option<String>, since: Option<i64>,
         tok_s: Option<u64>, rss_bytes: Option<u64>, cpu_pct: Option<u64>, branch: Option<String>,
         pr_number: Option<u64>, is_live: bool = is_live,
+        #[uniffi(default = None)] model_name: Option<String>,
     }
 }
 

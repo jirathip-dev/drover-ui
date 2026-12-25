@@ -185,7 +185,7 @@ impl BoardStore {
         let fetched = self
             .client
             .fetch_board_reserving_setup(wanted.done_hours, wanted.events_limit, reserve_setup);
-        match fetched.await {
+        match Box::pin(fetched).await {
             Ok((snapshot, setup_seq)) => {
                 if let Some(delivery) = self.reduce_snapshot(&refresh, applies, snapshot, setup_seq) {
                     delivery.ticket.wait_turn().await;

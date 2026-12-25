@@ -21,7 +21,7 @@ internal struct SetupSheet: View {
                             Toggle("Required only", isOn: $requiredOnly)
                                 .toggleStyle(.button)
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .tint(look.palette.amber)
+                                .tint(look.palette.link)
                         }
 
                         if setup.repos.isEmpty {
@@ -72,7 +72,7 @@ internal struct SetupSheet: View {
                 } else if gaps.isEmpty {
                     TagBadge(text: "ready", tone: .good)
                 } else {
-                    TagBadge(text: "\(gaps.count) gap(s)", tone: gaps.contains(where: \.required) ? .bad : .warn)
+                    TagBadge(text: "\(gaps.count) gap(s)", tone: gaps.contains(where: \.required) ? .bad : .neutral)
                 }
             }
 
@@ -88,9 +88,9 @@ internal struct SetupSheet: View {
                 ForEach(gaps) { gap in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
-                            TagBadge(text: gap.required ? "required" : "optional", tone: gap.required ? .bad : .warn)
+                            TagBadge(text: gap.required ? "required" : "optional", tone: gap.required ? .bad : .neutral)
                             if !gap.feature.isEmpty {
-                                TagBadge(text: gap.feature, tone: .purple)
+                                TagBadge(text: gap.feature, tone: .neutral)
                             }
                             if !gap.scope.isEmpty {
                                 TagBadge(text: gap.scope, tone: .neutral)

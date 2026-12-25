@@ -3,9 +3,12 @@ use std::time::Duration;
 
 use drover_client::{BoardSnapshot, BoardState, ClientError, ConnectionState, DroverClient, LiveStream, ReducerAction};
 use drover_presentation::forge::{self, ForgeItem};
+use drover_presentation::look::TabBar;
 use drover_presentation::machines::{self, Badge};
 use drover_presentation::repos::{RepoFilter, RepoView};
+use drover_presentation::signal::Signal;
 use drover_presentation::toast::{ToastCause, ToastSlot};
+use drover_presentation::work::Phase;
 use drover_presentation::{self as fmt, Tone, board as model, fleet};
 use leptos::{ev, leptos_dom::helpers::IntervalHandle, prelude::*, task::spawn_local};
 use wasm_bindgen::JsCast;
@@ -17,8 +20,11 @@ mod alerts;
 mod asks;
 mod build;
 mod events;
+mod fleet_page;
 mod lanes;
 mod ops;
+mod pets;
+mod pets_page;
 mod queue;
 mod rich;
 mod sheets;
@@ -30,6 +36,8 @@ enum Sheet {
     Limits,
     Setup,
     Settings,
+    Pets,
+    AddPet,
     NewIssue,
     Backlog,
     Issue(String, u64),
@@ -47,6 +55,8 @@ struct AppState {
     appearance: RwSignal<String>,
     gallery: RwSignal<Option<(Vec<String>, usize)>>,
     older: RwSignal<events::OlderEvents>,
+    pets: pets::Gallery,
+    shown: RwSignal<Option<pets_page::Shown>>,
     jobs: RwSignal<HashSet<String>>,
     submitting: RwSignal<usize>,
     dirty: RwSignal<bool>,
@@ -128,9 +138,11 @@ where
 fn tone(t: Tone) -> &'static str {
     match t {
         Tone::Ok => "good",
-        Tone::Warn => "warn",
+        Tone::Need => "need",
         Tone::Bad => "bad",
         Tone::Accent => "link",
+        Tone::Blue => "build",
+        Tone::Pink => "fix",
         Tone::Purple => "role",
         Tone::Cyan => "model",
         Tone::Muted => "muted",
@@ -186,6 +198,20 @@ fn badge(on: Badge) -> AnyView {
 fn captioned(on: Badge) -> AnyView {
     view! {<span role="img" aria-label=on.spoken>{on.caption}" "{on.icon.map(icon)}{on.label}</span>}.into_any()
 }
+fn state_end(mark: Signal, phase: Option<Phase>, age: String) -> AnyView {
+    let motion = phase.map_or_else(String::new, |phase| format!(" {} moving", rhythm(phase)));
+    let cycle = phase.map(|phase| format!("{}ms", phase.cycle_ms));
+    view! {<span class="state-end">
+        <span class=format!("phase-icon {}{motion}",tone(mark.tone)) role="img" aria-label=mark.label.clone() title=mark.label
+            style:--cycle=cycle>{icon(mark.icon)}</span>
+        {(!age.is_empty()).then(||view!{<small class="age">{age}</small>})}
+    </span>}
+    .into_any()
+}
+fn state_word(mark: &Signal) -> Option<AnyView> {
+    let word = mark.word.clone()?;
+    Some(view! {<b class=format!("word {}",tone(mark.tone)) aria-hidden="true">{word}</b>}.into_any())
+}
 fn pull_tag(number: u64) -> AnyView {
     view! {<span class="link">{icon(Icon::Pull)}{format!("PR #{number}")}</span>}.into_any()
 }
@@ -200,7 +226,10 @@ fn rows_or(rows: Vec<AnyView>, message: &str) -> AnyView {
     }
 }
 fn section(heading: impl IntoView + 'static, rows: Vec<AnyView>) -> Option<AnyView> {
-    (!rows.is_empty()).then(|| view! {<section>{heading}{rows}</section>}.into_any())
+    soft(rows).map(|rows| view! {<section>{heading}{rows}</section>}.into_any())
+}
+fn soft(rows: Vec<AnyView>) -> Option<AnyView> {
+    (!rows.is_empty()).then(|| view! {<div class="soft">{rows}</div>}.into_any())
 }
 fn toast(a: App) -> impl IntoView {
     let text = move || a.notice.with(|slot| slot.current().map(|toast| toast.text.clone()));
@@ -232,7 +261,7 @@ fn clipboard(a: App, text: &str) {
             a.message("Copied", Tone::Ok);
         } else {
             drop(window().prompt_with_message_and_default("Copy this text", &text));
-            a.message("Clipboard unavailable. Copy the selected text.", Tone::Warn);
+            a.message("Clipboard unavailable. Copy the selected text.", Tone::Muted);
         }
     });
 }
@@ -296,16 +325,17 @@ impl AppState {
             self.back();
         }
     }
-    fn turn(&self, change: impl FnOnce(&mut Vec<Sheet>)) {
+    fn turn(&'static self, change: impl FnOnce(&mut Vec<Sheet>)) {
+        pets_page::leave(self);
         self.dirty.set(false);
         self.session.update(|v| *v = v.wrapping_add(1));
         self.error.set(String::new());
         self.sheets.update(change);
     }
-    fn back(&self) {
+    fn back(&'static self) {
         self.turn(|open| drop(open.pop()));
     }
-    fn close(&self) {
+    fn close(&'static self) {
         self.turn(Vec::clear);
     }
     fn open_jobs(&'static self) {
@@ -345,28 +375,32 @@ impl AppState {
     where
         F: Future<Output = Result<T, ClientError>> + 'static,
     {
+        let token = self.session.get_untracked();
+        let reply = async move { future.await.inspect_err(|e| self.message(&e.to_string(), Tone::Bad)) };
+        self.run(reply, move |_| {
+            if close && self.session.get_untracked() == token {
+                self.back();
+            }
+            self.message(caption, Tone::Ok);
+            self.refresh();
+        });
+    }
+    fn run<F, T>(&'static self, future: F, done: impl FnOnce(T) + 'static)
+    where
+        F: Future<Output = Result<T, ClientError>> + 'static,
+    {
         if self.request.get_untracked() {
-            self.message("Another action is still running", Tone::Warn);
+            self.message("Another action is still running", Tone::Muted);
             return;
         }
         self.error.set(String::new());
         self.request.set(true);
-        let token = self.session.get_untracked();
         spawn_local(async move {
             let result = future.await;
             self.request.set(false);
             match result {
-                Ok(_) => {
-                    if close && self.session.get_untracked() == token {
-                        self.back();
-                    }
-                    self.message(caption, Tone::Ok);
-                    self.refresh();
-                }
-                Err(e) => {
-                    self.error.set(e.to_string());
-                    self.message(&e.to_string(), Tone::Bad);
-                }
+                Ok(reply) => done(reply),
+                Err(e) => self.error.set(e.to_string()),
             }
         });
     }
@@ -383,6 +417,14 @@ impl AppState {
             drop(window().location().set_hash(tab.id()));
         }
         window().scroll_to_with_x_and_y(0., 0.);
+    }
+    fn filter(&'static self) {
+        if self.tab.get_untracked() == Tab::Fleet {
+            self.navigate(Tab::Queue);
+            request_animation_frame(focus_search);
+        } else {
+            focus_search();
+        }
     }
     fn reduce(&self, action: ReducerAction) {
         self.board.update(|b| {
@@ -508,19 +550,23 @@ fn register_shortcuts(a: App) {
             "Escape" if sheet => a.dismiss(),
             "Escape" if writing() => drop(html(document().active_element()).map(|el| el.blur())),
             _ if sheet || writing() => return,
-            "/" => drop(html(document().get_element_by_id("search")).map(|el| el.focus())),
-            "1" => a.navigate(Tab::Queue),
-            "2" => a.navigate(Tab::Events),
-            "3" => a.navigate(Tab::Lanes),
-            "4" => a.open_jobs(),
+            "/" => a.filter(),
+            "1" => a.navigate(Tab::Fleet),
+            "2" => a.navigate(Tab::Queue),
+            "3" => a.navigate(Tab::Events),
+            "4" => a.navigate(Tab::Lanes),
+            "5" => a.open_jobs(),
             _ => return,
         }
         e.prevent_default();
     });
 }
 
-fn search(a: App) -> impl IntoView {
-    view! {<input id="search" type="search" placeholder=move||match a.tab.get(){Tab::Queue=>"Filter issues, repos or labels",Tab::Lanes=>"Filter lanes, models or repos",Tab::Events=>"Search events, actors or payloads"} aria-label="Search" prop:value=move||a.query.get() on:input=move|e|a.query.set(event_target_value(&e))/>}
+fn focus_search() {
+    drop(html(document().get_element_by_id("search")).map(|el| el.focus()));
+}
+fn search(a: App, hint: &'static str) -> impl IntoView {
+    view! {<input id="search" type="search" placeholder=hint aria-label="Search" prop:value=move||a.query.get() on:input=move|e|a.query.set(event_target_value(&e))/>}
 }
 
 fn filters(a: App) -> impl IntoView {
@@ -544,25 +590,41 @@ fn hidden_repos(a: App) -> impl IntoView {
 fn readiness(a: App) -> impl IntoView {
     let gaps = Memo::new(move |_| {
         a.read(|s| {
-            s.setup
-                .as_ref()
-                .map_or(0, |v| fmt::ops::normalize_setup(Some(v), &s.issues).total)
+            s.setup.as_ref().map_or((0, false), |v| {
+                let setup = fmt::ops::normalize_setup(Some(v), &s.issues);
+                (setup.total, setup.required > 0)
+            })
         })
     });
-    let label = move || match gaps.get() {
+    let label = move || match gaps.get().0 {
         0 => "Setup".to_owned(),
         1 => "Setup · 1 gap".to_owned(),
         n => format!("Setup · {n} gaps"),
     };
-    view! {<button on:click=move|_|a.show(Sheet::Setup) class:warn=move||gaps.get().ne(&0) aria-label=label title=label>
+    view! {<button on:click=move|_|a.show(Sheet::Setup) class:bad=move||gaps.get().1 aria-label=label title=label>
       {icon(Icon::Setup)}
-      {move||(gaps.get()>0).then(||gaps.get())}
+      {move||(gaps.get().0>0).then(||gaps.get().0)}
     </button>}
 }
 
+fn scrolled(bar: TabBar) -> TabBar {
+    document().document_element().map_or(bar, |page| {
+        let furthest = page.scroll_height().saturating_sub(page.client_height());
+        bar.scrolled(page.scroll_top().into(), furthest.into())
+    })
+}
+
 fn navigation(a: App) -> impl IntoView {
+    let bar = RwSignal::new(TabBar::default());
+    listen(ev::scroll, move |_| {
+        let next = scrolled(bar.get_untracked());
+        if next != bar.get_untracked() {
+            bar.set(next);
+        }
+    });
     let item = move |tab: Tab| {
         let glyph = match tab {
+            Tab::Fleet => Icon::Fleet,
             Tab::Queue => Icon::Queue,
             Tab::Events => Icon::Events,
             Tab::Lanes => Icon::Lanes,
@@ -573,13 +635,13 @@ fn navigation(a: App) -> impl IntoView {
             move || a.navigate(tab),
         )
     };
-    view! {<header>
+    view! {<header class:under=move||bar.get().under_title>
         <h1>{move||a.tab.get().title()}</h1>
-        <nav class="tabs" aria-label="Primary">{Tab::ALL.into_iter().map(item).collect_view()}</nav>
+        <nav class="tabs" class:small=move||bar.get().small aria-label="Primary">{Tab::ALL.into_iter().map(item).collect_view()}</nav>
         <div class="tools">
             <button class="live" aria-label="Fleet status" title="Fleet status, limits and quotas" class:good=move||a.recent() on:click=move|_|a.show(Sheet::Limits)>{move||if a.recent(){"● Live"}else if a.board.with(|b|b.stale){"● Stale"}else{"● Connecting"}}</button>
             {move||{let n=a.board.with(|b|b.open_asks().len()); (n>0).then(||view!{
-                <button class="warn" aria-label=format!("{n} needs you") on:click=move|_|a.show(Sheet::Requests)>{icon(Icon::Alert)}{n}<span class="wide">"needs you"</span></button>
+                <button class="need" aria-label=format!("{n} needs you") on:click=move|_|a.show(Sheet::Requests)>{icon(Icon::Alert)}{n}<span class="wide">"needs you"</span></button>
             })}}
             <button on:click=move|_|a.refresh() aria-label="Refresh" title="Refresh" disabled=move||a.refreshing.get()>{icon(Icon::Refresh)}</button>
             {readiness(a)}<button aria-label="Settings" title="Settings" on:click=move|_|a.show(Sheet::Settings)>{icon(Icon::Settings)}</button>
@@ -601,17 +663,17 @@ pub fn app() -> impl IntoView {
     view! {
         {navigation(a)}
         <main>
-        {move||a.board.with(|b|b.last_error.clone()).map(|msg|view!{<div role="alert" class="warn">{msg}" "<button on:click=move|_|a.refresh()>"Retry"</button></div>})}
+        {move||a.board.with(|b|b.last_error.clone()).map(|msg|view!{<div role="alert">{msg}" "<button on:click=move|_|a.refresh()>"Retry"</button></div>})}
         {move||a.new_build.get().then(||view!{<button on:click=move|_|drop(window().location().reload())>"Update available · Reload"</button>})}
 
-        {move||a.board.with(|b|b.snapshot.status.is_none()&&b.last_error.is_none()).then(||empty("Loading fleet…"))}
-        {move||(a.tab.get()!=Tab::Queue).then(||view!{
-            <div class="searchbar">{filters(a)}{search(a)}
+        {move||(a.tab.get()!=Tab::Fleet&&a.board.with(|b|b.snapshot.status.is_none()&&b.last_error.is_none())).then(||empty("Loading fleet…"))}
+        {move||matches!(a.tab.get(),Tab::Events|Tab::Lanes).then(||view!{
+            <div class="searchbar">{filters(a)}{search(a,if a.tab.get()==Tab::Lanes{"Filter lanes, models or repos"}else{"Search events, actors or payloads"})}
                 {(a.tab.get()==Tab::Lanes).then(||view!{<button on:click=move|_|ops::drive(a)>"Drive now"</button>})}
             </div>
             {hidden_repos(a)}
         })}
-        {move||match a.tab.get(){Tab::Queue=>queue::page(a).into_any(),Tab::Events=>events::page(a).into_any(),Tab::Lanes=>lanes::page(a).into_any()}}
+        {move||match a.tab.get(){Tab::Fleet=>fleet_page::page(a).into_any(),Tab::Queue=>queue::page(a).into_any(),Tab::Events=>events::page(a).into_any(),Tab::Lanes=>lanes::page(a).into_any()}}
         </main>
         {sheets::container(a)}
         {asks::gallery(a)}

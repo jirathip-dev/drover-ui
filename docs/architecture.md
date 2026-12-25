@@ -13,7 +13,8 @@ explicit, and old requests cannot silently replace the active sheet.
   wasm-bindgen, optimizes `dist/drover_web_bg.wasm` with Binaryen, then fingerprints the inputs and artifacts.
   See [Contributing](../CONTRIBUTING.md) for the toolchain. Drover serves `dist/` directly.
 - `dist/board.css` is the stylesheet. Its generated block and native colors come from `design/ui.json`.
-  Keep browser tabs compact on wide layouts and reachable from the bottom on phones.
+  Shadows and corner sizes come from there too. [The shared look](../crates/drover-presentation/src/look.rs) decides
+  when the floating tab bar shrinks.
 - `dist/manifest.webmanifest` and PNG icons support [installation](pwa.md). Drover provides the service worker.
 - `scripts/check-ui.mjs` checks asset integrity, module syntax, forbidden rendering paths and token parity.
   The [parity checklist](parity.md) covers behavior and screenshots.
@@ -25,17 +26,18 @@ explicit, and old requests cannot silently replace the active sheet.
 | `crates/drover-protocol` | Wire models, SSE parser, run binding and deterministic `BoardState` reducer. No transport dependencies, so every other crate can build on it early. |
 | `crates/drover-presentation` | Formatting and view rules shared by Leptos, GPUI and SwiftUI. Builds in parallel with `drover-client`; import it directly, never through the client. |
 | `crates/drover-client` | Pure-Rust typed HTTP/SSE client for `/api/v1/*`, reconnecting stream loop, and atomic offline `SnapshotCache`. Re-exports `drover-protocol`. Uses Apple `native-tls` on macOS/iOS and plain HTTP on Linux CI. |
-| `crates/drover-desktop` | GPUI macOS app. One `DroverApp` entity owns the stream and outlives its window, so the main window and the menu bar popover share the same state. `src/model/menubar.rs` holds the badge, popover and toggle rules; `src/ui/menubar.rs` draws them. |
+| `crates/drover-desktop` | GPUI macOS app. One `DroverApp` entity owns the stream and outlives its window, so the main window and the menu bar popover share the same state. `src/model/menubar.rs` holds the badge, panel, command and toggle rules; `src/ui/menubar.rs` draws them. |
 | `crates/drover-ffi` | Thin UniFFI `0.33.0` bridge exposing typed `DroverFfiClient` state, write actions, `SseDecoder`, and async `BoardListener` callbacks to Swift 6. |
 | `scripts/build-apple-ffi.sh` | Builds `DroverFFIRust.xcframework` and generates `drover_ffi.swift` bindings via `uniffi-bindgen`. |
 | `apple/DroverFFI` | Swift 6 package wrapping `DroverFFIRust.xcframework` and `drover_ffi.swift` with Swift Testing smoke tests. |
 | `apple/Sources/DroverUI` | Thin `@Observable` SwiftUI (Liquid Glass) iPhone, iPad, and macOS views over `DroverFFI` covering the board tabs and sheets (Queue + `done 24h`, Events + inline PR diffs, Lanes + live logs, Queue’s Jobs sheet with scheduled/ratchet job rows, metrics, run times, individual job execution, and Setup gaps, instant Ask cards, Limits & usage `5h`/`7d` meters, System, Light and Dark, Keychain credentials, and `UserNotifications`). |
-| `apple/App/DroverWidgets` | iOS widget extension: Home and Lock Screen widgets and the fleet Live Activity. It draws the App Group snapshot Rust wrote, or the counters a push delivered, and never contacts the server. |
+| `apple/App/DroverWidgets` | iOS widget extension: Home and Lock Screen widgets and the fleet Live Activity. It draws the App Group snapshot Rust wrote and the still pets the app saved beside it, with the counters a push delivered, and never contacts the server. |
 | `apple/App/Drover.xcodeproj` | Universal iPhone, iPad, and macOS app target, the iOS widget extension, plus `scripts/testflight.sh` and `.github/workflows/testflight.yml`. |
 
 On iOS, `PushDelegate` hands Apple's tokens to `PushCoordinator`, which registers them through Rust after pairing,
 on each reconnect and when a token changes. Drover sends the pushes. While the app is closed, a Live Activity keeps
-updating but Home and Lock Screen widgets keep their last numbers, marked as old after 30 minutes.
+updating its numbers, but its pets and the Home and Lock Screen widgets stay as the app last saved them. They always show
+their age, in red after 30 minutes.
 
 With push on, Drover alerts for asks that arrive while the app is off screen. The board records those quietly when it
 returns, and announces new asks itself again once it has loaded.

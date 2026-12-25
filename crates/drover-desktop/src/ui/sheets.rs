@@ -1,18 +1,21 @@
 mod inspect;
 mod issue;
+mod pets;
 
 use std::sync::Arc;
 
 use drover_client::RepoStatus;
 use drover_client::icons::Icon;
+use drover_presentation::pet_settings as words;
 use drover_presentation::repos::RepoFilter;
-use drover_presentation::{fleet, machines};
+use drover_presentation::{fleet, look, machines};
 use gpui::prelude::*;
 use gpui::{AnyElement, Div, Image, ImageFormat, Stateful, div, img, px};
 
 use crate::model::controller::{ActiveSheet, InputTarget, LightboxState, SettingsSheetState, ToastPlace};
 use crate::model::fmt::ops::{NormalizedGap, NormalizedSetup, SetupFilter};
 use crate::model::fmt::{Tone, fmt_age};
+use crate::model::pets::PetsSheetState;
 use crate::model::theme::SchemeId;
 use crate::model::updater::{AvailableUpdate, BuildInfo, UpdateState};
 
@@ -51,7 +54,7 @@ impl Ui<'_> {
             .max_w_full()
             .occlude()
             .p(px(18.))
-            .rounded(px(12.))
+            .rounded(px(f32::from(look::CARD_RADIUS)))
             .bg(hsla(self.p.bg))
             .child(self.bold("Discard unsaved changes?", 15.))
             .child(choices);
@@ -89,6 +92,8 @@ impl Ui<'_> {
                 (Icon::Jobs, format!("Job · {repo}/{job}"), self.job_sheet(repo, job))
             }
             ActiveSheet::Settings(st) => (Icon::Settings, "Settings".into(), self.settings_sheet(st)),
+            ActiveSheet::Pets(st) => (Icon::Settings, words::TITLE.into(), self.pets_sheet(st)),
+            ActiveSheet::AddPet(st) => (Icon::Settings, words::ADD.into(), self.add_pet_sheet(st)),
         }
     }
 
@@ -101,15 +106,17 @@ impl Ui<'_> {
         let close_label = if nested { "‹ Back" } else { "Close  ⎋" };
         let header = between(8.0)
             .w_full()
-            .pad(14., 10.)
-            .bg(hsla(self.p.card))
+            .pad(16., 10.)
+            .bg(hsla(self.p.bg))
             .rule(self.p.line)
             .child(
                 row(8.)
                     .child(self.icon(icon, Tone::Muted, 16.))
                     .child(self.bold(title, 15.0)),
             )
-            .child(self.btn("sheet-close", close_label, Tone::Muted, |app, _| app.ui.dismiss()));
+            .child(self.flat("sheet-close", close_label, Tone::Muted, |app, _| {
+                app.ui.dismiss();
+            }));
         let content = div()
             .id(("sheet-scroll", self.s.sheet_id))
             .flex_1()
@@ -123,7 +130,7 @@ impl Ui<'_> {
             .when(log, |s| s.h(px(730.)))
             .max_w_full()
             .max_h_full()
-            .rounded(px(8.0))
+            .rounded(px(f32::from(look::CARD_RADIUS)))
             .bg(hsla(self.p.bg))
             .border_1()
             .border_color(hsla(self.p.edge))
@@ -153,13 +160,15 @@ impl Ui<'_> {
             false => "Idle",
         };
         let several = [RepoFilter::Active, RepoFilter::All].map(|choice| self.repo_group(choice));
-        let stack = col(4.).child(self.sheet_search("Find repository")).children(several);
+        let stack = col(4.)
+            .child(self.sheet_search("Find repository"))
+            .children(self.soft(several));
         ["Active", "Idle", "Paused"].into_iter().fold(stack, |stack, label| {
             let repos = self.s.known_repos().iter();
             let repos = repos.filter(|r| group(r) == label && r.name.to_lowercase().contains(&query));
-            let mut rows = repos.map(|repo| self.repo_choice(repo)).peekable();
-            let heading = rows.peek().map(|_| self.heading(label, Tone::Muted));
-            stack.children(heading).children(rows)
+            let card = self.soft(repos.map(|repo| self.repo_choice(repo)));
+            let heading = card.as_ref().map(|_| self.heading(label, Tone::Muted));
+            stack.children(heading).children(card)
         })
     }
 
@@ -186,13 +195,13 @@ impl Ui<'_> {
         let (label, tone) = if paused {
             ("Resume", Tone::Ok)
         } else {
-            ("Pause", Tone::Warn)
+            ("Pause", Tone::Accent)
         };
         let host = machines::repo_host(&r.provider);
         let title = row(6.0)
             .child(self.bold(name.clone(), 13.0))
             .children(host.map(|on| self.badge(format!("repo-host-{name}"), on.icon, on.label, on.spoken)))
-            .children(paused.then(|| self.pill("paused", Tone::Warn)))
+            .children(paused.then(|| self.pill("paused", Tone::Muted)))
             .children(self.tick(self.s.selected_repo() == Some(name.as_str())));
         self.list_row(format!("repo-item-{name}"))
             .on_click(self.on(move |app, _| {
@@ -236,7 +245,7 @@ impl Ui<'_> {
                 SetupFilter::Required => gap.required,
                 SetupFilter::Tool => gap.scope == "tool",
             });
-            let heading = || self.heading(format!("{repo} ({})", gaps.len()), Tone::Warn);
+            let heading = || self.heading(format!("{repo} ({})", gaps.len()), Tone::Muted);
             stack
                 .children((!gaps.is_empty()).then(heading))
                 .children(gaps.iter().map(|gap| self.gap_card(gap)))
@@ -252,7 +261,7 @@ impl Ui<'_> {
             setup.total, setup.required, setup.optional, setup.scanned_repos
         );
         let label = if busy { "refreshing…" } else { "refresh" };
-        let refresh = self.toggle("setup-refresh", label, Tone::Cyan, [false, busy], |app, _| {
+        let refresh = self.toggle("setup-refresh", label, Tone::Accent, [false, busy], |app, _| {
             let sheet_id = app.ui.current_sheet_id();
             if let Some(ActiveSheet::Setup { busy, .. }) = &mut app.ui.sheet
                 && !std::mem::replace(busy, true)
@@ -264,19 +273,19 @@ impl Ui<'_> {
     }
 
     fn gap_card(self, gap: &NormalizedGap) -> Div {
-        let tone = if gap.required { Tone::Warn } else { Tone::Muted };
+        let tone = if gap.required { Tone::Bad } else { Tone::Muted };
         let issue = gap.linked_issue.as_ref().map(|(repo, n)| {
             self.issue_link(
                 format!("gap-iss-{}-{n}", gap.id),
                 format!("{repo}#{n}"),
-                Tone::Cyan,
+                Tone::Accent,
                 repo,
                 *n,
             )
         });
         let top = wrap_row(6.0)
             .child(self.pill(gap.status, tone))
-            .children((!gap.feature.is_empty()).then(|| self.pill(gap.feature.clone(), Tone::Purple)))
+            .children((!gap.feature.is_empty()).then(|| self.pill(gap.feature.clone(), Tone::Muted)))
             .child(self.fg(gap.gap.clone(), 12.0))
             .children(issue);
         self.card(4., None)
@@ -315,7 +324,9 @@ impl Ui<'_> {
                 InputTarget::SettingsActor,
             ))
             .children(st.error.as_ref().map(|err| self.failed(err, 11.0)))
-            .child(self.btn("set-save", "connect & save", Tone::Ok, |app, _| app.submit_settings()))
+            .child(self.btn("set-save", "connect & save", Tone::Ok, |app, cx| {
+                app.submit_settings(cx);
+            }))
     }
 
     fn token_settings(self, st: &SettingsSheetState) -> Div {
@@ -330,7 +341,7 @@ impl Ui<'_> {
         let (label, tone) = if st.clear_token {
             ("keep token", Tone::Muted)
         } else {
-            ("clear token", Tone::Warn)
+            ("clear token", Tone::Accent)
         };
         let field = self.field("set-token", &st.token, placeholder, InputTarget::SettingsToken);
         row(6.0).child(div().flex_1().child(field)).children(clearable.then(|| {
@@ -344,11 +355,22 @@ impl Ui<'_> {
 
     fn settings_links(self) -> Div {
         let gaps = format!("setup · {} gaps →", self.s.setup_gaps().total);
+        let pets = self.snap().pets.is_some().then(|| {
+            self.btn(
+                "set-open-pets",
+                format!("{} →", words::TITLE),
+                Tone::Accent,
+                |app, _| {
+                    app.ui.open_sheet(ActiveSheet::Pets(PetsSheetState::default()));
+                },
+            )
+        });
         wrap_row(8.0)
-            .child(self.btn("set-open-limits", "Limits & usage →", Tone::Cyan, |app, _| {
+            .children(pets)
+            .child(self.btn("set-open-limits", "Limits & usage →", Tone::Accent, |app, _| {
                 app.ui.open_sheet(ActiveSheet::limits());
             }))
-            .child(self.btn("set-open-setup", gaps, Tone::Warn, |app, _| {
+            .child(self.btn("set-open-setup", gaps, Tone::Accent, |app, _| {
                 app.ui.open_sheet(ActiveSheet::setup());
             }))
     }
@@ -396,7 +418,7 @@ impl Ui<'_> {
 
     fn update_status(self) -> Div {
         let check =
-            |id: &'static str, label: &'static str| self.btn(id, label, Tone::Cyan, |app, _| app.check_for_updates());
+            |id: &'static str, label: &'static str| self.btn(id, label, Tone::Accent, |app, _| app.check_for_updates());
         let note = |msg: String, tone| between(8.0).child(self.toned(msg, 11.0, tone));
         match &self.s.update {
             UpdateState::Idle => note("checks GitHub Releases (jirathip-dev/drover-ui)".into(), Tone::Muted)
@@ -407,7 +429,9 @@ impl Ui<'_> {
                 note(format!("✓ up to date{tag}"), Tone::Ok).child(check("upd-recheck", "check again"))
             }
             UpdateState::Available(update) => self.available_update(update),
-            UpdateState::Installing { tag, stage } => note(format!("updating to {tag}: {}", stage.label()), Tone::Warn),
+            UpdateState::Installing { tag, stage } => {
+                note(format!("updating to {tag}: {}", stage.label()), Tone::Muted)
+            }
             UpdateState::Restarting { tag } => note(format!("✓ installed {tag}, relaunching…"), Tone::Ok),
             UpdateState::Error(msg) => col(6.0).child(self.failed(msg, 11.0)).child(
                 div()
@@ -444,7 +468,7 @@ impl Ui<'_> {
             .child(step("lb-next", "→", 1))
             .child(self.btn("lb-close", "close", Tone::Muted, |app, _| app.ui.lightbox = None));
         let frame = self
-            .card(10., Some(Tone::Cyan))
+            .card(10., None)
             .occlude()
             .w(px(760.0))
             .max_w_full()
@@ -473,7 +497,7 @@ impl Ui<'_> {
     }
 }
 
-fn image_format(bytes: &[u8], name: &str) -> ImageFormat {
+pub(super) fn image_format(bytes: &[u8], name: &str) -> ImageFormat {
     match bytes {
         [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => ImageFormat::Png,
         [0xff, 0xd8, 0xff, ..] => ImageFormat::Jpeg,

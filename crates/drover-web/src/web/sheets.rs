@@ -1,9 +1,10 @@
 use super::{
     App, BTreeMap, BoardSnapshot, ForgeItem, Icon, Sheet, alerts, api, asks, badge, captioned, clipboard, confirm,
-    contains, empty, events, fleet, fmt, forge_url, html, icon, lanes, link, machines, model, opens, ops, pressed,
-    queue, rich, rows_or, save, section, spawn_local, toast, tone,
+    contains, empty, events, fleet, fmt, forge_url, html, icon, lanes, link, machines, model, opens, ops, pets_page,
+    pressed, queue, rich, rows_or, save, section, soft, spawn_local, toast, tone,
 };
 use drover_client::{HostIssue, IssueCreateRequest, IssueStage, QueueAddRequest, QueueEntry};
+use drover_presentation::pet_settings as words;
 use drover_presentation::repos::RepoFilter;
 use leptos::prelude::*;
 mod issue;
@@ -12,6 +13,8 @@ fn body(a: App, route: Sheet) -> (String, AnyView) {
         Sheet::Repos => ("Repositories".into(), repositories(a)),
         Sheet::View => ("View options".into(), queue::options(a)),
         Sheet::Settings => ("Settings".to_owned(), settings(a)),
+        Sheet::Pets => (words::TITLE.to_owned(), pets_page::page(a)),
+        Sheet::AddPet => (words::ADD.to_owned(), pets_page::adding(a)),
         Sheet::Setup => ("Setup and readiness".to_owned(), {
             let query = RwSignal::new(String::new());
             view! {{filter(query,"Filter gaps")}{move||a.read(|s|ops::setup(a,s,&query.get()))}}.into_any()
@@ -109,6 +112,7 @@ fn settings(a: App) -> AnyView {
             a.snooze_minutes.set(minutes);save("snooze-mins",&minutes.to_string());
         }>{[5,15,30,60,120,240,480,1440].map(|n|view!{<option value=n>{n}" minutes"</option>}).collect_view()}</select></label>
         <button on:click=move|_|asks::snooze(a,BTreeMap::clear)>"Clear snoozes"</button>
+        {pets_page::entry(a)}
         <h3>"Fleet"</h3>
         <div class="actions">{opens(a,Sheet::Limits,"Limits and quotas")}{opens(a,Sheet::Setup,"Setup and readiness")}</div>
         <h3>"Shortcuts"</h3>
@@ -193,7 +197,7 @@ fn backlog(a: App) -> AnyView {
                     view!{<div class="split"><div class="grow">{queue::issue_button(a,&name,n,&i.title,&i.labels)}</div>
                     <button disabled=move||a.request.get() on:click=move|_|enqueue(a,r.clone(),n,false,spike.get_untracked())>{move||if spike.get(){"Queue spike"}else{"Queue"}}</button></div>}.into_any()
                 }).collect();
-                rows_or(rows,"No matching unqueued issues")
+                rows_or(soft(rows).into_iter().collect(),"No matching unqueued issues")
             }),
         })}
     }.into_any()

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use drover_client::{AccountInfo, AccountSummary, EventRecord, JobInfo, LaneInfo, StatusSnapshot, UsageWindow};
-use drover_presentation::board::event_tone;
+use drover_presentation::signal;
 use drover_presentation::{fleet, machines};
 use gpui::prelude::*;
 use gpui::{Div, Stateful, div, px};
@@ -77,7 +77,7 @@ impl Ui<'_> {
             .child(self.bold(acct.name.clone(), 12.0))
             .children(active.then(|| self.pill("active", Tone::Ok)))
             .children((acct.runs > 0).then(|| self.pill(format!("{} runs", acct.runs), Tone::Muted)))
-            .children(acct.ending.then(|| self.pill("ending", Tone::Warn)))
+            .children(acct.ending.then(|| self.pill("ending", Tone::Muted)))
             .children(limited.map(|rest| self.pill(rest, Tone::Bad)));
         col(4.0)
             .child(header)
@@ -100,7 +100,7 @@ impl Ui<'_> {
             between(8.0).child(self.fg(label, 11.0)).child(self.lane_link(
                 format!("heavy-lane-{idx}"),
                 "tail".into(),
-                Tone::Cyan,
+                Tone::Accent,
                 &h.lane,
             ))
         });
@@ -156,18 +156,25 @@ impl Ui<'_> {
     }
 
     fn event_actions(self, ev: &EventRecord) -> Div {
+        let mark = signal::event(ev);
         let issue = ev
             .issue
             .map(|n| self.issue_link("ev-open-iss".into(), format!("issue #{n}"), Tone::Ok, &ev.repo, n));
         let sha = event_sha(ev).map(|sha| {
             let label = format!("copy {}", sha.chars().take(8).collect::<String>());
-            self.copy_as("ev-copy-sha", label, Tone::Cyan, sha, format!("copied {sha}"))
+            self.copy_as("ev-copy-sha", label, Tone::Accent, sha, format!("copied {sha}"))
         });
         let lane = event_lane_name(ev)
-            .map(|lane| self.lane_link("ev-jump-lane".into(), format!("lane: {lane}"), Tone::Purple, lane));
+            .map(|lane| self.lane_link("ev-jump-lane".into(), format!("lane: {lane}"), Tone::Accent, lane));
         wrap_row(6.0)
-            .child(self.pill(ev.kind.replace('-', " "), event_tone(&ev.kind)))
-            .child(self.pill(ev.repo.clone(), Tone::Cyan))
+            .child(
+                row(5.0)
+                    .child(self.icon(mark.icon, mark.tone, 16.))
+                    .child(self.pill(mark.label, mark.tone)),
+            )
+            .child(self.muted(ev.kind.clone(), 11.0))
+            .child(self.pill(ev.repo.clone(), Tone::Muted))
+            .children((!ev.actor.is_empty()).then(|| self.muted(format!("by {}", ev.actor), 11.0)))
             .child(self.muted(format!("#{} · {}", ev.seq, fmt_age(ev.ts, self.now)), 11.0))
             .children(issue)
             .children(sha)
@@ -220,7 +227,7 @@ impl Ui<'_> {
         };
         let open = state.diff_expanded;
         let label = if open { "hide diff" } else { "show unified diff" };
-        let toggle = self.toggle("ev-diff-toggle", label, Tone::Cyan, [open, false], move |app, _| {
+        let toggle = self.toggle("ev-diff-toggle", label, Tone::Accent, [open, false], move |app, _| {
             let sheet_id = app.ui.sheet_id;
             if let Some(ActiveSheet::Event(state)) = &mut app.ui.sheet {
                 state.diff_expanded ^= true;
@@ -238,7 +245,7 @@ impl Ui<'_> {
             _ => self.muted("empty diff", 11.0),
         };
         col(6.0)
-            .child(self.heading(format!("PR #{number}"), Tone::Purple))
+            .child(self.heading(format!("PR #{number}"), Tone::Muted))
             .child(summary.unwrap_or_else(div))
             .child(toggle)
             .children(open.then(diff))
@@ -250,7 +257,7 @@ impl Ui<'_> {
             || self.bold(state.name.clone(), 14.),
             |lane| {
                 let item = fleet::lane_row(self.snap(), lane, self.app.fresh());
-                self.lane_summary(lane, &item, true).flex_shrink_0()
+                self.lane_summary(lane, &item).flex_shrink_0()
             },
         );
         col(10.)
@@ -287,7 +294,7 @@ impl Ui<'_> {
                 }
             })
         };
-        let stop = row(6.0).child(control("lt-stop", "Stop gracefully", Tone::Warn, false));
+        let stop = row(6.0).child(control("lt-stop", "Stop gracefully", Tone::Accent, false));
         if state.kill_confirm {
             stop.child(control("lt-kill-yes", "confirm kill", Tone::Bad, true))
                 .child(confirm("lt-kill-no", "cancel", Tone::Muted, false))
@@ -306,10 +313,10 @@ impl Ui<'_> {
         let lane = eff
             .active_lane
             .as_deref()
-            .map(|lane| self.lane_link("jd-lane".into(), format!("lane: {lane}"), Tone::Cyan, lane));
+            .map(|lane| self.lane_link("jd-lane".into(), format!("lane: {lane}"), Tone::Accent, lane));
         let issue = job_open_issue(job).map(|issue| {
             let n = issue.number;
-            self.issue_link("jd-issue".into(), format!("open issue #{n}"), Tone::Warn, repo, n)
+            self.issue_link("jd-issue".into(), format!("open issue #{n}"), Tone::Accent, repo, n)
         });
         let actions = wrap_row(6.0)
             .child(self.pill(eff.status, eff.tone))
@@ -323,13 +330,13 @@ impl Ui<'_> {
         let recent = job_events_for(&self.snap().events, repo, name);
         let runs = recent.iter().take(10).map(|ev| self.job_run_row(ev));
         self.job_output(stack, job)
-            .children((!job.metrics.is_empty()).then(|| self.heading("Ratchet metrics", Tone::Purple)))
+            .children((!job.metrics.is_empty()).then(|| self.heading("Ratchet metrics", Tone::Muted)))
             .children((!job.metrics.is_empty()).then(|| self.job_metrics(job)))
             .child(self.heading(format!("Recent runs ({})", recent.len()), Tone::Muted))
             .child(if recent.is_empty() {
                 self.empty("no recent run events loaded")
             } else {
-                col(0.0).children(runs)
+                col(0.0).children(self.soft(runs))
             })
     }
 
@@ -352,7 +359,7 @@ impl Ui<'_> {
         let tail = text(&job.last_tail);
         stack
             .children(text(&job.error).map(|err| self.toned(err, 13., Tone::Bad)))
-            .children(text(&job.skip_reason).map(|why| self.toned(why, 13., Tone::Warn)))
+            .children(text(&job.skip_reason).map(|why| self.toned(why, 13., Tone::Muted)))
             .children(summary.map(|summary| self.rich_text("job-summary", summary)))
             .children(tail.as_ref().map(|tail| {
                 between(6.)

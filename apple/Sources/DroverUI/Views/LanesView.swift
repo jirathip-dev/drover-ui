@@ -25,8 +25,11 @@ struct LanesView: View {
             }
             .padding(.bottom, 28)
         }
+        .scrollEdgeEffectStyle(.soft, for: .all)
+        .modifier(RowSwipePage())
         .background(Backdrop())
         .refreshable { await model.refresh() }
+        .pets(model.lanePictures, from: model)
     }
 
     @ViewBuilder private var laneSections: some View {
@@ -45,12 +48,13 @@ struct LanesView: View {
                 if let rows = groups[key] {
                     Text("\(key.prefix(1).uppercased())\(key.dropFirst()) · \(rows.count)")
                         .font(.subheadline.weight(.medium)).foregroundStyle(look.palette.mute)
-                        .padding(.horizontal, Metrics.sheet)
+                        .padding(.horizontal, Metrics.sheet + 14).padding(.top, 6)
                         .accessibilityAddTraits(.isHeader)
-                    ForEach(rows) { lane in
-                        LaneRowCard(lane: lane, model: model)
-                            .padding(.horizontal, Metrics.sheet)
+                    LazyVStack(spacing: 0) {
+                        ForEach(rows) { LaneRowCard(lane: $0, model: model, last: $0.id == rows.last?.id) }
                     }
+                    .softCard(look)
+                    .padding(.horizontal, Metrics.sheet)
                 }
             }
         }
@@ -61,17 +65,21 @@ struct LaneRowCard: View {
     @Environment(\.look) private var look
     let lane: FfiLaneInfo
     let model: BoardModel
+    var last = false
     @State private var confirmKill = false
 
     var body: some View {
+        let actions = model.actions(for: lane)
         Button { model.selectedLane = lane } label: {
             LaneHeading(lane: lane, model: model)
-                .padding(.bottom, Metrics.row)
-                .overlay(alignment: .bottom) { RowRule() }
+                .padding(.vertical, Metrics.row)
+                .overlay(alignment: .bottom) { if !last { RowRule() } }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(RowSwipe(actions: actions, model: model))
         .contextMenu {
+            RowActionButtons(actions: actions, model: model)
             Button("View Activity", systemImage: "terminal") { model.selectedLane = lane }
             if lane.isLive {
                 Group {
@@ -100,21 +108,22 @@ struct LaneHeading: View {
     var expanded = false
     private var row: FfiLaneRow? { model.presentation(for: lane) }
 
-    private func fields(_ row: FfiLaneRow, compact: Bool) -> some View {
+    @ViewBuilder private func fields(_ row: FfiLaneRow, compact: Bool) -> some View {
         let items = row.details.filter { field in
             expanded || (!field.detailOnly
                 && (!compact || field.spoken != nil || field.icon != nil || field.tone != .muted))
         }
-        return ForEach(Array(items.enumerated()), id: \.offset) { _, field in
+        if !expanded { StateWord(signal: row.signal).layoutPriority(1) }
+        ForEach(Array(items.enumerated()), id: \.offset) { _, field in
             Group {
                 if let spoken = field.spoken {
                     PlaceBadge(icon: field.icon, label: field.label, spoken: spoken)
                 } else {
                     HStack(spacing: 3) {
-                        if let icon = field.icon {
+                        if let icon = field.icon, expanded || !field.agent {
                             Image(systemName: icon.symbol).accessibilityHidden(true)
                         }
-                        Text(verbatim: field.label).monospacedDigit()
+                        Text(verbatim: text(of: field)).monospacedDigit()
                     }
                 }
             }
@@ -123,19 +132,40 @@ struct LaneHeading: View {
         }
     }
 
+    private func text(of field: FfiLaneField) -> String {
+        expanded ? field.full ?? field.label : field.label
+    }
+
+    private var signal: FfiSignal {
+        row?.signal ?? FfiSignal(icon: .dot, tone: .muted, label: lane.state, word: lane.state)
+    }
+
     private var tint: Color {
         if let row, row.moving { return row.phase.tone.color(look.palette) }
         return (row?.tone ?? (lane.isLive ? .ok : .muted)).color(look.palette)
     }
 
+    private var age: String {
+        lane.since.map { Formatting.relativeAge(from: $0, now: model.referenceNow) } ?? ""
+    }
+
     var body: some View {
+        HStack(spacing: Metrics.inline) {
+            if !expanded { RowPet(model: model, pet: model.pet(for: lane)) }
+            content
+        }
+        .multilineTextAlignment(.leading)
+    }
+
+    private var content: some View {
         HStack(alignment: .top, spacing: Metrics.inline) {
-            WorkSignal(model: model, moving: row?.moving == true, style: row?.phase)
-                .foregroundStyle(tint).frame(width: 14, height: 21)
+            if expanded {
+                WorkSignal(model: model, moving: row?.moving == true, style: row?.phase)
+                    .foregroundStyle(tint).frame(width: 14, height: 21)
+            }
             VStack(alignment: .leading, spacing: 6) {
-                RowTitle(title: row?.title ?? lane.name, state: row?.moving == true && !expanded ? "" : row?.state ?? lane.state, tone: tint,
-                         age: lane.since.map { Formatting.relativeAge(from: $0, now: model.referenceNow) } ?? "",
-                         expanded: expanded, reference: row?.reference ?? "")
+                RowTitle(title: row?.title ?? lane.name, state: expanded ? row?.state ?? lane.state : "", tone: tint,
+                         age: expanded ? age : "", expanded: expanded, reference: row?.reference ?? "")
                 if let row {
                     if !expanded && sizeClass == .compact && !typeSize.isAccessibilitySize {
                         HStack(spacing: Metrics.inline) { fields(row, compact: true) }
@@ -145,16 +175,18 @@ struct LaneHeading: View {
                     }
                     if let reason = row.reason {
                         Label(reason, systemImage: "exclamationmark.circle")
-                            .foregroundStyle(look.palette.amber).font(.footnote)
+                            .foregroundStyle(row.tone.color(look.palette)).font(.footnote)
                             .lineLimit(expanded ? nil : 1)
                     }
                 } else {
                     // Offline previews predate presentation records.
-                    Text([lane.role, lane.account, lane.model, lane.effort].compactMap { $0 }.joined(separator: " · "))
+                    Text([expanded ? nil : lane.state, lane.role, lane.account, laneModel(lane: lane).map(text(of:)), lane.effort].compactMap { $0 }.joined(separator: " · "))
                         .font(.footnote).foregroundStyle(look.palette.mute)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
+            if !expanded {
+                StateEnd(model: model, signal: signal, phase: row?.moving == true ? row?.phase : nil, age: age)
+            }
         }
-        .multilineTextAlignment(.leading)
     }
 }

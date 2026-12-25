@@ -39,7 +39,19 @@ Matches the Web UI's `refresh()` behavior: `/setup` and `/jobs` never fail the r
 refresh. `404`/`405`/`501` degrades softly to `None` with no error, while transient failures
 (`5xx`, timeout, network) record `setup_error`/`jobs_error` so `crate::BoardState::reduce`
 preserves any previously loaded `setup`/`jobs` while still updating status, queue, lanes, asks,
-and events.
+and events. `/needs-you` and `/pets` follow the same rule.
+
+**`pet_sheet`**
+
+Reads a pet picture from the path that the server gave in `GET /api/v1/pets`. Only `/api/v1/pets/<id>/sheet`, with an
+optional query, is fetched, so a server cannot send the client to another address. A picture over 16 MiB is refused.
+
+**`add_pet`**
+
+Drover adds a pet with the same call that fetches or checks it, and has no call to look at one first. So a link is in
+Drover before the app can show it, and a client that does not keep it must call `remove_pet`. When the connection is lost,
+Drover may still have added the pet, and the error says so. For a file whose id is known and was not in `known`, the pet
+list is read once more, and a pet with that id counts as added.
 
 ## [`crates/drover-client/src/http_native.rs`](../crates/drover-client/src/http_native.rs)
 
@@ -70,12 +82,23 @@ cannot match it to a board alert and always shows it, even if the board then ale
 
 **`FleetSnapshot`**
 
-The file widgets read from the App Group. It holds numbers, fixed labels and `drover://` links; repo names, issue
-titles and questions never enter it. Writes replace the file atomically and are serialized within the process.
+The file widgets read from the App Group. It holds numbers, pets with the icon of their stage, and a `drover://` link;
+repo names, issue titles and questions never enter it. Writes replace the file atomically and are serialized within the
+process.
 
 - A cached board never replaces a newer file. An unchanged board rewrites the file at most once a minute.
-- `disk_free_gb` is `0` when unknown. Drover's REST API has no free-disk field, so the value comes from a recent
-  `disk-warning` event or a Live Activity push, and expires after an hour.
+- `needs` is the one amber number: the open questions that are not quiet, plus what else the Fleet screen lists. A
+  question is quiet only when its repo is paused or a listed mirror item covers it. One that `/needs-you` could not
+  tell us about still counts and keeps its link.
+- A push says how many questions are open, not which ones closed. `pushed` takes the closed ones as the quiet ones
+  first, so `needs` can stay too high until the next board but does not hide a waiting question. One limit remains:
+  with the app closed nothing saves the pushes in between, so when a quiet question closes and a new one opens the
+  total looks unchanged and the new question is not counted until the next board.
+- `lanes` holds at most `FLEET_PETS` lanes, the ones that need you first. A push brings newer numbers but no lanes
+  and no needs other than questions. `keeps_board` says whether any of those are shown. `shown_at` then gives the older
+  of the two times, and the widget and the Live Activity show their age from it.
+- `keep_picture` keeps one small still picture for each pet and stage in `pets/` beside the file. It refuses a picture
+  over `FLEET_PICTURE_BYTES` and drops the ones no saved lane uses. A widget never opens a whole pet picture.
 - `alerts` counts recovering and rate-limited repos, or the count a push delivered in the last 15 minutes if higher.
 
 ## [`crates/drover-client/src/error.rs`](../crates/drover-client/src/error.rs)
@@ -181,6 +204,13 @@ One load of older events, without the network calls, so every client pages the s
 
 Only `More` loads without a tap. The page limit, an error and the end of history wait for the reader.
 
+## Model of a lane
+
+`fleet::model_field` picks the text for every provider. An id with a digit is shown as it is. Otherwise the server's
+`model_name` is shown, or the id when there is none. A lane without an id shows no model, also when it has a name.
+`LaneField::full` holds both texts when they differ, for lane detail, tooltips and the filter. No client may name a
+provider or a model, or build a name from an id.
+
 ## [`crates/drover-presentation/src/machines.rs`](../crates/drover-presentation/src/machines.rs)
 
 **`Badge`**
@@ -193,6 +223,44 @@ label or count, and no client guesses a name.
 
 A running check wins over the issue's lane. Both are read from the queue and lane lists first, then from the status
 feed, because Drover adds `check` and `runs_on` to `GET /api/v1/status`.
+
+## [`crates/drover-presentation/src/overview.rs`](../crates/drover-presentation/src/overview.rs)
+
+**`Overview`**
+
+The Fleet screen. `items` comes from `GET /api/v1/needs-you`. A server without it gives `None`, and then open asks of
+repos that are not paused take its place. A lane that waits for approval is always an item. At most 24 cells show. When
+there are more lanes, 23 pets show and `more` counts the rest, and lanes that need you keep their pets.
+
+**`Overview::headline`**
+
+"All good" needs a live board, no items and no source that could not be read. Old data says "Out of date" or "Offline"
+with the time of the last update.
+
+## [`crates/drover-presentation/src/pets.rs`](../crates/drover-presentation/src/pets.rs)
+
+A picture has cells of 192 by 208 pixels, 8 to a row, in 9 or 11 rows. Row 6 is waiting, row 7 is working and row 8 is
+reviewing. Clients draw the cells as they are in the file. A picture of another size, or one that cannot be loaded, is
+replaced by the app's own pet with the same name, or by the horse. The app tries it again after the board comes back.
+
+`Stance` measures one cell, so that every pet is equally tall and stands on the same ground line. A pet that is `dark`
+gets a light edge on a dark page.
+
+## [`crates/drover-presentation/src/row_pets.rs`](../crates/drover-presentation/src/row_pets.rs)
+
+The pet at the left of a Queue or Lanes row. It comes from the agent of the lane, so an agent that nobody chose a pet
+for gets the default one, and a row without an agent gets none. Clients keep the space of a missing pet, so that titles
+line up. Row 0 is a lane that rests and row 5 is one that failed.
+
+## [`crates/drover-presentation/src/pet_file.rs`](../crates/drover-presentation/src/pet_file.rs)
+
+Reads the zip that Drover takes: `pet.json` and one PNG or WebP picture, up to 16 MiB. It only shows the pet. `None` is not
+a refusal: the client sends the file, and Drover gives its own reason.
+
+## [`crates/drover-presentation/src/pet_settings.rs`](../crates/drover-presentation/src/pet_settings.rs)
+
+`PetSettings` lists Claude, Codex and Antigravity, then any other agent Drover names. Pets that come with Drover are first
+and cannot be removed. `removal` gives the question to ask, and names the agents that go back to their default pet.
 
 ## [`crates/drover-presentation/src/fleet.rs`](../crates/drover-presentation/src/fleet.rs)
 
@@ -210,6 +278,8 @@ Edges are scoped by repository: the same issue number in two repos never shares 
 - [Queue and lane state](../crates/drover-presentation/src/work.rs) supplies phase icons,
   colours, motion and the highest-priority reason. Gate elapsed time requires a matching start
   for the current head. Clients also suppress animation on stale data and for Reduce Motion.
+  Drover sends a job lane with `issue: 0` and the job's name as its role. A lane without an issue is also a job lane
+  when a job names it as `active_lane` or its name starts with `drv-<repo>-job-`.
 - [Rails](../crates/drover-presentation/src/rails.rs) consumes the ordered visible keys
   and active edges. Hidden endpoints have no connection. Non-issue rows reserve their place
   for lines that cross sections. The Apple bridge exposes the same layout through `queueRails`.
@@ -345,6 +415,8 @@ reduced state or cache. Sequence checks, state reduction, and cache persistence 
 
 - `FfiLaneInfo` — One agent lane with live telemetry.
 
+  `model_name` is absent on older servers. `lane_model` turns it and `model` into the text to show.
+
 - `FfiLaneTail` — Log tail returned by `GET /api/v1/lanes/{name}/tail`.
 
 - `FfiLaneActionResult` — Result of `POST /api/v1/lanes/{name}/{stop,kill}`.
@@ -402,6 +474,10 @@ reduced state or cache. Sequence checks, state reduction, and cache persistence 
 - `publish_fleet` writes the reduced board for widgets. `changed` says whether widgets should reload.
 
 - `fleet_glance` reads that file without a client, so a widget extension needs no server address or credentials.
+
+- `fleet_watch_glance` puts the numbers of a Live Activity over the lanes the app saved last.
+
+- `keep_fleet_picture` saves a still pet that the app drew, and `fleet_picture` reads it in the widget extension.
 
 ## [`crates/drover-ffi/src/stream.rs`](../crates/drover-ffi/src/stream.rs)
 

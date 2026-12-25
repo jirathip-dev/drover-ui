@@ -146,8 +146,12 @@ mod tests {
         let row = |issue| ui.entries.iter().find(|e| e.issue == issue);
         let member = row(5).ok_or("no member")?;
         assert_eq!(
-            (member.row_status.label.as_str(), member.status.label.as_str()),
-            ("", "Checking")
+            (
+                member.row_status.signal.word.as_deref(),
+                member.row_status.signal.label.as_str(),
+                member.status.label.as_str()
+            ),
+            (None, "Checking", "Checking")
         );
         assert_eq!(
             (member.companions.len(), &member.wait_reason, &member.alone_note),

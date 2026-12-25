@@ -6,9 +6,9 @@ use crate::epic_of;
 use crate::error::ClientError;
 use crate::models::{
     AskRecord, DashboardStats, DriveReport, EventRecord, EventsQuery, FleetIssue, HealthResponse, HostIssue, HostPr,
-    IssueCreateRequest, JobInfo, JobsWire, LaneActionResult, LaneInfo, LaneTail, OkResult, OpsRepoRequest, PrDiff,
-    QueueAddRequest, QueueEntry, QueueParkResult, QueueRemoveResult, QueueResponse, QueueWire, RepoStatus,
-    SetupSnapshot, StatusSnapshot, is_plain_file_name,
+    IssueCreateRequest, JobInfo, JobsWire, LaneActionResult, LaneInfo, LaneTail, NeedsYou, OkResult, OpsRepoRequest,
+    Pet, PetList, PrDiff, QueueAddRequest, QueueEntry, QueueParkResult, QueueRemoveResult, QueueResponse, QueueWire,
+    RepoStatus, SetupSnapshot, StatusSnapshot, is_plain_file_name,
 };
 use crate::push::{ActivityToken, ApnsEnv, ApnsRegistration};
 use crate::run::RunBinding;
@@ -39,9 +39,42 @@ pub const MIN_RETRY_MS: u64 = 100;
 
 const MAX_BODY: usize = 8 << 20;
 
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_PET_SHEET: usize = 16 << 20;
+
 const MAX_ERROR_TEXT: usize = 512;
 
 const CLOSED_EPICS_SECS: i64 = 60;
+
+const ADD_PET_SECS: u64 = 180;
+
+const JSON: &str = "application/json";
+
+const ADD_UNKNOWN: &str =
+    "The connection was lost. Drover may still have added the pet, so look at the list before you try again.";
+
+/// Where a new pet comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PetSource {
+    Link(String),
+    File { id: Option<String>, zip: Vec<u8> },
+}
+
+struct Payload {
+    kind: &'static str,
+    bytes: Vec<u8>,
+    secs: Option<u64>,
+}
+
+impl Payload {
+    const fn json(bytes: Vec<u8>) -> Self {
+        Self {
+            kind: JSON,
+            bytes,
+            secs: None,
+        }
+    }
+}
 
 type ClosedEpics = Arc<Mutex<Option<(i64, Vec<FleetIssue>)>>>;
 
@@ -232,6 +265,69 @@ impl DroverClient {
         Ok(wire.into())
     }
 
+    /// `GET /api/v1/needs-you`.
+    pub async fn needs_you(&self) -> Result<NeedsYou, ClientError> {
+        self.get_json("/needs-you", &[]).await
+    }
+
+    /// `GET /api/v1/pets`.
+    pub async fn pets(&self) -> Result<PetList, ClientError> {
+        self.get_json("/pets", &[]).await
+    }
+
+    /// The picture at a pet's `sheet` path, for apps that cannot load it by URL.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn pet_sheet(&self, sheet: &str) -> Result<Vec<u8>, ClientError> {
+        let (path, query) = pet_sheet_path(sheet).ok_or_else(|| ClientError::BadUrl { url: sheet.to_owned() })?;
+        let roomy = self.clone().with_max_body(MAX_PET_SHEET);
+        roomy.send_bytes(Method::GET, path, &query, None).await
+    }
+
+    /// `PUT /api/v1/pets/agents/{agent}`, returning the new list.
+    pub async fn choose_pet(&self, agent: &str, pet: &str) -> Result<PetList, ClientError> {
+        let path = segment_path("/pets/agents", agent, "")?;
+        let body = serde_json::to_vec(&json!({ "pet": pet }))?;
+        self.send_json(Method::PUT, &path, &[], Some(body)).await
+    }
+
+    /// `POST /api/v1/pets`. After a lost connection it looks for a pet that `known` does not have yet.
+    pub async fn add_pet(&self, source: PetSource, known: &[Pet]) -> Result<Pet, ClientError> {
+        let (id, kind, bytes) = match source {
+            PetSource::Link(link) => (None, JSON, serde_json::to_vec(&json!({ "url": link.trim() }))?),
+            PetSource::File { id, zip } => (id, "application/zip", zip),
+        };
+        let payload = Payload {
+            kind,
+            bytes,
+            secs: Some(ADD_PET_SECS),
+        };
+        match self.send_payload(Method::POST, "/pets", &[], Some(payload)).await {
+            Ok(reply) => Ok(serde_json::from_slice(&reply)?),
+            Err(ClientError::Network { .. }) => {
+                let fresh = id.filter(|id| known.iter().all(|pet| pet.id != *id));
+                let added = match fresh {
+                    Some(id) => self
+                        .pets()
+                        .await
+                        .ok()
+                        .and_then(|list| list.pets.into_iter().find(|pet| pet.id == id)),
+                    None => None,
+                };
+                added.ok_or_else(|| ClientError::Network {
+                    message: ADD_UNKNOWN.into(),
+                    offline: false,
+                })
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// `DELETE /api/v1/pets/{id}`, returning the new list. Its agents go back to their default pet.
+    pub async fn remove_pet(&self, id: &str) -> Result<PetList, ClientError> {
+        let path = segment_path("/pets", id, "")?;
+        self.send_json(Method::DELETE, &path, &[], None).await
+    }
+
     /// `POST /api/v1/jobs/{repo}/{job}/run`.
     pub async fn job_run(&self, repo: &str, job: &str, force: bool) -> Result<Value, ClientError> {
         let path = segment_path(&segment_path("/jobs", repo, "")?, job, "/run")?;
@@ -269,9 +365,12 @@ impl DroverClient {
         )?;
         let closed_epic_issues = self.closed_epic_issues(&issues, status.now).await;
         let setup_token = reserve_setup();
-        let (setup, jobs) = tokio::join!(self.setup(None), self.jobs(None));
+        let (setup, jobs, needs_you, pets) =
+            tokio::join!(self.setup(None), self.jobs(None), self.needs_you(), self.pets());
         let (setup, setup_error) = soft_optional_endpoint(setup);
         let (jobs, jobs_error) = soft_optional_endpoint(jobs);
+        let (needs_you, needs_you_error) = soft_optional_endpoint(needs_you);
+        let (pets, pets_error) = soft_optional_endpoint(pets);
         let recent_done = if queue.recent_done.is_empty() {
             status.recent_done.clone()
         } else {
@@ -293,6 +392,10 @@ impl DroverClient {
             setup_error,
             jobs,
             jobs_error,
+            needs_you,
+            needs_you_error,
+            pets,
+            pets_error,
         };
         Ok((snapshot, setup_token))
     }
@@ -440,6 +543,16 @@ impl DroverClient {
         self.post_json("/ops/jobs-run", request).await
     }
 
+    async fn send_bytes(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, ClientError> {
+        self.send_payload(method, path, query, body.map(Payload::json)).await
+    }
+
     async fn send_json<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -506,6 +619,15 @@ pub fn ask_image_path(id: &str, name: &str) -> Option<String> {
     let encoded = || name.bytes().map(percent_encode).collect::<String>();
     (is_valid_segment_bytes(id.as_bytes()) && is_plain_file_name(name))
         .then(|| format!("/asks/{id}/images/{}", encoded()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn pet_sheet_path(sheet: &str) -> Option<(&str, Vec<(&str, &str)>)> {
+    let route = sheet.strip_prefix(API_PREFIX)?;
+    let (path, query) = route.split_once('?').unwrap_or((route, ""));
+    let id = path.strip_prefix("/pets/")?.strip_suffix("/sheet")?;
+    let pairs = query.split('&').filter_map(|pair| pair.split_once('='));
+    is_valid_segment_bytes(id.as_bytes()).then(|| (path, pairs.collect()))
 }
 
 fn segment_path(root: &str, segment: &str, rest: &str) -> Result<String, ClientError> {

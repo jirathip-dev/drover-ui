@@ -94,15 +94,17 @@ struct JobsSheet: View {
         VStack(alignment: .leading, spacing: Metrics.inline) {
             HStack {
                 Text("\(group.repo) · \(group.jobs.count)").fontWeight(.semibold)
-                if group.paused { Text("Paused").foregroundStyle(look.palette.amber) }
+                if group.paused { Text("Paused") }
                 Spacer()
-                if group.runningCount > 0 { Text("\(group.runningCount) running").foregroundStyle(look.palette.cyan) }
-                else if group.dueCount > 0 { Text("\(group.dueCount) due").foregroundStyle(look.palette.amber) }
+                if group.runningCount > 0 { Text("\(group.runningCount) running").foregroundStyle(look.palette.green) }
+                else if group.dueCount > 0 { Text("\(group.dueCount) due").foregroundStyle(look.palette.link) }
             }.font(.subheadline).foregroundStyle(look.palette.mute)
-            ForEach(group.jobs) { job in
-                jobRow(job)
-                Divider()
-            }
+            VStack(spacing: 0) {
+                ForEach(group.jobs) { job in
+                    jobRow(job)
+                    if job.id != group.jobs.last?.id { RowRule() }
+                }
+            }.softCard(look)
         }
     }
 
@@ -120,13 +122,13 @@ struct JobsSheet: View {
                     FieldLine {
                         if !cadence.isEmpty { Text(cadence) }
                         Text(timing.lastText)
-                        Text(timing.nextText).foregroundStyle(timing.isDue ? look.palette.amber : look.palette.mute)
+                        Text(timing.nextText).foregroundStyle(timing.isDue ? look.palette.link : look.palette.mute)
                     }.foregroundStyle(look.palette.mute).font(.footnote)
                 }
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(look.palette.mute)
             }
             .multilineTextAlignment(.leading)
-            .frame(minHeight: 48)
+            .padding(.vertical, 6).frame(minHeight: 48)
             .contentShape(Rectangle())
         }.buttonStyle(.plain)
     }

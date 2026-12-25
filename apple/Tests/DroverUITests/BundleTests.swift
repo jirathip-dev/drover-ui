@@ -18,16 +18,17 @@ private func entry(_ issue: UInt64, _ title: String) -> FfiQueueEntry {
 }
 
 private func row(_ entry: FfiQueueEntry, bundled: Bool, alone: Bool = false) -> FfiQueueRow {
-    func status(_ label: String) -> FfiQueueStatus {
+    func status() -> FfiQueueStatus {
         FfiQueueStatus(
-            label: label, phase: checking, moving: false, reason: nil, reasonTone: .muted, started: nil, machine: nil
+            signal: FfiSignal(icon: .setup, tone: .cyan, label: "Checking", word: nil), label: "Checking",
+            phase: checking, moving: false, reason: nil, reasonTone: .muted, started: nil, machine: nil
         )
     }
     return FfiQueueRow(
         repo: entry.repo, issue: entry.issue, inProgress: true, rank: nil, repoRank: nil, pending: [], completed: [],
-        unknown: [], checksRunning: false, status: status("Checking"), checks: nil, waitReason: nil, prWait: false,
+        unknown: [], checksRunning: false, status: status(), checks: nil, waitReason: nil, prWait: false,
         tone: .cyan, steps: [], search: entry.title?.lowercased() ?? "", verdicts: [],
-        rowStatus: status(bundled ? "" : "Checking"), bundle: bundled ? bundle.key : nil,
+        rowStatus: status(), bundle: bundled ? bundle.key : nil,
         companions: bundled ? ["PR #20 · Second member", "PR #21 · Third member"] : [],
         aloneNote: alone ? "Checks alone: conflicts with staging" : nil,
         aloneReason: alone ? "Checks alone: it does not merge into the integration branch" : nil
@@ -93,7 +94,7 @@ struct BundleTests {
         let member = try #require(model.snapshot.queue.first { $0.issue == 5 })
         let text = spoken(QueueRowCard(entry: member, model: model)).labels.joined(separator: "\n")
         #expect(text.contains("PR #15"))
-        #expect(!text.contains("Checking") && !text.contains("Nimbus") && !text.contains("Checks alone"), "\(text)")
+        #expect(!text.contains("Nimbus") && !text.contains("Checks alone"), "\(text)")
     }
 
     @Test func issueDetailListsTheOthersOrTheFullReason() throws {
@@ -107,5 +108,31 @@ struct BundleTests {
         #expect(member.contains("PR #20 · Second member") && member.contains("PR #21 · Third member"), "\(member)")
         let left = try detail(9)
         #expect(left == "Checks alone: it does not merge into the integration branch", "\(left)")
+    }
+
+    @Test func queueRowsKeepTheirIssueWhenAnotherRowLeaves() {
+        func cards(_ active: [UInt64], _ queued: [UInt64]) -> [QueueCard] {
+            let sections = [("In progress", active), ("Queued", queued)].filter { !$0.1.isEmpty }
+            let lines = sections.flatMap { name, issues in
+                [QueueLine.section(name, UInt64(issues.count))]
+                    + issues.map { QueueLine.issue(entry($0, "Issue \($0)"), bundled: false) }
+            }
+            return QueueCard.group(lines, queueRails(keys: lines.map(\.key), edges: [], focus: nil, compact: true))
+        }
+        func holders(_ cards: [QueueCard]) -> [String: String] {
+            Dictionary(uniqueKeysWithValues: cards.flatMap { card in card.rows.map { ($0.line.key, card.id + "/" + $0.id) } }
+                .filter { !$0.0.isEmpty })
+        }
+        let before = cards([1, 2, 3], [4, 5])
+        #expect(before.map(\.titled) == [true, false, true, false])
+        #expect(before.map(\.rows.count) == [1, 3, 1, 2])
+        #expect(Set(before.map(\.id)).count == before.count)
+        let first = holders(before)
+        #expect(Set(first.values).count == 5)
+        for after in [cards([2, 3], [4, 5]), cards([1, 2, 3], [5]), cards([], [4, 5]), cards([6, 1, 2, 3], [4, 5])] {
+            for (issue, id) in holders(after) where first[issue] != nil {
+                #expect(first[issue] == id, "\(issue) must keep its identity")
+            }
+        }
     }
 }

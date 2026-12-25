@@ -1,4 +1,4 @@
-# <img src="assets/logo/drover.svg" width="48" height="48" alt=""> drover-ui
+# <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logo/drover-dark.svg"><img src="assets/logo/drover-light.svg" width="48" height="48" alt=""></picture> drover-ui
 
 **The board for a drover fleet: one glance at every lane, issue and gate, on your desk or your phone.**
 
@@ -74,14 +74,16 @@ curl -sN http://127.0.0.1:7780/api/v1/stream         # the live event stream beh
 node scripts/check-ui.mjs && node --test scripts/ui.test.mjs   # the UI checks and tests
 ```
 
+Fleet opens first. It shows one pet for each working lane and what needs you.
+
 Choose a repo to see its dependency rails beside the Queue. Use Graph to change that
 view, View for grouping and backlog, and Jobs for scheduled work and fleet actions.
 Open Live for capacity and usage. Select an issue or lane for its full details.
 
 | Key | Does |
 |---|---|
-| `1` `2` `3` `4` | Queue, Events, Lanes and the Jobs sheet |
-| `/` | Focus the filter |
+| `1` `2` `3` `4` `5` | Fleet, Queue, Events, Lanes and the Jobs sheet |
+| `/` | Focus the filter. On Fleet, open Queue first |
 | `Esc` | Close a sheet or lightbox; leave a text field |
 | `←` `→` | In a mockup lightbox, the previous or next image |
 

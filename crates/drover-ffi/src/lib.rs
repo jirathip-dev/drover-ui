@@ -7,6 +7,9 @@ pub mod client;
 pub mod error;
 pub mod events;
 pub mod links;
+pub mod look;
+pub mod overview;
+pub mod pet_settings;
 pub mod presentation;
 pub mod push;
 pub mod repos;
@@ -40,11 +43,11 @@ pub fn event_in_group(kind: &str, data_json: &str, group: &str) -> bool {
     drover_client::event_in_group(kind, body, group)
 }
 
-/// Semantic event color, shared by list rows and detail views.
+/// Icon, title and reference of one event, shared by list rows and detail views.
 #[uniffi::export]
 #[must_use]
-pub fn event_tone(kind: &str) -> models::FfiTone {
-    drover_presentation::board::event_tone(kind).into()
+pub fn event_row(event: models::FfiEventRecord, issue_title: &str) -> models::FfiEventRow {
+    drover_presentation::signal::event_row(&event.into(), Some(issue_title)).into()
 }
 
 #[cfg(test)]
@@ -62,11 +65,26 @@ mod tests {
     }
 
     #[test]
-    fn event_tone_matches_the_shared_board_palette() {
+    fn native_event_rows_keep_words_only_for_what_is_not_normal() {
+        let row = |kind: &str, data: &str| {
+            let event = models::FfiEventRecord {
+                seq: 1,
+                ts: 1,
+                repo: "atlas".into(),
+                issue: Some(7),
+                kind: kind.into(),
+                actor: "drover".into(),
+                data_json: data.into(),
+            };
+            event_row(event, "Align the refresh")
+        };
+        let merged = row("merged", r#"{"pr":69}"#);
+        assert_eq!((merged.title.as_str(), merged.pr), ("Align the refresh", Some(69)));
+        assert_eq!((merged.signal.icon, merged.signal.word), (models::FfiIcon::Merge, None));
+        let failed = row("checks-fail", "{}").signal;
         assert_eq!(
-            event_tone("merged"),
-            drover_presentation::board::event_tone("merged").into()
+            (failed.tone, failed.word.as_deref()),
+            (models::FfiTone::Bad, Some("Checks failed"))
         );
-        assert_ne!(event_tone("merged"), event_tone("conflict"));
     }
 }

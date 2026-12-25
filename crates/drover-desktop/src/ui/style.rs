@@ -5,14 +5,17 @@ use drover_client::{
 };
 use drover_presentation::{
     fleet,
+    look::{self, Shadow},
     machines::{self, Badge},
+    signal::Signal,
     work::{self, Phase, Rhythm},
 };
 use gpui::prelude::*;
 use gpui::{Animation, AnimationExt, AnyElement, Context, Div, FontWeight, Hsla, SharedString, Stateful, Window};
-use gpui::{div, px, relative, rgba};
+use gpui::{BoxShadow, div, linear_color_stop, linear_gradient, point, px, relative, rgba};
 
 use super::DroverApp;
+use super::fleet::Clock;
 use crate::model::controller::{InputTarget, UiState};
 use crate::model::fmt::ops::NormalizedSetup;
 use crate::model::fmt::{Tone, account_left_pct, parse_host_health, provider_lead_account, provider_short, quota_tone};
@@ -25,7 +28,10 @@ pub(crate) struct Ui<'a> {
     pub p: &'a Palette,
     pub cx: &'a Context<'a, DroverApp>,
     pub now: i64,
+    pub clock: Clock,
 }
+
+pub(crate) const CARD_PAD: f32 = 14.;
 
 pub(crate) trait Layout: Styled + Sized {
     fn pad(self, x: f32, y: f32) -> Self {
@@ -50,13 +56,35 @@ pub(crate) fn hsla(color: RgbaColor) -> Hsla {
 pub(crate) fn tone_hsla(palette: &Palette, tone: Tone) -> Hsla {
     hsla(match tone {
         Tone::Ok => palette.ok,
-        Tone::Warn => palette.warn,
+        Tone::Need => palette.need,
         Tone::Bad => palette.bad,
         Tone::Accent => palette.link,
+        Tone::Blue => palette.blue,
+        Tone::Pink => palette.pink,
         Tone::Purple => palette.purple,
         Tone::Cyan => palette.cyan,
         Tone::Muted => palette.mute,
     })
+}
+
+fn shadows(layers: &[Shadow]) -> Vec<BoxShadow> {
+    let layers = layers.iter().map(|layer| BoxShadow {
+        color: hsla(RgbaColor::rgba(layer.rgb, 0xff)).opacity(f32::from(layer.opacity) / 1000.),
+        offset: point(px(0.), px(f32::from(layer.y))),
+        blur_radius: px(f32::from(layer.blur)),
+        spread_radius: px(f32::from(layer.spread)),
+        inset: layer.inset,
+    });
+    layers.collect()
+}
+
+pub(super) fn lifted<E: Styled>(element: E, radius: i16, p: &Palette) -> E {
+    let from = linear_color_stop(hsla(p.raised), 0.);
+    let to = linear_color_stop(hsla(p.raised_end), 1.);
+    element
+        .rounded(px(f32::from(radius)))
+        .bg(linear_gradient(180., from, to))
+        .shadow(shadows(look::raised(p.dark)))
 }
 
 pub(crate) fn col(gap: f32) -> Div {
@@ -175,13 +203,23 @@ impl<'a> Ui<'a> {
         self.toned(msg.to_owned(), size, Tone::Bad)
     }
 
+    pub(crate) fn lifted<E: Styled>(self, element: E, radius: i16) -> E {
+        lifted(element, radius, self.p)
+    }
+
+    pub(crate) fn soft<R: Styled + IntoElement>(self, rows: impl IntoIterator<Item = R>) -> Option<Div> {
+        let mut rows: Vec<R> = rows.into_iter().collect();
+        let last = rows.pop()?.border_color(gpui::transparent_black());
+        let card = self.lifted(col(0.).flex_shrink_0().pad(CARD_PAD, 3.), look::CARD_RADIUS);
+        Some(card.mb(px(10.)).children(rows).child(last))
+    }
+
     pub(crate) fn card(self, gap: f32, tone: Option<Tone>) -> Div {
-        div()
-            .p(px(10.0))
-            .rounded(px(6.0))
-            .bg(hsla(self.p.card))
-            .border_1()
-            .border_color(tone.map_or_else(|| hsla(self.p.edge), |t| self.tint(t)))
+        self.lifted(div(), look::CARD_RADIUS)
+            .pad(CARD_PAD, 12.)
+            .when_some(tone, |card, tone| {
+                card.border_1().border_color(self.tint(tone).opacity(0.5))
+            })
             .flex()
             .flex_col()
             .gap(px(gap))
@@ -191,9 +229,7 @@ impl<'a> Ui<'a> {
         self.toned(title, 11., tone)
             .font_weight(FontWeight::SEMIBOLD)
             .mt(px(12.0))
-            .mb(px(4.0))
-            .pb(px(3.0))
-            .rule(self.p.line)
+            .pb(px(6.0))
     }
 
     pub(crate) fn disclosure(
@@ -208,8 +244,7 @@ impl<'a> Ui<'a> {
             .font_weight(FontWeight::SEMIBOLD)
             .id(id.into())
             .mt(px(10.0))
-            .pb(px(4.0))
-            .rule(self.p.line)
+            .pb(px(6.0))
             .cursor_pointer()
             .on_click(self.on(act))
     }
@@ -221,7 +256,7 @@ impl<'a> Ui<'a> {
             .hover(move |r| r.bg(hover))
             .w_full()
             .min_h(px(42.0))
-            .pad(8., fleet::ROW_SPACE)
+            .pad(0., fleet::ROW_SPACE)
             .rule(self.p.line)
             .cursor_pointer()
     }
@@ -254,6 +289,37 @@ impl<'a> Ui<'a> {
         [active, disabled]: [bool; 2],
         act: impl Fn(&mut DroverApp, &mut Context<DroverApp>) + 'static,
     ) -> Stateful<Div> {
+        let raised = hsla(self.p.raised);
+        let pressed = raised.blend(hsla(self.p.fg).opacity(0.1));
+        let button = self.pressable(id, label, tone, [active, disabled], act);
+        self.lifted(button, look::CONTROL_RADIUS)
+            .when(active, |b| b.bg(pressed))
+            .when(!disabled, |b| b.hover(move |v| v.bg(pressed)))
+            .pad(12., 6.)
+    }
+
+    pub(crate) fn flat(
+        self,
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        tone: impl Into<Option<Tone>>,
+        act: impl Fn(&mut DroverApp, &mut Context<DroverApp>) + 'static,
+    ) -> Stateful<Div> {
+        let hover = hsla(self.p.fg).opacity(0.08);
+        self.pressable(id, label, tone, [false, false], act)
+            .rounded_full()
+            .pad(10., 5.)
+            .hover(move |v| v.bg(hover))
+    }
+
+    fn pressable(
+        self,
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        tone: impl Into<Option<Tone>>,
+        [active, disabled]: [bool; 2],
+        act: impl Fn(&mut DroverApp, &mut Context<DroverApp>) + 'static,
+    ) -> Stateful<Div> {
         let ink = match tone.into() {
             _ if disabled => self.tint(Tone::Muted),
             _ if active => self.tint(Tone::Accent),
@@ -262,14 +328,9 @@ impl<'a> Ui<'a> {
         };
         div()
             .id(id.into())
-            .pad(fleet::INLINE_SPACE, 5.)
-            .rounded(px(7.0))
-            .bg(self.tint(Tone::Accent).opacity(if active { 0.13 } else { 0. }))
             .text_color(ink)
             .text_size(px(12.0))
-            .when(!disabled, |b| {
-                b.cursor_pointer().hover(move |v| v.bg(ink.opacity(0.10)))
-            })
+            .when(!disabled, gpui::Styled::cursor_pointer)
             .child(label.into())
             .on_click(self.on(move |app, cx| {
                 if disabled {
@@ -307,17 +368,17 @@ impl<'a> Ui<'a> {
         name: &'static str,
         act: impl Fn(&mut DroverApp, &mut Context<DroverApp>) + 'static,
     ) -> Stateful<Div> {
-        let hover = hsla(self.p.card);
+        let hover = hsla(self.p.fg).opacity(0.08);
         row(6.0)
             .id(id)
             .size(px(32.0))
-            .rounded(px(8.0))
+            .rounded_full()
             .justify_center()
             .cursor_pointer()
             .child(glyph(icon, hsla(self.p.fg), 17.0))
             .hover(move |v| v.bg(hover))
             .aria_label(name)
-            .tooltip(move |_, cx| cx.new(|_| Tip(name)).into())
+            .tooltip(move |_, cx| cx.new(|_| Tip(name.into())).into())
             .on_click(self.on(act))
     }
 
@@ -345,11 +406,16 @@ impl<'a> Ui<'a> {
             .id(id.into())
             .w_full()
             .min_h(px(if target.is_multiline() { 84. } else { 30. }))
-            .pad(10., 6.)
-            .rounded(px(6.0))
-            .bg(hsla(if disabled { self.p.bg } else { self.p.card }))
+            .pad(12., 6.)
+            .rounded(px(f32::from(look::FIELD_RADIUS)))
+            .bg(rgba(0x8080_801a))
+            .shadow(shadows(look::sunk(self.p.dark)))
             .border_1()
-            .border_color(hsla(if focused { self.p.accent } else { self.p.edge }))
+            .border_color(if focused {
+                hsla(self.p.accent)
+            } else {
+                gpui::transparent_black()
+            })
             .text_size(px(12.0))
             .text_color(hsla(if disabled || blank { self.p.mute } else { self.p.fg }))
             .child(shown)
@@ -359,8 +425,8 @@ impl<'a> Ui<'a> {
             }))
     }
 
-    pub(super) fn phase_icon(self, id: String, phase: work::Phase, moving: bool) -> AnyElement {
-        let icon = self.icon(phase.icon, phase.tone, 16.);
+    pub(super) fn phase_icon(self, id: String, phase: work::Phase, moving: bool, size: f32) -> AnyElement {
+        let icon = self.icon(phase.icon, phase.tone, size);
         if !moving || self.cx.reduce_motion() {
             return icon.into_any_element();
         }
@@ -379,6 +445,33 @@ impl<'a> Ui<'a> {
             }
         })
         .into_any_element()
+    }
+
+    pub(super) fn state_end(self, id: &str, mark: &Signal, moving: Option<Phase>, age: String) -> Div {
+        let icon = moving.map_or_else(
+            || self.icon(mark.icon, mark.tone, 18.).into_any_element(),
+            |phase| self.phase_icon(format!("work-{id}"), phase, true, 18.),
+        );
+        let tip = SharedString::from(mark.label.clone());
+        let icon = div()
+            .id(format!("state-{id}"))
+            .role(gpui::Role::Image)
+            .aria_label(tip.clone())
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+            .child(icon);
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .items_end()
+            .gap(px(3.))
+            .child(icon)
+            .children((!age.is_empty()).then(|| self.muted(age, 12.)))
+    }
+
+    pub(super) fn state_word(self, mark: &Signal) -> Option<Div> {
+        let word = mark.word.clone()?;
+        Some(self.pill(word, mark.tone).flex_shrink_0())
     }
 
     pub(super) fn bars(self, id: &str, tone: Tone, moving: bool, phase: Phase) -> Div {
@@ -502,11 +595,11 @@ pub(crate) fn setup_badge_spec(setup: &NormalizedSetup) -> Option<(String, Tone)
         return Some(("0 gaps".to_owned(), Tone::Ok));
     }
     let noun = if setup.total == 1 { "gap" } else { "gaps" };
-    let tone = if setup.required > 0 { Tone::Warn } else { Tone::Muted };
+    let tone = if setup.required > 0 { Tone::Bad } else { Tone::Muted };
     Some((format!("setup · {} {noun}", setup.total), tone))
 }
 
-struct Tip(&'static str);
+pub(super) struct Tip(pub(super) SharedString);
 
 impl gpui::Render for Tip {
     fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
@@ -517,7 +610,7 @@ impl gpui::Render for Tip {
             .bg(gpui::black())
             .text_color(gpui::white())
             .text_size(px(12.))
-            .child(self.0)
+            .child(self.0.clone())
     }
 }
 

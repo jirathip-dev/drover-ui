@@ -34,13 +34,16 @@ internal struct EventsView: View {
 
                 if !events.isEmpty {
                     let early = events[max(0, events.count - 10)].seq
-                    ForEach(events) { ev in
-                        EventRowCard(event: ev, nowSecs: model.referenceNow) {
-                            model.selectedEvent = ev
+                    LazyVStack(spacing: 0) {
+                        ForEach(events) { ev in
+                            EventRowCard(event: ev, model: model, last: ev.id == events.last?.id) {
+                                model.selectedEvent = ev
+                            }
+                            .onAppear { if ev.seq == early { fill(nearEnd: true) } }
                         }
-                        .padding(.horizontal, 16)
-                        .onAppear { if ev.seq == early { fill(nearEnd: true) } }
                     }
+                    .softCard(look)
+                    .padding(.horizontal, 16)
                 } else if model.eventsPending {
                     ProgressView("Loading older events…")
                         .frame(maxWidth: .infinity)
@@ -62,6 +65,8 @@ internal struct EventsView: View {
             }
             .padding(.bottom, 28)
         }
+        .scrollEdgeEffectStyle(.soft, for: .all)
+        .modifier(RowSwipePage())
         .background(Backdrop())
         .refreshable { await model.refresh() }
         .onChange(
@@ -113,20 +118,25 @@ internal struct EventsView: View {
                     kindChip(kind, label: kind.replacingOccurrences(of: "-", with: " ").capitalized)
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 16).padding(.vertical, 6)
         }
+        .scrollClipDisabled()
     }
 
     private func kindChip(_ kind: String?, label: String) -> some View {
         let selected = model.selectedEventKind == kind
         return Button(label) {
             model.selectedEventKind = selected ? nil : kind
+            model.haptics.play(.optionChosen)
         }
         .font(.system(size: 11, weight: selected ? .bold : .medium))
         .foregroundStyle(selected ? look.palette.background : look.palette.mute)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .background(selected ? look.palette.lead : look.cardFill, in: RoundedRectangle(cornerRadius: look.radius(10)))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background {
+            if selected { RoundedRectangle(cornerRadius: CGFloat(look.soft.controlRadius)).fill(look.palette.lead) }
+            else { Color.clear.lifted(look, radius: look.soft.controlRadius) }
+        }
         .buttonStyle(.plain)
     }
 }
@@ -134,40 +144,37 @@ internal struct EventsView: View {
 internal struct EventRowCard: View {
     @Environment(\.look) private var look
     let event: FfiEventRecord
-    let nowSecs: Int64
+    let model: BoardModel
+    var last = false
     let onTap: () -> Void
 
-    private var parsed: ParsedEventData { ParsedEventData.parse(event.dataJson) }
-
     internal var body: some View {
-        let info = parsed
-        let title = info.error ?? info.summary ?? info.answer ?? info.question ?? event.kind
-        let kind = event.kind.replacingOccurrences(of: "-", with: " ")
-        let color = eventTone(kind: event.kind).color(look.palette)
+        let row = eventRow(event: event, issueTitle: model.issueTitle(event.repo, event.issue) ?? "")
+        let actions = model.actions(for: event)
         Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 5) {
-                RowTitle(title: title == event.kind ? kind : title, state: title == event.kind ? "" : kind,
-                         tone: color, age: Formatting.relativeAge(from: event.ts, now: nowSecs))
-                FieldLine {
-                    if !event.repo.isEmpty {
-                        Text(event.issue.map { "\(event.repo)#\($0)" } ?? event.repo).foregroundStyle(look.palette.link)
+            HStack(alignment: .top, spacing: Metrics.inline) {
+                VStack(alignment: .leading, spacing: 5) {
+                    RowTitle(title: row.title)
+                    FieldLine {
+                        StateWord(signal: row.signal)
+                        if !row.reference.isEmpty { Text(verbatim: row.reference) }
+                        if let pr = row.pr {
+                            Label("PR #\(pr)", systemImage: FfiIcon.pull.symbol).foregroundStyle(look.palette.link)
+                        }
                     }
-                    if let pr = info.prNumber {
-                        Label("PR #\(pr)", systemImage: FfiIcon.pull.symbol).foregroundStyle(look.palette.link)
-                    }
-                    if let verdict = info.verdict {
-                        Text(verdict).foregroundStyle(info.verdictTone.color(in: look.palette))
-                    }
-                    if !event.actor.isEmpty { Text("by \(event.actor)") }
-                    if let sha = info.sha { Text(Formatting.shortSha(sha)).font(.system(.caption, design: .monospaced)) }
+                    .font(.footnote).foregroundStyle(look.palette.mute)
                 }
-                .font(.footnote).foregroundStyle(look.palette.mute)
+                StateEnd(model: model, signal: row.signal,
+                         age: Formatting.relativeAge(from: event.ts, now: model.referenceNow))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .multilineTextAlignment(.leading)
-            .padding(.vertical, 6).padding(.bottom, 6)
-            .overlay(alignment: .bottom) { RowRule() }
+            .padding(.vertical, 10)
+            .overlay(alignment: .bottom) { if !last { RowRule() } }
             .contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }
+        .buttonStyle(.plain)
+        .modifier(RowSwipe(actions: actions, model: model))
+        .contextMenu { RowActionButtons(actions: actions, model: model) }
     }
 }

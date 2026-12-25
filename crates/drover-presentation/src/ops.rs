@@ -141,10 +141,10 @@ pub fn job_timing(job: &JobInfo, now_sec: i64, is_running: bool) -> JobTiming {
 #[must_use]
 pub fn job_tone_tag(job: &JobInfo) -> Option<(String, Tone)> {
     if job.ratchet || job.kind == "ratchet" {
-        return Some(("ratchet".to_owned(), Tone::Purple));
+        return Some(("ratchet".to_owned(), Tone::Accent));
     }
     if job.builtin || job.kind == "builtin" {
-        return Some(("built-in".to_owned(), Tone::Cyan));
+        return Some(("built-in".to_owned(), Tone::Accent));
     }
     let kind = job.kind.trim();
     if !kind.is_empty() && kind != "agent" && kind != "scheduled" {

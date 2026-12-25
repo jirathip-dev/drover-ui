@@ -1,12 +1,18 @@
 use std::path::{Path, PathBuf};
 
+use drover_client::glance::FLEET_PETS;
+use drover_client::icons::Icon;
 use drover_client::{
-    ActivityToken, ApnsEnv, ApnsRegistration, DeepLink, DroverClient, FleetCounters, FleetRow, FleetSnapshot,
-    PushAlert, PushStatus, apns_token_hex,
+    ActivityToken, ApnsEnv, ApnsRegistration, BoardSnapshot, DeepLink, DroverClient, FleetCounters, FleetCrew,
+    FleetPet, FleetSnapshot, PushAlert, PushStatus, apns_token_hex,
 };
+use drover_presentation::overview::{self, Opens, Overview};
+use drover_presentation::{fmt_age, signal};
 
 use crate::client::DroverFfiClient;
 use crate::error::FfiError;
+use crate::models::{FfiIcon, FfiTone, to_u64};
+use crate::overview::FfiPicture;
 use crate::runtime;
 
 /// See [`ApnsEnv`].
@@ -53,6 +59,7 @@ pub enum FfiDeepLink {
     Ask { id: String },
     Status,
     Lanes,
+    Fleet,
 }
 
 /// See [`PushAlert`].
@@ -72,28 +79,56 @@ pub struct FfiFleetCounters {
     pub open_asks: u64,
     pub active_lanes: u64,
     pub checking: u64,
-    pub disk_free_gb: u64,
     pub alerts: u64,
 }
 
-/// See [`FleetRow`].
-pub type FfiFleetRow = FleetRow;
-
-#[uniffi::remote(Record)]
-pub struct FfiFleetRow {
+/// One working lane on a widget: a still pet and the icon of its stage, or the amber one when it needs the owner.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiFleetPet {
+    pub picture: FfiPicture,
+    /// Row of the pet's picture that shows what it does.
+    pub row: u32,
+    pub icon: FfiIcon,
+    pub tone: FfiTone,
+    /// What a screen reader says instead of the icon.
     pub label: String,
-    pub value: String,
-    pub url: String,
-    pub urgent: bool,
 }
 
-/// Fleet totals ready to draw on a widget.
+impl From<FleetPet> for FfiFleetPet {
+    fn from(pet: FleetPet) -> Self {
+        let mark = signal::widget(if pet.needs { Icon::Alert } else { pet.icon });
+        Self {
+            icon: mark.icon.into(),
+            tone: mark.tone.into(),
+            label: mark.label,
+            row: pet.row,
+            picture: FfiPicture {
+                id: pet.id,
+                sheet: pet.sheet,
+            },
+        }
+    }
+}
+
+/// The fleet ready to draw on a widget.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiFleetGlance {
     pub counters: FfiFleetCounters,
+    /// The one amber number; see [`FleetSnapshot::needs`].
+    pub needs: u64,
     pub headline: String,
-    pub rows: Vec<FfiFleetRow>,
+    /// Said beside `needs`, because the headline then leaves the warnings out.
+    pub warnings: Option<String>,
+    /// What a tap opens.
+    pub url: String,
+    pub lanes: Vec<FfiFleetPet>,
+    /// Working lanes without a pet in `lanes`.
+    pub more: u64,
+    /// When the oldest thing shown was read.
     pub updated_at: i64,
+    /// Whether something shown comes from the last board, so a Live Activity must say its age.
+    pub keeps_board: bool,
+    pub age: String,
     pub stale: bool,
 }
 
@@ -104,34 +139,79 @@ pub struct FfiFleetUpdate {
     pub changed: bool,
 }
 
-fn glance(snapshot: FleetSnapshot, now: i64) -> Option<FfiFleetGlance> {
-    (snapshot.updated_at > 0).then(|| FfiFleetGlance {
-        headline: snapshot.counters.headline(),
+fn glance(snapshot: FleetSnapshot, now: i64) -> FfiFleetGlance {
+    let alerts = snapshot.counters.alerts;
+    let shown_at = snapshot.shown_at();
+    FfiFleetGlance {
+        needs: snapshot.needs(),
+        headline: snapshot.headline(),
+        warnings: (snapshot.needs() > 0 && alerts > 0)
+            .then(|| format!("{alerts} warning{}", if alerts == 1 { "" } else { "s" })),
+        url: snapshot.link().url(),
+        more: snapshot
+            .counters
+            .active_lanes
+            .saturating_sub(to_u64(snapshot.lanes.len())),
+        updated_at: shown_at,
+        keeps_board: snapshot.keeps_board(),
+        age: fmt_age(shown_at, now),
         stale: snapshot.is_stale(now),
         counters: snapshot.counters,
-        updated_at: snapshot.updated_at,
-        rows: snapshot.rows,
-    })
+        lanes: snapshot.lanes.into_iter().map(Into::into).collect(),
+    }
+}
+
+fn crew(board: &BoardSnapshot) -> FleetCrew {
+    let screen = Overview::new(board);
+    let others = screen.items.iter().filter(|item| item.opens != Opens::Requests);
+    let other_needs = to_u64(others.count());
+    let (calling, calm): (Vec<_>, Vec<_>) = screen.lanes.into_iter().partition(|pet| pet.needs);
+    let lanes = calling.into_iter().chain(calm).take(FLEET_PETS);
+    FleetCrew {
+        other_needs,
+        lanes: lanes
+            .map(|pet| FleetPet {
+                row: pet.act.row(),
+                id: pet.picture.id,
+                sheet: pet.picture.sheet,
+                icon: overview::stage_icon(board, &pet.lane).unwrap_or(Icon::Dot),
+                needs: pet.needs,
+            })
+            .collect(),
+    }
 }
 
 /// Reads the snapshot the app shared through its App Group, or `nil` when there is none.
 #[uniffi::export]
 #[must_use]
 pub fn fleet_glance(path: &str, now: i64) -> Option<FfiFleetGlance> {
-    glance(FleetSnapshot::load(Path::new(path))?, now)
+    let shared = FleetSnapshot::load(Path::new(path))?;
+    (shared.updated_at > 0).then(|| glance(shared, now))
 }
 
-/// Draws bare Live Activity counters the way widgets draw the shared snapshot.
+/// Draws the counters of a Live Activity over the pets the app shared last. `path` is `nil` without an App Group.
 #[uniffi::export]
 #[must_use]
-pub fn fleet_counters_glance(counters: FfiFleetCounters, now: i64) -> FfiFleetGlance {
-    FfiFleetGlance {
-        headline: counters.headline(),
-        rows: counters.rows(),
-        counters,
-        updated_at: now,
-        stale: false,
-    }
+pub fn fleet_watch_glance(path: Option<String>, counters: FfiFleetCounters, now: i64) -> FfiFleetGlance {
+    let shared = path.and_then(|path| FleetSnapshot::load(Path::new(&path)));
+    glance(FleetSnapshot::pushed(shared, counters, now), now)
+}
+
+/// The still picture kept for a widget at this row, or `nil` when the app has not drawn it yet.
+#[uniffi::export]
+#[must_use]
+pub fn fleet_picture(path: &str, picture: &FfiPicture, row: u32) -> Option<Vec<u8>> {
+    std::fs::read(FleetSnapshot::picture(Path::new(path), source(picture), row)).ok()
+}
+
+/// Keeps one still picture for widgets and drops the ones no shared lane uses.
+#[uniffi::export]
+pub fn keep_fleet_picture(path: &str, picture: &FfiPicture, row: u32, png: &[u8]) -> Result<(), FfiError> {
+    FleetSnapshot::keep_picture(Path::new(path), source(picture), row, png)
+}
+
+fn source(picture: &FfiPicture) -> &str {
+    picture.sheet.as_deref().unwrap_or(&picture.id)
 }
 
 /// Whether the counters hold anything waiting on the owner.
@@ -253,17 +333,171 @@ impl DroverFfiClient {
         runtime::run(async move {
             let write = move || {
                 let board = store.lock().clone();
-                FleetSnapshot::publish(path.map(PathBuf::from).as_deref(), &board)
+                let crew = crew(&board.snapshot);
+                FleetSnapshot::publish(path.map(PathBuf::from).as_deref(), &board, crew)
             };
             let written = tokio::task::spawn_blocking(write).await;
             let update = written.map_err(|err| FfiError::Local {
                 message: format!("share fleet snapshot: {err}"),
             })??;
             Ok(FfiFleetUpdate {
-                glance: glance(update.snapshot, now),
+                glance: (update.snapshot.updated_at > 0).then(|| glance(update.snapshot, now)),
                 changed: update.changed,
             })
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use drover_client::{BoardState, ReducerAction};
+
+    fn board(lanes: usize) -> Result<BoardSnapshot, serde_json::Error> {
+        let agents = ["claude", "antigravity-acp", "secret-agent"];
+        let lanes: Vec<_> = (0..lanes)
+            .zip(agents.into_iter().cycle())
+            .map(|(n, agent)| {
+                serde_json::json!({"name": format!("drv-vault-{n}"), "repo": "vault", "issue": n, "acp": agent,
+                    "role": if n == 1 { "secret-job" } else { "fix" }, "state": "working"})
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "fetched_at": 100,
+            "lanes": lanes,
+            "asks": [{"id": "q1", "repo": "vault", "issue": 7, "question": "Ship the vault?", "status": "open"}],
+            "queue": [{"repo": "vault", "issue": 1, "title": "Vault title"}],
+        }))
+    }
+
+    #[test]
+    fn a_widget_gets_few_pets_with_the_ones_that_need_you_first() -> Result<(), Box<dyn std::error::Error>> {
+        let shared = crew(&board(8)?);
+        assert_eq!((shared.lanes.len(), shared.other_needs), (FLEET_PETS, 0));
+        let state = BoardState {
+            snapshot: board(8)?,
+            ..BoardState::default()
+        };
+        let shown = glance(FleetSnapshot::publish(None, &state, shared)?.snapshot, 160);
+        let marks: Vec<_> = shown.lanes.iter().map(|pet| (pet.label.as_str(), pet.row)).collect();
+        let fixing = ("Fixing", 7);
+        assert_eq!(
+            marks,
+            [("Needs you", 6), ("Job", 7), ("Working", 7), fixing, fixing, fixing]
+        );
+        assert_eq!(shown.lanes.first().map(|pet| pet.tone), Some(FfiTone::Need));
+        assert_eq!((shown.needs, shown.more, shown.warnings), (1, 2, None));
+        assert_eq!((shown.age.as_str(), shown.url.as_str()), ("1m", "drover://asks/q1"));
+        assert_eq!(crew(&BoardSnapshot::default()), FleetCrew::default());
+        Ok(())
+    }
+
+    #[test]
+    fn a_locked_screen_learns_no_name_from_the_shared_file() -> Result<(), Box<dyn std::error::Error>> {
+        let board = board(3)?;
+        let shared = crew(&board);
+        let state = BoardState {
+            snapshot: board,
+            ..BoardState::default()
+        };
+        let saved = serde_json::to_string(&FleetSnapshot::publish(None, &state, shared)?.snapshot)?;
+        for private in ["vault", "Vault", "secret", "drv-"] {
+            assert!(!saved.contains(private), "{private} in {saved}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_live_activity_draws_its_counters_over_the_shared_pets() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("drover-ffi-watch-{}", std::process::id()));
+        let path = dir.join("fleet.json");
+        let state = BoardState {
+            snapshot: board(3)?,
+            ..BoardState::default()
+        };
+        FleetSnapshot::publish(Some(&path), &state, crew(&state.snapshot))?;
+        let file = path.display().to_string();
+        let counters = FfiFleetCounters {
+            open_asks: 3,
+            active_lanes: 2,
+            alerts: 1,
+            ..FfiFleetCounters::default()
+        };
+        let shown = fleet_watch_glance(Some(file.clone()), counters, 400);
+        assert_eq!((shown.needs, shown.lanes.len(), shown.more), (3, 2, 0));
+        assert_eq!((shown.updated_at, shown.age.as_str()), (100, "5m"));
+        assert_eq!(shown.warnings.as_deref(), Some("1 warning"));
+        let pet = shown.lanes.first().ok_or("no pet")?;
+        assert_eq!(fleet_picture(&file, &pet.picture, pet.row), None);
+        assert_eq!(keep_fleet_picture(&file, &pet.picture, pet.row, b"png"), Ok(()));
+        assert_eq!(fleet_picture(&file, &pet.picture, pet.row), Some(b"png".to_vec()));
+        assert!(keep_fleet_picture(&file, &pet.picture, pet.row, &[]).is_err());
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_question_the_fleet_screen_could_not_read_is_never_quiet() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("drover-ffi-unread-{}", std::process::id()));
+        let path = dir.join("fleet.json");
+        let answer = |unreadable| serde_json::from_value(serde_json::json!({"ok": false, "unreadable": unreadable}));
+        let calm = BoardSnapshot {
+            asks: Vec::new(),
+            needs_you: answer(serde_json::json!([]))?,
+            ..board(1)?
+        };
+        let failed = BoardSnapshot {
+            needs_you_error: Some("busy".into()),
+            ..board(1)?
+        };
+        let unreadable = BoardSnapshot {
+            needs_you: answer(serde_json::json!([{"source": "asks", "detail": "busy"}]))?,
+            ..board(1)?
+        };
+        for asked in [failed, unreadable] {
+            let mut state = BoardState::default();
+            state.reduce(ReducerAction::SnapshotReceived(calm.clone()));
+            let before = FleetSnapshot::publish(Some(&path), &state, crew(&state.snapshot))?.snapshot;
+            assert_eq!((before.needs(), before.link()), (0, DeepLink::Fleet));
+
+            state.reduce(ReducerAction::SnapshotReceived(asked));
+            let screen = Overview::new(&state.snapshot);
+            assert_eq!((screen.items.len(), screen.unread.len()), (0, 1));
+            let widget = FleetSnapshot::publish(Some(&path), &state, crew(&state.snapshot))?.snapshot;
+            let counters = FfiFleetCounters {
+                open_asks: 1,
+                active_lanes: 1,
+                ..FfiFleetCounters::default()
+            };
+            let pushed = fleet_watch_glance(Some(path.display().to_string()), counters, 160);
+            for shown in [glance(widget, 160), pushed] {
+                assert_eq!((shown.needs, shown.headline.as_str()), (1, "1 needs you"));
+                assert_eq!(shown.url, "drover://asks/q1");
+            }
+            std::fs::remove_dir_all(&dir)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_live_activity_tells_the_age_of_needs_it_keeps_without_lanes() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("drover-ffi-needs-{}", std::process::id()));
+        let path = dir.join("fleet.json");
+        let state = BoardState {
+            snapshot: board(0)?,
+            ..BoardState::default()
+        };
+        let stuck = FleetCrew {
+            other_needs: 2,
+            ..FleetCrew::default()
+        };
+        FleetSnapshot::publish(Some(&path), &state, stuck)?;
+        let shown = fleet_watch_glance(Some(path.display().to_string()), FfiFleetCounters::default(), 7_300);
+        assert_eq!((shown.needs, shown.lanes.len(), shown.keeps_board), (2, 0, true));
+        assert_eq!((shown.age.as_str(), shown.stale), ("2h", true));
+        assert!(!fleet_watch_glance(None, FfiFleetCounters::default(), 7_300).keeps_board);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
     }
 }

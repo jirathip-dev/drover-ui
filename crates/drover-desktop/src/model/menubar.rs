@@ -1,343 +1,373 @@
 use std::time::Duration;
 
-use drover_client::{AskRecord, BoardState, ConnectionState, EventRecord, StatusSnapshot};
+use drover_client::{BoardSnapshot, BoardState, LaneInfo, StatusSnapshot, icons::Icon};
+use drover_presentation::overview::{Link, NeedRow, Opens, Overview};
+use drover_presentation::pets::Picture;
+use drover_presentation::row_pets::{self, RowPet};
+use drover_presentation::signal::{self, Signal};
 
-use crate::model::fmt::{
-    Tone, account_left_pct, fleet, fmt_age, parse_host_health, provider_lead_account, provider_short, quota_tone,
-};
+use crate::model::fmt::{Tone, account_left_pct, fleet, fmt_age, provider_lead_account, provider_short, quota_tone};
 
-pub(crate) const POPOVER_WIDTH: f32 = 340.0;
-pub(crate) const HEADER_HEIGHT: f32 = 44.0;
-pub(crate) const ALERT_HEIGHT: f32 = 24.0;
-pub(crate) const STATS_HEIGHT: f32 = 58.0;
-pub(crate) const QUOTA_HEIGHT: f32 = 24.0;
-pub(crate) const HEADING_HEIGHT: f32 = 26.0;
-pub(crate) const ASK_HEIGHT: f32 = 48.0;
-pub(crate) const LINE_HEIGHT: f32 = 30.0;
-pub(crate) const ACTIONS: u16 = 5;
+pub(crate) const POPOVER_WIDTH: f32 = 342.0;
+pub(crate) const HEADER_HEIGHT: f32 = 46.0;
+pub(crate) const NOTE_HEIGHT: f32 = 24.0;
+pub(crate) const NEED_HEIGHT: f32 = 82.0;
+pub(crate) const NEED_GAP: f32 = 8.0;
+pub(crate) const LABEL_HEIGHT: f32 = 35.0;
+pub(crate) const LINE_HEIGHT: f32 = 37.0;
+pub(crate) const LIST_PAD: f32 = 3.0;
+pub(crate) const QUOTA_HEIGHT: f32 = 27.0;
+pub(crate) const QUOTA_PAD: f32 = 11.5;
+pub(crate) const FOOTER_HEIGHT: f32 = 58.0;
+pub(crate) const MENU_TOP: f32 = 44.0;
+pub(crate) const MENU_PAD: f32 = 5.0;
+pub(crate) const MENU_LINE: f32 = 32.0;
+pub(crate) const MENU_RULE: f32 = 9.0;
+pub(crate) const QUOTAS_PER_LINE: usize = 3;
 
-const QUOTAS_PER_LINE: usize = 3;
-const MAX_ASKS: usize = 3;
+const MAX_NEEDS: usize = 3;
 const MAX_LANES: usize = 5;
 const SCREEN_MARGIN: f64 = 8.0;
 const FOCUS_CLICK_WINDOW: Duration = Duration::from_millis(250);
-const DISK_PASS_SECS: i64 = 60;
-const BYTES_PER_GB: u64 = 1_000_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DiskReading {
-    Unknown,
-    Healthy,
-    Low { free_bytes: u64, used_pct: u64 },
+pub(crate) enum Command {
+    Refresh,
+    More,
+    LaunchAtLogin,
+    HideDock,
+    Quit,
+    Open,
+}
+
+impl Command {
+    pub(crate) const HEADER: [Self; 2] = [Self::Refresh, Self::More];
+    pub(crate) const MENU: [Self; 3] = [Self::LaunchAtLogin, Self::HideDock, Self::Quit];
+    pub(crate) const FOOTER: Self = Self::Open;
+
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Refresh => "Refresh",
+            Self::More => "More",
+            Self::LaunchAtLogin => "Launch at login",
+            Self::HideDock => "Hide Dock icon when closed",
+            Self::Quit => "Quit Drover",
+            Self::Open => "Open Drover",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MenuKey {
+    Next,
+    Previous,
+    Dismiss,
 }
 
 #[must_use]
-pub(crate) fn disk_reading(events: &[EventRecord]) -> DiskReading {
-    let latest = |kind: &str| events.iter().filter(|ev| ev.kind == kind).max_by_key(|ev| ev.seq);
-    let pass = latest("housekeep");
-    if let Some(warning) = latest("disk-warning") {
-        if pass.is_some_and(|p| p.ts > warning.ts.saturating_add(DISK_PASS_SECS)) {
-            return DiskReading::Healthy;
-        }
-        let field = |key: &str| warning.data.get(key).and_then(serde_json::Value::as_u64);
-        return match (field("available_bytes"), field("used_pct")) {
-            (Some(free_bytes), Some(used_pct)) => DiskReading::Low { free_bytes, used_pct },
-            _ => DiskReading::Unknown,
-        };
+pub(crate) fn menu_key(key: &str, shift: bool) -> Option<MenuKey> {
+    match (key, shift) {
+        ("tab", false) | ("down", _) => Some(MenuKey::Next),
+        ("tab", true) | ("up", _) => Some(MenuKey::Previous),
+        ("escape", _) => Some(MenuKey::Dismiss),
+        _ => None,
     }
-    match pass {
-        Some(p) if events.iter().any(|ev| ev.seq < p.seq) => DiskReading::Healthy,
-        _ => DiskReading::Unknown,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BadgeLevel {
-    Offline,
-    Alert,
-    Asks,
-    Lanes,
-    Idle,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Badge {
-    pub level: BadgeLevel,
-    pub asks: usize,
+    pub needs: usize,
+    pub dimmed: bool,
     pub tooltip: String,
 }
 
 impl Badge {
     #[must_use]
-    pub(crate) fn project(board: &BoardState, fresh: bool) -> Self {
-        let asks = board.open_asks().len();
+    pub(crate) fn project(board: &BoardState, fresh: bool, now: i64) -> Self {
+        let screen = Overview::new(&board.snapshot);
+        let link = Link::new(fresh, board.connection);
+        let needs = screen.items.len();
         let lanes = board.live_lanes().len();
-        let alerts = health_alerts(board, fresh);
-        let offline = is_offline(board);
-        let level = if offline {
-            BadgeLevel::Offline
-        } else if !alerts.is_empty() {
-            BadgeLevel::Alert
-        } else if asks > 0 {
-            BadgeLevel::Asks
-        } else if lanes > 0 {
-            BadgeLevel::Lanes
-        } else {
-            BadgeLevel::Idle
-        };
-        let mut parts = if offline { vec!["Offline".to_owned()] } else { alerts };
-        if asks > 0 {
-            parts.push(counted(asks, "open ask"));
+        let mut parts = Vec::new();
+        if link != Link::Live {
+            parts.push(screen.headline(link, now).title);
+        }
+        if needs > 0 {
+            parts.push(format!("{needs} {}", if needs == 1 { "needs you" } else { "need you" }));
         }
         if lanes > 0 {
-            parts.push(counted(lanes, "active lane"));
+            parts.push(counted(lanes));
         }
         if parts.is_empty() {
-            parts.push("Idle".to_owned());
+            parts.push(screen.headline(link, now).title);
         }
         Self {
-            level,
-            asks,
+            needs,
+            dimmed: link == Link::Offline,
             tooltip: format!("Drover: {}", parts.join(" · ")),
         }
     }
 
     #[must_use]
     pub(crate) fn title(&self) -> Option<String> {
-        let count = match self.asks {
-            0 => String::new(),
-            n if n > 99 => "99+".to_owned(),
-            n => n.to_string(),
+        match self.needs {
+            0 => None,
+            n if n > 99 => Some("99+".to_owned()),
+            n => Some(n.to_string()),
+        }
+    }
+}
+
+fn counted(lanes: usize) -> String {
+    format!("{lanes} lane{}", if lanes == 1 { "" } else { "s" })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Status {
+    pub tone: Tone,
+    pub spoken: String,
+    pub words: Option<String>,
+}
+
+impl Status {
+    fn new(screen: &Overview, link: Link, now: i64) -> Self {
+        if link == Link::Live {
+            return Self {
+                tone: Tone::Ok,
+                spoken: "Live".to_owned(),
+                words: None,
+            };
+        }
+        let headline = screen.headline(link, now);
+        let words = match headline.detail.trim_start_matches("Last update ") {
+            "" => headline.title,
+            age => format!("{} · {age}", headline.title),
         };
-        match self.level {
-            BadgeLevel::Offline => Some("×".to_owned()),
-            BadgeLevel::Alert => Some(format!("! {count}").trim_end().to_owned()),
-            BadgeLevel::Asks => Some(count),
-            BadgeLevel::Lanes | BadgeLevel::Idle => None,
+        Self {
+            tone: if link == Link::Offline { Tone::Bad } else { Tone::Muted },
+            spoken: words.clone(),
+            words: Some(words),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NeedCard {
+    pub id: String,
+    pub reference: String,
+    pub text: String,
+    pub age: String,
+    pub picture: Picture,
+    pub opens: Opens,
+}
+
+impl NeedCard {
+    fn new(row: NeedRow, now: i64) -> Self {
+        Self {
+            text: headline_text(&row),
+            age: fmt_age(row.since, now),
+            id: row.id,
+            reference: row.reference,
+            picture: row.picture,
+            opens: row.opens,
         }
     }
 
     #[must_use]
-    pub(crate) fn dimmed(&self) -> bool {
-        self.level == BadgeLevel::Offline
+    pub(crate) fn ask_id(&self) -> Option<&str> {
+        (self.opens == Opens::Requests).then(|| self.id.strip_prefix("ask:").unwrap_or(&self.id))
+    }
+
+    #[must_use]
+    pub(crate) fn spoken(&self) -> String {
+        format!("{}, needs you, {}", self.reference, self.text)
     }
 }
 
-fn counted(n: usize, noun: &str) -> String {
-    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
-}
-
-const fn is_offline(board: &BoardState) -> bool {
-    matches!(
-        board.connection,
-        ConnectionState::Offline | ConnectionState::Disconnected
-    )
-}
-
-#[must_use]
-pub(crate) fn health_alerts(board: &BoardState, fresh: bool) -> Vec<String> {
-    let mut alerts = Vec::new();
-    if let DiskReading::Low { free_bytes, used_pct } = disk_reading(&board.snapshot.events) {
-        alerts.push(format!("Disk {used_pct}% full, {} free", fmt_gb(free_bytes)));
+fn headline_text(row: &NeedRow) -> String {
+    let title = row
+        .title
+        .trim_start_matches(['#', '>', '*', '-', ' '])
+        .trim_end_matches(['*', ' ']);
+    let own = title
+        .strip_prefix(row.reference.as_str())
+        .filter(|rest| rest.starts_with([' ', ':']))
+        .map_or(title, |rest| rest.trim_start_matches([' ', ':']));
+    let mut letters = own.chars();
+    match letters.next() {
+        Some(first) if own.len() < title.len() => first.to_uppercase().chain(letters).collect(),
+        Some(_) if own != row.reference => own.to_owned(),
+        _ => row.state.clone(),
     }
-    let status = board.snapshot.status.as_ref();
-    let backup = status
-        .and_then(|st| parse_host_health(st.host.as_ref(), st.backup.as_ref()))
-        .and_then(|host| host.backup);
-    if let Some(backup) = backup.filter(|b| b.tone == Tone::Bad) {
-        alerts.push(format!("Backup {}", backup.state).trim_end().to_owned());
-    }
-    match board.connection {
-        ConnectionState::Reconnecting => alerts.push("Reconnecting".to_owned()),
-        ConnectionState::Live if !fresh && board.snapshot.fetched_at > 0 => {
-            alerts.push("Fleet data is out of date".to_owned());
-        }
-        _ => {}
-    }
-    alerts
-}
-
-#[must_use]
-pub(crate) fn fmt_gb(bytes: u64) -> String {
-    format!("{} GB", bytes / BYTES_PER_GB)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Stat {
-    pub label: String,
-    pub value: String,
-    pub tone: Tone,
-}
-
-impl Stat {
-    fn count(label: &str, n: usize, tone: Tone) -> Self {
-        Self {
-            label: label.to_owned(),
-            value: n.to_string(),
-            tone: if n == 0 { Tone::Muted } else { tone },
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AskLine {
-    pub id: String,
-    pub target: String,
-    pub question: String,
-    pub age: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LaneLine {
     pub name: String,
+    pub reference: String,
     pub title: String,
-    pub state: String,
-    pub tone: Tone,
+    pub signal: Signal,
+    pub pet: Option<RowPet>,
+}
+
+impl LaneLine {
+    #[must_use]
+    pub(crate) fn spoken(&self) -> String {
+        [self.reference.as_str(), &self.title, &self.signal.label]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Quota {
+    pub provider: String,
+    pub left_pct: u32,
+}
+
+impl Quota {
+    #[must_use]
+    pub(crate) fn low(&self) -> bool {
+        quota_tone(self.left_pct) == Tone::Bad
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Popover {
-    pub status: (String, Tone),
-    pub alerts: Vec<String>,
-    pub stats: Vec<Stat>,
-    pub quotas: Vec<Stat>,
-    pub asks: Vec<AskLine>,
-    pub more_asks: usize,
+    pub status: Status,
+    pub notes: Vec<String>,
+    pub needs: Vec<NeedCard>,
+    pub more_needs: usize,
+    pub lanes_label: Option<String>,
+    pub checking: usize,
     pub lanes: Vec<LaneLine>,
     pub more_lanes: usize,
+    pub quotas: Vec<Quota>,
 }
 
 impl Popover {
     #[must_use]
     pub(crate) fn project(board: &BoardState, fresh: bool, now: i64) -> Self {
         let snapshot = &board.snapshot;
-        let asks = board.open_asks();
+        let screen = Overview::new(snapshot);
+        let status = Status::new(&screen, Link::new(fresh, board.connection), now);
         let lanes = board.live_lanes();
-        let checking = snapshot
-            .queue
-            .iter()
-            .filter(|q| fleet::active_check(snapshot, q, true))
-            .count();
-        let disk = match disk_reading(&snapshot.events) {
-            DiskReading::Low { free_bytes, .. } => (fmt_gb(free_bytes), Tone::Warn),
-            DiskReading::Healthy => ("OK".to_owned(), Tone::Ok),
-            DiskReading::Unknown => ("—".to_owned(), Tone::Muted),
-        };
         Self {
-            status: connection_status(board),
-            alerts: health_alerts(board, fresh),
-            stats: vec![
-                Stat::count("Active lanes", lanes.len(), Tone::Ok),
-                Stat::count("Checking", checking, Tone::Purple),
-                Stat::count("Open asks", asks.len(), Tone::Warn),
-                Stat {
-                    label: "Free disk".to_owned(),
-                    value: disk.0,
-                    tone: disk.1,
-                },
-            ],
-            quotas: snapshot.status.as_ref().map_or_default(quota_headroom),
-            more_asks: asks.len().saturating_sub(MAX_ASKS),
-            asks: asks.into_iter().take(MAX_ASKS).map(|ask| ask_line(ask, now)).collect(),
+            status,
+            notes: (!screen.unread.is_empty())
+                .then(|| format!("Could not read {}", screen.unread.join(", ")))
+                .into_iter()
+                .collect(),
+            more_needs: screen.items.len().saturating_sub(MAX_NEEDS),
+            lanes_label: if lanes.is_empty() {
+                screen.quiet
+            } else {
+                Some(counted(lanes.len()))
+            },
+            needs: screen
+                .items
+                .into_iter()
+                .take(MAX_NEEDS)
+                .map(|row| NeedCard::new(row, now))
+                .collect(),
+            checking: snapshot
+                .queue
+                .iter()
+                .filter(|q| fleet::active_check(snapshot, q, true))
+                .count(),
             more_lanes: lanes.len().saturating_sub(MAX_LANES),
             lanes: lanes
                 .into_iter()
                 .take(MAX_LANES)
-                .map(|lane| {
-                    let row = fleet::lane_row(snapshot, lane, fresh);
-                    let title = if row.reference.is_empty() || row.reference == row.title {
-                        row.title
-                    } else {
-                        format!("{}  {}", row.reference, row.title)
-                    };
-                    LaneLine {
-                        name: lane.name.clone(),
-                        title,
-                        state: row.state,
-                        tone: row.tone,
-                    }
-                })
+                .map(|lane| lane_line(snapshot, lane, fresh))
                 .collect(),
+            quotas: snapshot.status.as_ref().map_or_default(quota_left),
         }
     }
 
-    #[must_use]
-    pub(crate) fn quota_lines(&self) -> usize {
-        self.quotas.len().div_ceil(QUOTAS_PER_LINE)
+    pub(crate) fn pictures(&self) -> impl Iterator<Item = &Picture> {
+        let lanes = self.lanes.iter().filter_map(|lane| lane.pet.as_ref());
+        let needs = self.needs.iter().map(|need| &need.picture);
+        needs.chain(lanes.map(|pet| &pet.picture))
     }
 
     #[must_use]
-    pub(crate) fn height(&self) -> f32 {
-        let list = |rows: usize, more: usize, height: f32| {
-            HEADING_HEIGHT
-                + if rows == 0 {
-                    LINE_HEIGHT
-                } else {
-                    height * count(rows) + LINE_HEIGHT * count(usize::from(more > 0))
-                }
-        };
-        HEADER_HEIGHT
-            + ALERT_HEIGHT * count(self.alerts.len())
-            + STATS_HEIGHT
-            + HEADING_HEIGHT * count(self.quota_lines().min(1))
-            + QUOTA_HEIGHT * count(self.quota_lines())
-            + list(self.asks.len(), self.more_asks, ASK_HEIGHT)
-            + list(self.lanes.len(), self.more_lanes, LINE_HEIGHT)
-            + HEADING_HEIGHT / 2.0
-            + LINE_HEIGHT * f32::from(ACTIONS)
+    pub(crate) fn checks(&self) -> Option<(Icon, Tone, String)> {
+        let noun = if self.checking == 1 { "check" } else { "checks" };
+        let mark = signal::stage("checking");
+        (self.checking > 0).then(|| (mark.icon, mark.tone, format!("{} {noun} running", self.checking)))
     }
+
+    #[must_use]
+    pub(crate) fn body_height(&self) -> f32 {
+        let list = |lines: usize| match lines {
+            0 => 0.0,
+            lines => LIST_PAD * 2.0 + LINE_HEIGHT * count(lines),
+        };
+        let quota_lines = self.quotas.len().div_ceil(QUOTAS_PER_LINE);
+        let quota = if quota_lines == 0 {
+            0.0
+        } else {
+            LABEL_HEIGHT + QUOTA_PAD * 2.0 + QUOTA_HEIGHT * count(quota_lines) + QUOTA_PAD * count(quota_lines - 1)
+        };
+        NOTE_HEIGHT * count(self.notes.len())
+            + NEED_HEIGHT * count(self.needs.len())
+            + NEED_GAP * count(self.needs.len().saturating_sub(1))
+            + NOTE_HEIGHT * count(usize::from(self.more_needs > 0))
+            + LABEL_HEIGHT * count(usize::from(self.lanes_label.is_some()))
+            + list(self.lanes.len() + usize::from(self.more_lanes > 0))
+            + quota
+    }
+
+    #[must_use]
+    pub(crate) fn height(&self, menu_open: bool) -> f32 {
+        let panel = HEADER_HEIGHT + self.body_height() + FOOTER_HEIGHT;
+        if menu_open {
+            panel.max(MENU_TOP + menu_height() + MENU_PAD * 2.0)
+        } else {
+            panel
+        }
+    }
+}
+
+#[must_use]
+pub(crate) fn menu_height() -> f32 {
+    MENU_PAD * 2.0 + MENU_LINE * count(Command::MENU.len()) + MENU_RULE
 }
 
 fn count(n: usize) -> f32 {
     f32::from(u16::try_from(n).unwrap_or(u16::MAX))
 }
 
-fn connection_status(board: &BoardState) -> (String, Tone) {
-    let (label, tone) = match board.connection {
-        ConnectionState::Live => ("Live", Tone::Ok),
-        ConnectionState::Connecting => ("Connecting", Tone::Warn),
-        ConnectionState::Reconnecting => ("Reconnecting", Tone::Warn),
-        ConnectionState::Offline | ConnectionState::Disconnected if board.snapshot.fetched_at > 0 => {
-            ("Offline, last known state", Tone::Bad)
-        }
-        ConnectionState::Offline | ConnectionState::Disconnected => ("Offline", Tone::Bad),
-    };
-    (label.to_owned(), tone)
+fn lane_line(snapshot: &BoardSnapshot, lane: &LaneInfo, fresh: bool) -> LaneLine {
+    let row = fleet::lane_row(snapshot, lane, fresh);
+    LaneLine {
+        name: lane.name.clone(),
+        pet: row_pets::lane(snapshot, lane, &row),
+        title: if row.title == row.reference {
+            String::new()
+        } else {
+            row.title
+        },
+        reference: row.reference,
+        signal: row.signal,
+    }
 }
 
-fn quota_headroom(status: &StatusSnapshot) -> Vec<Stat> {
+fn quota_left(status: &StatusSnapshot) -> Vec<Quota> {
     status
         .accounts
         .iter()
         .filter_map(|group| {
-            let left = account_left_pct(provider_lead_account(group)?)?;
-            Some(Stat {
-                label: provider_short(&group.provider).trim_end_matches("-acp").to_owned(),
-                value: format!("{left}%"),
-                tone: quota_tone(left),
+            Some(Quota {
+                provider: provider_short(&group.provider).trim_end_matches("-acp").to_owned(),
+                left_pct: account_left_pct(provider_lead_account(group)?)?,
             })
         })
         .collect()
-}
-
-fn ask_line(ask: &AskRecord, now: i64) -> AskLine {
-    let question = ask
-        .question
-        .lines()
-        .map(|line| {
-            line.trim_start_matches(['#', '>', '*', '-', ' '])
-                .trim_end_matches(['*', ' '])
-        })
-        .find(|line| !line.is_empty())
-        .unwrap_or("Open request");
-    AskLine {
-        id: ask.id.clone(),
-        target: ask
-            .issue
-            .map_or_else(|| ask.repo.clone(), |n| format!("{}#{n}", ask.repo)),
-        question: question.to_owned(),
-        age: fmt_age(ask.created_at, now),
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

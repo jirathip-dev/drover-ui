@@ -161,10 +161,11 @@ internal struct EventDetailSheet: View {
     }
 
     private var metaHeader: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let signal = eventRow(event: event, issueTitle: "").signal
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(event.kind.replacingOccurrences(of: "-", with: " ")).font(.subheadline.weight(.medium))
-                    .foregroundStyle(eventTone(kind: event.kind).color(look.palette))
+                Label(signal.label, systemImage: signal.icon.symbol).font(.subheadline.weight(.medium))
+                    .foregroundStyle(signal.tone.color(look.palette))
                 Text(event.issue.map { "\(event.repo)#\($0)" } ?? event.repo)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(look.palette.link)
@@ -173,9 +174,12 @@ internal struct EventDetailSheet: View {
                     .mono(11)
                     .foregroundStyle(look.palette.mute)
             }
-            Label(event.actor, systemImage: "person")
-                .mono(11)
-                .foregroundStyle(look.palette.mute)
+            HStack(spacing: Metrics.inline) {
+                if !event.actor.isEmpty { Label(event.actor, systemImage: "person") }
+                Text(verbatim: event.kind)
+            }
+            .mono(11)
+            .foregroundStyle(look.palette.mute)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.bottom, Metrics.row)
@@ -207,7 +211,7 @@ internal struct EventDetailSheet: View {
                     } label: {
                         Label("Lane \(lane)", systemImage: "terminal")
                             .mono(11, .semibold)
-                            .foregroundStyle(look.palette.cyan)
+                            .foregroundStyle(look.palette.link)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .panelCard(look, radius: 8)
@@ -215,16 +219,11 @@ internal struct EventDetailSheet: View {
                     .buttonStyle(.plain)
                 }
 
-                if let prInfo, let url = model.forgeLink(.pull, repo: event.repo, number: prInfo.number, url: prInfo.url) {
-                    Link(destination: url) {
-                        Label("Open PR", systemImage: "arrow.up.right.square")
-                            .mono(11, .semibold)
-                            .foregroundStyle(look.palette.link)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .panelCard(look, radius: 8)
-                    }
-                }
+                RowActionButtons(actions: model.actions(for: event, prUrl: prInfo?.url), model: model)
+                    .buttonStyle(.plain)
+                    .mono(11, .semibold)
+                    .foregroundStyle(look.palette.link)
+                    .frame(minHeight: 44)
             }
         }
     }

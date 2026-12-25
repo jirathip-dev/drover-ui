@@ -4,6 +4,7 @@ mod bug_classes;
 mod client_faults;
 mod mock;
 mod parity;
+mod pets;
 mod push;
 #[path = "../../drover-protocol/src/sim.rs"]
 #[allow(dead_code, reason = "shared harness: each test target uses a subset")]
@@ -1168,6 +1169,63 @@ async fn refresh_preserves_previous_setup_and_jobs_on_transient_error_while_upda
     let snap3 = store.lock().snapshot.clone();
     assert!(snap3.setup.is_none() && snap3.setup_error.is_none());
     assert!(snap3.jobs.is_none() && snap3.jobs_error.is_none());
+}
+
+#[tokio::test]
+async fn needs_you_and_pets_appear_with_a_newer_server_and_survive_its_faults() {
+    let (url, mock_state) = mock::start_mock().await;
+    let client = DroverClient::new(ClientConfig::new(&url)).unwrap();
+    let store = BoardStore::open(client, None);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let sink = ChannelSink(tx);
+    refresh_board(&store, &sink).await;
+    let old = store.lock().snapshot.clone();
+    assert!(old.needs_you.is_none() && old.needs_you_error.is_none());
+    assert!(old.pets.is_none() && old.pets_error.is_none());
+
+    let needs = serde_json::json!({ "ok": false, "items": [{ "id": "ask:q1", "kind": "ask", "repo": "atlas" }] });
+    let pets = serde_json::json!({ "pets": [], "agents": {}, "default": "horse" });
+    *mock_state.needs_you.lock().await = Some((StatusCode::OK, needs));
+    *mock_state.pets.lock().await = Some((StatusCode::OK, pets));
+    refresh_board(&store, &sink).await;
+    let new = store.lock().snapshot.clone();
+    assert_eq!(new.needs_you.as_ref().map(|needs| needs.items.len()), Some(1));
+    assert_eq!(new.pets.as_ref().map(|pets| pets.default.as_str()), Some("horse"));
+
+    let fault = Some((StatusCode::BAD_GATEWAY, serde_json::json!({ "error": "busy" })));
+    (*mock_state.needs_you.lock().await).clone_from(&fault);
+    *mock_state.pets.lock().await = fault;
+    refresh_board(&store, &sink).await;
+    let kept = store.lock().snapshot.clone();
+    assert_eq!((&kept.needs_you, &kept.pets), (&new.needs_you, &new.pets));
+    assert!(kept.needs_you_error.is_some() && kept.pets_error.is_some());
+}
+
+#[tokio::test]
+async fn pet_sheets_load_only_from_this_server_and_may_be_large() {
+    let (url, mock_state) = mock::start_mock().await;
+    let client = DroverClient::new(ClientConfig::new(&url)).unwrap();
+    let nine_mib = 9 << 20;
+    mock_state.sheet_bytes.store(nine_mib, Ordering::SeqCst);
+    let sheet = client.pet_sheet("/api/v1/pets/drop/sheet?v=0a1b").await.unwrap();
+    assert_eq!(sheet.len(), nine_mib);
+    client.pet_sheet("/api/v1/pets/drop/sheet").await.unwrap();
+    assert_eq!(*mock_state.sheet_versions.lock().await, [Some("0a1b".to_owned()), None]);
+    for elsewhere in [
+        "https://example.com/api/v1/pets/drop/sheet",
+        "/api/v1/pets/../status",
+        "/api/v1/pets/../sheet",
+        "/api/v1/pets/a/b/sheet",
+        "/api/v1/status",
+        "",
+    ] {
+        assert!(
+            matches!(client.pet_sheet(elsewhere).await, Err(ClientError::BadUrl { .. })),
+            "{elsewhere}"
+        );
+    }
+    mock_state.sheet_bytes.store((16 << 20) + 1, Ordering::SeqCst);
+    assert!(client.pet_sheet("/api/v1/pets/drop/sheet").await.is_err());
 }
 
 #[tokio::test]

@@ -1,8 +1,10 @@
 mod activity;
 mod events;
+mod fleet;
 mod jobs;
 mod lanes;
 mod menubar;
+mod pets;
 mod queue;
 mod queue_links;
 mod sheets;
@@ -13,6 +15,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use drover_client::{ClientConfig, EventRecord};
+use drover_presentation::{look::TabBar, overview::Overview, pets::Picture, row_pets};
 use gpui::prelude::*;
 use gpui::{
     App, Application, Bounds, Context, FocusHandle, KeyDownEvent, ScrollHandle, Task, TitlebarOptions, Window,
@@ -32,7 +35,7 @@ use crate::model::updater::{
     running_app_bundle_path, should_run_startup_update_check,
 };
 
-use self::style::{Layout, Ui, hsla};
+use self::style::{Ui, hsla};
 
 pub(crate) fn launch(config: LaunchConfig) -> Result<(), String> {
     let client_cfg = config.client_config();
@@ -49,7 +52,7 @@ pub(crate) fn launch(config: LaunchConfig) -> Result<(), String> {
         );
         ui_state.session_id = backend.session_id();
         if let Some(warn) = config.startup_warning() {
-            ui_state.show_toast(warn, Tone::Warn);
+            ui_state.show_toast(warn, Tone::Bad);
         }
         let app = cx.new(|cx| DroverApp::new(ui_state, backend, config.prefs_path, config.prefs_can_persist, cx));
         menubar::install(app, cx);
@@ -84,7 +87,12 @@ pub(crate) struct DroverApp {
     last_snapshot: Option<std::time::Instant>,
     stale_timer: Option<Task<()>>,
     activity: activity::Activity,
-    events_scroll: ScrollHandle,
+    scroll: ScrollHandle,
+    scrolled_tab: Tab,
+    tab_bar: TabBar,
+    bar_turns: usize,
+    pets: pets::Gallery,
+    started: std::time::Instant,
 }
 
 impl DroverApp {
@@ -138,7 +146,12 @@ impl DroverApp {
             last_snapshot: None,
             stale_timer: None,
             activity: activity::Activity::default(),
-            events_scroll: ScrollHandle::new(),
+            scroll: ScrollHandle::new(),
+            scrolled_tab: Tab::default(),
+            tab_bar: TabBar::default(),
+            bar_turns: 0,
+            pets: pets::Gallery::default(),
+            started: std::time::Instant::now(),
         };
         if let Some(bundle) = app_bundle.as_deref() {
             drop(acknowledge_startup_if_pending(bundle));
@@ -148,6 +161,22 @@ impl DroverApp {
         app
     }
 
+    fn follow_scroll(&mut self, cx: &mut Context<Self>) {
+        if self.scrolled_tab != self.ui.prefs.tab {
+            self.scrolled_tab = self.ui.prefs.tab;
+            self.scroll.set_offset(gpui::Point::default());
+        }
+        let (offset, furthest) = (-self.scroll.offset().y, self.scroll.max_offset().y);
+        let bar = self.tab_bar.scrolled(offset.into(), furthest.into());
+        let turned = bar.small != self.tab_bar.small;
+        let changed = turned || bar.under_title != self.tab_bar.under_title;
+        self.bar_turns += usize::from(turned);
+        self.tab_bar = bar;
+        if changed {
+            cx.notify();
+        }
+    }
+
     fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         sync_motion(cx);
@@ -155,6 +184,7 @@ impl DroverApp {
             if window.is_window_active() {
                 sync_motion(cx);
             }
+            cx.notify();
         })
         .detach();
         cx.observe_window_bounds(window, |this, window, _| this.window_size = window.viewport_size())
@@ -243,7 +273,7 @@ impl DroverApp {
             Ok(None) => {}
             Err(msg) => {
                 self.ui.active_input = Some(InputTarget::AskReply(ask_id.to_owned()));
-                self.ui.show_toast(msg, Tone::Warn);
+                self.ui.show_toast(msg, Tone::Bad);
             }
         }
     }
@@ -320,7 +350,7 @@ impl DroverApp {
             Some(repo) => self.select_backlog_repo(&repo),
             None => self
                 .ui
-                .show_toast("no repositories configured on this server", Tone::Warn),
+                .show_toast("no repositories configured on this server", Tone::Bad),
         }
     }
 
@@ -342,7 +372,7 @@ impl DroverApp {
         }
     }
 
-    fn submit_settings(&mut self) {
+    fn submit_settings(&mut self, cx: &mut Context<Self>) {
         let Some(sub) = self.ui.prepare_settings_submission() else {
             return;
         };
@@ -351,6 +381,7 @@ impl DroverApp {
         match self.backend.reconnect(cfg) {
             Ok(session_id) => {
                 self.snooze_timer = None;
+                self.forget_pets(cx);
                 self.ui
                     .apply_settings_reconnect(sub.url, sub.actor, sub.credential, session_id);
                 self.persist_prefs();
@@ -410,12 +441,18 @@ impl DroverApp {
             _ if !app_wide && !self.ui.accepts_session(msg.session_id) => return,
             BackendEvent::LaneTailLoaded { sheet_id, name, result } => self.receive_tail(sheet_id, &name, result),
             BackendEvent::BoardUpdated(state) => {
+                let was_fresh = self.fresh();
                 let fetched_at = state.snapshot.fetched_at;
                 if !state.stale && fetched_at > 0 && fetched_at != self.ui.board.snapshot.fetched_at {
                     self.received_snapshot(cx);
                 }
                 self.ui.apply_board_update(*state);
+                if !was_fresh && self.fresh() {
+                    self.pets.retry_missing();
+                }
             }
+            BackendEvent::PetSheetLoaded { sheet, result } => self.receive_pet(sheet, result.ok().as_deref(), cx),
+            BackendEvent::PetFileRead { sheet_id, result } => self.receive_pet_file(sheet_id, result, cx),
             event => self.ui.apply_backend_event(event),
         }
         cx.notify();
@@ -443,7 +480,7 @@ impl DroverApp {
         } else if let Some(target) = self.ui.active_input.clone().filter(|_| !self.ui.confirm_discard) {
             let multi = target.is_multiline();
             if key.eq_ignore_ascii_case("enter") && !multi {
-                self.submit_input(&target);
+                self.submit_input(&target, cx);
             } else if let Some(buf) = self.ui.input_mut(&target) {
                 if mods.platform && !mods.control && !mods.alt && key.eq_ignore_ascii_case("v") {
                     if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -458,13 +495,14 @@ impl DroverApp {
         cx.notify();
     }
 
-    fn submit_input(&mut self, target: &InputTarget) {
+    fn submit_input(&mut self, target: &InputTarget, cx: &mut Context<Self>) {
         match target {
             InputTarget::AskReply(ask_id) => self.submit_ask_reply(ask_id),
             InputTarget::IssueBlockers => self.submit_blockers(),
             InputTarget::NewIssueTitle | InputTarget::NewIssueLabels => self.submit_new_issue(),
+            InputTarget::PetLink => self.submit_pet_link(),
             InputTarget::SettingsUrl | InputTarget::SettingsToken | InputTarget::SettingsActor => {
-                self.submit_settings();
+                self.submit_settings(cx);
             }
             InputTarget::Search | InputTarget::SheetSearch | InputTarget::BacklogSearch | InputTarget::NewIssueBody => {
                 self.ui.clear_input();
@@ -498,32 +536,46 @@ impl DroverApp {
 impl Render for DroverApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.reclaim_tail();
-        cx.on_next_frame(window, |this, _, cx| this.follow_events(cx));
+        cx.on_next_frame(window, |this, _, cx| {
+            this.follow_scroll(cx);
+            this.follow_events(cx);
+        });
         let palette = self.window_palette(window);
+        let tab = self.ui.prefs.tab;
+        let screen = (tab == Tab::Fleet).then(|| Overview::new(&self.ui.board.snapshot));
+        let pictures: Vec<Picture> = match (&screen, tab) {
+            (Some(screen), _) => screen.pictures().cloned().collect(),
+            (None, Tab::Queue | Tab::Lanes) => row_pets::pictures(&self.ui.board.snapshot),
+            _ => Vec::new(),
+        };
+        self.gather_pets(&pictures, cx);
+        self.gather_sheet_pets(cx);
+        let clock = self.pet_clock(window, cx);
         let ui = Ui {
             app: self,
             s: &self.ui,
             p: &palette,
             cx,
             now: now_unix_secs(),
+            clock,
         };
-        let main_body = match self.ui.prefs.tab {
+        let main_body = match tab {
+            Tab::Fleet => ui.fleet_tab(screen.unwrap_or_default(), window),
             Tab::Queue => ui.queue_tab(window.viewport_size().width <= px(560.)),
             Tab::Events => ui.events_tab(),
             Tab::Lanes => ui.lanes_tab(),
         };
         let main = div()
             .id("main-scroll")
-            .flex_1()
-            .min_h(px(0.0))
-            .w_full()
+            .size_full()
             .overflow_y_scroll()
-            .when(self.ui.prefs.tab == Tab::Events, |main| {
-                main.track_scroll(&self.events_scroll)
-            })
-            .pad(14., 12.)
+            .track_scroll(&self.scroll)
+            .px(px(16.))
+            .pt(px(shell::HEADER_HEIGHT + 6.))
+            .pb(px(shell::BELOW_LAST_ROW))
             .flex()
             .flex_col()
+            .children(ui.banner())
             .child(main_body.flex_shrink_0());
         div()
             .id("drover-root")
@@ -533,11 +585,11 @@ impl Render for DroverApp {
             .size_full()
             .bg(hsla(palette.bg))
             .text_color(hsla(palette.fg))
-            .flex()
-            .flex_col()
-            .child(ui.header())
-            .child(ui.banners())
             .child(main)
+            .children(ui.fades())
+            .child(ui.header())
+            .child(ui.tab_bar())
+            .children(ui.floating_toast())
             .children(ui.active_sheet())
             .children(self.ui.confirm_discard.then(|| ui.discard_prompt()))
             .children(self.ui.lightbox.as_ref().map(|lb| ui.lightbox(lb)))

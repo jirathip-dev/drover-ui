@@ -50,7 +50,7 @@ impl Ui<'_> {
             self.toned(
                 format!("jobs refresh failed (showing previous): {err}"),
                 11.0,
-                Tone::Warn,
+                Tone::Bad,
             )
         }));
         if jobs.is_empty() {
@@ -113,20 +113,20 @@ impl Ui<'_> {
 
     fn job_group(self, group: &RepoJobGroup<'_>) -> Div {
         let (paused, tone) = if group.paused {
-            (" · paused", Tone::Warn)
+            (" · paused", Tone::Muted)
         } else {
             ("", Tone::Accent)
         };
         let heading = format!("{}{paused} ({})", group.repo, group.jobs.len());
         col(0.0)
             .child(self.heading(heading, tone))
-            .children(group.jobs.iter().map(|job| self.job_row(job)))
+            .children(self.soft(group.jobs.iter().map(|job| self.job_row(job))))
     }
 
     fn paused_jobs(self, paused: &[RepoJobGroup<'_>]) -> Div {
         let open = self.s.prefs.jobs_paused_expanded;
         let label = format!("paused repos ({})", paused.len());
-        let heading = self.disclosure("jobs-paused-toggle", &label, open, Tone::Warn, |app, _| {
+        let heading = self.disclosure("jobs-paused-toggle", &label, open, Tone::Muted, |app, _| {
             app.ui.prefs.jobs_paused_expanded ^= true;
             app.persist_prefs();
         });
@@ -173,7 +173,7 @@ impl Ui<'_> {
             self.btn(
                 format!("job-oi-{repo}-{}-{n}", job.job),
                 format!("#{n}"),
-                Tone::Warn,
+                Tone::Accent,
                 move |app, cx| {
                     cx.stop_propagation();
                     app.open_issue_detail(&repo, n);
@@ -187,7 +187,7 @@ impl Ui<'_> {
             .children(job_tone_tag(job).map(|(label, tone)| self.pill(label, tone)))
             .children((!cadence.is_empty()).then(|| self.pill(cadence, Tone::Muted)))
             .children(issue);
-        let next_tone = if timing.due { Tone::Warn } else { Tone::Muted };
+        let next_tone = if timing.due { Tone::Accent } else { Tone::Muted };
         let trends = job.metrics.iter().take(3).map(metric_trend);
         let sub = wrap_row(8.0)
             .child(self.muted(timing.last_text, 11.0))

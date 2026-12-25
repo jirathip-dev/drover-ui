@@ -99,6 +99,11 @@ struct LaneDetailSheet: View {
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(palette.mute).textSelection(.enabled)
             }.scrollIndicators(.hidden)
+            let actions = model.actions(for: info)
+            if !actions.isEmpty {
+                HStack(spacing: Metrics.sheet) { RowActionButtons(actions: actions, model: model) }
+                    .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+            }
             if current == nil {
                 Text(runReplaced(run: run, lanes: model.snapshot.lanes) ? "Replaced by a newer run."
                      : "This lane is no longer in the current snapshot.").font(.footnote)
@@ -165,7 +170,7 @@ struct LaneDetailSheet: View {
     private func reviewChange() -> Bool {
         guard let notice = runUnconfirmedNotice(run: run) else { return false }
         run = runAcknowledge(run: run)
-        model.showToast(notice, tone: .warn)
+        model.showToast(notice, tone: .neutral)
         reload += 1
         return true
     }
@@ -177,7 +182,7 @@ struct LaneDetailSheet: View {
                 Button("Stop gracefully", systemImage: "stop.circle") {
                     guard let current, live, !reviewChange() else { return }
                     Task { await model.stopLane(current, run: run); reload += 1 }
-                }.tint(palette.amber)
+                }.tint(palette.link)
                 Spacer()
                 Button("Kill…", systemImage: "xmark.octagon", role: .destructive) { if !reviewChange() { confirmKill = true } }
                     .tint(palette.red)

@@ -15,7 +15,7 @@ fn postpone(a: App, id: &str) {
 }
 fn answer(a: App, id: String, value: String) {
     if value.trim().is_empty() {
-        a.message("Enter a reply first", Tone::Warn);
+        a.message("Enter a reply first", Tone::Bad);
         return;
     }
     if !a.board.with_untracked(|b| b.open_asks().iter().any(|x| x.id == id)) {
@@ -59,10 +59,10 @@ fn card(a: App, ask: &AskRecord) -> AnyView {
     let question = ask.clone();
     let send = move |_| match fmt::resolve_ask_text_reply(Some(&question), &draft(&question.id)) {
         Ok(Some(text)) => answer(a, question.id.clone(), text),
-        Ok(None) => a.message("Write a reply first", Tone::Warn),
-        Err(message) => a.message(message, Tone::Warn),
+        Ok(None) => a.message("Write a reply first", Tone::Bad),
+        Err(message) => a.message(message, Tone::Bad),
     };
-    view!{<article class="ask"><div class="between"><strong class="warn">{icon(Icon::Alert)}" Needs you"</strong>
+    view!{<article class="ask"><div class="between"><strong class="need">{icon(Icon::Alert)}" Needs you"</strong>
         <small>{ask.repo.clone()}{ask.issue.map(|n|format!(" #{n}"))}" · "{ask.id.clone()}</small></div>
         {rich::text(a,&ask.question,false)}<div class="thumbnails">{pictures(a,ask)}</div>
         <div class="actions">{choices.into_iter().map(|option|{
@@ -89,7 +89,7 @@ pub(super) fn banner(a: App) -> impl IntoView {
     view! {<For each=move||visible.get() key=|v| (v.id.clone(),v.question.clone(),v.options.clone(),v.images.clone()) children=move|v|card(a,&v)/>
         {move||{
             let later=asks.with(Vec::len).saturating_sub(visible.with(Vec::len));
-            (later>0).then(||view!{<button class="warn" on:click=move|_|snooze(a,BTreeMap::clear)>{format!("Show {later} snoozed request{}", if later==1{""}else{"s"})}</button>})
+            (later>0).then(||view!{<button class="need" on:click=move|_|snooze(a,BTreeMap::clear)>{format!("Show {later} snoozed request{}", if later==1{""}else{"s"})}</button>})
         }}
     }
 }

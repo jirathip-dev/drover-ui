@@ -4,6 +4,7 @@ pub(crate) mod controller;
 pub(crate) mod fmt;
 pub(crate) mod login_item;
 pub(crate) mod menubar;
+pub(crate) mod pets;
 pub(crate) use drover_desktop_assets::keys;
 pub(crate) use drover_desktop_assets::theme;
 pub(crate) use drover_updater as updater;
@@ -14,6 +15,8 @@ mod bug_tests;
 mod events_tests;
 #[cfg(test)]
 mod menubar_tests;
+#[cfg(test)]
+mod pets_tests;
 #[cfg(test)]
 mod repo_filter_tests;
 #[cfg(test)]

@@ -211,7 +211,7 @@ pub fn row_status(s: &BoardSnapshot, q: &QueueEntry, checking: bool, fresh: bool
         ..q.clone()
     };
     QueueStatus {
-        label: String::new(),
+        word: None,
         machine: None,
         ..work::queue_status(s, &own, false, false)
     }

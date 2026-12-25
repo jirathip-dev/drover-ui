@@ -13,14 +13,15 @@ pub mod stream;
 pub use cache::{CacheScope, SnapshotCache};
 #[cfg(not(target_arch = "wasm32"))]
 pub use client::{
-    ClientConfig, DEFAULT_RETRY_MS, DEFAULT_TIMEOUT_SECS, DroverClient, MIN_RETRY_MS, same_server_origin, server_origin,
+    ClientConfig, DEFAULT_RETRY_MS, DEFAULT_TIMEOUT_SECS, DroverClient, MIN_RETRY_MS, PetSource, same_server_origin,
+    server_origin,
 };
 #[cfg(target_arch = "wasm32")]
-pub use client::{DroverClient, LiveStream};
+pub use client::{DroverClient, LiveStream, PetSource};
 pub use drover_protocol::*;
 pub use error::ClientError;
 #[cfg(not(target_arch = "wasm32"))]
-pub use glance::{FleetCounters, FleetRow, FleetSnapshot, FleetUpdate};
+pub use glance::{FleetCounters, FleetCrew, FleetPet, FleetSnapshot, FleetUpdate};
 pub use push::{
     ActivityToken, ApnsEnv, ApnsRegistration, DeepLink, PushAlert, PushStatus, apns_token_hex, push_status,
 };

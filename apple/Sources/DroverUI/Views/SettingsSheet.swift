@@ -13,6 +13,7 @@ internal struct SettingsSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     pushAlertsCard
+                    if model.petSettings != nil { petsCard }
                     limitsAndSetupCard
                     connectionCard
                     appearanceCard
@@ -42,7 +43,7 @@ internal struct SettingsSheet: View {
                 Spacer()
                 TagBadge(
                     text: notif.permission.label,
-                    tone: notif.permission.isGranted ? .good : (notif.permission == .denied ? .bad : .warn)
+                    tone: notif.permission.isGranted ? .good : (notif.permission == .denied ? .bad : .neutral)
                 )
             }
 
@@ -111,6 +112,26 @@ internal struct SettingsSheet: View {
         .tint(look.palette.lead)
     }
 
+    private var petsCard: some View {
+        NavigationLink {
+            PetsView(model: model)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "pawprint").foregroundStyle(look.palette.link)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: BoardModel.petWords.title).ui(14, .semibold, look).foregroundStyle(look.palette.foreground)
+                    Text(verbatim: BoardModel.petWords.agentsTitle).ui(12, .regular, look).foregroundStyle(look.palette.mute)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).foregroundStyle(look.palette.mute)
+            }
+            .padding(14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .panelCard(look, radius: 14)
+    }
+
     private var limitsAndSetupCard: some View {
         VStack(spacing: 0) {
             Button {
@@ -119,7 +140,7 @@ internal struct SettingsSheet: View {
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "gauge.with.dots.needle.67percent")
-                        .foregroundStyle(look.palette.cyan)
+                        .foregroundStyle(look.palette.link)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Limits & usage")
                             .ui(14, .semibold, look)
@@ -173,11 +194,11 @@ internal struct SettingsSheet: View {
         case .unavailable, .unscanned:
             look.palette.mute
         case .partial:
-            look.palette.cyan
+            look.palette.link
         case .ready:
             look.palette.green
         case .gaps(_, let required):
-            required > 0 ? look.palette.red : look.palette.amber
+            required > 0 ? look.palette.red : look.palette.mute
         }
     }
 
@@ -268,6 +289,21 @@ internal struct SettingsSheet: View {
                 ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) }
             }
             .pickerStyle(.segmented)
+
+            if model.appIcon.isAvailable {
+                Text("App icon")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(look.palette.mute)
+
+                Picker("App icon", selection: Binding(
+                    get: { model.appIcon.choice },
+                    set: { choice in Task { await model.chooseAppIcon(choice) } }
+                )) {
+                    ForEach(AppIconChoice.allCases, id: \.self) { Text($0.label(device: model.appIcon.device)) }
+                }
+                .pickerStyle(.segmented)
+                .disabled(model.appIcon.isChanging)
+            }
         }
         .padding(14)
         .panelCard(look, radius: 14)

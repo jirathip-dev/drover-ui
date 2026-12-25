@@ -1,8 +1,10 @@
 // Non-secret UI preferences (active tab, look, colour scheme, pack, done window, alert toggles).
+import DroverFFI
 import Foundation
 
 /// Primary navigation sections.
 public enum BoardTab: String, Sendable, CaseIterable, Identifiable, Codable {
+    case fleet
     case queue
     case events
     case lanes
@@ -11,6 +13,7 @@ public enum BoardTab: String, Sendable, CaseIterable, Identifiable, Codable {
 
     public var title: String {
         switch self {
+        case .fleet: "Fleet"
         case .queue: "Queue"
         case .events: "Events"
         case .lanes: "Lanes"
@@ -19,6 +22,7 @@ public enum BoardTab: String, Sendable, CaseIterable, Identifiable, Codable {
 
     public var icon: String {
         switch self {
+        case .fleet: FfiIcon.fleet.symbol
         case .queue: "checklist"
         case .events: "text.alignleft"
         case .lanes: "bolt.horizontal.circle"

@@ -1,7 +1,7 @@
 use crate::FfiError;
-use crate::models::{FfiAskRecord, FfiIcon, FfiTone, to_u64};
+use crate::models::{FfiAskRecord, FfiIcon, FfiLaneInfo, FfiTone, to_u64};
 use drover_client::{BoardSnapshot, LaneInfo, QueueEntry};
-use drover_presentation::{board, bundles, fleet, machines, transcript, work};
+use drover_presentation::{board, bundles, fleet, machines, row_pets, transcript, work};
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiPresentation {
@@ -16,6 +16,10 @@ pub struct FfiPresentation {
     pub slots: Vec<crate::models::FfiSlotCount>,
     #[uniffi(default = [])]
     pub bundles: Vec<crate::bundles::FfiBundle>,
+    #[uniffi(default = None)]
+    pub overview: Option<crate::overview::FfiOverview>,
+    #[uniffi(default = None)]
+    pub pets: Option<crate::pet_settings::FfiPetSettings>,
 }
 /// Epic header count: members merged out of every known member, open or closed.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -77,6 +81,8 @@ pub struct FfiQueueRow {
     pub alone_note: Option<String>,
     #[uniffi(default = None)]
     pub alone_reason: Option<String>,
+    #[uniffi(default = None)]
+    pub pet: Option<crate::overview::FfiRowPet>,
 }
 ffi_record! {
     FfiWorkflowStep from |v: board::WorkflowStep| {
@@ -91,11 +97,20 @@ ffi_record! {
         icon: Option<FfiIcon> => opt,
         detail_only: bool,
         spoken: Option<String>,
+        agent: bool,
+        #[uniffi(default = None)] full: Option<String>,
     }
+}
+/// The model of a lane without a presentation record, by the same rule as the row.
+#[uniffi::export]
+#[must_use]
+pub fn lane_model(lane: &FfiLaneInfo) -> Option<FfiLaneField> {
+    fleet::model_field(lane.model.as_deref(), lane.model_name.as_deref()).map(Into::into)
 }
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiLaneRow {
     pub phase: crate::models::FfiPhase,
+    pub signal: crate::models::FfiSignal,
     pub name: String,
     pub title: String,
     pub reference: String,
@@ -105,12 +120,20 @@ pub struct FfiLaneRow {
     pub moving: bool,
     pub reason: Option<String>,
     pub details: Vec<FfiLaneField>,
+    pub pet: Option<crate::overview::FfiRowPet>,
+    pub pr: Option<u64>,
+    pub pr_url: Option<String>,
 }
 
 fn lane(s: &BoardSnapshot, l: &LaneInfo) -> FfiLaneRow {
     let row = fleet::lane_row(s, l, true);
+    let target = l.repo.as_deref().zip(l.issue);
+    let queued = target.and_then(|(repo, issue)| board::pick_queue_entry(&s.queue, repo, issue));
+    let (pr, pr_url) = fleet::lane_pr(l, queued).unzip();
     FfiLaneRow {
+        pet: row_pets::lane(s, l, &row),
         phase: row.phase.into(),
+        signal: row.signal.into(),
         name: l.name.clone(),
         title: row.title,
         reference: row.reference,
@@ -120,6 +143,8 @@ fn lane(s: &BoardSnapshot, l: &LaneInfo) -> FfiLaneRow {
         moving: row.moving,
         reason: row.reason,
         details: row.details.into_iter().map(Into::into).collect(),
+        pr,
+        pr_url: pr_url.flatten().map(str::to_owned),
     }
 }
 fn queue_entry(s: &BoardSnapshot, q: &QueueEntry) -> FfiQueueRow {
@@ -131,7 +156,9 @@ fn queue_entry(s: &BoardSnapshot, q: &QueueEntry) -> FfiQueueRow {
         .map_or(&[][..], |i| i.labels.as_slice());
     let checks_running = fleet::active_check(s, q, true);
     let (alone_note, alone_reason) = bundles::alone(s, q).map(|why| (why.note, why.reason)).unzip();
+    let row_status = bundles::row_status(s, q, checks_running, true);
     FfiQueueRow {
+        pet: row_pets::queue(s, q, &row_status),
         repo: q.repo.clone(),
         issue: q.issue,
         in_progress: board::is_queue_entry_in_progress(q),
@@ -153,7 +180,7 @@ fn queue_entry(s: &BoardSnapshot, q: &QueueEntry) -> FfiQueueRow {
             .collect(),
         steps: board::workflow_steps(q).into_iter().map(Into::into).collect(),
         search: board::queue_search_text(q, labels),
-        row_status: bundles::row_status(s, q, checks_running, true).into(),
+        row_status: row_status.into(),
         bundle: bundles::bundle(s, q).map(|found| found.key),
         companions: bundles::companions(s, q),
         alone_note,
@@ -198,6 +225,8 @@ impl From<&BoardSnapshot> for FfiPresentation {
                 .map(Into::into)
                 .collect(),
             bundles: bundles::bundles(s),
+            overview: Some(drover_presentation::overview::Overview::new(s)),
+            pets: drover_presentation::pet_settings::PetSettings::new(s),
             epics: {
                 let progress = board::epic_progress(&s.issues, &s.closed_epic_issues, &s.queue);
                 let mut epics = progress
@@ -340,6 +369,10 @@ mod tests {
         let worker = ui.lanes.first().ok_or("no lane")?;
         assert!(worker.details.iter().any(|v| v.icon == Some(FfiIcon::Pull)));
         assert!(worker.details.iter().any(|v| v.icon == Some(FfiIcon::Codex)));
+        assert_eq!(worker.pr, Some(14));
+        assert_eq!(worker.pr_url.as_deref(), Some("https://example.org/pulls/14"));
+        let other = ui.lanes.get(1).ok_or("no second lane")?;
+        assert_eq!((other.pr, other.pr_url.as_deref()), (Some(15), None));
         let blocks = activity_blocks(include_str!("../../../design/output.txt"), true);
         assert!(blocks.iter().any(|b| b.kind == "tool" && b.status == "failed"));
         assert!(blocks.iter().flat_map(|b| &b.lines).any(|l| l.kind == "add"));
