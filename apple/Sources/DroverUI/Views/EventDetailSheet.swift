@@ -161,10 +161,11 @@ internal struct EventDetailSheet: View {
     }
 
     private var metaHeader: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let signal = eventRow(event: event, issueTitle: "").signal
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(event.kind.replacingOccurrences(of: "-", with: " ")).font(.subheadline.weight(.medium))
-                    .foregroundStyle(eventTone(kind: event.kind).color(look.palette))
+                Label(signal.label, systemImage: signal.icon.symbol).font(.subheadline.weight(.medium))
+                    .foregroundStyle(signal.tone.color(look.palette))
                 Text(event.issue.map { "\(event.repo)#\($0)" } ?? event.repo)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(look.palette.link)
@@ -173,9 +174,12 @@ internal struct EventDetailSheet: View {
                     .mono(11)
                     .foregroundStyle(look.palette.mute)
             }
-            Label(event.actor, systemImage: "person")
-                .mono(11)
-                .foregroundStyle(look.palette.mute)
+            HStack(spacing: Metrics.inline) {
+                if !event.actor.isEmpty { Label(event.actor, systemImage: "person") }
+                Text(verbatim: event.kind)
+            }
+            .mono(11)
+            .foregroundStyle(look.palette.mute)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.bottom, Metrics.row)

@@ -10,11 +10,12 @@ private let nimbus = FfiBadge(
     caption: "Runs on", label: "Nimbus North", icon: .cloud, spoken: "Runs on Nimbus North, cloud machine"
 )
 private let rack = FfiBadge(caption: "Runs on", label: "Rack 9", icon: nil, spoken: "Runs on Rack 9")
+private let building = FfiSignal(icon: .code, tone: .blue, label: "Building", word: nil)
 private let phase = FfiPhase(icon: .code, tone: .ok, rhythm: .wave, cycleMs: 900)
 
 private func queueRow(_ entry: FfiQueueEntry, _ machine: FfiBadge?) -> FfiQueueRow {
     let status = FfiQueueStatus(
-        label: "Impl", phase: phase, moving: false, reason: "Last review failed", reasonTone: .bad,
+        signal: building, label: "Building", phase: phase, moving: false, reason: "Last review failed", reasonTone: .bad,
         started: nil, machine: machine
     )
     return FfiQueueRow(
@@ -31,7 +32,7 @@ private func laneRow(_ lane: FfiLaneInfo, _ machine: FfiBadge?) -> FfiLaneRow {
         FfiLaneField(label: $0.label, tone: .muted, icon: $0.icon, detailOnly: false, spoken: $0.spoken)
     }
     return FfiLaneRow(
-        phase: phase, name: lane.name, title: "A long lane title that has to be cut on a phone",
+        phase: phase, signal: building, name: lane.name, title: "A long lane title that has to be cut on a phone",
         reference: "drover-ui#51", state: "running", tone: .ok, section: "working", moving: false, reason: nil,
         details: [role] + [on].compactMap(\.self)
     )

@@ -39,9 +39,9 @@ use crate::model::controller::{
 };
 use crate::model::fmt::board::{
     DiffLineKind, EventFilter, IssueSheetActions, LaneGroup, StepState, classify_diff_lines, classify_lane,
-    event_lane_name, event_matches_filter, event_pr_number, event_sha, event_summary, filter_backlog_issues,
-    group_lanes, issue_sheet_actions, issue_verdicts, partition_queue_sections, pick_queue_entry, queue_map_by_key,
-    queue_ranks, recent_done_items, workflow_steps,
+    event_lane_name, event_matches_filter, event_pr_number, event_sha, filter_backlog_issues, group_lanes,
+    issue_sheet_actions, issue_verdicts, partition_queue_sections, pick_queue_entry, queue_map_by_key, queue_ranks,
+    recent_done_items, workflow_steps,
 };
 use crate::model::fmt::ops::{
     SetupFilter, effective_job_status, group_jobs_by_repo, job_events_for, job_open_issue, job_timing, job_tone_tag,
@@ -403,7 +403,6 @@ fn events_diff_and_transcript_helpers() {
     assert_eq!(event_pr_number(&ev), Some(99));
     assert_eq!(event_sha(&ev), Some("deadbeef"));
     assert_eq!(event_lane_name(&ev), Some("drv-ui-50"));
-    assert_eq!(event_summary(&ev).2, Tone::Ok);
 
     let diff = "diff --git a/a.rs b/a.rs\n@@ -1 +1 @@\n-old\n+new\n ctx\n";
     let classified = classify_diff_lines(diff);

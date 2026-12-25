@@ -197,7 +197,7 @@ pub fn recent_done_items(
     out
 }
 
-fn merged_event_to_done(ev: &EventRecord) -> Option<RecentDoneItem> {
+pub(super) fn merged_event_to_done(ev: &EventRecord) -> Option<RecentDoneItem> {
     Some(RecentDoneItem {
         repo: ev.repo.clone(),
         issue: ev.issue.filter(|_| ev.kind == "merged")?,
@@ -321,7 +321,7 @@ fn marked_verdict(text: &str) -> Option<Verdict> {
         .find_map(|rest| opening_verdict(rest, true))
 }
 
-fn event_verdict(ev: &EventRecord) -> VerdictEntry {
+pub(super) fn event_verdict(ev: &EventRecord) -> VerdictEntry {
     let texts = |keys: &'static [&str]| keys.iter().filter_map(|key| ev.data.get(key)?.as_str());
     let direct = filled(texts(&["verdict", "status", "result"]).next().map(str::trim));
     let opening = text(&ev.data, &["body"]).and_then(|body| opening_verdict(body.trim_start(), true));
@@ -424,36 +424,6 @@ impl EventFilter {
 pub fn event_matches_filter(ev: &EventRecord, filter: EventFilter) -> bool {
     let body = text(&ev.data, &["body"]).unwrap_or_default();
     drover_protocol::event_in_group(&ev.kind, body, filter.label())
-}
-
-/// One event keeps its status in the list, its detail and across all three clients.
-#[must_use]
-pub fn event_tone(kind: &str) -> Tone {
-    if ["fail", "error", "kill", "warning"].iter().any(|s| kind.contains(s)) || kind == "conflict" {
-        return Tone::Bad;
-    }
-    match kind {
-        "merged" | "ask-answered" => Tone::Ok,
-        "ask" | "ask-opened" | "needs-decision" => Tone::Need,
-        "pr-opened" | "lane-started" => Tone::Blue,
-        "checks-started" => Tone::Cyan,
-        _ if kind.ends_with("-pass") => Tone::Ok,
-        _ if kind.starts_with("review") => Tone::Purple,
-        _ => Tone::Muted,
-    }
-}
-
-#[must_use]
-pub fn event_summary(ev: &EventRecord) -> (String, String, Tone) {
-    let target = ev
-        .issue
-        .map_or_else(|| ev.repo.clone(), |issue| queue_key(&ev.repo, issue));
-    let detail = text(&ev.data, &["summary", "title", "message", "question", "error", "lane"]);
-    (
-        format!("{} · {target}", ev.kind),
-        detail.unwrap_or_default().to_owned(),
-        event_tone(&ev.kind),
-    )
 }
 
 #[must_use]
@@ -775,25 +745,6 @@ mod tests {
         }
         assert_eq!(stage_tone(IssueStage::Verify), stage_tone(IssueStage::Review));
         assert_eq!(stage_tone(IssueStage::ReadyToMerge), stage_tone(IssueStage::Merged));
-    }
-
-    #[test]
-    fn only_an_open_question_colors_an_event_amber() {
-        for (kind, tone) in [
-            ("merged", Tone::Ok),
-            ("checks-pass", Tone::Ok),
-            ("checks-fail", Tone::Bad),
-            ("pr-opened", Tone::Blue),
-            ("lane-started", Tone::Blue),
-            ("ask-opened", Tone::Need),
-            ("ask-answered", Tone::Ok),
-            ("parked", Tone::Muted),
-            ("rate-limited", Tone::Muted),
-            ("repo-paused", Tone::Muted),
-            ("disk-warning", Tone::Bad),
-        ] {
-            assert_eq!(event_tone(kind), tone, "{kind}");
-        }
     }
 
     #[test]

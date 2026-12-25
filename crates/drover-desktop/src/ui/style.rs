@@ -7,6 +7,7 @@ use drover_presentation::{
     fleet,
     look::{self, Shadow},
     machines::{self, Badge},
+    signal::Signal,
     work::{self, Phase, Rhythm},
 };
 use gpui::prelude::*;
@@ -371,7 +372,7 @@ impl<'a> Ui<'a> {
             .child(glyph(icon, hsla(self.p.fg), 17.0))
             .hover(move |v| v.bg(hover))
             .aria_label(name)
-            .tooltip(move |_, cx| cx.new(|_| Tip(name)).into())
+            .tooltip(move |_, cx| cx.new(|_| Tip(name.into())).into())
             .on_click(self.on(act))
     }
 
@@ -418,8 +419,8 @@ impl<'a> Ui<'a> {
             }))
     }
 
-    pub(super) fn phase_icon(self, id: String, phase: work::Phase, moving: bool) -> AnyElement {
-        let icon = self.icon(phase.icon, phase.tone, 16.);
+    pub(super) fn phase_icon(self, id: String, phase: work::Phase, moving: bool, size: f32) -> AnyElement {
+        let icon = self.icon(phase.icon, phase.tone, size);
         if !moving || self.cx.reduce_motion() {
             return icon.into_any_element();
         }
@@ -438,6 +439,33 @@ impl<'a> Ui<'a> {
             }
         })
         .into_any_element()
+    }
+
+    pub(super) fn state_end(self, id: &str, mark: &Signal, moving: Option<Phase>, age: String) -> Div {
+        let icon = moving.map_or_else(
+            || self.icon(mark.icon, mark.tone, 18.).into_any_element(),
+            |phase| self.phase_icon(format!("work-{id}"), phase, true, 18.),
+        );
+        let tip = SharedString::from(mark.label.clone());
+        let icon = div()
+            .id(format!("state-{id}"))
+            .role(gpui::Role::Image)
+            .aria_label(tip.clone())
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+            .child(icon);
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .items_end()
+            .gap(px(3.))
+            .child(icon)
+            .children((!age.is_empty()).then(|| self.muted(age, 12.)))
+    }
+
+    pub(super) fn state_word(self, mark: &Signal) -> Option<Div> {
+        let word = mark.word.clone()?;
+        Some(self.pill(word, mark.tone).flex_shrink_0())
     }
 
     pub(super) fn bars(self, id: &str, tone: Tone, moving: bool, phase: Phase) -> Div {
@@ -565,7 +593,7 @@ pub(crate) fn setup_badge_spec(setup: &NormalizedSetup) -> Option<(String, Tone)
     Some((format!("setup · {} {noun}", setup.total), tone))
 }
 
-struct Tip(&'static str);
+struct Tip(SharedString);
 
 impl gpui::Render for Tip {
     fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
@@ -576,7 +604,7 @@ impl gpui::Render for Tip {
             .bg(gpui::black())
             .text_color(gpui::white())
             .text_size(px(12.))
-            .child(self.0)
+            .child(self.0.clone())
     }
 }
 

@@ -10,6 +10,7 @@ pub mod machines;
 pub mod ops;
 pub mod rails;
 pub mod repos;
+pub mod signal;
 pub use drover_protocol::{epic_of, run};
 pub mod toast;
 pub mod transcript;

@@ -2,7 +2,7 @@ use drover_client::{FleetIssue, QueueEntry, RecentDoneItem, icons::Icon};
 use drover_presentation::bundles::{self, Bundle};
 use drover_presentation::rails::{self, QueueLine, RailRow};
 use drover_presentation::repos::{RepoFilter, RepoView};
-use drover_presentation::{fleet, look};
+use drover_presentation::{fleet, look, signal};
 use gpui::prelude::*;
 use gpui::{AnyElement, Div, Stateful, div, px};
 use std::collections::HashSet;
@@ -308,7 +308,7 @@ impl Ui<'_> {
             .aria_label(heading.spoken)
             .pt(px(8.))
             .pb(px(2.))
-            .child(self.phase_icon(format!("bundle-work-{}", bundle.key), heading.phase, moving))
+            .child(self.phase_icon(format!("bundle-work-{}", bundle.key), heading.phase, moving, 16.))
             .child(self.pill(heading.label, Tone::Muted).min_w(px(0.)))
     }
 
@@ -341,15 +341,15 @@ impl Ui<'_> {
         let (snap, fresh) = (self.snap(), self.app.fresh());
         let status = bundles::row_status(snap, q, fleet::active_check(snap, q, fresh), fresh);
         let title = fleet::issue_title(snap, &repo, issue);
-        let age = status.started.map_or_else(
-            || fmt_age(q.updated_at, self.now),
-            |ts| format!("Running · {}", fmt_age(ts, self.now)),
-        );
-        let signal = self.phase_icon(format!("work-{reference}"), status.phase, status.moving);
+        let age = status
+            .started
+            .map_or_else(|| fmt_age(q.updated_at, self.now), |ts| fmt_age(ts, self.now));
+        let mark = status.signal();
+        let moving = status.moving.then_some(status.phase);
         let info = row(10.)
             .min_w(px(0.))
             .overflow_hidden()
-            .children((!status.label.is_empty()).then(|| self.pill(status.label, status.phase.tone).flex_shrink_0()))
+            .children(self.state_word(&mark))
             .children(q.pr_number.map(|n| self.pull_ref(n)))
             .children(status.machine.map(|on| {
                 self.badge(format!("machine-{reference}"), on.icon, on.label, on.spoken)
@@ -366,7 +366,6 @@ impl Ui<'_> {
             .when(last, |r| r.border_color(gpui::transparent_black()))
             .on_click(self.on(move |app, _| app.open_issue_detail(&repo, issue)))
             .children(item.rank.map(|n| self.muted(n.to_string(), 12.).flex_shrink_0()))
-            .child(signal)
             .child(
                 col(3.)
                     .fill()
@@ -374,7 +373,7 @@ impl Ui<'_> {
                     .child(info)
                     .children(note),
             )
-            .child(self.muted(age, 12.).flex_shrink_0())
+            .child(self.state_end(&reference, &mark, moving, age))
     }
 
     pub(super) fn conditions(self, q: &QueueEntry) -> impl Iterator<Item = Div> {
@@ -451,32 +450,20 @@ impl Ui<'_> {
     fn done_row(self, item: &RecentDoneItem) -> Stateful<Div> {
         let title = item.title.clone().unwrap_or_else(|| format!("issue #{}", item.issue));
         let age = fmt_age(item.merged_at, self.now);
-        let sha = item.merge_sha.as_deref().map(|s| s.chars().take(7).collect::<String>());
+        let reference = queue_key(&item.repo, item.issue);
         let target = item.clone();
-        let info = row(10.)
-            .child(self.toned("Merged", 12., Tone::Ok))
-            .children(
-                item.pr_number
-                    .map(|n| self.toned(format!("PR #{n}"), 12., Tone::Accent)),
-            )
-            .children(sha.map(|sha| self.muted(sha, 12.)));
         let summary = col(3.)
             .fill()
-            .child(self.headline(&queue_key(&item.repo, item.issue), &title, false))
-            .child(info);
+            .child(self.headline(&reference, &title, false))
+            .children(item.pr_number.map(|n| self.pull_ref(n)));
         self.list_row(format!("done-{}-{}", item.repo, item.issue))
             .on_click(self.on(move |app, _| {
                 let sheet_id = app.ui.open_done_issue_sheet(&target);
                 app.backend
                     .load_issue_events(sheet_id, target.repo.clone(), target.issue);
             }))
-            .child(
-                row(8.)
-                    .fill()
-                    .child(self.icon(Icon::Merge, Tone::Ok, 16.))
-                    .child(summary),
-            )
-            .child(self.muted(age, 11.0))
+            .child(summary)
+            .child(self.state_end(&format!("done-{reference}"), &signal::stage("merged"), None, age))
     }
 
     fn open_issues(self) -> Div {

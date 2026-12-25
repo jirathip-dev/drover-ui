@@ -124,6 +124,10 @@ import {checkAdapters} from "./parity.mjs";
 
 test("adapters reject appearance and behavioral drift",()=>{
   const cases = [
+    ["Views/Presentation.swift",".help(Text(verbatim: signal.label))","",/must show states with/],
+    ["src/web/mod.rs","aria-label=mark.label.clone() title=mark.label","",/must show states with/],
+    ["ui/style.rs",".aria_label(tip.clone())","",/must show states with/],
+    ["ui/events.rs","signal::event_row(","local_row(",/must show states with/],
     ["Views/Presentation.swift","sheet: CGFloat = 16","sheet: CGFloat = 8",/Swift sheet/],
     ["Views/ActivityText.swift",'case "keyword": colors.purple','case "keyword": colors.link',/Swift keyword/],
     ["ui/activity.rs",'"type" => hsla(p.cyan)','"type" => hsla(p.fg)',/GPUI type/],

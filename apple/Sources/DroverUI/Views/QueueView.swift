@@ -184,28 +184,50 @@ internal struct QueueView: View {
                     Text("No merges in the last \(model.preferences.doneWindow.label)").font(.footnote).foregroundStyle(.secondary)
                 }
                 LazyVStack(spacing: 0) { ForEach(items) { item in
-                    HStack(alignment: .top, spacing: Metrics.inline) {
-                        Image(systemName: FfiIcon.merge.symbol).foregroundStyle(look.palette.green)
-                        VStack(alignment: .leading, spacing: 4) {
-                            RowTitle(title: item.title ?? "", state: "", tone: look.palette.green,
-                                     age: Formatting.relativeAge(from: item.mergedAt, now: model.referenceNow),
-                                     reference: "\(item.repo)#\(item.issue)")
-                            HStack(spacing: Metrics.inline) {
-                                Text("Merged").foregroundStyle(look.palette.green)
-                                if let pr = item.prNumber {
-                                    if let url = model.forgeLink(.pull, repo: item.repo, number: pr, url: nil) {
-                                        Link("PR #\(pr)", destination: url).foregroundStyle(look.palette.link)
-                                    } else { Text("PR #\(pr)") }
-                                }
-                                if let sha = item.mergeSha { Text(Formatting.shortSha(sha)).monospaced() }
-                            }.font(.footnote).foregroundStyle(look.palette.mute)
-                        }
-                    }
-                    .padding(.vertical, 10)
-                    .overlay(alignment: .bottom) { if item.id != items.last?.id { RowRule() } }
+                    MergedRowCard(item: item, model: model, last: item.id == items.last?.id)
                 } }.softCard(look)
             }
         }
+    }
+}
+
+/// One merged issue. Its commit is on the issue detail.
+struct MergedRowCard: View {
+    @Environment(\.look) private var look
+    let item: FfiRecentDone
+    let model: BoardModel
+    var last = false
+
+    var body: some View {
+        Button { model.selectedQueueItem = item.entry } label: {
+            HStack(alignment: .top, spacing: Metrics.inline) {
+                VStack(alignment: .leading, spacing: 4) {
+                    RowTitle(title: item.title ?? "", reference: item.entry.id)
+                    if let pr = item.prNumber {
+                        Label("PR #\(pr)", systemImage: FfiIcon.pull.symbol)
+                            .font(.footnote).foregroundStyle(look.palette.link)
+                    }
+                }
+                StateEnd(model: model, signal: stageSignal(stage: .merged),
+                         age: Formatting.relativeAge(from: item.mergedAt, now: model.referenceNow))
+            }
+            .multilineTextAlignment(.leading)
+            .padding(.vertical, 10)
+            .overlay(alignment: .bottom) { if !last { RowRule() } }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+extension FfiRecentDone {
+    /// The queue record its issue detail opens with once the issue has left the queue.
+    var entry: FfiQueueEntry {
+        FfiQueueEntry(
+            repo: repo, issue: issue, position: 0, stage: .merged, round: 0, blockedBy: [], lane: nil,
+            prNumber: prNumber, prUrl: nil, issueUrl: nil, title: title, headSha: nil, failedHeads: [],
+            lastVerdict: nil, waiting: nil, updatedAt: mergedAt, isSpike: false
+        )
     }
 }
 
@@ -268,9 +290,8 @@ struct QueueRowCard: View {
     var last = false
     @State private var removing = false
 
-    @ViewBuilder private func facts(_ status: FfiQueueStatus?, color: Color) -> some View {
-        let label = status?.label ?? entry.stage.label.capitalized
-        if !label.isEmpty { Text(label).foregroundStyle(color).fontWeight(.medium) }
+    @ViewBuilder private func facts(_ status: FfiQueueStatus?, signal: FfiSignal) -> some View {
+        StateWord(signal: signal)
         if let pr = entry.prNumber {
             Label("PR #\(pr)", systemImage: FfiIcon.pull.symbol).foregroundStyle(look.palette.link)
         }
@@ -285,7 +306,7 @@ struct QueueRowCard: View {
 
     private func age(_ ui: FfiQueueRow?) -> String {
         if ui?.checksRunning == true, let since = ui?.rowStatus.started, model.fresh(at: .now) {
-            return "Running · " + Formatting.relativeAge(from: since, now: model.referenceNow)
+            return Formatting.relativeAge(from: since, now: model.referenceNow)
         }
         return Formatting.relativeAge(from: entry.updatedAt, now: model.referenceNow)
     }
@@ -293,7 +314,7 @@ struct QueueRowCard: View {
     var body: some View {
         let ui = model.presentation(for: entry)
         let status = ui?.rowStatus
-        let color = status?.phase.tone.color(look.palette) ?? entry.stage.tone.color(in: look.palette)
+        let signal = status?.signal ?? stageSignal(stage: entry.stage)
         let title = entry.title ?? model.snapshot.issues.first { $0.repo == entry.repo && $0.number == entry.issue }?.title ?? ""
         return Button { model.selectedQueueItem = entry } label: {
             HStack(alignment: .top, spacing: Metrics.inline) {
@@ -301,19 +322,18 @@ struct QueueRowCard: View {
                     Text("\(rank)").font(.caption.monospacedDigit()).foregroundStyle(look.palette.mute)
                         .padding(.top, 3).fixedSize()
                 }
-                WorkSignal(model: model, moving: status?.moving == true, style: status?.phase, showIcon: true)
-                    .foregroundStyle(color).padding(.top, 2)
                 VStack(alignment: .leading, spacing: 4) {
-                    RowTitle(title: title, state: "", tone: color, age: age(ui), reference: entry.id)
+                    RowTitle(title: title, reference: entry.id)
                     if typeSize.isAccessibilitySize {
-                        FieldLine { facts(status, color: color) }.font(.footnote)
+                        FieldLine { facts(status, signal: signal) }.font(.footnote)
                     } else {
-                        HStack(spacing: 7) { facts(status, color: color) }.font(.footnote).lineLimit(1)
+                        HStack(spacing: 7) { facts(status, signal: signal) }.font(.footnote).lineLimit(1)
                     }
                     if let note = ui?.aloneNote {
                         Text(verbatim: note).font(.footnote).foregroundStyle(look.palette.mute)
                     }
                 }
+                StateEnd(model: model, signal: signal, phase: status?.moving == true ? status?.phase : nil, age: age(ui))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .multilineTextAlignment(.leading)

@@ -7,7 +7,7 @@ use gpui::{Div, Stateful, px};
 use crate::model::fmt::board::LaneGroup;
 use crate::model::fmt::{Tone, fmt_age};
 
-use super::style::{Ui, col, row, wrap_row};
+use super::style::{Layout, Ui, col, row, wrap_row};
 
 fn matches(lane: &LaneInfo, item: &LaneRow, needle: &str) -> bool {
     [&lane.name, &item.title, &item.state, &item.reference]
@@ -51,23 +51,23 @@ impl Ui<'_> {
 
     fn lane_row(self, lane: &LaneInfo, item: &LaneRow) -> Stateful<Div> {
         let name = lane.name.clone();
+        let age = lane.since.map_or_default(|since| fmt_age(since, self.now));
+        let moving = item.moving.then_some(item.phase);
+        let summary = col(3.0)
+            .fill()
+            .child(self.headline(&item.reference, &item.title, false))
+            .child(self.lane_fields(lane, item, false))
+            .children(self.lane_reason(item, false));
         self.list_row(format!("lane-{name}"))
-            .child(self.lane_summary(lane, item, false))
+            .child(summary)
+            .child(self.state_end(&format!("lane-{name}"), &item.signal, moving, age))
             .on_click(self.on(move |app, cx| app.open_lane_tail(&name, cx)))
     }
 
-    pub(super) fn lane_summary(self, lane: &LaneInfo, item: &LaneRow, expanded: bool) -> Div {
-        let tone = if item.moving { item.phase.tone } else { item.tone };
-        let age = lane.since.map_or_default(|since| fmt_age(since, self.now));
-        let bars = self.bars(&format!("{}-{expanded}", lane.name), tone, item.moving, item.phase);
-        let title = row(8.0)
-            .w_full()
-            .child(bars)
-            .child(self.headline(&item.reference, &item.title, expanded))
-            .children((expanded || !item.moving).then(|| self.pill(item.state.clone(), tone)))
-            .children((!age.is_empty()).then(|| self.muted(age, 12.0)));
+    fn lane_fields(self, lane: &LaneInfo, item: &LaneRow, expanded: bool) -> Div {
+        let word = if expanded { None } else { self.state_word(&item.signal) };
         let details = item.details.iter().filter(|f| expanded || !f.detail_only);
-        let fields = wrap_row(10.0).pl(px(20.0)).children(details.map(|f| {
+        wrap_row(10.0).children(word).children(details.map(|f| {
             if let Some(spoken) = f.spoken.clone() {
                 let id = format!("machine-{}-{expanded}", lane.name);
                 return self.badge(id, f.icon, f.label.clone(), spoken).into_any_element();
@@ -76,21 +76,33 @@ impl Ui<'_> {
                 .children(f.icon.map(|icon| self.icon(icon, f.tone, 14.0)))
                 .child(self.toned(f.label.clone(), 12.0, f.tone))
                 .into_any_element()
-        }));
-        let ids = expanded.then(|| {
-            wrap_row(8.0)
-                .pl(px(20.0))
-                .child(self.icon(Icon::Branch, Tone::Muted, 14.0))
-                .children(lane.branch.clone().map(|branch| self.mono(branch)))
-                .child(self.mono(lane.name.clone()))
-        });
-        let reason = item.reason.clone().map(|why| {
-            let why = self.toned(why, 12.0, item.tone).min_w(px(0.));
-            row(5.0)
-                .pl(px(20.0))
-                .child(self.icon(Icon::Alert, item.tone, 14.0))
-                .child(why.when(!expanded, gpui::Styled::truncate))
-        });
-        col(5.0).child(title).child(fields).children(ids).children(reason)
+        }))
+    }
+
+    fn lane_reason(self, item: &LaneRow, expanded: bool) -> Option<Div> {
+        let why = self.toned(item.reason.clone()?, 12.0, item.tone).min_w(px(0.));
+        let icon = self.icon(Icon::Alert, item.tone, 14.0);
+        Some(row(5.0).child(icon).child(why.when(!expanded, gpui::Styled::truncate)))
+    }
+
+    pub(super) fn lane_summary(self, lane: &LaneInfo, item: &LaneRow) -> Div {
+        let tone = if item.moving { item.phase.tone } else { item.tone };
+        let age = lane.since.map_or_default(|since| fmt_age(since, self.now));
+        let title = row(8.0)
+            .w_full()
+            .child(self.bars(&lane.name, tone, item.moving, item.phase))
+            .child(self.headline(&item.reference, &item.title, true))
+            .child(self.pill(item.state.clone(), tone))
+            .children((!age.is_empty()).then(|| self.muted(age, 12.0)));
+        let ids = wrap_row(8.0)
+            .pl(px(20.0))
+            .child(self.icon(Icon::Branch, Tone::Muted, 14.0))
+            .children(lane.branch.clone().map(|branch| self.mono(branch)))
+            .child(self.mono(lane.name.clone()));
+        col(5.0)
+            .child(title)
+            .child(self.lane_fields(lane, item, true).pl(px(20.0)))
+            .child(ids)
+            .children(self.lane_reason(item, true).map(|why| why.pl(px(20.0))))
     }
 }

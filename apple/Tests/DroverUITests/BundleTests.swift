@@ -18,16 +18,17 @@ private func entry(_ issue: UInt64, _ title: String) -> FfiQueueEntry {
 }
 
 private func row(_ entry: FfiQueueEntry, bundled: Bool, alone: Bool = false) -> FfiQueueRow {
-    func status(_ label: String) -> FfiQueueStatus {
+    func status() -> FfiQueueStatus {
         FfiQueueStatus(
-            label: label, phase: checking, moving: false, reason: nil, reasonTone: .muted, started: nil, machine: nil
+            signal: FfiSignal(icon: .setup, tone: .cyan, label: "Checking", word: nil), label: "Checking",
+            phase: checking, moving: false, reason: nil, reasonTone: .muted, started: nil, machine: nil
         )
     }
     return FfiQueueRow(
         repo: entry.repo, issue: entry.issue, inProgress: true, rank: nil, repoRank: nil, pending: [], completed: [],
-        unknown: [], checksRunning: false, status: status("Checking"), checks: nil, waitReason: nil, prWait: false,
+        unknown: [], checksRunning: false, status: status(), checks: nil, waitReason: nil, prWait: false,
         tone: .cyan, steps: [], search: entry.title?.lowercased() ?? "", verdicts: [],
-        rowStatus: status(bundled ? "" : "Checking"), bundle: bundled ? bundle.key : nil,
+        rowStatus: status(), bundle: bundled ? bundle.key : nil,
         companions: bundled ? ["PR #20 · Second member", "PR #21 · Third member"] : [],
         aloneNote: alone ? "Checks alone: conflicts with staging" : nil,
         aloneReason: alone ? "Checks alone: it does not merge into the integration branch" : nil
@@ -93,7 +94,7 @@ struct BundleTests {
         let member = try #require(model.snapshot.queue.first { $0.issue == 5 })
         let text = spoken(QueueRowCard(entry: member, model: model)).labels.joined(separator: "\n")
         #expect(text.contains("PR #15"))
-        #expect(!text.contains("Checking") && !text.contains("Nimbus") && !text.contains("Checks alone"), "\(text)")
+        #expect(!text.contains("Nimbus") && !text.contains("Checks alone"), "\(text)")
     }
 
     @Test func issueDetailListsTheOthersOrTheFullReason() throws {

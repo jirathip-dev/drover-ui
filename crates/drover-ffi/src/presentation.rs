@@ -96,6 +96,7 @@ ffi_record! {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiLaneRow {
     pub phase: crate::models::FfiPhase,
+    pub signal: crate::models::FfiSignal,
     pub name: String,
     pub title: String,
     pub reference: String,
@@ -111,6 +112,7 @@ fn lane(s: &BoardSnapshot, l: &LaneInfo) -> FfiLaneRow {
     let row = fleet::lane_row(s, l, true);
     FfiLaneRow {
         phase: row.phase.into(),
+        signal: row.signal.into(),
         name: l.name.clone(),
         title: row.title,
         reference: row.reference,

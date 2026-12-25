@@ -1,10 +1,10 @@
 use drover_client::EventRecord;
-use drover_presentation::board::{event_pr_number, event_sha};
 use drover_presentation::events::EventsEnd;
+use drover_presentation::{fleet, signal};
 use gpui::prelude::*;
 use gpui::{Context, Div, Stateful, div, px};
 
-use crate::model::fmt::board::{EventFilter, event_summary};
+use crate::model::fmt::board::EventFilter;
 use crate::model::fmt::{Tone, day_bucket, fmt_age};
 
 use super::DroverApp;
@@ -64,29 +64,25 @@ impl Ui<'_> {
     }
 
     fn event_row(self, ev: &EventRecord) -> Stateful<Div> {
-        let (_, detail, tone) = event_summary(ev);
-        let target = ev.issue.map_or_else(|| ev.repo.clone(), |n| format!("{}#{n}", ev.repo));
-        let kind = ev.kind.replace('-', " ");
-        let (title, kind) = if detail.is_empty() {
-            (kind, None)
-        } else {
-            (detail, Some(kind))
-        };
-        let headline = row(8.0)
-            .w_full()
-            .child(self.bold(title, 14.0).fill())
-            .children(kind.map(|kind| self.pill(kind, tone)))
-            .child(self.muted(fmt_age(ev.ts, self.now), 12.0));
-        let info = wrap_row(9.0)
-            .child(self.toned(target, 12.0, Tone::Accent))
-            .children(event_pr_number(ev).map(|n| self.pull_ref(n)))
-            .children((!ev.actor.is_empty()).then(|| self.muted(format!("by {}", ev.actor), 12.0)))
-            .children(event_sha(ev).map(|sha| self.mono(sha.chars().take(7).collect::<String>())))
-            .child(self.muted(format!("#{}", ev.seq), 11.0));
+        let title = ev.issue.map(|n| fleet::issue_title(self.snap(), &ev.repo, n));
+        let item = signal::event_row(ev, title.as_deref());
+        let info = row(10.0)
+            .min_w(px(0.))
+            .overflow_hidden()
+            .children(self.state_word(&item.signal))
+            .child(self.muted(item.reference, 12.0))
+            .children(item.pr.map(|n| self.pull_ref(n)));
+        let id = format!("event-{}", ev.seq);
         let event = ev.clone();
         self.list_row(format!("ev-row-{}", ev.seq))
             .on_click(self.on(move |app, _| app.open_event_sheet(event.clone())))
-            .child(col(5.0).child(headline).child(info))
+            .child(
+                col(3.0)
+                    .fill()
+                    .child(self.bold(item.title, 14.0).w_full().truncate())
+                    .child(info),
+            )
+            .child(self.state_end(&id, &item.signal, None, fmt_age(ev.ts, self.now)))
     }
 
     fn load_older(self) -> Div {

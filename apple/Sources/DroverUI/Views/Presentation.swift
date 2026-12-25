@@ -75,6 +75,14 @@ extension FfiIcon {
         case .anvil: "hammer"
         case .github: "cat"
         case .gitlab: "pawprint"
+        case .pass: "checkmark.seal"
+        case .fail: "xmark.seal"
+        case .tick: "checkmark.circle"
+        case .cross: "xmark.circle"
+        case .talk: "text.bubble"
+        case .pause: "pause.circle"
+        case .dot: "smallcircle.filled.circle"
+        case .fleet: "square.grid.2x2"
         }
     }
 }
@@ -155,6 +163,7 @@ struct WorkSignal: View {
     let moving: Bool
     var style: FfiPhase?
     var showIcon = false
+    var size: CGFloat = 15
 
     var body: some View {
         Group {
@@ -166,7 +175,7 @@ struct WorkSignal: View {
                 }
             } else { idle }
         }
-        .frame(width: 16, height: 18)
+        .frame(minWidth: size + 1, minHeight: size + 3)
         .accessibilityHidden(true)
     }
 
@@ -176,7 +185,7 @@ struct WorkSignal: View {
 
     private var icon: some View {
         Image(systemName: style?.icon.symbol ?? FfiIcon.queue.symbol)
-            .font(.system(size: 15, weight: .medium))
+            .font(.system(size: size, weight: .medium))
     }
 
     private func active(animate: Bool) -> some View {
@@ -219,6 +228,46 @@ struct WorkSignal: View {
     }
 }
 
+/// The right edge of a row: its state as one icon with the age below it. The icon carries its own label.
+struct StateEnd: View {
+    @Environment(\.look) private var look
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 17
+    let model: BoardModel
+    let signal: FfiSignal
+    var phase: FfiPhase?
+    let age: String
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            WorkSignal(model: model, moving: phase != nil,
+                       style: phase ?? FfiPhase(icon: signal.icon, tone: signal.tone, rhythm: .wave, cycleMs: 0),
+                       showIcon: true, size: size)
+                .foregroundStyle(signal.tone.color(look.palette))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: signal.label))
+                .accessibilityAddTraits(.isImage)
+                .help(Text(verbatim: signal.label))
+            if !age.isEmpty {
+                Text(verbatim: age).font(.caption.weight(.medium)).monospacedDigit().foregroundStyle(look.palette.mute)
+            }
+        }
+        .fixedSize()
+    }
+}
+
+/// The word a row keeps when its icon is not enough. VoiceOver already hears it from the icon.
+struct StateWord: View {
+    @Environment(\.look) private var look
+    let signal: FfiSignal
+
+    var body: some View {
+        if let word = signal.word {
+            Text(verbatim: word).fontWeight(.medium).foregroundStyle(signal.tone.color(look.palette))
+                .fixedSize().accessibilityHidden(true)
+        }
+    }
+}
+
 /// A machine or repository host. VoiceOver hears the full phrase instead of the icon and name.
 struct PlaceBadge: View {
     let icon: FfiIcon?
@@ -258,8 +307,8 @@ struct RowRule: View {
 struct RowTitle: View {
     @Environment(\.look) private var look
     let title: String
-    let state: String
-    let tone: Color
+    var state = ""
+    var tone = Color.primary
     var age: String = ""
     var expanded = false
     var reference = ""

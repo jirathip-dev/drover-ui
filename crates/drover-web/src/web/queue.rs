@@ -1,11 +1,12 @@
 use super::{
     App, BTreeSet, BoardSnapshot, ForgeItem, Icon, Sheet, Tone, api, badge, confirm, contains, empty, fleet, fmt,
     forge_url, icon, link, listen, load, model, opens, ops, pref, pressed, pull_tag, rhythm, rich, rows_or, save,
-    selected, short_sha, soft, tone,
+    selected, soft, state_end, state_word, tone,
 };
 use drover_client::{FleetIssue, LaneInfo, QueueAddRequest, QueueEntry};
 use drover_presentation::bundles::{self, Bundle};
 use drover_presentation::rails::{self, QueueLine, RailRow, Stroke};
+use drover_presentation::signal;
 use leptos::prelude::*;
 
 pub(super) fn summary(a: App) -> impl IntoView {
@@ -281,25 +282,22 @@ fn entry(a: App, s: &BoardSnapshot, item: &model::RankedQueueEntry<'_>) -> AnyVi
     let title = fleet::issue_title(s, &repo, number);
     let fresh = a.recent();
     let work = bundles::row_status(s, q, fleet::active_check(s, q, fresh), fresh);
-    let tint = tone(work.phase.tone);
-    let motion = if work.moving { " moving" } else { "" };
     let age = work.started.map_or_else(
         || fmt::fmt_age(q.updated_at, s.fetched_at),
-        |started| format!("Running · {}", fmt::fmt_age(started, a.clock.get_untracked())),
+        |started| fmt::fmt_age(started, a.clock.get_untracked()),
     );
+    let mark = work.signal();
     view!{<button class="item compact-row" title=title.clone() on:click=move|_|a.show(Sheet::Issue(repo.clone(),number))>
         {item.rank.map(|n|view!{<small class="rank">{n}</small>})}
-        <span class=format!("phase-icon {tint} {}{motion}",rhythm(work.phase))
-            style:--cycle=format!("{}ms",work.phase.cycle_ms)>{icon(work.phase.icon)}</span>
         <div class="grow"><div class="headline"><strong>{reference.clone()}</strong>{(title!=reference).then(||format!("  {title}"))}</div>
-            <div class="meta">{(!work.label.is_empty()).then(||view!{<b class=tint>{work.label}</b>})}
+            <div class="meta">{state_word(&mark)}
                 {q.pr_number.map(pull_tag)}
                 {work.machine.map(badge)}
                 {work.reason.map(|reason|view!{<span class=format!("reason {}",tone(work.reason_tone))>{reason}</span>})}
             </div>
             {bundles::alone(s,q).map(|why|view!{<div class="alone">{why.note}</div>})}
         </div>
-        <small class="age">{age}</small>
+        {state_end(mark,work.moving.then_some(work.phase),age)}
     </button>}.into_any()
 }
 
@@ -319,17 +317,8 @@ fn recent(a: App, s: &BoardSnapshot) -> AnyView {
     let rows = rows.into_iter().map(|i| {
         let title = i.title.unwrap_or_default();
         let age = fmt::fmt_age(i.merged_at, s.fetched_at);
-        let meta = view! {<span class="good">"Merged"</span>
-        {i.pr_number.map(pull_tag)}{i.merge_sha.as_deref().map(short_sha)}};
-        issue_item(
-            a,
-            &i.repo,
-            i.issue,
-            title,
-            (Icon::Merge, "good"),
-            meta,
-            view! {<small>{age}</small>},
-        )
+        let end = state_end(signal::stage("merged"), None, age);
+        issue_item(a, &i.repo, i.issue, &title, None, i.pr_number.map(pull_tag), end)
     });
     rows_or(
         soft(rows.collect()).into_iter().collect(),
@@ -357,28 +346,20 @@ fn issue_item(
     a: App,
     repo: &str,
     n: u64,
-    title: String,
-    glyph: (Icon, &str),
+    title: &str,
+    glyph: Option<Icon>,
     meta: impl IntoView + 'static,
-    age: impl IntoView + 'static,
+    end: impl IntoView + 'static,
 ) -> AnyView {
     let target = Sheet::Issue(repo.to_owned(), n);
     view!{<button class="item" on:click=move|_|a.show(target.clone())>
-        <span class=format!("phase-icon {}",glyph.1)>{icon(glyph.0)}</span>
-        <div class="grow"><div class="headline"><strong>{fmt::queue_key(repo,n)}</strong>" "{title}</div><div class="meta">{meta}</div></div>
-        {age}
+        {glyph.map(|glyph|view!{<span class="phase-icon muted">{icon(glyph)}</span>})}
+        <div class="grow"><div class="headline" title=title.to_owned()><strong>{fmt::queue_key(repo,n)}</strong>" "{title.to_owned()}</div><div class="meta">{meta}</div></div>
+        {end}
     </button>}.into_any()
 }
 pub(super) fn issue_button(a: App, repo: &str, n: u64, title: &str, labels: &[String]) -> AnyView {
-    issue_item(
-        a,
-        repo,
-        n,
-        title.to_owned(),
-        (Icon::Inbox, "muted"),
-        labels.join(" · "),
-        (),
-    )
+    issue_item(a, repo, n, title, Some(Icon::Inbox), labels.join(" · "), ())
 }
 pub(super) fn ready(a: App, repo: &str, num: u64) -> AnyView {
     let repo = repo.to_owned();

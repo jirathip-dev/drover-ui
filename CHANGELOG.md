@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Show normal states as one coloured icon with the age below it on Queue, Lanes and Events, on Web, desktop and Apple.
+  Words stay for checks that failed, for what needs you and for rare events, and an unknown state shows its own text.
+  A job lane shows the Jobs icon and its job's name.
+  Every event kind the server sends has an icon, and a push that the leak scan blocked shows as a failure.
+  Every icon has a spoken label, and a tooltip on the web and the Mac. The actor and commit moved from the rows to
+  event and issue detail. On iPhone, a merged row now opens its issue detail. Add a Fleet icon of four rounded
+  squares to the shared set (#147).
 - Use neutral greys in Light and Dark on Web, desktop and Apple, and give each stage its own colour: building blue,
   fixing pink, review purple, checking teal, merged green and failed red. Amber now only means something needs you.
   Rows sit in soft rounded cards, and the tab bar floats and shrinks while you scroll down (#146).

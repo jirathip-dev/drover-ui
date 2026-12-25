@@ -3,8 +3,11 @@
 Drover web, GPUI and the Apple apps use the same typed snapshot. Change user-visible rules in
 `crates/drover-presentation/src` before editing a renderer. The web client reads Rust
 directly. The Apple app reads the same rows, dependency edges, PRs and parsed activity through
-`drover-ffi`. Use `design/board.json`, `design/bundles.json` and `design/output.txt` for reviews. These files contain
-only synthetic identifiers.
+`drover-ffi`. Use `design/board.json`, `design/bundles.json` and `design/output.txt` for reviews. These
+files contain only synthetic identifiers. `design/event-kinds.json` lists every event kind the server sends. Add a new
+kind there and give it an icon in `crates/drover-presentation/src/signal.rs`. Collect kinds from every event write in
+Drover's `staging` source, not from recent live events: `append_event` calls and their wrappers, named constants, and
+the `(kind, data)` pairs passed to `queue_save_drive_*`. Kinds built from a name, such as `job-<name>`, use their prefix.
 
 ## Checks for each change
 
@@ -58,7 +61,10 @@ token use. The captures need visual review for layout, clipping, text, and tap t
   Active repos fills the list from the repos it shows, not from hidden ones.
   A PR diff over the shared line limit shows whole-diff totals, how much is drawn and a link to the rest beside them.
   The end of a long line stays reachable on a phone and in the smallest desktop window.
-- Compare references, phase, age and PR on Lanes, and provider, account, model, effort, CPU, memory and throughput in detail.
+- Check that Queue, Lanes and Events rows show one state icon on the right with the age below it, also with a long title
+  at 360 px and with large text. Words stay only for what failed, what needs you and rare events. Each icon has a spoken
+  label, and a tooltip on the web and the Mac. The actor and commit are on event and issue detail.
+- Compare references, phase, age and PR on Lanes, and role, state, provider, account, model, effort, CPU, memory and throughput in detail.
   Check activity, raw text, copy, line count, manual refresh, graceful stop and kill confirmation.
   Scroll back in a busy transcript and verify that a pending refresh preserves the reading position.
   Only fresh running work and actual checks can move.

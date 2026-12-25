@@ -441,6 +441,14 @@ public final class BoardModel {
         snapshot.presentation?.epics.first { $0.slug == slug }?.label ?? "0/\(visible) merged"
     }
 
+    /// The title of an issue the board knows, from its open issue, queue record or merge.
+    public func issueTitle(_ repo: String, _ issue: UInt64?) -> String? {
+        guard let issue else { return nil }
+        return snapshot.issues.first { $0.repo == repo && $0.number == issue }?.title
+            ?? snapshot.queue.first { $0.repo == repo && $0.issue == issue }?.title
+            ?? snapshot.recentDone.first { $0.repo == repo && $0.issue == issue }?.title
+    }
+
     public var filteredRecentDone: [FfiRecentDone] {
         let view = repoView
         return snapshot.recentDone.filter { done in

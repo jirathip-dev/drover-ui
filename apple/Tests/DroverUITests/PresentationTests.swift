@@ -56,15 +56,6 @@ struct PresentationTests {
         #expect(!idle.showsButton && idle.blocksSwipe)
     }
 
-    @Test func eventColorsMatchAcrossTheListAndDetail() {
-        #expect(eventTone(kind: "checks-fail") == .bad)
-        #expect(eventTone(kind: "merged") == .ok)
-        #expect(eventTone(kind: "ask-answered") == .ok)
-        #expect(eventTone(kind: "rate-limited") == .muted)
-        #expect(eventTone(kind: "review-start") == .purple)
-        #expect(eventTone(kind: "other") == .muted)
-    }
-
     @Test func preserveNativeToolStatesAndTokens() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()

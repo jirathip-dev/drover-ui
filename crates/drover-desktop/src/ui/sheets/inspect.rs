@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use drover_client::{AccountInfo, AccountSummary, EventRecord, JobInfo, LaneInfo, StatusSnapshot, UsageWindow};
-use drover_presentation::board::event_tone;
+use drover_presentation::signal;
 use drover_presentation::{fleet, machines};
 use gpui::prelude::*;
 use gpui::{Div, Stateful, div, px};
@@ -156,6 +156,7 @@ impl Ui<'_> {
     }
 
     fn event_actions(self, ev: &EventRecord) -> Div {
+        let mark = signal::event(ev);
         let issue = ev
             .issue
             .map(|n| self.issue_link("ev-open-iss".into(), format!("issue #{n}"), Tone::Ok, &ev.repo, n));
@@ -166,8 +167,14 @@ impl Ui<'_> {
         let lane = event_lane_name(ev)
             .map(|lane| self.lane_link("ev-jump-lane".into(), format!("lane: {lane}"), Tone::Accent, lane));
         wrap_row(6.0)
-            .child(self.pill(ev.kind.replace('-', " "), event_tone(&ev.kind)))
+            .child(
+                row(5.0)
+                    .child(self.icon(mark.icon, mark.tone, 16.))
+                    .child(self.pill(mark.label, mark.tone)),
+            )
+            .child(self.muted(ev.kind.clone(), 11.0))
             .child(self.pill(ev.repo.clone(), Tone::Muted))
+            .children((!ev.actor.is_empty()).then(|| self.muted(format!("by {}", ev.actor), 11.0)))
             .child(self.muted(format!("#{} · {}", ev.seq, fmt_age(ev.ts, self.now)), 11.0))
             .children(issue)
             .children(sha)
@@ -250,7 +257,7 @@ impl Ui<'_> {
             || self.bold(state.name.clone(), 14.),
             |lane| {
                 let item = fleet::lane_row(self.snap(), lane, self.app.fresh());
-                self.lane_summary(lane, &item, true).flex_shrink_0()
+                self.lane_summary(lane, &item).flex_shrink_0()
             },
         );
         col(10.)

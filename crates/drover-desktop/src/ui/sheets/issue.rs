@@ -1,6 +1,6 @@
 use drover_client::{HostIssue, IssueStage, QueueAddRequest, QueueEntry, icons::Icon};
 use drover_presentation::board::VerdictEntry;
-use drover_presentation::{fleet, machines, work};
+use drover_presentation::{fleet, machines, signal, work};
 use gpui::prelude::*;
 use gpui::{Div, FontWeight, Stateful, div, px};
 
@@ -182,14 +182,14 @@ impl Ui<'_> {
     }
 
     fn issue_meta(self, sheet: &IssueSheetState, q: Option<&QueueEntry>) -> Div {
-        let stage = q.map(|entry| entry.stage.as_str());
+        let stage = q.map(|entry| signal::stage(entry.stage.as_str()));
         let sha = sheet.merge_sha.as_deref();
         let sha = sha.map(|sha| format!("merged {}", sha.chars().take(10).collect::<String>()));
         let age = sheet.merged_at.map(|ts| fmt_age(ts, self.now));
         let badges = wrap_row(6.0)
             .child(self.fg(sheet.state.clone(), 12.).font_weight(FontWeight::MEDIUM))
             .children(sheet.paused.then(|| self.pill("repo paused", Tone::Muted)))
-            .children(stage.map(|stage| self.pill(stage, work::phase(stage).tone)))
+            .children(stage.map(|stage| self.pill(stage.label, stage.tone)))
             .children(
                 q.and_then(|entry| entry.pr_number)
                     .map(|n| self.pull_ref(n).font_weight(FontWeight::MEDIUM)),

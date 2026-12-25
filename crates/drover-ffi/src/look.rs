@@ -38,11 +38,11 @@ pub fn soft_look(dark: bool) -> FfiSoftLook {
     }
 }
 
-/// The color of a queue stage, as on Web and desktop.
+/// Icon and label of a queue stage, as on Web and desktop.
 #[uniffi::export]
 #[must_use]
-pub fn stage_tone(stage: FfiIssueStage) -> FfiTone {
-    drover_presentation::board::stage_tone(stage.into()).into()
+pub fn stage_signal(stage: FfiIssueStage) -> crate::models::FfiSignal {
+    drover_presentation::signal::stage(drover_client::IssueStage::from(stage).as_str()).into()
 }
 
 /// The color of a remaining quota percentage, as on Web and desktop.
@@ -63,9 +63,9 @@ mod tests {
             assert_eq!(soft.raised, look::raised(dark));
             assert_eq!(soft.sunk, look::sunk(dark));
         }
-        assert_eq!(stage_tone(FfiIssueStage::Impl), FfiTone::Blue);
-        assert_eq!(stage_tone(FfiIssueStage::Fix), FfiTone::Pink);
-        assert_eq!(stage_tone(FfiIssueStage::WaitingAsk), FfiTone::Need);
+        assert_eq!(stage_signal(FfiIssueStage::Impl).tone, FfiTone::Blue);
+        assert_eq!(stage_signal(FfiIssueStage::Fix).tone, FfiTone::Pink);
+        assert_eq!(stage_signal(FfiIssueStage::WaitingAsk).tone, FfiTone::Need);
         assert_eq!((quota_tone(15), quota_tone(14)), (FfiTone::Muted, FfiTone::Bad));
     }
 }

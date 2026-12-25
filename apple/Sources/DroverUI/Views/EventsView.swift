@@ -36,7 +36,7 @@ internal struct EventsView: View {
                     let early = events[max(0, events.count - 10)].seq
                     LazyVStack(spacing: 0) {
                         ForEach(events) { ev in
-                            EventRowCard(event: ev, nowSecs: model.referenceNow, last: ev.id == events.last?.id) {
+                            EventRowCard(event: ev, model: model, last: ev.id == events.last?.id) {
                                 model.selectedEvent = ev
                             }
                             .onAppear { if ev.seq == early { fill(nearEnd: true) } }
@@ -142,35 +142,27 @@ internal struct EventsView: View {
 internal struct EventRowCard: View {
     @Environment(\.look) private var look
     let event: FfiEventRecord
-    let nowSecs: Int64
+    let model: BoardModel
     var last = false
     let onTap: () -> Void
 
-    private var parsed: ParsedEventData { ParsedEventData.parse(event.dataJson) }
-
     internal var body: some View {
-        let info = parsed
-        let title = info.error ?? info.summary ?? info.answer ?? info.question ?? event.kind
-        let kind = event.kind.replacingOccurrences(of: "-", with: " ")
-        let color = eventTone(kind: event.kind).color(look.palette)
+        let row = eventRow(event: event, issueTitle: model.issueTitle(event.repo, event.issue) ?? "")
         Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 5) {
-                RowTitle(title: title == event.kind ? kind : title, state: title == event.kind ? "" : kind,
-                         tone: color, age: Formatting.relativeAge(from: event.ts, now: nowSecs))
-                FieldLine {
-                    if !event.repo.isEmpty {
-                        Text(event.issue.map { "\(event.repo)#\($0)" } ?? event.repo).foregroundStyle(look.palette.link)
+            HStack(alignment: .top, spacing: Metrics.inline) {
+                VStack(alignment: .leading, spacing: 5) {
+                    RowTitle(title: row.title)
+                    FieldLine {
+                        StateWord(signal: row.signal)
+                        if !row.reference.isEmpty { Text(verbatim: row.reference) }
+                        if let pr = row.pr {
+                            Label("PR #\(pr)", systemImage: FfiIcon.pull.symbol).foregroundStyle(look.palette.link)
+                        }
                     }
-                    if let pr = info.prNumber {
-                        Label("PR #\(pr)", systemImage: FfiIcon.pull.symbol).foregroundStyle(look.palette.link)
-                    }
-                    if let verdict = info.verdict {
-                        Text(verdict).foregroundStyle(info.verdictTone.color(in: look.palette))
-                    }
-                    if !event.actor.isEmpty { Text("by \(event.actor)") }
-                    if let sha = info.sha { Text(Formatting.shortSha(sha)).font(.system(.caption, design: .monospaced)) }
+                    .font(.footnote).foregroundStyle(look.palette.mute)
                 }
-                .font(.footnote).foregroundStyle(look.palette.mute)
+                StateEnd(model: model, signal: row.signal,
+                         age: Formatting.relativeAge(from: event.ts, now: model.referenceNow))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .multilineTextAlignment(.leading)

@@ -39,6 +39,16 @@ pub const fn named(key: Icon) -> &'static str {
         Icon::Anvil => "M8 5h13q0 5-6 6v3l3 5H7l3-5v-3Q4 11 2 7h6z",
         Icon::Github => "M5 3l4 2q3-1 6 0l4-2v6q3 8-7 8T5 9zM9 11v1m6-1v1M9 17q-1 2 0 4m6-4q1 2 0 4",
         Icon::Gitlab => "M12 21 2 13 5 3l3 7h8l3-7 3 10zM8 10l4 11 4-11",
+        Icon::Pass => "M6 8v9M9 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M9 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0M13 12l3 3 6-7",
+        Icon::Fail => "M6 8v9M9 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M9 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0M14 8.5l7 7m0-7-7 7",
+        Icon::Tick => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12.2l2.8 2.8L16 9.5",
+        Icon::Cross => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9l6 6m0-6-6 6",
+        Icon::Talk => "M4 5h16v11h-9l-5 4v-4H4z",
+        Icon::Pause => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M10 9v6m4-6v6",
+        Icon::Dot => "M14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
+        Icon::Fleet => {
+            "M5.9 3.5h2.2a2.4 2.4 0 0 1 2.4 2.4v2.2a2.4 2.4 0 0 1-2.4 2.4H5.9a2.4 2.4 0 0 1-2.4-2.4V5.9a2.4 2.4 0 0 1 2.4-2.4zM15.9 3.5h2.2a2.4 2.4 0 0 1 2.4 2.4v2.2a2.4 2.4 0 0 1-2.4 2.4h-2.2a2.4 2.4 0 0 1-2.4-2.4V5.9a2.4 2.4 0 0 1 2.4-2.4zM5.9 13.5h2.2a2.4 2.4 0 0 1 2.4 2.4v2.2a2.4 2.4 0 0 1-2.4 2.4H5.9a2.4 2.4 0 0 1-2.4-2.4v-2.2a2.4 2.4 0 0 1 2.4-2.4zM15.9 13.5h2.2a2.4 2.4 0 0 1 2.4 2.4v2.2a2.4 2.4 0 0 1-2.4 2.4h-2.2a2.4 2.4 0 0 1-2.4-2.4v-2.2a2.4 2.4 0 0 1 2.4-2.4z"
+        }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +83,58 @@ pub enum Icon {
     Anvil,
     Github,
     Gitlab,
+    Pass,
+    Fail,
+    Tick,
+    Cross,
+    Talk,
+    Pause,
+    Dot,
+    Fleet,
+}
+
+impl Icon {
+    /// Every icon of the shared set.
+    pub const ALL: [Self; 38] = [
+        Self::Pull,
+        Self::Branch,
+        Self::Queue,
+        Self::Events,
+        Self::Lanes,
+        Self::Ops,
+        Self::Alert,
+        Self::Check,
+        Self::Claude,
+        Self::Codex,
+        Self::Gemini,
+        Self::Provider,
+        Self::Refresh,
+        Self::Setup,
+        Self::Settings,
+        Self::Copy,
+        Self::Graph,
+        Self::Repo,
+        Self::Search,
+        Self::Fix,
+        Self::Review,
+        Self::Merge,
+        Self::Inbox,
+        Self::Jobs,
+        Self::Code,
+        Self::Host,
+        Self::Cloud,
+        Self::Anvil,
+        Self::Github,
+        Self::Gitlab,
+        Self::Pass,
+        Self::Fail,
+        Self::Tick,
+        Self::Cross,
+        Self::Talk,
+        Self::Pause,
+        Self::Dot,
+        Self::Fleet,
+    ];
 }
 
 #[must_use]

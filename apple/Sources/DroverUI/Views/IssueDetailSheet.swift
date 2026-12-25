@@ -140,10 +140,11 @@ internal struct IssueDetailSheet: View {
 
     private var headerCard: some View {
         let info = model.presentation(for: liveEntry)
-        let tint = info?.status.phase.tone.color(look.palette) ?? liveEntry.stage.tone.color(in: look.palette)
+        let stage = stageSignal(stage: liveEntry.stage)
         return VStack(alignment: .leading, spacing: Metrics.inline) {
             RowTitle(title: liveEntry.title ?? issue?.title ?? entry.id,
-                     state: liveEntry.prDraft ? "Draft" : liveEntry.stage.label, tone: tint, expanded: true)
+                     state: liveEntry.prDraft ? "Draft · \(stage.label)" : stage.label,
+                     tone: stage.tone.color(look.palette), expanded: true)
             FieldLine {
                 if let url = model.forgeLink(.issue, repo: liveEntry.repo, number: liveEntry.issue, url: liveEntry.issueUrl) {
                     Link(destination: url) { Label("Issue #\(liveEntry.issue)", systemImage: "circle.dotted") }.foregroundStyle(look.palette.link)
@@ -158,6 +159,13 @@ internal struct IssueDetailSheet: View {
             if !places.isEmpty {
                 FieldLine(spacing: Metrics.row) {
                     ForEach(places, id: \.caption) { PlaceBadge($0, captioned: true) }
+                }.foregroundStyle(look.palette.mute).font(.footnote)
+            }
+            if let done = model.snapshot.recentDone.first(where: { $0.repo == entry.repo && $0.issue == entry.issue }) {
+                FieldLine {
+                    Label("Merged", systemImage: FfiIcon.merge.symbol).foregroundStyle(look.palette.green)
+                    if let sha = done.mergeSha { Text(Formatting.shortSha(sha)).monospaced().textSelection(.enabled) }
+                    Text(Formatting.relativeAge(from: done.mergedAt, now: model.referenceNow))
                 }.foregroundStyle(look.palette.mute).font(.footnote)
             }
             BundleDetail(model: model, entry: liveEntry)

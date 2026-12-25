@@ -1,5 +1,9 @@
 use super::machines::{self, Badge};
-use super::{Tone, filled, fleet, gates, text};
+use super::{
+    Tone, filled, fleet, gates,
+    signal::{self, Signal},
+    text,
+};
 use drover_protocol::{BoardSnapshot, EventRecord, IssueStage, LaneInfo, QueueEntry, icons::Icon};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,43 +23,76 @@ pub struct Phase {
 
 #[must_use]
 pub fn phase(name: &str) -> Phase {
-    let (icon, tone, rhythm, cycle_ms) = match name {
-        "fix" => (Icon::Fix, Tone::Pink, Rhythm::Wave, fleet::BAR_CYCLE_MS),
-        "checking" | "check" | "checks" => (Icon::Setup, Tone::Cyan, Rhythm::Steps, 1350),
-        "review" | "rev" | "verify" => (Icon::Review, Tone::Purple, Rhythm::Breathe, 1800),
-        "spike" | "design" | "arch" | "architect" => (Icon::Branch, Tone::Accent, Rhythm::Breathe, 1800),
-        "ready-to-merge" | "merged" => (Icon::Merge, Tone::Ok, Rhythm::Wave, 0),
-        "waiting-ask" => (Icon::Alert, Tone::Need, Rhythm::Wave, 0),
-        "parked" => (Icon::Alert, Tone::Muted, Rhythm::Wave, 0),
-        "queued" | "closed" | "unknown" => (Icon::Queue, Tone::Muted, Rhythm::Wave, 0),
-        "job" => (Icon::Jobs, Tone::Accent, Rhythm::Wave, fleet::BAR_CYCLE_MS),
-        _ => (Icon::Code, Tone::Blue, Rhythm::Wave, fleet::BAR_CYCLE_MS),
+    let icon = signal::stage(name).icon;
+    let (rhythm, cycle_ms) = match name {
+        "checking" | "check" | "checks" => (Rhythm::Steps, 1350),
+        "review" | "rev" | "reviewer" | "verify" | "spike" | "design" | "arch" | "architect" => (Rhythm::Breathe, 1800),
+        "ready-to-merge" | "merged" | "waiting-ask" | "parked" | "queued" | "closed" | "unknown" => (Rhythm::Wave, 0),
+        _ => (Rhythm::Wave, fleet::BAR_CYCLE_MS),
     };
     Phase {
         icon,
-        tone,
+        tone: signal::tone(icon),
         rhythm,
         cycle_ms,
     }
 }
 
-pub(super) fn lane_phase(lane: &LaneInfo, q: Option<&QueueEntry>) -> Phase {
-    phase(
-        filled(lane.role.as_deref())
-            .or_else(|| q.map(|v| v.stage.as_str()))
-            .unwrap_or("job"),
-    )
+fn lane_phase_name<'a>(lane: &'a LaneInfo, q: Option<&QueueEntry>) -> &'a str {
+    filled(lane.role.as_deref())
+        .or_else(|| q.map(|v| v.stage.as_str()))
+        .unwrap_or("job")
+}
+
+fn is_job_lane(s: &BoardSnapshot, lane: &LaneInfo) -> bool {
+    let named = |repo: &str| lane.name.starts_with(&format!("drv-{repo}-job-"));
+    let active = || {
+        s.jobs
+            .iter()
+            .flatten()
+            .any(|job| job.active_lane.as_ref() == Some(&lane.name))
+    };
+    match lane.issue {
+        Some(issue) => issue == 0,
+        None => lane.repo.as_deref().is_some_and(named) || active(),
+    }
+}
+
+pub(super) fn lane_work(s: &BoardSnapshot, lane: &LaneInfo, q: Option<&QueueEntry>) -> (Signal, Phase) {
+    let name = lane_phase_name(lane, q);
+    if is_job_lane(s, lane) {
+        (signal::job(name), phase("job"))
+    } else {
+        (signal::stage(name), phase(name))
+    }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct QueueStatus {
+    /// Spoken label and tooltip of the icon, and the word on issue detail.
     pub label: String,
+    /// The part of `label` a row keeps as text, or `None` for a normal stage.
+    pub word: Option<String>,
     pub phase: Phase,
     pub moving: bool,
     pub reason: Option<String>,
     pub reason_tone: Tone,
     pub started: Option<i64>,
     pub machine: Option<Badge>,
+}
+
+impl QueueStatus {
+    /// What a row shows. The label also says that work is running, which the icon only shows with motion.
+    #[must_use]
+    pub fn signal(&self) -> Signal {
+        let running = if self.moving { ", running" } else { "" };
+        Signal {
+            icon: self.phase.icon,
+            tone: self.phase.tone,
+            label: format!("{}{running}", self.label),
+            word: self.word.clone(),
+        }
+    }
 }
 
 #[must_use]
@@ -78,7 +115,7 @@ fn reason(s: &BoardSnapshot, q: &QueueEntry, deps: &fleet::Dependencies) -> (Opt
     let wait = fleet::wait_reason(q).filter(|text| !text.eq_ignore_ascii_case(q.stage.as_str()));
     let (reason, tone) = match wait {
         _ if q.stage == IssueStage::WaitingAsk => return (None, Tone::Need),
-        _ if fleet::open_ask(s, &q.repo, q.issue).is_some() => ("Needs you".to_owned(), Tone::Need),
+        _ if fleet::open_ask(s, &q.repo, q.issue).is_some() => (signal::NEEDS_YOU.to_owned(), Tone::Need),
         _ if !deps.pending.is_empty() => (format!("Blocked by {}", brief_refs(&deps.pending)), Tone::Muted),
         Some(reason) => (reason.to_owned(), Tone::Muted),
         None if q.pr_draft => ("Draft".to_owned(), Tone::Muted),
@@ -117,20 +154,15 @@ pub fn queue_status(s: &BoardSnapshot, q: &QueueEntry, checking: bool, fresh: bo
                     lane.repo.as_deref() == Some(&q.repo)
                         && lane.issue == Some(q.issue)
                         && q.lane.as_ref().is_none_or(|name| lane.name == *name)
-                        && lane_phase(lane, Some(q)).icon == phase.icon
+                        && self::phase(lane_phase_name(lane, Some(q))).icon == phase.icon
                         && fleet::lane_row(s, lane, fresh).moving
                 })
         };
     let started = (moving && checking).then(|| check_start(&s.events, q)).flatten();
-    let mut label = match q.stage {
-        IssueStage::WaitingAsk => "Needs you".into(),
-        _ => q.stage.as_str().replace('-', " "),
-    };
-    if let Some(first) = label.get_mut(..1) {
-        first.make_ascii_uppercase();
-    }
+    let signal = signal::stage(q.stage.as_str());
     QueueStatus {
-        label,
+        label: signal.label,
+        word: signal.word,
         phase,
         moving,
         reason,

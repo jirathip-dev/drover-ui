@@ -1,6 +1,7 @@
 use super::{
     App, Badge, BoardSnapshot, ForgeItem, Icon, Sheet, Tone, activity, api, badge, clipboard, confirm, contains, empty,
-    every, fleet, fmt, forge_url, icon, link, model, pressed, rich, rows_or, section, spawn_local, tone,
+    every, fleet, fmt, forge_url, icon, link, model, pressed, rich, rows_or, section, spawn_local, state_end,
+    state_word, tone,
 };
 use drover_client::LaneInfo;
 use drover_presentation::run::{RunBinding, TailFollow};
@@ -32,21 +33,18 @@ fn metadata(row: &fleet::LaneRow, url: &str, expanded: bool) -> AnyView {
             view! {<span class=tone(field.tone) class:secondary=secondary>{glyph.map(icon)}{item}</span>}.into_any()
         })
         .collect_view();
-    view! {<div class="meta">{parts}</div>}.into_any()
+    let word = if expanded { None } else { state_word(&row.signal) };
+    view! {<div class="meta">{word}{parts}</div>}.into_any()
 }
 fn row(a: App, s: &BoardSnapshot, l: &LaneInfo, r: fleet::LaneRow) -> AnyView {
     let name = l.name.clone();
     let meta = metadata(&r, "", false);
-    let age = l
-        .since
-        .map_or_else(|| "—".to_owned(), |t| fmt::fmt_age(t, s.fetched_at));
+    let age = l.since.map_or_else(String::new, |t| fmt::fmt_age(t, s.fetched_at));
     view!{
         <button class="item lane" on:click=move|_|a.show(Sheet::Lane(name.clone()))>
-            <span class=format!("{} {}",tone(if r.moving{r.phase.tone}else{r.tone}),super::rhythm(r.phase))
-                style:--cycle=format!("{}ms",r.phase.cycle_ms)>{activity(r.moving)}</span>
             <div class="grow"><div class="headline" title=r.title.clone()><strong>{r.reference}</strong>" "{r.title.clone()}</div>{meta}
                 {r.reason.map(|text|view!{<div class=format!("reason {}",tone(r.tone))>{text}</div>})}</div>
-            <div class="end">{(!r.moving).then(||view!{<small class=tone(r.tone)>{r.state}</small>})}<small>{age}</small></div>
+            {state_end(r.signal,r.moving.then_some(r.phase),age)}
         </button>
     }.into_any()
 }

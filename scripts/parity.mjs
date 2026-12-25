@@ -24,7 +24,7 @@ export function checkAdapters(read = source) {
     }
     assert.match(code,/transcript::(parse\(|\{[^}]*\bparse\b)/,dir+" must use the shared transcript parser");
   }
-  for (const field of ["activityBlocks(", "eventTone(", ".checksRunning", ".activeRepos",
+  for (const field of ["activityBlocks(", ".checksRunning", ".activeRepos",
                        "presentation?.graph", "presentation?.pulls", "presentation?.lanes"]) {
     assert(swift.includes(field), "Swift missing "+field);
   }
@@ -36,6 +36,16 @@ export function checkAdapters(read = source) {
     const code = clients.get(dir) ?? swift;
     for (const use of uses) assert(code.includes(use),dir+" must show machines and hosts with "+use);
     assert.doesNotMatch(code,/"(?:Mini|Boat)"|"(?:Runs|Hosted) on\b/,dir+" must take machine and host text from the shared client");
+  }
+  for (const [dir, uses] of [
+    [web, ["signal::event_row(", "signal::stage(", "work.signal()", "state_end(r.signal,", "aria-label=mark.label.clone() title=mark.label", "e.actor", "short_sha"]],
+    [desktop, ["signal::event_row(", "signal::stage(", "status.signal()", "&item.signal", ".aria_label(tip.clone())", "Tip(tip.clone())", "ev.actor", "merged {}"]],
+    [ffi, ["signal::event_row(", "signal::stage(", "v.signal()"]],
+    [apple, ["eventRow(event:", "stageSignal(stage:", "status?.signal", "row?.signal", "accessibilityLabel(Text(verbatim: signal.label))", ".help(Text(verbatim: signal.label))", "event.actor", "done.mergeSha"]],
+  ]) {
+    const code = clients.get(dir) ?? swift;
+    for (const use of uses) assert(code.includes(use),dir+" must show states with "+use);
+    if (dir!==ffi) assert.doesNotMatch(code,/"(?:Checks (?:passed|failed)|Building|Fixing|In review)"/,dir+" must take state labels from the shared client");
   }
   for (const [dir, uses] of [
     [web, ["QueueLine::Bundle", "bundles::row_status(", "bundles::alone(", "bundles::companions(", "bundles::detail_wait(", ".heading(shown", "aria-label=move||heading().spoken", "why.note", "why.reason"]],

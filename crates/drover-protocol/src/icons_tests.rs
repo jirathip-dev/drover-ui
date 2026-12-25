@@ -2,37 +2,10 @@ use std::collections::HashSet;
 
 use super::*;
 
-const ALL: [Icon; 24] = [
-    Icon::Pull,
-    Icon::Branch,
-    Icon::Queue,
-    Icon::Events,
-    Icon::Lanes,
-    Icon::Ops,
-    Icon::Alert,
-    Icon::Check,
-    Icon::Claude,
-    Icon::Codex,
-    Icon::Gemini,
-    Icon::Provider,
-    Icon::Refresh,
-    Icon::Setup,
-    Icon::Settings,
-    Icon::Copy,
-    Icon::Graph,
-    Icon::Repo,
-    Icon::Search,
-    Icon::Host,
-    Icon::Cloud,
-    Icon::Anvil,
-    Icon::Github,
-    Icon::Gitlab,
-];
-
 #[test]
 fn every_icon_is_a_distinct_well_formed_svg_path() {
     let mut seen = HashSet::new();
-    for icon in ALL {
+    for icon in Icon::ALL {
         let path = named(icon);
         assert!(
             path.starts_with(['M', 'm']),

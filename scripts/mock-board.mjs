@@ -2,6 +2,7 @@
 import {readFileSync as read} from 'node:fs';
 export const board = JSON.parse(read('design/board.json','utf8'));
 export const bundles = JSON.parse(read('design/bundles.json','utf8'));
+export const eventKinds = JSON.parse(read('design/event-kinds.json','utf8'));
 export const output = read('design/output.txt','utf8');
 export const patch='diff --git a/main.rs b/main.rs\n--- a/main.rs\n+++ b/main.rs\n@@ -3 +3 @@\n-let hidden = true;\n+let visible = false;\n';
 export const largePatch=Array.from({length:100},(_,n)=>`diff --git a/${n}.rs b/${n}.rs\n--- a/${n}.rs\n+++ b/${n}.rs\n@@ -1 +1,95 @@\n--- old\n`

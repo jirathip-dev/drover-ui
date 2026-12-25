@@ -210,6 +210,8 @@ Edges are scoped by repository: the same issue number in two repos never shares 
 - [Queue and lane state](../crates/drover-presentation/src/work.rs) supplies phase icons,
   colours, motion and the highest-priority reason. Gate elapsed time requires a matching start
   for the current head. Clients also suppress animation on stale data and for Reduce Motion.
+  Drover sends a job lane with `issue: 0` and the job's name as its role. A lane without an issue is also a job lane
+  when a job names it as `active_lane` or its name starts with `drv-<repo>-job-`.
 - [Rails](../crates/drover-presentation/src/rails.rs) consumes the ordered visible keys
   and active edges. Hidden endpoints have no connection. Non-issue rows reserve their place
   for lines that cross sections. The Apple bridge exposes the same layout through `queueRails`.

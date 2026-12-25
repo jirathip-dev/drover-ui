@@ -1,10 +1,11 @@
 use super::{
-    App, ForgeItem, Icon, Sheet, Tab, api, clipboard, empty, ev, fmt, forge_url, icon, link, listen, model, now, opens,
-    pressed, pull_tag, rich, short_sha, soft, spawn_local, tone,
+    App, ForgeItem, Icon, Sheet, Tab, api, clipboard, empty, ev, fleet, fmt, forge_url, icon, link, listen, model, now,
+    opens, pressed, pull_tag, rich, short_sha, soft, spawn_local, state_end, state_word, tone,
 };
 use drover_client::{
     BoardSnapshot, BoardState, ClientError, DEFAULT_MAX_PAGINATED_EVENTS, EventRecord, EventsQuery, merge_events,
 };
+use drover_presentation::signal;
 use fmt::events::{EventLoad, EventScope, EventsEnd, SEARCH_PAUSE_MS};
 use leptos::prelude::*;
 use model::EventFilter;
@@ -215,19 +216,16 @@ fn receive(a: App, load: &mut EventLoad, page: Vec<EventRecord>) {
 }
 
 pub(super) fn row(a: App, e: &EventRecord, ts: i64) -> AnyView {
-    let (target, detail, t) = model::event_summary(e);
-    let (primary, secondary) = if detail.is_empty() {
-        (target, detail)
-    } else {
-        (detail, target)
-    };
+    let row = a.read_untracked(|s| {
+        let title = e.issue.map(|n| fleet::issue_title(s, &e.repo, n));
+        signal::event_row(e, title.as_deref())
+    });
     let id = e.seq;
-    view! {<button class="item" on:click=move|_|a.show(Sheet::Event(id))>
-    <div class="grow"><strong>{primary}</strong><div class="meta">
-    <span class=tone(t)>{secondary}</span>{e.actor.clone()}
-    {model::event_pr_number(e).map(pull_tag)}
-    {model::event_sha(e).map(short_sha)}</div></div>
-    <small>{fmt::fmt_age(e.ts,ts)}</small></button>}
+    view! {<button class="item compact-row" title=row.title.clone() on:click=move|_|a.show(Sheet::Event(id))>
+        <div class="grow"><strong class="headline">{row.title.clone()}</strong>
+            <div class="meta">{state_word(&row.signal)}<span class="reference">{row.reference}</span>{row.pr.map(pull_tag)}</div></div>
+        {state_end(row.signal,None,fmt::fmt_age(e.ts,ts))}
+    </button>}
     .into_any()
 }
 pub(super) fn diff(a: App, repo: String, num: u64) -> AnyView {
@@ -260,7 +258,9 @@ pub(super) fn detail(a: App, seq: i64) -> AnyView {
     let Some(e) = live.or_else(|| a.older.with_untracked(|older| older.find(seq))) else {
         return empty("Event no longer available");
     };
-    let (title, summary, t) = model::event_summary(&e);
+    let row = signal::event_row(&e, None);
+    let mark = row.signal;
+    let sha = model::event_sha(&e).map(short_sha);
     let raw = serde_json::to_string_pretty(&e).unwrap_or_default();
     let repo = e.repo.clone();
     let pull = model::event_pr_number(&e);
@@ -288,8 +288,14 @@ pub(super) fn detail(a: App, seq: i64) -> AnyView {
         .issue
         .map(|n| opens(a, Sheet::Issue(repo.clone(), n), format!("Issue #{n}")));
     let link_pr = pull.map(|n| pr_information(a, &repo, n));
-    view!{<h3 class=tone(t)>{title}</h3><div class="meta">{format!("{} · {} · Event #{seq}",e.actor,fmt::day_bucket(e.ts))}</div>
-        {rich::text(a,&summary,false)}<div class="actions">
+    let facts = [e.kind, e.actor, fmt::day_bucket(e.ts), format!("Event #{seq}")];
+    let facts = facts
+        .into_iter()
+        .filter(|fact| !fact.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    view!{<h3 class=tone(mark.tone)>{icon(mark.icon)}{format!("{} · {}",mark.label,row.reference)}</h3><div class="meta">{facts}{sha}</div>
+        {rich::text(a,&row.text,false)}<div class="actions">
         {issue}{lane}
         </div>{link_pr}{payload}
         <details><summary>"Raw JSON"</summary><pre>{raw.clone()}</pre><button on:click=move|_|clipboard(a,&raw)>"Copy JSON"</button></details>

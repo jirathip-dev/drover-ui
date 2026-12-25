@@ -73,7 +73,7 @@ fn cross_client_lane_states() -> Result<(), Box<dyn Error>> {
         .take(2)
         .map(|f| f.label.as_str())
         .collect();
-    assert_eq!(summary, ["fix", "PR #14"]);
+    assert_eq!(summary, ["PR #14", "Mini"]);
     assert!(s.lanes.iter().skip(1).all(|l| !fleet::lane_row(&s, l, true).moving));
     assert!(s.lanes.iter().all(|l| !fleet::lane_row(&s, l, false).moving));
     Ok(())

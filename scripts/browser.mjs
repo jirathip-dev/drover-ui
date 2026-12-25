@@ -1,6 +1,6 @@
 import {createRequire} from 'node:module';
 import {mkdirSync} from 'node:fs';
-import {mock,domain,output,largePatch,bundles,current} from './mock-board.mjs';
+import {mock,domain,output,largePatch,bundles,current,eventKinds} from './mock-board.mjs';
 import assert from 'node:assert/strict';
 const playwright=createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE||'playwright-core');
 const mode=process.argv[2]||'chromium';
@@ -79,7 +79,7 @@ const largeDiff=async()=>{
 const history=async()=>{
   const group=name=>click(name,main.locator('[aria-label="Event groups"]'));
   const asked=()=>state.requests.filter(r=>r.includes('before_seq=')).map(r=>new URLSearchParams(r.split('?')[1]));
-  const titles=()=>main.locator('.item strong').allInnerTexts();
+  const titles=()=>main.locator('.item .headline').allInnerTexts();
   const rows=n=>page.waitForFunction(n=>document.querySelectorAll('main .item').length>=n,n);
   const kinds=seq=>seq%1000===0?'merged':seq%400===1?'queue-added':'update-failed';
   state.log={total:90000,event:seq=>({kind:kinds(seq),repo:seq%4?'ledger':'atlas',data:{title:'Row '+seq}})};
@@ -164,6 +164,40 @@ const places=async()=>{
   await click('Fleet status');await wait(modal.getByText('heavy 1/4',{exact:true}));assert.equal(await modal.getByText(/^checks /).count(),0);await close();
   assert.equal(state.board.queue,queue);state.board.status=saved;await tick();
 };
+const stateIcon=(row,label)=>row.getByRole('img',{name:label,exact:true});
+const ends=async()=>{
+  const bad=await main.locator('.item .state-end').evaluateAll(all=>all.flatMap(end=>{
+    const row=end.closest('.item').getBoundingClientRect(),icon=end.querySelector('.phase-icon'),age=end.querySelector('.age');
+    const [i,a]=[icon,age].map(el=>el?.getBoundingClientRect()),title=end.closest('.item').querySelector('.headline').getBoundingClientRect();
+    const ok=icon.title&&icon.title===icon.getAttribute('aria-label')&&icon.querySelector('path')&&i.width>=17&&a&&a.width>0
+      &&a.top>=i.bottom-1&&i.right<=innerWidth&&a.right<=innerWidth&&i.left>=title.right-1&&a.left>=title.right-1&&a.bottom<=row.bottom+1;
+    return ok?[]:[end.closest('.item').innerText+' '+JSON.stringify([i,a,title,row])];
+  }));
+  assert.deepEqual(bad.slice(0,2),[],'the icon and age must stay beside the title');
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'rows must not scroll sideways');
+  return main.locator('.item .state-end').count();
+};
+const stateRows=async()=>{
+  const saved=state.board,long='A long title that does not fit beside its icon and age on a phone '.repeat(3).trim();
+  const events=eventKinds.map((kind,n)=>({...saved.events[0],seq:3000-n,ts:saved.events[0].ts-n*60,kind,issue:null,data:{title:n%2?'Row '+n:long}}));
+  const unknown={...events[0],seq:3001,kind:'moon-landed',data:{title:long}};
+  state.board={...saved,events:[unknown,...events],queue:saved.queue.map(q=>({...q,title:long})),issues:[]};
+  await tick();
+  const large=on=>page.evaluate(size=>{document.documentElement.style.fontSize=size;},on?'200%':'');
+  for(const [name,count] of [['Queue',6],['Lanes',2],['Events',eventKinds.length+1]]){
+    await tab(name);await wait(main.locator('.state-end'));
+    assert(await ends()>=count,name+' must show every row with an icon');await snap('icons-'+name);
+    await large(true);assert(await ends()>=count);await snap('icons-large-'+name);await large(false);
+  }
+  const row=main.locator('.item').first();
+  assert.match(await row.innerText(),/Moon landed/,'an unknown event keeps its text');await wait(stateIcon(row,'Moon landed'));
+  const shown=await main.locator('.item').evaluateAll(rows=>rows.map(row=>[row.querySelector('.phase-icon').title,row.querySelector('.word')?.innerText??'',row.querySelector('path').getAttribute('d'),row.querySelector('.phase-icon').className]));
+  for(const [label,word] of [['Merged',''],['Checks passed',''],['Pull request opened',''],['Checks failed','Checks failed'],['Needs you','Needs you'],['Moon landed','Moon landed']])
+    assert.equal(shown.find(row=>row[0]===label)?.[1],word,label);
+  const tones=new Map();for(const [,,path,tone] of shown)tones.set(path,(tones.get(path)??new Set()).add(tone));
+  assert([...tones.values()].every(set=>set.size===1),'colour must not be the only difference between two icons');
+  state.board=saved;await tab('Queue');await tick();await wait(item('Serialize offline'));
+};
 const sharing=async()=>{
   const saved=state.board,heads=main.locator('h3.bundle');
   state.board={...saved,...current(bundles)};state.board.stats=saved.stats;await tick();
@@ -211,15 +245,16 @@ const actions=async()=>{
   assert.equal(await item('Move live output').locator('.reason').innerText(),'Blocked by #1');
   assert.equal(await item('Improve retry').locator('.reason').count(),0);
   assert.match(await item('Improve retry').innerText(),/needs you/i);
-  await phases();await places();await sharing();
+  await phases();await places();await sharing();await stateRows();
   const checking=item('Follow the selected lane');
-  assert.doesNotMatch(await checking.innerText(),/Running ·/);
+  const running=stateIcon(checking,'Checking, running');
+  await wait(running);assert.doesNotMatch(await checking.innerText(),/Checking|Running/i,'a normal stage needs no word');
   const started={...state.board.events[0],seq:2001,kind:'checks-started',issue:5,
     ts:Math.floor(Date.now()/1000)-123,data:{head_sha:'abcdef01'}};
   state.board.events.unshift(started);
-  await tick();await wait(checking.getByText(/Running · 2m/));await snap('running');
+  await tick();await wait(checking.locator('.age').getByText('2m',{exact:true}));await snap('running');
   state.board.events.shift();await tick();
-  await checking.getByText(/Running ·/).waitFor({state:'detached'});
+  await checking.locator('.age').getByText('2m',{exact:true}).waitFor({state:'detached'});
   assert.equal(await main.locator('.activity').count(),0);
   assert.equal(await main.locator('.rail-node').count(),0);
   assert.equal(await button('beta',main).count(),0);
@@ -313,23 +348,33 @@ const actions=async()=>{
   await page.goBack();await wait(page.locator('header h1').getByText('Events',{exact:true}));await tab('Queue');
   await click(/▸ Merged/);await wait(item('Align the last refresh'));
   assert.equal(await item('Align the last refresh').locator('.moving,.activity').count(),0);
+  const merged=item('Align the last refresh');await wait(stateIcon(merged,'Merged'));assert.doesNotMatch(await merged.innerText(),/Merged|1234567/);
+  await merged.click();await wait(modal.getByText('Merged',{exact:true}));await wait(modal.locator('code').getByText('12345678',{exact:true}));await snap('merged-detail');await close();
   await click('72h');await click(/7d/);await click('24h');
   await tab('Events');await snap('events');
   for(const group of ['important','asks','merges','checks','lanes','queue','all'])await click(group,main.locator('[aria-label="Event groups"]'));
-  await main.locator('.item').first().click();await named('event');
+  assert.doesNotMatch(await main.locator('.item').first().innerText(),/fixture|merged/i);
+  await main.locator('.item').first().click();await named('event');await wait(modal.getByText(/merged · fixture · .* · Event #1900/));
   await click(/Load PR/,modal);await wait(modal.locator('.del'));await modal.getByText('Raw JSON',{exact:true}).click();await snap('event-diff');await close();
-  await wait(main.getByText(/earlier activity|older-event/i));await wait(main.getByText('No older events.'));
+  await wait(main.getByText(/earlier activity/i));await wait(main.getByText('No older events.'));
   await history();
   await tab('Lanes');await snap('lanes');
-  const working=item('Serialize offline');assert.equal(await working.locator('.activity i').count(),3);
+  const working=item('Serialize offline');const signal=working.locator('.phase-icon.moving');assert.equal(await signal.count(),1);await wait(stateIcon(working,'Fixing'));
+  assert.equal(await main.locator('.lane .activity').count(),0,'a lane row shows one icon');
   assert.doesNotMatch(await working.innerText(),/CPU|MiB|GiB/);
-  for (const [role,kind,name,ms] of [['review','breathe','working',1800],['checks','stepped','check-bars',1350],['fix','wave','working',900]]) {
+  for (const [role,label,kind,name,ms] of [['review','In review','breathe','phase-read',1800],['checks','Checking','stepped','phase-check',1350],['fix','Fixing','wave','phase-work',900]]) {
     state.board.lanes[0].role=role;await tick();
-    const bars=working.locator('.'+kind+' .activity i');
-    await wait(bars.first());assert.equal(await bars.count(),3);
-    assert.deepEqual(await motion(bars.first()),[name,ms]);
+    await wait(working.locator('.phase-icon.moving.'+kind));await wait(stateIcon(working,label));
+    assert.deepEqual(await motion(signal),[name,ms]);
   }
+  const job={...state.board.lanes[0],name:'drv-atlas-job-bug-tests',issue:0,role:'bug-tests',branch:null,pr_number:null};
+  state.board.lanes.push(job);await tick();
+  const jobRow=main.locator('.lane').filter({hasText:'Bug tests'});await wait(stateIcon(jobRow,'Bug tests'));
+  assert.deepEqual(await motion(jobRow.locator('.phase-icon.moving.wave.link')),['phase-work',900]);
+  state.board.lanes.pop();await tick();
   await working.click();await wait(modal.getByText('Ready to retry.',{exact:true}));await named('lane');
+  for(const text of ['fix','running'])await wait(modal.getByText(text,{exact:false}).first());
+  assert.equal(await modal.locator('.between .activity i').count(),3);
   await click('Raw',modal);assert.equal(await modal.locator('#tail pre').textContent(),output);await snap('raw');
   await click('Activity',modal);await modal.locator('select').selectOption('300');
   await click('Following',modal);await click('Follow latest',modal);
@@ -397,9 +442,9 @@ const actions=async()=>{
   await send('Kill…','/lanes/drv-atlas-1-fix/kill',modal);
   state.board.lanes[0].exit=0;state.board.lanes[0].state='exited';await tick();
   await button('Kill…',modal).waitFor({state:'detached'});await wait(modal.getByText(/exited/i).first());await close();
-  state.board.lanes[0].state='running';state.board.lanes[0].exit=null;await tick();await wait(main.locator('.activity i'));
+  state.board.lanes[0].state='running';state.board.lanes[0].exit=null;await tick();await wait(main.locator('.phase-icon.moving'));
   await page.emulateMedia({reducedMotion:'reduce'});
-  assert.equal(await main.locator('.activity i').first().evaluate(el=>getComputedStyle(el).animationName),'none');
+  assert.equal(await main.locator('.phase-icon.moving').first().evaluate(el=>getComputedStyle(el).animationName),'none');
   await page.emulateMedia({reducedMotion:'no-preference'});
   await tab('Queue');await jobs();await fold('Fleet actions');
   for(const [label,action] of [[/^Drive/,'/drive'],[/^Housekeep/,'/ops/housekeep'],[/^Mirror sync/,'/ops/mirror-sync'],[/^Mirror watch/,'/ops/mirror-watch'],[/^Run due jobs/,'/ops/jobs-run']])await send(label,action,modal.locator('.ops'));
@@ -407,8 +452,8 @@ const actions=async()=>{
   assert(await button('Run',item('nightly',modal)).isDisabled());await close();
   assert(!await page.evaluate(()=>window.testFail));
   await tab('Lanes');state.fail.add('/status');await page.evaluate(()=>window.mockStream.dispatchEvent(new Event('update')));
-  await wait(button('Retry'));assert.equal(await main.locator('.activity').count(),0);
-  await snap('stale');state.fail.clear();await click('Retry');await wait(main.locator('.activity'));
+  await wait(button('Retry'));assert.equal(await main.locator('.moving').count(),0);
+  await snap('stale');state.fail.clear();await click('Retry');await wait(main.locator('.moving'));
   state.board.issues=[];state.board.lanes=[];state.board.events=[];state.board.queue=[];state.board.jobs=[];state.board.asks=[];state.board.recent_done=[];state.board.status.repos=[];
   await tick();for (const name of ['Events','Lanes','Queue']){await tab(name);await snap('empty-'+name);}
   await jobs();await named('empty-Jobs');await close();
@@ -529,7 +574,7 @@ const repoFilter=async()=>{
   await view.close();
 };
 const softLook=async()=>{
-  const inks={Fix:'--fix',Checking:'--model','Needs you':'--need'};
+  const inks={Fixing:'--fix','Checking, running':'--model','Needs you':'--need'};
   await Promise.all(['light','dark'].map(async scheme=>{
     const view=await browser.newPage({viewport:{width,height:mobile?844:900},isMobile:mobile,hasTouch:mobile,colorScheme:scheme,deviceScaleFactor:1});
     view.setDefaultTimeout(5000);
@@ -541,7 +586,7 @@ const softLook=async()=>{
       await view.goto(domain+'/#'+name);await view.reload();await wait(view.locator('main .item'));await settle();
       if(process.env.CAPTURES)await view.screenshot({path:process.env.CAPTURES+'/'+mode+width+'-'+name+'-'+scheme+'.png'});
       if(name==='queue')for(const [text,ink] of Object.entries(inks)){
-        const [seen,want]=await view.locator('main .item').getByText(text,{exact:true}).first().evaluate((el,ink)=>{
+        const [seen,want]=await view.locator('main .item').getByRole('img',{name:text,exact:true}).first().evaluate((el,ink)=>{
           const probe=document.createElement('i');probe.style.color='var('+ink+')';el.append(probe);
           const colors=[getComputedStyle(el).color,getComputedStyle(probe).color];probe.remove();return colors;
         },ink);

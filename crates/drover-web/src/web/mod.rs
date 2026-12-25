@@ -6,7 +6,9 @@ use drover_presentation::forge::{self, ForgeItem};
 use drover_presentation::look::TabBar;
 use drover_presentation::machines::{self, Badge};
 use drover_presentation::repos::{RepoFilter, RepoView};
+use drover_presentation::signal::Signal;
 use drover_presentation::toast::{ToastCause, ToastSlot};
+use drover_presentation::work::Phase;
 use drover_presentation::{self as fmt, Tone, board as model, fleet};
 use leptos::{ev, leptos_dom::helpers::IntervalHandle, prelude::*, task::spawn_local};
 use wasm_bindgen::JsCast;
@@ -188,6 +190,20 @@ fn badge(on: Badge) -> AnyView {
 }
 fn captioned(on: Badge) -> AnyView {
     view! {<span role="img" aria-label=on.spoken>{on.caption}" "{on.icon.map(icon)}{on.label}</span>}.into_any()
+}
+fn state_end(mark: Signal, phase: Option<Phase>, age: String) -> AnyView {
+    let motion = phase.map_or_else(String::new, |phase| format!(" {} moving", rhythm(phase)));
+    let cycle = phase.map(|phase| format!("{}ms", phase.cycle_ms));
+    view! {<span class="state-end">
+        <span class=format!("phase-icon {}{motion}",tone(mark.tone)) role="img" aria-label=mark.label.clone() title=mark.label
+            style:--cycle=cycle>{icon(mark.icon)}</span>
+        {(!age.is_empty()).then(||view!{<small class="age">{age}</small>})}
+    </span>}
+    .into_any()
+}
+fn state_word(mark: &Signal) -> Option<AnyView> {
+    let word = mark.word.clone()?;
+    Some(view! {<b class=format!("word {}",tone(mark.tone)) aria-hidden="true">{word}</b>}.into_any())
 }
 fn pull_tag(number: u64) -> AnyView {
     view! {<span class="link">{icon(Icon::Pull)}{format!("PR #{number}")}</span>}.into_any()

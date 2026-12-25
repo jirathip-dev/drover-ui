@@ -59,7 +59,15 @@ Settings,
 Copy,
 Graph,
 Repo,
-Search, Fix, Review, Merge, Inbox, Jobs, Code, Host, Cloud, Anvil, Github, Gitlab, } }
+Search, Fix, Review, Merge, Inbox, Jobs, Code, Host, Cloud, Anvil, Github, Gitlab,
+Pass,
+Fail,
+Tick,
+Cross,
+Talk,
+Pause,
+Dot,
+Fleet } }
 ffi_unit_enum! { FfiRhythm from drover_presentation::work::Rhythm { Wave, Steps, Breathe } }
 
 macro_rules! ffi_field {
@@ -200,9 +208,21 @@ ffi_record! {
 }
 
 ffi_record! {
-    FfiQueueStatus from drover_presentation::work::QueueStatus {
-        label: String, phase: FfiPhase => into, moving: bool, reason: Option<String>, reason_tone: FfiTone => into,
-        started: Option<i64>, machine: Option<FfiBadge> => opt
+    FfiSignal from drover_presentation::signal::Signal {
+        icon: FfiIcon => into, tone: FfiTone => into, label: String, word: Option<String>
+    }
+}
+
+ffi_record! {
+    FfiEventRow from drover_presentation::signal::EventRow {
+        signal: FfiSignal => into, title: String, text: String, reference: String, pr: Option<u64>
+    }
+}
+
+ffi_record! {
+    FfiQueueStatus from |v: drover_presentation::work::QueueStatus| pre { let signal = v.signal(); } {
+        signal: FfiSignal = signal.into(), label: String, phase: FfiPhase => into, moving: bool, reason: Option<String>, reason_tone: FfiTone => into,
+        started: Option<i64>, machine: Option<FfiBadge> => opt,
     }
 }
 

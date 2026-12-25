@@ -173,27 +173,3 @@ internal struct TagBadge: View {
             .background(filled ? tint : look.palette.card, in: shape)
     }
 }
-
-extension FfiIssueStage {
-    public var label: String {
-        switch self {
-        case .queued: "queued"
-        case .spike: "spike"
-        case .design: "design"
-        case .architect: "architect"
-        case .impl: "impl"
-        case .checking: "checking"
-        case .review: "review"
-        case .verify: "verify"
-        case .fix: "fix"
-        case .readyToMerge: "ready"
-        case .merged: "merged"
-        case .waitingAsk: "waiting ask"
-        case .parked: "parked"
-        case .closed: "closed"
-        case .unknown: "unknown"
-        }
-    }
-
-    public var tone: Tone { Tone(stageTone(stage: self)) }
-}
