@@ -287,6 +287,7 @@ ffi_record! {
         account: Option<String>, model: Option<String>, effort: Option<String>, since: Option<i64>,
         tok_s: Option<u64>, rss_bytes: Option<u64>, cpu_pct: Option<u64>, branch: Option<String>,
         pr_number: Option<u64>, is_live: bool = is_live,
+        #[uniffi(default = None)] model_name: Option<String>,
     }
 }
 

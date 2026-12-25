@@ -548,13 +548,13 @@ public final class BoardModel {
                 let row = presentation(for: lane)
                 if row?.title.localizedCaseInsensitiveContains(q) == true
                     || row?.reference.localizedCaseInsensitiveContains(q) == true
-                    || row?.details.contains(where: { $0.label.localizedCaseInsensitiveContains(q) }) == true {
+                    || row?.details.contains(where: { ($0.full ?? $0.label).localizedCaseInsensitiveContains(q) }) == true {
                     return true
                 }
                 return lane.state.localizedCaseInsensitiveContains(q) || lane.name.lowercased().contains(q)
                     || (lane.repo?.lowercased().contains(q) ?? false)
                     || (lane.role?.lowercased().contains(q) ?? false)
-                    || (lane.model?.lowercased().contains(q) ?? false)
+                    || (laneModel(lane: lane).map { $0.full ?? $0.label }?.localizedCaseInsensitiveContains(q) ?? false)
                     || (lane.account?.lowercased().contains(q) ?? false)
             }
             .sorted { lhs, rhs in

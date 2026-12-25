@@ -28,6 +28,29 @@ const named=async(id)=>{await wait(modal.locator('#sheet-title'));await snap(id)
 const tab=async(name)=>{await click(name,nav);await wait(page.locator('header h1').getByText(name,{exact:true}));};
 const item=(text,root=main)=>root.locator('.item').filter({hasText:text}).first();
 const tick=async()=>{const done=page.waitForResponse(r=>r.url().includes('/api/v1/jobs'));await page.evaluate(()=>window.mockStream.dispatchEvent(new Event('update')));await done;await page.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));};
+const models=async()=>{
+  const lane=state.board.lanes[0],saved={...lane},row=item('Serialize offline'),search=page.locator('#search');
+  const height=async()=>(await row.boundingBox()).height;
+  for(const [model,name,shown,full] of [['zephyr','Breeze 12','Breeze 12','Breeze 12 · zephyr'],['zephyr-12','Breeze','zephyr-12','zephyr-12 · Breeze'],['zephyr',undefined,'zephyr',null]]){
+    Object.assign(lane,{model,model_name:name});await tick();
+    const field=row.locator('.meta>.secondary').first();
+    assert.equal(await field.textContent(),shown);assert.equal(await field.getAttribute('title'),full);
+    for(const text of ['zephyr',name].filter(Boolean)){
+      await search.fill(text);await page.waitForFunction(()=>document.querySelectorAll('main .lane').length===1);await wait(row);
+    }
+    await search.fill('');
+    await row.click();await wait(modal.getByText(full??shown,{exact:true}));await close();
+  }
+  const before=await height();
+  for(const long of ['zephyr-'.repeat(30),'Extremely long model '.repeat(10)]){
+    Object.assign(lane,{model:long,model_name:long+'12'});await tick();
+    assert.equal(await height(),before,'a long model must not make the row taller');
+    if(!mobile)for(const text of ['Mini',saved.effort,'62 tok/s'])assert(await row.locator('.meta').getByText(text,{exact:true}).evaluate(el=>el.clientWidth>0&&el.getBoundingClientRect().right<=el.closest('.meta').getBoundingClientRect().right),'a long model must not hide '+text);await snap('long-model');
+    await row.click();await wait(modal.locator('.meta').first());await snap('long-model-detail');await close();
+  }
+  for(const key of Object.keys(lane))delete lane[key];
+  Object.assign(lane,saved);await tick();
+};
 const outside=async()=>{
   const point=await modal.evaluate(el=>{
     const r=el.getBoundingClientRect();
@@ -359,6 +382,7 @@ const actions=async()=>{
   await wait(main.getByText(/earlier activity/i));await wait(main.getByText('No older events.'));
   await history();
   await tab('Lanes');await snap('lanes');
+  await models();
   const working=item('Serialize offline');const signal=working.locator('.phase-icon.moving');assert.equal(await signal.count(),1);await wait(stateIcon(working,'Fixing'));
   assert.equal(await main.locator('.lane .activity').count(),0,'a lane row shows one icon');
   assert.doesNotMatch(await working.innerText(),/CPU|MiB|GiB/);

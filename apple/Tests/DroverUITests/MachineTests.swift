@@ -63,6 +63,32 @@ private func board(_ machine: FfiBadge?, slots: [FfiSlotCount] = []) -> BoardMod
     )
 }
 
+@MainActor
+private func board(_ lane: FfiLaneInfo, presented: Bool) -> BoardModel {
+    let base = FixtureData.initialState.snapshot
+    let row = FfiLaneRow(
+        phase: phase, signal: building, name: lane.name, title: "A lane", reference: "atlas#7", state: "running",
+        tone: .ok, section: "working", moving: false, reason: nil, details: [laneModel(lane: lane)].compactMap(\.self),
+        pet: nil, pr: nil, prUrl: nil
+    )
+    let presentation = FfiPresentation(
+        activeRepos: ["atlas"], summary: [0, 0, 0, 0], blocked: 0, lanes: [row], entries: [], graph: [], pulls: [],
+        epics: [], slots: []
+    )
+    let snapshot = FfiBoardSnapshot(
+        fetchedAt: base.fetchedAt, status: base.status, stats: base.stats, queue: [], recentDone: [], doneHours: 24,
+        lanes: [lane], asks: [], events: [], issues: [], setup: nil, jobs: nil,
+        presentation: presented ? presentation : nil
+    )
+    return BoardModel(
+        service: FixtureBoardService(state: FfiBoardState(
+            revision: 1, connection: .live, snapshot: snapshot, stale: false, refreshNeeded: false, lastError: nil,
+            sseReconnects: 0, lastEventId: nil
+        )),
+        isDemoMode: true, credentials: MemoryCredentials(), preferencesStore: MemoryPreferences()
+    )
+}
+
 /// Every label VoiceOver would read in `view` at an iPhone's row width, and the height it needs.
 /// SwiftUI builds its accessibility tree only once an assistive app has announced itself, so this does that first.
 @MainActor
@@ -118,6 +144,41 @@ struct MachineTests {
             == spoken(QueueRowCard(entry: entry, model: short)).height)
         #expect(spoken(LaneHeading(lane: lane, model: long)).height
             == spoken(LaneHeading(lane: lane, model: short)).height)
+    }
+
+    @Test func aLaneShowsAndFindsItsModelByOneRule() throws {
+        let long = String(repeating: "zephyr-", count: 30)
+        for (id, name, label, full) in [
+            ("zephyr", "Breeze 12", "Breeze 12", "Breeze 12 · zephyr"),
+            ("zephyr-12", "Breeze", "zephyr-12", "zephyr-12 · Breeze"),
+            ("zephyr", nil, "zephyr", nil),
+            (long, long + "12", long + "12", "\(long)12 · \(long)"),
+            (nil, "Breeze 12", nil, nil),
+        ] as [(String?, String?, String?, String?)] {
+            let lane = FfiLaneInfo(
+                name: "drv-1", repo: "atlas", issue: 7, role: "impl", state: "running", cwd: "/w", exit: nil,
+                acp: nil, account: nil, model: id, effort: nil, since: nil, tokS: nil, rssBytes: nil,
+                cpuPct: nil, branch: nil, prNumber: nil, isLive: true, modelName: name
+            )
+            #expect(laneModel(lane: lane)?.label == label)
+            #expect(laneModel(lane: lane)?.full == full)
+            for presented in [false, true] {
+                let model = board(lane, presented: presented)
+                for size in [DynamicTypeSize.large, .accessibility3] {
+                    let detail = spoken(LaneHeading(lane: lane, model: model, expanded: true), size: size)
+                    let row = spoken(LaneHeading(lane: lane, model: model), size: size)
+                    let text = detail.labels.joined(separator: "\n")
+                    #expect(text.contains(full ?? label ?? "Breeze") == (label != nil), "\(text)")
+                    if presented, size == .large { #expect(row.height < 80) }
+                }
+                for text in [id, id == nil ? nil : name].compactMap(\.self) {
+                    model.searchText = text.uppercased()
+                    #expect(model.filteredLanes.map(\.name) == ["drv-1"], "\(text)")
+                }
+                model.searchText = "gale"
+                #expect(model.filteredLanes.isEmpty)
+            }
+        }
     }
 
     @Test func laneSearchFindsAMachineByName() {

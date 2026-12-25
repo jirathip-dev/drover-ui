@@ -88,6 +88,8 @@ token use. The captures need visual review for layout, clipping, text, and tap t
   Check activity, raw text, copy, line count, manual refresh, graceful stop and kill confirmation.
   Scroll back in a busy transcript and verify that a pending refresh preserves the reading position.
   Only fresh running work and actual checks can move.
+- Check a lane whose model id has no version, with and without `model_name`, and one whose id has a version. Detail and the
+  tooltip give both texts, and the filter finds both. Repeat with a very long id and name at 360 px and with large text.
 - Check a running row on this host, one on a cloud machine with an unfamiliar name, and one without machine data.
   Idle work names no machine. Compare the slot counts in Fleet status, and the repo host in the picker and issue detail.
   Repeat with a long machine name on a phone and with large text.

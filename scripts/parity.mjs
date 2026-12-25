@@ -57,6 +57,16 @@ export function checkAdapters(read = source) {
     for (const use of uses) assert(code.includes(use),dir+" must show bundles with "+use);
     if (dir!==ffi) assert.doesNotMatch(code,/"Bundle of|"Checks alone|"[^"\n]*\bbatch(?:es)?\b[^"\n]*"/i,dir+" must take bundle text from the shared client");
   }
+  for (const [dir, uses] of [
+    [web, ["field.full_text()", "field.full.clone()", "title=tip", "hit(v.full_text())"]],
+    [desktop, ["f.full_text()", "f.full.clone()", "LaneField::full_text"]],
+    [ffi, ["fleet::model_field("]],
+    [apple, ["laneModel(lane: lane)", "field.full ??"]],
+  ]) {
+    const code = clients.get(dir) ?? swift;
+    for (const use of uses) assert(code.includes(use),dir+" must show the model of a lane with "+use);
+    assert.doesNotMatch(code,/\blane\.model(?:_name|Name)?\b(?!\.as_deref)/,dir+" must take the model text from the shared client");
+  }
   const shared=clients.get(ffi);
   for (const use of ["Overview::new(", ".headline(", "pets::pose(", "Stance::read(", "pets::built_in("]) {
     assert(shared.includes(use),ffi+" must share the Fleet screen with "+use);
@@ -111,6 +121,7 @@ export function checkAdapters(read = source) {
                              [ffi, ["RepoView::new(", ".action_scope()"]]]) {
     for (const use of uses) assert(clients.get(dir).includes(use),dir+" repo filter must use "+use);
   }
+  assert(model.includes("laneModel(lane: lane)")&&model.includes("($0.full ?? $0.label).localized"),"Swift lane filter must match the model's name and id");
   assert.equal(model.match(/view\.shows\(repo: /g)?.length,4,"Swift tabs must use the shared repo filter");
   assert.match(model,/FfiRepoView\(filter: repoFilter,/,"Swift must resolve the shared repo filter");
   assert.equal(swift.match(/HiddenRepos\(model: model\)/g)?.length,3,"Swift tabs must say how many repos are hidden");

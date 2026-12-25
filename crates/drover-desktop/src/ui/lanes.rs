@@ -8,14 +8,15 @@ use gpui::{Div, Stateful, px};
 use crate::model::fmt::board::LaneGroup;
 use crate::model::fmt::{Tone, fmt_age};
 
-use super::style::{Layout, Ui, col, row, wrap_row};
+use super::style::{Layout, Tip, Ui, col, row, wrap_row};
 
 fn matches(lane: &LaneInfo, item: &LaneRow, needle: &str) -> bool {
     [&lane.name, &item.title, &item.state, &item.reference]
         .into_iter()
-        .chain(item.details.iter().map(|f| &f.label))
         .chain(&lane.branch)
         .chain(&item.reason)
+        .map(String::as_str)
+        .chain(item.details.iter().map(fleet::LaneField::full_text))
         .any(|s| s.to_lowercase().contains(needle))
 }
 
@@ -75,13 +76,26 @@ impl Ui<'_> {
                 let id = format!("machine-{}-{expanded}", lane.name);
                 return self.badge(id, f.icon, f.label.clone(), spoken).into_any_element();
             }
-            row(4.0)
+            let text = if expanded { f.full_text() } else { &f.label };
+            let label = self.toned(text.to_owned(), 12.0, f.tone).min_w(px(0.));
+            let field = row(4.0)
+                .max_w(if expanded {
+                    gpui::relative(1.).into()
+                } else {
+                    gpui::Length::from(px(260.))
+                })
                 .children(
                     f.icon
                         .filter(|_| expanded || !f.agent)
                         .map(|icon| self.icon(icon, f.tone, 14.0)),
                 )
-                .child(self.toned(f.label.clone(), 12.0, f.tone))
+                .child(label.when(!expanded, gpui::Styled::truncate));
+            let Some(tip) = f.full.clone().filter(|_| !expanded) else {
+                return field.into_any_element();
+            };
+            field
+                .id(format!("model-{}", lane.name))
+                .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
                 .into_any_element()
         }))
     }
@@ -111,5 +125,30 @@ impl Ui<'_> {
             .child(self.lane_fields(lane, item, true).pl(px(20.0)))
             .child(ids)
             .children(self.lane_reason(item, true).map(|why| why.pl(px(20.0))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use drover_client::BoardSnapshot;
+
+    #[test]
+    fn the_filter_matches_the_model_id_and_its_name() {
+        let finds = |model: &str, name: &str, needle: &str| {
+            let lane = LaneInfo {
+                model: Some(model.into()),
+                model_name: Some(name.into()),
+                ..LaneInfo::default()
+            };
+            matches(&lane, &fleet::lane_row(&BoardSnapshot::default(), &lane, true), needle)
+        };
+        for needle in ["zephyr-x", "breeze 12"] {
+            assert!(finds("zephyr-x", "Breeze 12", needle), "{needle}");
+            assert!(finds("zephyr-x", "breeze 12", needle), "{needle}");
+        }
+        assert!(finds("zephyr-12", "Breeze", "zephyr-12"));
+        assert!(finds("zephyr-12", "Breeze", "breeze"));
+        assert!(!finds("zephyr-12", "Breeze", "gale"));
     }
 }

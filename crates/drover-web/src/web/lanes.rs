@@ -16,13 +16,14 @@ fn metadata(row: &fleet::LaneRow, url: &str, expanded: bool) -> AnyView {
         .iter()
         .filter(|field| expanded || !field.detail_only)
         .map(|field| {
-            let label = &field.label;
+            let label = if expanded { field.full_text() } else { &field.label };
+            let tip = field.full.clone().filter(|_| !expanded);
             let glyph = field.icon;
             let pr = glyph == Some(Icon::Pull);
             if let Some(spoken) = &field.spoken {
                 return badge(Badge {
                     caption: String::new(),
-                    label: label.clone(),
+                    label: field.label.clone(),
                     icon: glyph,
                     spoken: spoken.clone(),
                 });
@@ -32,9 +33,10 @@ fn metadata(row: &fleet::LaneRow, url: &str, expanded: bool) -> AnyView {
             let item = if pr && !url.is_empty() {
                 link(label, url)
             } else {
-                label.clone().into_any()
+                label.to_owned().into_any()
             };
-            view! {<span class=tone(field.tone) class:secondary=secondary>{mark.map(icon)}{item}</span>}.into_any()
+            view! {<span class=tone(field.tone) class:secondary=secondary title=tip>{mark.map(icon)}{item}</span>}
+                .into_any()
         })
         .collect_view();
     let word = if expanded { None } else { state_word(&row.signal) };
@@ -73,8 +75,9 @@ fn content(a: App, s: &BoardSnapshot, motion: Motion) -> AnyView {
             .filter_map(|l| {
                 let r = fleet::lane_row(s, l, fresh);
                 let named = [&l.name, &r.title, &r.reference, &l.state];
-                let hit = |text: &String| contains(text, &search);
-                (named.into_iter().any(hit) || r.details.iter().any(|v| hit(&v.label))).then(|| row(a, s, l, r, motion))
+                let hit = |text: &str| contains(text, &search);
+                (named.into_iter().any(|v| hit(v)) || r.details.iter().any(|v| hit(v.full_text())))
+                    .then(|| row(a, s, l, r, motion))
             })
             .collect::<Vec<_>>();
         section(view! {<h2>{group.label()}" · "{rows.len()}</h2>}, rows)

@@ -184,6 +184,7 @@ label :is(input,textarea,select){margin-top:5px}
 .compact-row .meta,.lane .meta{flex-wrap:nowrap;white-space:nowrap;overflow:hidden}
 .compact-row .meta>:not(.reason),.lane .meta>span{flex:none}
 .compact-row .meta>.badge,.lane .meta>.badge{flex:0 1 auto}
+.lane .meta>.secondary{display:block;max-width:22em;overflow:hidden;text-overflow:ellipsis}
 .compact-row .meta .reason{min-width:0;flex-shrink:99}
 .meta .word{font-weight:580}
 .state-end{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:3px;margin-left:8px}

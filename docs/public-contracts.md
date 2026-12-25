@@ -204,6 +204,13 @@ One load of older events, without the network calls, so every client pages the s
 
 Only `More` loads without a tap. The page limit, an error and the end of history wait for the reader.
 
+## Model of a lane
+
+`fleet::model_field` picks the text for every provider. An id with a digit is shown as it is. Otherwise the server's
+`model_name` is shown, or the id when there is none. A lane without an id shows no model, also when it has a name.
+`LaneField::full` holds both texts when they differ, for lane detail, tooltips and the filter. No client may name a
+provider or a model, or build a name from an id.
+
 ## [`crates/drover-presentation/src/machines.rs`](../crates/drover-presentation/src/machines.rs)
 
 **`Badge`**
@@ -407,6 +414,8 @@ reduced state or cache. Sequence checks, state reduction, and cache persistence 
 - `FfiQueueResponse` — Normalized response for `GET /api/v1/queue`.
 
 - `FfiLaneInfo` — One agent lane with live telemetry.
+
+  `model_name` is absent on older servers. `lane_model` turns it and `model` into the text to show.
 
 - `FfiLaneTail` — Log tail returned by `GET /api/v1/lanes/{name}/tail`.
 

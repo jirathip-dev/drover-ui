@@ -27,6 +27,20 @@ fn issue_stage_as_str_and_lifecycle_predicates() {
 }
 
 #[test]
+fn a_lane_decodes_with_and_without_a_model_name() {
+    let older = serde_json::json!({"name": "a", "state": "running", "model": "opus"});
+    let lane: LaneInfo = serde_json::from_value(older).unwrap();
+    assert_eq!(
+        (lane.model.as_deref(), lane.model_name.as_deref()),
+        (Some("opus"), None)
+    );
+    assert!(serde_json::to_value(&lane).unwrap().get("model_name").is_none());
+    let newer = serde_json::json!({"name": "a", "model": "opus", "model_name": "Opus 5.6"});
+    let lane: LaneInfo = serde_json::from_value(newer).unwrap();
+    assert_eq!(lane.model_name.as_deref(), Some("Opus 5.6"));
+}
+
+#[test]
 fn lane_ask_event_and_job_defaults_match_wire_contract() {
     for live in [
         "starting",

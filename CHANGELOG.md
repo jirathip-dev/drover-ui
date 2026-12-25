@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Show which model version a lane uses, for every provider. When the model's id has no version, such as `opus`, the row
+  shows the name that Drover sends, such as Opus 5.6. An id with a version stays as it is. Lane detail, and a tooltip on
+  Web and Mac, give both, and the lane filter finds both. Nothing changes until Drover sends the name (#155).
 - Make the Mac menu bar panel shorter. It has an amber card for each thing that needs you, then up to five lanes with
   their pet, title and stage icon, then quota as small bars that are grey unless low. Refresh is at the top, and a
   "..." menu holds Launch at login, Hide Dock icon when closed and Quit. The menu bar item shows a number only when

@@ -1,5 +1,5 @@
 use crate::FfiError;
-use crate::models::{FfiAskRecord, FfiIcon, FfiTone, to_u64};
+use crate::models::{FfiAskRecord, FfiIcon, FfiLaneInfo, FfiTone, to_u64};
 use drover_client::{BoardSnapshot, LaneInfo, QueueEntry};
 use drover_presentation::{board, bundles, fleet, machines, row_pets, transcript, work};
 
@@ -98,7 +98,14 @@ ffi_record! {
         detail_only: bool,
         spoken: Option<String>,
         agent: bool,
+        #[uniffi(default = None)] full: Option<String>,
     }
+}
+/// The model of a lane without a presentation record, by the same rule as the row.
+#[uniffi::export]
+#[must_use]
+pub fn lane_model(lane: &FfiLaneInfo) -> Option<FfiLaneField> {
+    fleet::model_field(lane.model.as_deref(), lane.model_name.as_deref()).map(Into::into)
 }
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiLaneRow {

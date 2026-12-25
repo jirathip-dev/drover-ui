@@ -220,6 +220,8 @@ pub struct LaneField {
     pub spoken: Option<String>,
     /// The pet at the left of the row already shows this agent, so the row leaves out the icon.
     pub agent: bool,
+    /// The model's name and id when they differ. Lane detail, tooltips and the lane filter use it instead of the label.
+    pub full: Option<String>,
 }
 impl LaneField {
     fn new(label: String, tone: Tone, icon: Option<Icon>) -> Self {
@@ -230,7 +232,14 @@ impl LaneField {
             detail_only: false,
             spoken: None,
             agent: false,
+            full: None,
         }
+    }
+
+    /// The longest text of the field. It always contains the label, so a filter needs only this.
+    #[must_use]
+    pub fn full_text(&self) -> &str {
+        self.full.as_deref().unwrap_or(&self.label)
     }
 
     fn muted(label: String) -> Self {
@@ -243,6 +252,23 @@ impl LaneField {
             ..Self::muted(label)
         }
     }
+}
+
+/// The model of a lane: an id with a digit already gives a version, so only an id without one gives way to the name.
+#[must_use]
+pub fn model_field(id: Option<&str>, name: Option<&str>) -> Option<LaneField> {
+    let present = |text: Option<&str>| filled(text.map(str::trim)).map(str::to_owned);
+    let id = present(id)?;
+    let versioned = id.contains(|c: char| c.is_ascii_digit());
+    let (label, other) = match present(name).filter(|name| *name != id) {
+        Some(name) if versioned => (id, Some(name)),
+        Some(name) => (name, Some(id)),
+        None => (id, None),
+    };
+    Some(LaneField {
+        full: other.map(|other| format!("{label} · {other}")),
+        ..LaneField::muted(label)
+    })
 }
 
 /// Names and tones are carried together. Output never depends on badge order.
@@ -405,7 +431,7 @@ fn lane_details(
             agent: pets::agent(lane).is_some(),
             ..LaneField::new(identity, Tone::Muted, Some(glyph))
         }),
-        lane.model.clone().map(LaneField::muted),
+        model_field(lane.model.as_deref(), lane.model_name.as_deref()),
         filled(lane.effort.as_deref()).map(|effort| LaneField::muted(effort.to_owned())),
         lane.tok_s
             .filter(|&tok| tok > 0)
@@ -581,6 +607,69 @@ mod tests {
         }
         assert!(tags.iter().any(|v| v.label == "1M"));
         assert!(tags.iter().any(|v| v.label.contains("tok/s")));
+    }
+    #[test]
+    fn a_lane_names_its_model_by_one_rule_for_every_provider() {
+        let both = |label, full| Some((label, Some(full)));
+        for (acp, model, name, shown) in [
+            (
+                "claude",
+                Some("opus"),
+                Some("Opus 5.6"),
+                both("Opus 5.6", "Opus 5.6 · opus"),
+            ),
+            (
+                "claude",
+                Some("claude-opus-5-5"),
+                Some("Opus 5.5"),
+                both("claude-opus-5-5", "claude-opus-5-5 · Opus 5.5"),
+            ),
+            (
+                "codex",
+                Some("gpt-6-luna"),
+                Some("6 Luna"),
+                both("gpt-6-luna", "gpt-6-luna · 6 Luna"),
+            ),
+            (
+                "antigravity",
+                Some("gemini-4-neon"),
+                Some("Gemini Neon"),
+                both("gemini-4-neon", "gemini-4-neon · Gemini Neon"),
+            ),
+            ("claude", Some("opus"), None, Some(("opus", None))),
+            ("claude", None, None, None),
+            (
+                "made-up",
+                Some("zephyr"),
+                Some("Zephyr 12"),
+                both("Zephyr 12", "Zephyr 12 · zephyr"),
+            ),
+            (
+                "made-up",
+                Some("zephyr-12"),
+                Some("Zephyr"),
+                both("zephyr-12", "zephyr-12 · Zephyr"),
+            ),
+            ("made-up", Some("zephyr"), Some("zephyr"), Some(("zephyr", None))),
+            ("made-up", Some("zephyr"), Some(" "), Some(("zephyr", None))),
+            ("made-up", Some(""), Some("Zephyr 12"), None),
+            ("made-up", None, Some("Zephyr 12"), None),
+        ] {
+            let lane = LaneInfo {
+                acp: Some(acp.into()),
+                model: model.map(str::to_owned),
+                model_name: name.map(str::to_owned),
+                ..LaneInfo::default()
+            };
+            let details = lane_row(&BoardSnapshot::default(), &lane, true).details;
+            let models: Vec<_> = details.iter().filter(|f| f.icon.is_none()).collect();
+            let found: Vec<_> = models.iter().map(|f| (f.label.as_str(), f.full.as_deref())).collect();
+            assert_eq!(found, shown.into_iter().collect::<Vec<_>>(), "{acp} {model:?} {name:?}");
+            for field in models {
+                assert!(field.full_text().contains(&field.label));
+                assert!(!field.detail_only);
+            }
+        }
     }
     #[test]
     fn lane_pr_label_and_url_name_the_same_pr() {

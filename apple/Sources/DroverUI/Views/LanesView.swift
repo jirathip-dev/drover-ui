@@ -123,13 +123,17 @@ struct LaneHeading: View {
                         if let icon = field.icon, expanded || !field.agent {
                             Image(systemName: icon.symbol).accessibilityHidden(true)
                         }
-                        Text(verbatim: field.label).monospacedDigit()
+                        Text(verbatim: text(of: field)).monospacedDigit()
                     }
                 }
             }
             .foregroundStyle(field.tone.color(look.palette))
             .layoutPriority(field.tone == .muted && field.spoken == nil ? 0 : 1)
         }
+    }
+
+    private func text(of field: FfiLaneField) -> String {
+        expanded ? field.full ?? field.label : field.label
     }
 
     private var signal: FfiSignal {
@@ -176,7 +180,7 @@ struct LaneHeading: View {
                     }
                 } else {
                     // Offline previews predate presentation records.
-                    Text([expanded ? nil : lane.state, lane.role, lane.account, lane.model, lane.effort].compactMap { $0 }.joined(separator: " · "))
+                    Text([expanded ? nil : lane.state, lane.role, lane.account, laneModel(lane: lane).map(text(of:)), lane.effort].compactMap { $0 }.joined(separator: " · "))
                         .font(.footnote).foregroundStyle(look.palette.mute)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)

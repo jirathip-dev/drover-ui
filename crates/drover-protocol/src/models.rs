@@ -254,6 +254,7 @@ wire_struct! {
         pub state: String, pub cwd: String, pub exit: Option<i32>, pub acp: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")] pub account: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")] pub model: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")] pub model_name: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")] pub effort: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")] pub since: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")] pub tok_s: Option<u64>,
