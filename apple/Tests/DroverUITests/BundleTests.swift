@@ -108,4 +108,30 @@ struct BundleTests {
         let left = try detail(9)
         #expect(left == "Checks alone: it does not merge into the integration branch", "\(left)")
     }
+
+    @Test func queueRowsKeepTheirIssueWhenAnotherRowLeaves() {
+        func cards(_ active: [UInt64], _ queued: [UInt64]) -> [QueueCard] {
+            let sections = [("In progress", active), ("Queued", queued)].filter { !$0.1.isEmpty }
+            let lines = sections.flatMap { name, issues in
+                [QueueLine.section(name, UInt64(issues.count))]
+                    + issues.map { QueueLine.issue(entry($0, "Issue \($0)"), bundled: false) }
+            }
+            return QueueCard.group(lines, queueRails(keys: lines.map(\.key), edges: [], focus: nil, compact: true))
+        }
+        func holders(_ cards: [QueueCard]) -> [String: String] {
+            Dictionary(uniqueKeysWithValues: cards.flatMap { card in card.rows.map { ($0.line.key, card.id + "/" + $0.id) } }
+                .filter { !$0.0.isEmpty })
+        }
+        let before = cards([1, 2, 3], [4, 5])
+        #expect(before.map(\.titled) == [true, false, true, false])
+        #expect(before.map(\.rows.count) == [1, 3, 1, 2])
+        #expect(Set(before.map(\.id)).count == before.count)
+        let first = holders(before)
+        #expect(Set(first.values).count == 5)
+        for after in [cards([2, 3], [4, 5]), cards([1, 2, 3], [5]), cards([], [4, 5]), cards([6, 1, 2, 3], [4, 5])] {
+            for (issue, id) in holders(after) where first[issue] != nil {
+                #expect(first[issue] == id, "\(issue) must keep its identity")
+            }
+        }
+    }
 }

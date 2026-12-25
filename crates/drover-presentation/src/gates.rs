@@ -17,8 +17,7 @@ fn result(line: &str) -> Option<Gate> {
     let status = fields.next()?;
     let tone = match status {
         "ok" | "cached" => Tone::Ok,
-        "warn" => Tone::Warn,
-        "skip" => Tone::Muted,
+        "warn" | "skip" => Tone::Muted,
         s if s.chars().all(|c| c.is_ascii_uppercase()) => Tone::Bad,
         _ => return None,
     };

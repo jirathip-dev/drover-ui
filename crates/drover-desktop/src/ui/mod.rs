@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use drover_client::{ClientConfig, EventRecord};
+use drover_presentation::look::TabBar;
 use gpui::prelude::*;
 use gpui::{
     App, Application, Bounds, Context, FocusHandle, KeyDownEvent, ScrollHandle, Task, TitlebarOptions, Window,
@@ -32,7 +33,7 @@ use crate::model::updater::{
     running_app_bundle_path, should_run_startup_update_check,
 };
 
-use self::style::{Layout, Ui, hsla};
+use self::style::{Ui, hsla};
 
 pub(crate) fn launch(config: LaunchConfig) -> Result<(), String> {
     let client_cfg = config.client_config();
@@ -49,7 +50,7 @@ pub(crate) fn launch(config: LaunchConfig) -> Result<(), String> {
         );
         ui_state.session_id = backend.session_id();
         if let Some(warn) = config.startup_warning() {
-            ui_state.show_toast(warn, Tone::Warn);
+            ui_state.show_toast(warn, Tone::Bad);
         }
         let app = cx.new(|cx| DroverApp::new(ui_state, backend, config.prefs_path, config.prefs_can_persist, cx));
         menubar::install(app, cx);
@@ -84,7 +85,10 @@ pub(crate) struct DroverApp {
     last_snapshot: Option<std::time::Instant>,
     stale_timer: Option<Task<()>>,
     activity: activity::Activity,
-    events_scroll: ScrollHandle,
+    scroll: ScrollHandle,
+    scrolled_tab: Tab,
+    tab_bar: TabBar,
+    bar_turns: usize,
 }
 
 impl DroverApp {
@@ -138,7 +142,10 @@ impl DroverApp {
             last_snapshot: None,
             stale_timer: None,
             activity: activity::Activity::default(),
-            events_scroll: ScrollHandle::new(),
+            scroll: ScrollHandle::new(),
+            scrolled_tab: Tab::default(),
+            tab_bar: TabBar::default(),
+            bar_turns: 0,
         };
         if let Some(bundle) = app_bundle.as_deref() {
             drop(acknowledge_startup_if_pending(bundle));
@@ -146,6 +153,22 @@ impl DroverApp {
         }
         app.time_toast(cx);
         app
+    }
+
+    fn follow_scroll(&mut self, cx: &mut Context<Self>) {
+        if self.scrolled_tab != self.ui.prefs.tab {
+            self.scrolled_tab = self.ui.prefs.tab;
+            self.scroll.set_offset(gpui::Point::default());
+        }
+        let (offset, furthest) = (-self.scroll.offset().y, self.scroll.max_offset().y);
+        let bar = self.tab_bar.scrolled(offset.into(), furthest.into());
+        let turned = bar.small != self.tab_bar.small;
+        let changed = turned || bar.under_title != self.tab_bar.under_title;
+        self.bar_turns += usize::from(turned);
+        self.tab_bar = bar;
+        if changed {
+            cx.notify();
+        }
     }
 
     fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -243,7 +266,7 @@ impl DroverApp {
             Ok(None) => {}
             Err(msg) => {
                 self.ui.active_input = Some(InputTarget::AskReply(ask_id.to_owned()));
-                self.ui.show_toast(msg, Tone::Warn);
+                self.ui.show_toast(msg, Tone::Bad);
             }
         }
     }
@@ -320,7 +343,7 @@ impl DroverApp {
             Some(repo) => self.select_backlog_repo(&repo),
             None => self
                 .ui
-                .show_toast("no repositories configured on this server", Tone::Warn),
+                .show_toast("no repositories configured on this server", Tone::Bad),
         }
     }
 
@@ -498,7 +521,10 @@ impl DroverApp {
 impl Render for DroverApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.reclaim_tail();
-        cx.on_next_frame(window, |this, _, cx| this.follow_events(cx));
+        cx.on_next_frame(window, |this, _, cx| {
+            this.follow_scroll(cx);
+            this.follow_events(cx);
+        });
         let palette = self.window_palette(window);
         let ui = Ui {
             app: self,
@@ -514,16 +540,15 @@ impl Render for DroverApp {
         };
         let main = div()
             .id("main-scroll")
-            .flex_1()
-            .min_h(px(0.0))
-            .w_full()
+            .size_full()
             .overflow_y_scroll()
-            .when(self.ui.prefs.tab == Tab::Events, |main| {
-                main.track_scroll(&self.events_scroll)
-            })
-            .pad(14., 12.)
+            .track_scroll(&self.scroll)
+            .px(px(16.))
+            .pt(px(shell::HEADER_HEIGHT + 6.))
+            .pb(px(shell::BELOW_LAST_ROW))
             .flex()
             .flex_col()
+            .children(ui.banner())
             .child(main_body.flex_shrink_0());
         div()
             .id("drover-root")
@@ -533,11 +558,11 @@ impl Render for DroverApp {
             .size_full()
             .bg(hsla(palette.bg))
             .text_color(hsla(palette.fg))
-            .flex()
-            .flex_col()
-            .child(ui.header())
-            .child(ui.banners())
             .child(main)
+            .children(ui.fades())
+            .child(ui.header())
+            .child(ui.tab_bar())
+            .children(ui.floating_toast())
             .children(ui.active_sheet())
             .children(self.ui.confirm_discard.then(|| ui.discard_prompt()))
             .children(self.ui.lightbox.as_ref().map(|lb| ui.lightbox(lb)))

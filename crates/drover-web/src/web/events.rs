@@ -1,6 +1,6 @@
 use super::{
     App, ForgeItem, Icon, Sheet, Tab, api, clipboard, empty, ev, fmt, forge_url, icon, link, listen, model, now, opens,
-    pressed, pull_tag, rich, short_sha, spawn_local, tone,
+    pressed, pull_tag, rich, short_sha, soft, spawn_local, tone,
 };
 use drover_client::{
     BoardSnapshot, BoardState, ClientError, DEFAULT_MAX_PAGINATED_EVENTS, EventRecord, EventsQuery, merge_events,
@@ -107,7 +107,7 @@ pub(super) fn page(a: App) -> impl IntoView {
             let current=scope.with(|scope|*scope==older.scope);
             let rows=if current{older.shown(s)}else{Vec::new()};
             if !rows.is_empty(){
-                rows.iter().map(|e|row(a,e,s.fetched_at)).collect_view().into_any()
+                soft(rows.iter().map(|e|row(a,e,s.fetched_at)).collect()).into_any()
             }else if !current||older.busy||older.wants_more(s,0,false){
                 empty("Loading older events…")
             }else if a.repo_view(s).none_active(){

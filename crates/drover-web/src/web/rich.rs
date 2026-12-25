@@ -102,7 +102,7 @@ pub(super) fn patch(a: App, raw: &str, full: &str) -> AnyView {
     let Patch { summary, block } = fmt::transcript::patch(raw);
     let notice = summary.notice().map(|text| {
         let full = (!full.is_empty()).then(|| view! {" · "{link("Open full diff", full)}});
-        view! {<small class="warn patch-notice">{text}{full}</small>}
+        view! {<small class="patch-notice">{text}{full}</small>}
     });
     let heading = view! {<div class="meta"><small class="patch-totals">{summary.totals()}</small>{notice}</div>};
     let lines = block.lines.into_iter().map(line).collect_view();

@@ -12,7 +12,7 @@ use crate::model::controller::{ActiveSheet, NewIssueState, UiState};
 use crate::model::fmt::Tone;
 use crate::model::login_item::LoginItem;
 use crate::model::menubar::{
-    Anchor, Badge, BadgeLevel, DiskReading, POPOVER_WIDTH, Popover, PopoverToggle, ToggleAction, disk_reading,
+    Anchor, Badge, BadgeLevel, DiskReading, POPOVER_WIDTH, Popover, PopoverToggle, Stat, ToggleAction, disk_reading,
     dock_hidden, fmt_gb, health_alerts, quits_after_close, template_rgba,
 };
 
@@ -165,6 +165,13 @@ fn disk_warning_clears_only_after_a_later_clean_pass() {
     assert_eq!(fmt_gb(999_999_999), "0 GB");
 }
 
+fn shown(stats: &[Stat]) -> Vec<(&str, &str, Tone)> {
+    stats
+        .iter()
+        .map(|s| (s.label.as_str(), s.value.as_str(), s.tone))
+        .collect()
+}
+
 #[test]
 fn popover_projects_counts_quota_and_rows() {
     let mut state = board(json!({
@@ -189,26 +196,19 @@ fn popover_projects_counts_quota_and_rows() {
     state.snapshot.asks = vec![ask("a", "open"), ask("b", "answered")];
     state.snapshot.events = vec![disk_warning(1, NOW)];
     let model = Popover::project(&state, true, NOW);
-    let counts: Vec<_> = model
-        .stats
-        .iter()
-        .map(|s| (s.label.as_str(), s.value.as_str(), s.tone))
-        .collect();
     assert_eq!(
-        counts,
+        shown(&model.stats),
         [
             ("Active lanes", "1", Tone::Ok),
-            ("Checking", "1", Tone::Purple),
-            ("Open asks", "1", Tone::Warn),
-            ("Free disk", "67 GB", Tone::Warn),
+            ("Checking", "1", Tone::Cyan),
+            ("Open asks", "1", Tone::Need),
+            ("Free disk", "67 GB", Tone::Bad),
         ]
     );
-    let quotas: Vec<_> = model
-        .quotas
-        .iter()
-        .map(|s| (s.label.as_str(), s.value.as_str(), s.tone))
-        .collect();
-    assert_eq!(quotas, [("claude", "80%", Tone::Ok), ("antigravity", "9%", Tone::Bad)]);
+    assert_eq!(
+        shown(&model.quotas),
+        [("claude", "80%", Tone::Muted), ("antigravity", "9%", Tone::Bad)]
+    );
     assert_eq!(model.status, ("Live".to_owned(), Tone::Ok));
     let [row] = model.asks.as_slice() else {
         panic!("one open ask");

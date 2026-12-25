@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use super::repos::RepoView;
-use super::{Tone, epic_of, filled, fleet, in_repo, number, queue_key, text};
+use super::{Tone, epic_of, filled, fleet, in_repo, number, queue_key, text, work};
 use drover_protocol::{
     AskRecord, EventRecord, FleetIssue, HostIssue, IssueStage, LaneInfo, QueueEntry, RecentDoneItem, StatusSnapshot,
 };
@@ -26,16 +26,6 @@ impl LaneGroup {
             Self::Recent => "recent",
         }
     }
-
-    #[must_use]
-    pub const fn tone(self) -> Tone {
-        match self {
-            Self::Needs => Tone::Warn,
-            Self::Working => Tone::Ok,
-            Self::Gate => Tone::Purple,
-            Self::Recent => Tone::Muted,
-        }
-    }
 }
 
 pub(super) fn lane_hold(q: Option<&QueueEntry>) -> Option<&str> {
@@ -56,7 +46,7 @@ pub(super) fn lane_hold(q: Option<&QueueEntry>) -> Option<&str> {
 
 #[must_use]
 pub fn classify_lane(lane: &LaneInfo, q: Option<&QueueEntry>, has_open_ask: bool) -> LaneGroup {
-    if lane_state_tone(&lane.state) == Tone::Warn {
+    if matches!(lane.state.as_str(), "blocked" | "waiting-approval" | "rate-limited") {
         return LaneGroup::Needs;
     }
     if !lane.is_live() {
@@ -163,21 +153,14 @@ pub struct GroupedLanes<'a> {
 pub(super) fn lane_state_tone(state: &str) -> Tone {
     match state {
         "running" | "working" | "starting" => Tone::Ok,
-        "blocked" | "waiting-approval" | "rate-limited" => Tone::Warn,
         "failed" | "dead" | "killed" | "error" => Tone::Bad,
         _ => Tone::Muted,
     }
 }
 
 #[must_use]
-pub const fn stage_tone(stage: IssueStage) -> Tone {
-    match stage {
-        IssueStage::Impl | IssueStage::Fix | IssueStage::Merged => Tone::Ok,
-        IssueStage::Review | IssueStage::Verify | IssueStage::Design | IssueStage::Architect => Tone::Purple,
-        IssueStage::Checking | IssueStage::ReadyToMerge | IssueStage::Spike => Tone::Cyan,
-        IssueStage::WaitingAsk | IssueStage::Parked => Tone::Warn,
-        IssueStage::Queued | IssueStage::Closed | IssueStage::Unknown => Tone::Muted,
-    }
+pub fn stage_tone(stage: IssueStage) -> Tone {
+    work::phase(stage.as_str()).tone
 }
 
 #[must_use]
@@ -446,19 +429,17 @@ pub fn event_matches_filter(ev: &EventRecord, filter: EventFilter) -> bool {
 /// One event keeps its status in the list, its detail and across all three clients.
 #[must_use]
 pub fn event_tone(kind: &str) -> Tone {
-    if kind.contains("fail") || kind.contains("error") || kind.contains("kill") || kind == "conflict" {
-        Tone::Bad
-    } else if kind == "merged" || kind.ends_with("-pass") || kind == "ask-answered" {
-        Tone::Ok
-    } else if ["ask", "park", "pause", "warn", "limit"]
-        .iter()
-        .any(|s| kind.contains(s))
-    {
-        Tone::Warn
-    } else if kind.starts_with("pr-") || kind.starts_with("review") {
-        Tone::Purple
-    } else {
-        Tone::Muted
+    if ["fail", "error", "kill", "warning"].iter().any(|s| kind.contains(s)) || kind == "conflict" {
+        return Tone::Bad;
+    }
+    match kind {
+        "merged" | "ask-answered" => Tone::Ok,
+        "ask" | "ask-opened" | "needs-decision" => Tone::Need,
+        "pr-opened" | "lane-started" => Tone::Blue,
+        "checks-started" => Tone::Cyan,
+        _ if kind.ends_with("-pass") => Tone::Ok,
+        _ if kind.starts_with("review") => Tone::Purple,
+        _ => Tone::Muted,
     }
 }
 
@@ -776,6 +757,43 @@ mod tests {
             "state": state, "labels": [format!("epic:{epic}")]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn every_stage_has_its_own_tone_except_where_the_design_shares_one() {
+        let stages = [
+            (IssueStage::Impl, Tone::Blue),
+            (IssueStage::Fix, Tone::Pink),
+            (IssueStage::Review, Tone::Purple),
+            (IssueStage::Checking, Tone::Cyan),
+            (IssueStage::Merged, Tone::Ok),
+            (IssueStage::WaitingAsk, Tone::Need),
+        ];
+        for (index, (stage, tone)) in stages.iter().enumerate() {
+            assert_eq!(stage_tone(*stage), *tone, "{stage:?}");
+            assert!(stages.iter().take(index).all(|(_, other)| other != tone), "{stage:?}");
+        }
+        assert_eq!(stage_tone(IssueStage::Verify), stage_tone(IssueStage::Review));
+        assert_eq!(stage_tone(IssueStage::ReadyToMerge), stage_tone(IssueStage::Merged));
+    }
+
+    #[test]
+    fn only_an_open_question_colors_an_event_amber() {
+        for (kind, tone) in [
+            ("merged", Tone::Ok),
+            ("checks-pass", Tone::Ok),
+            ("checks-fail", Tone::Bad),
+            ("pr-opened", Tone::Blue),
+            ("lane-started", Tone::Blue),
+            ("ask-opened", Tone::Need),
+            ("ask-answered", Tone::Ok),
+            ("parked", Tone::Muted),
+            ("rate-limited", Tone::Muted),
+            ("repo-paused", Tone::Muted),
+            ("disk-warning", Tone::Bad),
+        ] {
+            assert_eq!(event_tone(kind), tone, "{kind}");
+        }
     }
 
     #[test]

@@ -24,4 +24,14 @@ impl Tab {
             Self::Lanes => "lanes",
         }
     }
+
+    /// Page title and tab bar name.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Queue => "Queue",
+            Self::Events => "Events",
+            Self::Lanes => "Lanes",
+        }
+    }
 }

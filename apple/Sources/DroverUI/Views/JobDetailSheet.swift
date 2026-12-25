@@ -54,7 +54,7 @@ internal struct JobDetailSheet: View {
                                 .foregroundStyle(look.palette.mute)
                             Text(skip)
                                 .mono(12)
-                                .foregroundStyle(look.palette.amber)
+                                .foregroundStyle(look.palette.mute)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(12)
                                 .panelCard(look, radius: 12)
@@ -146,8 +146,8 @@ internal struct JobDetailSheet: View {
 
             if !job.enabled || job.repoPaused {
                 HStack(spacing: 6) {
-                    if !job.enabled { TagBadge(text: "disabled", tone: .warn) }
-                    if job.repoPaused { TagBadge(text: "repo paused", tone: .warn) }
+                    if !job.enabled { TagBadge(text: "disabled", tone: .neutral) }
+                    if job.repoPaused { TagBadge(text: "repo paused", tone: .neutral) }
                 }
             }
 
@@ -157,7 +157,7 @@ internal struct JobDetailSheet: View {
                     .foregroundStyle(look.palette.mute)
                 Text("Next run: \(formattedNextRun)")
                     .mono(12)
-                    .foregroundStyle(timing.isDue ? look.palette.amber : look.palette.mute)
+                    .foregroundStyle(timing.isDue ? look.palette.link : look.palette.mute)
             }
         }
         .padding(13)
@@ -193,7 +193,7 @@ internal struct JobDetailSheet: View {
                 } label: {
                     Label("Lane Log", systemImage: "terminal")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(look.palette.cyan)
+                        .foregroundStyle(look.palette.link)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .panelCard(look, radius: 10)

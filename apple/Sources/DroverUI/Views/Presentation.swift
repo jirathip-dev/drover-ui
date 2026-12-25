@@ -15,9 +15,11 @@ extension Tone {
         switch self {
         case .neutral: .muted
         case .good: .ok
-        case .warn: .warn
+        case .need: .need
         case .bad: .bad
         case .accent: .accent
+        case .blue: .blue
+        case .pink: .pink
         case .purple: .purple
         case .cyan: .cyan
         }
@@ -28,9 +30,11 @@ extension FfiTone {
     func color(_ palette: Palette) -> Color {
         switch self {
         case .ok: palette.green
-        case .warn: palette.amber
+        case .need: palette.need
         case .bad: palette.red
         case .accent: palette.link
+        case .blue: palette.blue
+        case .pink: palette.pink
         case .purple: palette.purple
         case .cyan: palette.cyan
         case .muted: palette.mute

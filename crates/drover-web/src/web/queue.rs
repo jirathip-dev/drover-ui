@@ -1,7 +1,7 @@
 use super::{
     App, BTreeSet, BoardSnapshot, ForgeItem, Icon, Sheet, Tone, api, badge, confirm, contains, empty, fleet, fmt,
     forge_url, icon, link, listen, load, model, opens, ops, pref, pressed, pull_tag, rhythm, rich, rows_or, save,
-    selected, short_sha, tone,
+    selected, short_sha, soft, tone,
 };
 use drover_client::{FleetIssue, LaneInfo, QueueAddRequest, QueueEntry};
 use drover_presentation::bundles::{self, Bundle};
@@ -209,8 +209,7 @@ fn queue_list(a: App, s: &BoardSnapshot, folded: RwSignal<BTreeSet<String>>, gra
                         }
                     });
                 };
-                view! {<button class="role epic" aria-expanded=selected(!hidden) on:click=toggle>{name}</button>}
-                    .into_any()
+                view! {<button class="epic" aria-expanded=selected(!hidden) on:click=toggle>{name}</button>}.into_any()
             }
         };
         let focused = row.focused;
@@ -218,8 +217,18 @@ fn queue_list(a: App, s: &BoardSnapshot, folded: RwSignal<BTreeSet<String>>, gra
             <div class="grow">{content}</div>{(row.width>0).then(||rail(row,key,graph.focus))}
         </div>}
     };
-    let rows = lines.into_iter().zip(keys).zip(plan).map(line_row).collect_view();
-    view! {<section class="queue-rows">{rows}</section>}.into_any()
+    let mut groups: Vec<(Option<AnyView>, Vec<AnyView>)> = Vec::new();
+    for line in lines.into_iter().zip(keys).zip(plan) {
+        let heading = matches!(line.0.0, QueueLine::Section(..));
+        let row = line_row(line).into_any();
+        match groups.last_mut() {
+            _ if heading => groups.push((Some(row), Vec::new())),
+            Some((_, rows)) => rows.push(row),
+            None => groups.push((None, vec![row])),
+        }
+    }
+    let cards = groups.into_iter().map(|(heading, rows)| (heading, soft(rows)));
+    view! {<section class="queue-rows">{cards.collect_view()}</section>}.into_any()
 }
 
 pub(super) fn bundle_heading(a: App, bundle: Bundle, shown: u64) -> AnyView {
@@ -258,10 +267,10 @@ pub(super) fn reason(a: App, s: &BoardSnapshot, q: &QueueEntry) -> AnyView {
     let mut asks = s.asks.iter();
     let ask = asks.find(|x| x.repo == q.repo && x.issue == Some(q.issue) && x.is_open());
     view!{
-        {(!deps.pending.is_empty()).then(||view!{<div class="warn">"Blocked by "{fleet::refs(&deps.pending)}</div>})}
+        {(!deps.pending.is_empty()).then(||view!{<div class="muted">"Blocked by "{fleet::refs(&deps.pending)}</div>})}
         {(!deps.unknown.is_empty()).then(||view!{<div class="muted">"Dependencies · "{fleet::refs(&deps.unknown)}</div>})}
         {detail.map(|w|view!{<div class="waiting">{w}</div>})}
-        {ask.map(|x|view!{<div class="attention"><button class="warn" on:click=move|_|a.show(Sheet::Requests)>"Needs you →"</button>{rich::text(a,&x.question,false)}</div>})}
+        {ask.map(|x|view!{<div class="attention"><button class="need" on:click=move|_|a.show(Sheet::Requests)>"Needs you →"</button>{rich::text(a,&x.question,false)}</div>})}
     }.into_any()
 }
 fn entry(a: App, s: &BoardSnapshot, item: &model::RankedQueueEntry<'_>) -> AnyView {
@@ -310,19 +319,22 @@ fn recent(a: App, s: &BoardSnapshot) -> AnyView {
     let rows = rows.into_iter().map(|i| {
         let title = i.title.unwrap_or_default();
         let age = fmt::fmt_age(i.merged_at, s.fetched_at);
-        let meta = view! {<span class="role">"Merged"</span>
+        let meta = view! {<span class="good">"Merged"</span>
         {i.pr_number.map(pull_tag)}{i.merge_sha.as_deref().map(short_sha)}};
         issue_item(
             a,
             &i.repo,
             i.issue,
             title,
-            (Icon::Merge, "role"),
+            (Icon::Merge, "good"),
             meta,
             view! {<small>{age}</small>},
         )
     });
-    rows_or(rows.collect(), "No matching merges in this window")
+    rows_or(
+        soft(rows.collect()).into_iter().collect(),
+        "No matching merges in this window",
+    )
 }
 fn open(a: App, s: &BoardSnapshot, limit: RwSignal<usize>) -> AnyView {
     let view = a.repo_view(s);
@@ -337,7 +349,7 @@ fn open(a: App, s: &BoardSnapshot, limit: RwSignal<usize>) -> AnyView {
         return ().into_any();
     }
     view!{<details open=!query.is_empty()><summary>"Open issues · "{n}</summary>
-        {issues.into_iter().take(limit.get()).map(|i|issue_button(a,&i.repo,i.number,&i.title,&i.labels)).collect_view()}
+        {soft(issues.into_iter().take(limit.get()).map(|i|issue_button(a,&i.repo,i.number,&i.title,&i.labels)).collect())}
         {(n>limit.get()).then(||view!{<button on:click=move|_|limit.update(|n|*n+=80)>"Show more"</button>})}
     </details>}.into_any()
 }
@@ -381,7 +393,7 @@ fn adopt(a: App, repo: String, issue: u64, pr: u64) {
     let linkable = |p: fleet::PullRow| p.repo == repo && p.number == pr && p.link_target() == Some(issue);
     let eligible = a.read_untracked(|s| fleet::pull_rows(s).into_iter().any(linkable));
     if !eligible {
-        a.message("This issue is tracked, held, or no longer open", Tone::Warn);
+        a.message("This issue is tracked, held, or no longer open", Tone::Bad);
         return;
     }
     if !confirm(&format!("Link PR #{pr} to {repo}#{issue} in the queue?")) {
@@ -409,11 +421,11 @@ fn external(a: App, s: &BoardSnapshot, expanded: RwSignal<bool>) -> AnyView {
             {(!p.branch.is_empty()).then(||view!{<code>{p.branch}</code>})}
             {p.draft.then(||view!{<span>"Draft"</span>})}</div>
             {p.hold.map(|why|view!{<small>{why}</small>})}</div>
-            <div class="actions">{action}{p.draft.then(||ready(a,&p.repo,n))}</div></div>}
+            <div class="actions">{action}{p.draft.then(||ready(a,&p.repo,n))}</div></div>}.into_any()
     }).collect::<Vec<_>>();
     if rows.is_empty() {
         return ().into_any();
     }
     let title = format!("Untracked & draft PRs · {}", rows.len());
-    view!{<section><button class="disclosure" on:click=move|_|expanded.update(|v|*v= !*v) aria-expanded=selected(expanded.get())>{if expanded.get(){"▾ "}else{"▸ "}}{title}</button>{expanded.get().then_some(rows)}</section>}.into_any()
+    view!{<section><button class="disclosure" on:click=move|_|expanded.update(|v|*v= !*v) aria-expanded=selected(expanded.get())>{if expanded.get(){"▾ "}else{"▸ "}}{title}</button>{expanded.get().then(||soft(rows))}</section>}.into_any()
 }

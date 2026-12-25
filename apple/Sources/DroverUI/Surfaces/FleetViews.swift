@@ -15,7 +15,7 @@ private struct FleetLook: ViewModifier {
     }
 }
 
-/// When the numbers were read, in amber once they are too old to trust.
+/// When the numbers were read, in red once they are too old to trust.
 private struct FleetAge: View {
     @Environment(\.look) private var look
     let glance: FfiFleetGlance
@@ -24,7 +24,7 @@ private struct FleetAge: View {
         let date = Date(timeIntervalSince1970: TimeInterval(glance.updatedAt))
         Text("\(date, style: .relative) ago")
             .font(.caption2)
-            .foregroundStyle(glance.stale ? look.palette.amber : look.palette.mute)
+            .foregroundStyle(glance.stale ? look.palette.red : look.palette.mute)
             .lineLimit(1)
             .accessibilityLabel("Updated \(date.formatted(.relative(presentation: .named)))")
     }
@@ -42,7 +42,7 @@ private struct FleetRowLine: View {
             Text(row.value)
                 .fontWeight(.semibold)
                 .monospacedDigit()
-                .foregroundStyle(row.urgent ? look.palette.amber : look.palette.foreground)
+                .foregroundStyle(fleetRowTone(row: row)?.color(look.palette) ?? look.palette.foreground)
         }
         .font(.caption)
         .lineLimit(1)
@@ -109,7 +109,7 @@ public struct FleetHome: View {
     private func headline(_ glance: FfiFleetGlance) -> some View {
         Text(glance.headline)
             .font(.headline)
-            .foregroundStyle(fleetNeedsOwner(counters: glance.counters) ? look.palette.amber : look.palette.foreground)
+            .foregroundStyle(fleetTone(counters: glance.counters)?.color(look.palette) ?? look.palette.foreground)
             .lineLimit(2)
             .minimumScaleFactor(0.8)
     }
@@ -178,7 +178,7 @@ public struct FleetWatchCard: View {
             HStack {
                 Text(glance.headline).font(.headline)
                 Spacer()
-                if old { Text("Not updating").font(.caption).foregroundStyle(look.palette.amber) }
+                if old { Text("Not updating").font(.caption).foregroundStyle(look.palette.red) }
             }
             HStack(alignment: .top, spacing: Metrics.inline) {
                 ForEach(glance.rows, id: \.label) { row in
@@ -186,7 +186,7 @@ public struct FleetWatchCard: View {
                         Text(row.value)
                             .font(.title3.weight(.semibold))
                             .monospacedDigit()
-                            .foregroundStyle(row.urgent ? look.palette.amber : look.palette.foreground)
+                            .foregroundStyle(fleetRowTone(row: row)?.color(look.palette) ?? look.palette.foreground)
                         Text(row.label).font(.caption2).foregroundStyle(look.palette.mute)
                     }
                     .lineLimit(1)

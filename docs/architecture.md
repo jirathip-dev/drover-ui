@@ -13,7 +13,8 @@ explicit, and old requests cannot silently replace the active sheet.
   wasm-bindgen, optimizes `dist/drover_web_bg.wasm` with Binaryen, then fingerprints the inputs and artifacts.
   See [Contributing](../CONTRIBUTING.md) for the toolchain. Drover serves `dist/` directly.
 - `dist/board.css` is the stylesheet. Its generated block and native colors come from `design/ui.json`.
-  Keep browser tabs compact on wide layouts and reachable from the bottom on phones.
+  Shadows and corner sizes come from there too. [The shared look](../crates/drover-presentation/src/look.rs) decides
+  when the floating tab bar shrinks.
 - `dist/manifest.webmanifest` and PNG icons support [installation](pwa.md). Drover provides the service worker.
 - `scripts/check-ui.mjs` checks asset integrity, module syntax, forbidden rendering paths and token parity.
   The [parity checklist](parity.md) covers behavior and screenshots.

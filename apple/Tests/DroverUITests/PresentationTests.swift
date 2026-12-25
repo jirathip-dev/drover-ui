@@ -60,7 +60,7 @@ struct PresentationTests {
         #expect(eventTone(kind: "checks-fail") == .bad)
         #expect(eventTone(kind: "merged") == .ok)
         #expect(eventTone(kind: "ask-answered") == .ok)
-        #expect(eventTone(kind: "rate-limited") == .warn)
+        #expect(eventTone(kind: "rate-limited") == .muted)
         #expect(eventTone(kind: "review-start") == .purple)
         #expect(eventTone(kind: "other") == .muted)
     }

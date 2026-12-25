@@ -143,7 +143,7 @@ const places=async()=>{
   await item('Move live output').click();await wait(modal.getByText('Hosted on Anvil'));assert.equal(await modal.getByText('Runs on').count(),0);await close();
   await click('Fleet status');
   for(const text of ['heavy 1/4','checks Mini 2/3','checks Nimbus North 1/3','checks Rack 9 2/2'])await wait(modal.locator('.quota').getByText(text,{exact:true}));
-  assert.equal(await modal.locator('.quota .warn').first().innerText(),'checks Rack 9 2/2');await snap('slots');await close();
+  assert.equal(await modal.locator('.quota .link').first().innerText(),'checks Rack 9 2/2');await snap('slots');await close();
   await repos();
   for(const [repo,name] of [['atlas','Anvil'],['beta','GitHub'],['ledger','new-forge']])await wait(badge(item(repo,modal),'Hosted on '+name));
   assert.equal(await item('ledger',modal).locator('.badge .icon').count(),0);assert.equal(await item('idle',modal).locator('.badge').count(),0);
@@ -503,7 +503,7 @@ const repoFilter=async()=>{
   assert.equal(await root.locator('.item').filter({hasText:'vault'}).count(),0,'hidden repos must stay out of older events');
   assert(s.requests.filter(r=>r.includes('before_seq=')).every(r=>!r.includes('repo=')));await shot('repos-events');
   await go_tab('Lanes');delete s.log;assert.match(await root.locator('.item').filter({hasText:'beta#2'}).first().innerText(),/Repo paused/);
-  await go(/needs you/i);await wait(open.getByText('Open the vault?'));assert.match(await view.locator('header .tools .warn').first().innerText(),/2/);
+  await go(/needs you/i);await wait(open.getByText('Open the vault?'));assert.match(await view.locator('header .tools .need').first().innerText(),/2/);
   await go('Close',open);await open.waitFor({state:'detached'});
   await go_tab('Queue');await go('Show all');await label('All repos');assert.equal(await note.count(),0);
   await shows(1,1);await label('All repos');
@@ -528,7 +528,42 @@ const repoFilter=async()=>{
   assert.deepEqual(s.errors,[]);
   await view.close();
 };
+const softLook=async()=>{
+  const inks={Fix:'--fix',Checking:'--model','Needs you':'--need'};
+  await Promise.all(['light','dark'].map(async scheme=>{
+    const view=await browser.newPage({viewport:{width,height:mobile?844:900},isMobile:mobile,hasTouch:mobile,colorScheme:scheme,deviceScaleFactor:1});
+    view.setDefaultTimeout(5000);
+    const s=await mock(view),bar=view.locator('nav.tabs'),height=()=>bar.evaluate(el=>el.offsetHeight);
+    s.board.events=Array.from({length:60},(_,n)=>({...s.board.events[0],seq:5000-n}));
+    s.board.lanes=Array.from({length:4},(_,n)=>s.board.lanes.map(lane=>({...lane,name:lane.name+'-'+n}))).flat();
+    const settle=()=>view.waitForTimeout(450);
+    for(const name of ['queue','lanes','events']){
+      await view.goto(domain+'/#'+name);await view.reload();await wait(view.locator('main .item'));await settle();
+      if(process.env.CAPTURES)await view.screenshot({path:process.env.CAPTURES+'/'+mode+width+'-'+name+'-'+scheme+'.png'});
+      if(name==='queue')for(const [text,ink] of Object.entries(inks)){
+        const [seen,want]=await view.locator('main .item').getByText(text,{exact:true}).first().evaluate((el,ink)=>{
+          const probe=document.createElement('i');probe.style.color='var('+ink+')';el.append(probe);
+          const colors=[getComputedStyle(el).color,getComputedStyle(probe).color];probe.remove();return colors;
+        },ink);
+        assert.equal(seen,want,text+' in '+scheme);
+      }
+      const full=await height(),scrolls=await view.evaluate(()=>document.documentElement.scrollHeight-innerHeight);
+      if(name!=='queue')assert(scrolls>200,name+' must have enough rows to scroll');
+      if(scrolls>120){
+        await view.evaluate(()=>scrollTo(0,100));await settle();assert(await height()<full,name+' tab bar must shrink while scrolling down');
+        await view.evaluate(()=>scrollTo(0,60));await settle();assert.equal(await height(),full,name+' tab bar must grow back');
+      }
+      await view.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));await settle();
+      await view.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));await settle();
+      const [end,top,extra]=await view.evaluate(()=>[Math.max(...[...document.querySelectorAll('main :is(.item,summary,button,p)')].filter(el=>el.checkVisibility()).map(el=>el.getBoundingClientRect().bottom)),
+        document.querySelector('nav.tabs').getBoundingClientRect().top,document.documentElement.scrollWidth-innerWidth]);
+      assert(end<=top,name+' last row ends at '+end+' under the tab bar at '+top);
+      assert(extra<=0,name+' scrolls sideways by '+extra);
+    }
+    assert.deepEqual(s.errors,[]);await view.close();
+  }));
+};
 const only=process.argv[4];
-try{if(!only)await actions();if(!only||only==='repos')await repoFilter();if(!only||only==='toasts')await toasts();console.log('ok',mode,width);}
+try{if(!only)await actions();if(!only||only==='repos')await repoFilter();if(!only||only==='toasts')await toasts();if(!only||only==='look')await softLook();console.log('ok',mode,width);}
 catch(err){console.log(String(err.stack||err).slice(0,1400),state.errors.slice(0,2),state.requests.slice(-11),(await page.locator('body').innerText()).slice(0,560));process.exitCode=1;}
 finally{await browser.close();}

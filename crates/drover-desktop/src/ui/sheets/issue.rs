@@ -49,7 +49,7 @@ impl Ui<'_> {
             sheet
                 .extra_events_error
                 .as_ref()
-                .map(|err| self.toned(format!("Could not refresh issue history · {err}"), 12., Tone::Warn)),
+                .map(|err| self.toned(format!("Could not refresh issue history · {err}"), 12., Tone::Bad)),
         )
     }
 
@@ -98,7 +98,7 @@ impl Ui<'_> {
                 content
                     .child(self.rich_text(format!("ask-{}", ask.id), &ask.question))
                     .child(
-                        self.btn(format!("respond-{}", ask.id), "Needs you →", Tone::Warn, |app, _| {
+                        self.btn(format!("respond-{}", ask.id), "Needs you →", Tone::Need, |app, _| {
                             app.ui.open_sheet(ActiveSheet::Requests);
                         }),
                     )
@@ -188,7 +188,7 @@ impl Ui<'_> {
         let age = sheet.merged_at.map(|ts| fmt_age(ts, self.now));
         let badges = wrap_row(6.0)
             .child(self.fg(sheet.state.clone(), 12.).font_weight(FontWeight::MEDIUM))
-            .children(sheet.paused.then(|| self.pill("repo paused", Tone::Warn)))
+            .children(sheet.paused.then(|| self.pill("repo paused", Tone::Muted)))
             .children(stage.map(|stage| self.pill(stage, work::phase(stage).tone)))
             .children(
                 q.and_then(|entry| entry.pr_number)
@@ -272,16 +272,21 @@ impl Ui<'_> {
                 ));
             }
             buttons.push(if q.stage == IssueStage::Parked {
-                act("iss-park", "unpark", Tone::Warn, |backend, repo, num, actor, sheet| {
-                    backend.queue_set_parked(repo, num, false, actor, sheet);
-                })
+                act(
+                    "iss-park",
+                    "unpark",
+                    Tone::Accent,
+                    |backend, repo, num, actor, sheet| {
+                        backend.queue_set_parked(repo, num, false, actor, sheet);
+                    },
+                )
             } else {
-                act("iss-park", "park", Tone::Warn, |backend, repo, num, actor, sheet| {
+                act("iss-park", "park", Tone::Accent, |backend, repo, num, actor, sheet| {
                     backend.queue_set_parked(repo, num, true, actor, sheet);
                 })
             });
             let state = [blockers_open, false];
-            buttons.push(self.toggle("iss-blockers", "blockers", Tone::Purple, state, |app, _| {
+            buttons.push(self.toggle("iss-blockers", "blockers", Tone::Accent, state, |app, _| {
                 app.ui.toggle_blockers();
             }));
         }
@@ -291,7 +296,7 @@ impl Ui<'_> {
             }));
         }
         let lane = q.lane.as_deref();
-        buttons.extend(lane.map(|lane| self.lane_link("iss-lane".into(), format!("lane: {lane}"), Tone::Cyan, lane)));
+        buttons.extend(lane.map(|lane| self.lane_link("iss-lane".into(), format!("lane: {lane}"), Tone::Accent, lane)));
         buttons
     }
 
@@ -398,7 +403,7 @@ impl Ui<'_> {
         if issues.is_empty() {
             return stack.child(self.empty("no unqueued open issues in this repo"));
         }
-        stack.children(issues.into_iter().map(|issue| self.backlog_row(state, issue)))
+        stack.children(self.soft(issues.into_iter().map(|issue| self.backlog_row(state, issue))))
     }
 
     fn backlog_row(self, state: &BacklogSheetState, issue: &HostIssue) -> Stateful<Div> {

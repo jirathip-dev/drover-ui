@@ -20,15 +20,16 @@ pub struct Phase {
 #[must_use]
 pub fn phase(name: &str) -> Phase {
     let (icon, tone, rhythm, cycle_ms) = match name {
-        "fix" => (Icon::Fix, Tone::Ok, Rhythm::Wave, fleet::BAR_CYCLE_MS),
+        "fix" => (Icon::Fix, Tone::Pink, Rhythm::Wave, fleet::BAR_CYCLE_MS),
         "checking" | "check" | "checks" => (Icon::Setup, Tone::Cyan, Rhythm::Steps, 1350),
         "review" | "rev" | "verify" => (Icon::Review, Tone::Purple, Rhythm::Breathe, 1800),
-        "spike" | "design" | "arch" | "architect" => (Icon::Branch, Tone::Purple, Rhythm::Breathe, 1800),
-        "ready-to-merge" | "merged" => (Icon::Merge, Tone::Purple, Rhythm::Wave, 0),
-        "waiting-ask" | "parked" => (Icon::Alert, Tone::Warn, Rhythm::Wave, 0),
+        "spike" | "design" | "arch" | "architect" => (Icon::Branch, Tone::Accent, Rhythm::Breathe, 1800),
+        "ready-to-merge" | "merged" => (Icon::Merge, Tone::Ok, Rhythm::Wave, 0),
+        "waiting-ask" => (Icon::Alert, Tone::Need, Rhythm::Wave, 0),
+        "parked" => (Icon::Alert, Tone::Muted, Rhythm::Wave, 0),
         "queued" | "closed" | "unknown" => (Icon::Queue, Tone::Muted, Rhythm::Wave, 0),
-        "job" => (Icon::Jobs, Tone::Cyan, Rhythm::Wave, fleet::BAR_CYCLE_MS),
-        _ => (Icon::Code, Tone::Ok, Rhythm::Wave, fleet::BAR_CYCLE_MS),
+        "job" => (Icon::Jobs, Tone::Accent, Rhythm::Wave, fleet::BAR_CYCLE_MS),
+        _ => (Icon::Code, Tone::Blue, Rhythm::Wave, fleet::BAR_CYCLE_MS),
     };
     Phase {
         icon,
@@ -76,11 +77,11 @@ fn reason(s: &BoardSnapshot, q: &QueueEntry, deps: &fleet::Dependencies) -> (Opt
         .is_some_and(|v| v.eq_ignore_ascii_case("FAIL"));
     let wait = fleet::wait_reason(q).filter(|text| !text.eq_ignore_ascii_case(q.stage.as_str()));
     let (reason, tone) = match wait {
-        _ if q.stage == IssueStage::WaitingAsk => return (None, Tone::Warn),
-        _ if fleet::open_ask(s, &q.repo, q.issue).is_some() => ("Needs you".to_owned(), Tone::Warn),
-        _ if !deps.pending.is_empty() => (format!("Blocked by {}", brief_refs(&deps.pending)), Tone::Warn),
-        Some(reason) => (reason.to_owned(), Tone::Warn),
-        None if q.pr_draft => ("Draft".to_owned(), Tone::Warn),
+        _ if q.stage == IssueStage::WaitingAsk => return (None, Tone::Need),
+        _ if fleet::open_ask(s, &q.repo, q.issue).is_some() => ("Needs you".to_owned(), Tone::Need),
+        _ if !deps.pending.is_empty() => (format!("Blocked by {}", brief_refs(&deps.pending)), Tone::Muted),
+        Some(reason) => (reason.to_owned(), Tone::Muted),
+        None if q.pr_draft => ("Draft".to_owned(), Tone::Muted),
         None if failed => ("Last review failed".to_owned(), Tone::Bad),
         None if !deps.unknown.is_empty() => (format!("Depends on {}", brief_refs(&deps.unknown)), Tone::Muted),
         None => return (None, Tone::Muted),
@@ -95,7 +96,7 @@ fn mark_paused(s: &BoardSnapshot, q: &QueueEntry, held: (Option<String>, Tone)) 
     match held {
         (Some(text), tone) if text.to_ascii_lowercase().contains("paused") => (Some(text), tone),
         (Some(text), tone) => (Some(format!("{} · {text}", fleet::REPO_PAUSED)), tone),
-        (None, _) => (Some(fleet::REPO_PAUSED.to_owned()), Tone::Warn),
+        (None, _) => (Some(fleet::REPO_PAUSED.to_owned()), Tone::Muted),
     }
 }
 

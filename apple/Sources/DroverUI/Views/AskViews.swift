@@ -68,7 +68,7 @@ internal struct AskCardView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Label("Needs you", systemImage: "exclamationmark.bubble")
-                    .foregroundStyle(look.palette.amber)
+                    .foregroundStyle(look.palette.need)
                     .font(.caption.weight(.semibold))
                 Text(ask.issue.map { "\(ask.repo)#\($0)" } ?? ask.repo)
                     .font(.caption.weight(.semibold))
@@ -97,7 +97,7 @@ internal struct AskCardView: View {
                         HStack(alignment: .top, spacing: 6) {
                             Text("\(idx + 1).")
                                 .mono(12, .semibold)
-                                .foregroundStyle(look.palette.amber)
+                                .foregroundStyle(look.palette.need)
                             ActivityText(q)
                         }
                     }
@@ -176,11 +176,8 @@ internal struct AskCardView: View {
                 }
             }
         }
-        .padding(.vertical, 5)
-        .padding(.leading, Metrics.row)
-        .overlay(alignment: .leading) {
-            Capsule().fill(look.palette.amber.opacity(0.75)).frame(width: 2)
-        }
+        .padding(.vertical, 12)
+        .softCard(look)
     }
 
     private func sendCustom() {
@@ -188,7 +185,7 @@ internal struct AskCardView: View {
         do {
             choice = try askTextAnswer(ask: ask, draft: draft.wrappedValue)
         } catch {
-            model.showToast(error.localizedDescription, tone: .warn)
+            model.showToast(error.localizedDescription, tone: .bad)
             return
         }
         guard let choice else { return }

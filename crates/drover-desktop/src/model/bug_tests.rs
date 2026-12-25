@@ -105,13 +105,7 @@ fn bug_45_nested_shed_accounts_quota_and_lead_selection() {
 
     for pct in 0_u32..=120 {
         let tone = quota_tone(pct);
-        let expected = if pct >= 50 {
-            Tone::Ok
-        } else if pct >= 15 {
-            Tone::Warn
-        } else {
-            Tone::Bad
-        };
+        let expected = if pct >= 15 { Tone::Muted } else { Tone::Bad };
         assert_eq!(tone, expected, "quota_tone({pct})");
     }
 

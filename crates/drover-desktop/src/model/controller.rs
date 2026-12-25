@@ -569,7 +569,7 @@ impl UiState {
         match ready {
             Ok(edit) => self.begin_issue_action(&edit.0, edit.1).then_some(edit),
             Err(notice) => {
-                self.show_toast(notice, Tone::Warn);
+                self.show_toast(notice, Tone::Bad);
                 None
             }
         }
@@ -1094,14 +1094,14 @@ impl UiState {
         };
         lt.run.acknowledge();
         lt.kill_confirm = false;
-        self.show_toast(notice, Tone::Warn);
+        self.show_toast(notice, Tone::Muted);
         true
     }
 
     pub(crate) fn yields_to_menu_bar(&mut self) -> bool {
         let parent_edited = self.sheet_parents.iter().any(|(_, sheet)| self.is_sheet_edited(sheet));
         if self.submitted() || self.has_edits() || parent_edited {
-            self.show_toast("Finish or close this sheet first", Tone::Warn);
+            self.show_toast("Finish or close this sheet first", Tone::Bad);
             return false;
         }
         self.lightbox = None;
@@ -1310,7 +1310,7 @@ impl UiState {
         }
         let repo = form.repo.trim().to_owned();
         if repo.is_empty() || !self.is_known_repo(&repo) {
-            self.show_toast("select a configured repository on this server", Tone::Warn);
+            self.show_toast("select a configured repository on this server", Tone::Bad);
             return None;
         }
         let Some(ActiveSheet::NewIssue(form)) = &mut self.sheet else {

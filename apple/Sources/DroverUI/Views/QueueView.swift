@@ -25,6 +25,7 @@ internal struct QueueView: View {
             }
             .padding(.bottom, 28)
         }
+        .scrollEdgeEffectStyle(.soft, for: .all)
         .background(Backdrop())
         .refreshable { await model.refresh() }
     }
@@ -40,31 +41,34 @@ internal struct QueueView: View {
 
     private func controls(compact: Bool) -> some View {
         VStack(spacing: 6) {
-            HStack(spacing: compact ? 5 : Metrics.row) {
-                RepoPicker(model: model).frame(maxWidth: compact ? .infinity : 180, alignment: .leading)
+            HStack(spacing: compact ? 4 : Metrics.row) {
+                RepoPicker(model: model).frame(maxWidth: compact ? nil : 180, alignment: .leading).layoutPriority(1)
+                if compact { Spacer(minLength: 0) }
                 if !compact { BoardSearch(model: model, prompt: "Filter issues, repos or labels") }
                 Toggle(isOn: graph) {
                     ViewThatFits(in: .horizontal) {
-                        Label("Graph", systemImage: FfiIcon.graph.symbol)
-                            .labelStyle(.titleAndIcon).fixedSize()
+                        HStack(spacing: 4) {
+                            Image(systemName: FfiIcon.graph.symbol)
+                            Text("Graph")
+                        }.fixedSize()
                         Image(systemName: FfiIcon.graph.symbol)
                     }
                 }
                 .toggleStyle(.button).tint(look.palette.link)
-                .frame(minWidth: 44, minHeight: 44).accessibilityLabel("Graph")
+                .frame(minWidth: 44, minHeight: 44).lifted(look, radius: look.soft.controlRadius).accessibilityLabel("Graph")
                 viewMenu
                 Button { model.showJobs = true } label: {
                     if compact { Text("Jobs").frame(minWidth: 44, minHeight: 44) }
-                    else { Label("Jobs", systemImage: FfiIcon.jobs.symbol) }
-                }.buttonStyle(.plain)
+                    else { Label("Jobs", systemImage: FfiIcon.jobs.symbol).padding(.horizontal, 12).frame(minHeight: 44) }
+                }.buttonStyle(.plain).lifted(look, radius: look.soft.controlRadius)
                 Button { model.showNewIssue = true } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "plus").fontWeight(.bold)
                         if !compact { Text("Issue") }
                     }
                     .foregroundStyle(look.palette.background)
-                    .padding(.horizontal, compact ? 0 : 10).frame(minWidth: 44, minHeight: 40)
-                    .background(look.palette.foreground, in: .rect(cornerRadius: 10))
+                    .padding(.horizontal, compact ? 0 : 10).frame(minWidth: 44, minHeight: 44)
+                    .background(look.palette.foreground, in: .rect(cornerRadius: CGFloat(look.soft.controlRadius)))
                 }.buttonStyle(.plain).accessibilityLabel("New issue")
             }
             .font(.subheadline.weight(.medium)).lineLimit(1)
@@ -94,7 +98,9 @@ internal struct QueueView: View {
                 .overlay(alignment: .topTrailing) {
                     if active { Circle().fill(look.palette.link).frame(width: 6, height: 6).padding(5) }
                 }
-        }.accessibilityLabel(active ? "View options · filtered" : "View options")
+        }
+        .lifted(look, radius: look.soft.controlRadius)
+        .accessibilityLabel(active ? "View options · filtered" : "View options")
     }
 
     @ViewBuilder
@@ -146,7 +152,7 @@ internal struct QueueView: View {
             if let status {
                 Button(status.paused ? "Resume" : "Pause") {
                     Task { await model.toggleRepoPause(status) }
-                }.font(.subheadline).foregroundStyle(status.paused ? look.palette.green : look.palette.amber)
+                }.font(.subheadline).foregroundStyle(status.paused ? look.palette.green : look.palette.link)
                     .frame(minHeight: 44)
             }
         }
@@ -177,15 +183,15 @@ internal struct QueueView: View {
                 if items.isEmpty {
                     Text("No merges in the last \(model.preferences.doneWindow.label)").font(.footnote).foregroundStyle(.secondary)
                 }
-                ForEach(items) { item in
+                LazyVStack(spacing: 0) { ForEach(items) { item in
                     HStack(alignment: .top, spacing: Metrics.inline) {
-                        Image(systemName: FfiIcon.merge.symbol).foregroundStyle(look.palette.purple)
+                        Image(systemName: FfiIcon.merge.symbol).foregroundStyle(look.palette.green)
                         VStack(alignment: .leading, spacing: 4) {
-                            RowTitle(title: item.title ?? "", state: "", tone: look.palette.purple,
+                            RowTitle(title: item.title ?? "", state: "", tone: look.palette.green,
                                      age: Formatting.relativeAge(from: item.mergedAt, now: model.referenceNow),
                                      reference: "\(item.repo)#\(item.issue)")
                             HStack(spacing: Metrics.inline) {
-                                Text("Merged").foregroundStyle(look.palette.purple)
+                                Text("Merged").foregroundStyle(look.palette.green)
                                 if let pr = item.prNumber {
                                     if let url = model.forgeLink(.pull, repo: item.repo, number: pr, url: nil) {
                                         Link("PR #\(pr)", destination: url).foregroundStyle(look.palette.link)
@@ -194,9 +200,10 @@ internal struct QueueView: View {
                                 if let sha = item.mergeSha { Text(Formatting.shortSha(sha)).monospaced() }
                             }.font(.footnote).foregroundStyle(look.palette.mute)
                         }
-                    }.padding(.vertical, 5)
-                    Divider()
-                }
+                    }
+                    .padding(.vertical, 10)
+                    .overlay(alignment: .bottom) { if item.id != items.last?.id { RowRule() } }
+                } }.softCard(look)
             }
         }
     }
@@ -234,7 +241,7 @@ struct QueueReasons: View {
         let unknown = ui?.unknown ?? entry.blockedBy
         VStack(alignment: .leading, spacing: 5) {
             if !known.isEmpty {
-                Label("Blocked by " + refs(known), systemImage: "pause.circle").foregroundStyle(look.palette.amber)
+                Label("Blocked by " + refs(known), systemImage: "pause.circle").foregroundStyle(look.palette.mute)
             }
             if !unknown.isEmpty {
                 Text("Dependencies · " + refs(unknown)).foregroundStyle(look.palette.mute)
@@ -243,7 +250,7 @@ struct QueueReasons: View {
                 Label("Completed · " + refs(done), systemImage: "checkmark").foregroundStyle(look.palette.green)
             }
             if let text = ui?.waitReason ?? (ui == nil ? entry.waiting : nil), !text.isEmpty {
-                Text(verbatim: text).foregroundStyle(look.palette.amber)
+                Text(verbatim: text).foregroundStyle(look.palette.mute)
             }
             ForEach(model.openAsks.filter { $0.repo == entry.repo && $0.issue == entry.issue }) { ask in
                 ActivityText(ask.question)
@@ -258,6 +265,7 @@ struct QueueRowCard: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let entry: FfiQueueEntry
     let model: BoardModel
+    var last = false
     @State private var removing = false
 
     @ViewBuilder private func facts(_ status: FfiQueueStatus?, color: Color) -> some View {
@@ -309,8 +317,8 @@ struct QueueRowCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .multilineTextAlignment(.leading)
-            .padding(.vertical, Metrics.inline)
-            .overlay(alignment: .bottom) { RowRule() }
+            .padding(.vertical, 10)
+            .overlay(alignment: .bottom) { if !last { RowRule() } }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

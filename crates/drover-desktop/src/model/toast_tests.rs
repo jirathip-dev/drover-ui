@@ -80,7 +80,7 @@ fn a_toast_dismisses_itself_after_the_timeout_for_its_tone() {
     for (tone, millis) in [
         (Tone::Ok, 4_000),
         (Tone::Muted, 4_000),
-        (Tone::Warn, 7_000),
+        (Tone::Need, 7_000),
         (Tone::Bad, 7_000),
     ] {
         let mut desk = Desk::new();

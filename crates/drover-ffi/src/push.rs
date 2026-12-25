@@ -7,6 +7,7 @@ use drover_client::{
 
 use crate::client::DroverFfiClient;
 use crate::error::FfiError;
+use crate::models::FfiTone;
 use crate::runtime;
 
 /// See [`ApnsEnv`].
@@ -139,6 +140,29 @@ pub fn fleet_counters_glance(counters: FfiFleetCounters, now: i64) -> FfiFleetGl
 #[must_use]
 pub fn fleet_needs_owner(counters: FfiFleetCounters) -> bool {
     counters.needs_owner()
+}
+
+/// Color of the headline over these counters. `nil` keeps the text color.
+#[uniffi::export]
+#[must_use]
+pub const fn fleet_tone(counters: FfiFleetCounters) -> Option<FfiTone> {
+    match (counters.open_asks, counters.alerts) {
+        (1.., _) => Some(FfiTone::Need),
+        (0, 1..) => Some(FfiTone::Bad),
+        (0, 0) => None,
+    }
+}
+
+/// Color of one fleet total. `nil` keeps the text color.
+#[uniffi::export]
+#[must_use]
+pub fn fleet_row_tone(row: &FfiFleetRow) -> Option<FfiTone> {
+    let tone = if row.label == "Needs you" {
+        FfiTone::Need
+    } else {
+        FfiTone::Bad
+    };
+    row.urgent.then_some(tone)
 }
 
 /// Shares counters a Live Activity push delivered; returns whether widgets should reload.

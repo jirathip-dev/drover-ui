@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use drover_client::{BoardSnapshot, BoardState, ClientError, ConnectionState, DroverClient, LiveStream, ReducerAction};
 use drover_presentation::forge::{self, ForgeItem};
+use drover_presentation::look::TabBar;
 use drover_presentation::machines::{self, Badge};
 use drover_presentation::repos::{RepoFilter, RepoView};
 use drover_presentation::toast::{ToastCause, ToastSlot};
@@ -128,9 +129,11 @@ where
 fn tone(t: Tone) -> &'static str {
     match t {
         Tone::Ok => "good",
-        Tone::Warn => "warn",
+        Tone::Need => "need",
         Tone::Bad => "bad",
         Tone::Accent => "link",
+        Tone::Blue => "build",
+        Tone::Pink => "fix",
         Tone::Purple => "role",
         Tone::Cyan => "model",
         Tone::Muted => "muted",
@@ -200,7 +203,10 @@ fn rows_or(rows: Vec<AnyView>, message: &str) -> AnyView {
     }
 }
 fn section(heading: impl IntoView + 'static, rows: Vec<AnyView>) -> Option<AnyView> {
-    (!rows.is_empty()).then(|| view! {<section>{heading}{rows}</section>}.into_any())
+    soft(rows).map(|rows| view! {<section>{heading}{rows}</section>}.into_any())
+}
+fn soft(rows: Vec<AnyView>) -> Option<AnyView> {
+    (!rows.is_empty()).then(|| view! {<div class="soft">{rows}</div>}.into_any())
 }
 fn toast(a: App) -> impl IntoView {
     let text = move || a.notice.with(|slot| slot.current().map(|toast| toast.text.clone()));
@@ -232,7 +238,7 @@ fn clipboard(a: App, text: &str) {
             a.message("Copied", Tone::Ok);
         } else {
             drop(window().prompt_with_message_and_default("Copy this text", &text));
-            a.message("Clipboard unavailable. Copy the selected text.", Tone::Warn);
+            a.message("Clipboard unavailable. Copy the selected text.", Tone::Muted);
         }
     });
 }
@@ -346,7 +352,7 @@ impl AppState {
         F: Future<Output = Result<T, ClientError>> + 'static,
     {
         if self.request.get_untracked() {
-            self.message("Another action is still running", Tone::Warn);
+            self.message("Another action is still running", Tone::Muted);
             return;
         }
         self.error.set(String::new());
@@ -544,23 +550,38 @@ fn hidden_repos(a: App) -> impl IntoView {
 fn readiness(a: App) -> impl IntoView {
     let gaps = Memo::new(move |_| {
         a.read(|s| {
-            s.setup
-                .as_ref()
-                .map_or(0, |v| fmt::ops::normalize_setup(Some(v), &s.issues).total)
+            s.setup.as_ref().map_or((0, false), |v| {
+                let setup = fmt::ops::normalize_setup(Some(v), &s.issues);
+                (setup.total, setup.required > 0)
+            })
         })
     });
-    let label = move || match gaps.get() {
+    let label = move || match gaps.get().0 {
         0 => "Setup".to_owned(),
         1 => "Setup · 1 gap".to_owned(),
         n => format!("Setup · {n} gaps"),
     };
-    view! {<button on:click=move|_|a.show(Sheet::Setup) class:warn=move||gaps.get().ne(&0) aria-label=label title=label>
+    view! {<button on:click=move|_|a.show(Sheet::Setup) class:bad=move||gaps.get().1 aria-label=label title=label>
       {icon(Icon::Setup)}
-      {move||(gaps.get()>0).then(||gaps.get())}
+      {move||(gaps.get().0>0).then(||gaps.get().0)}
     </button>}
 }
 
+fn scrolled(bar: TabBar) -> TabBar {
+    document().document_element().map_or(bar, |page| {
+        let furthest = page.scroll_height().saturating_sub(page.client_height());
+        bar.scrolled(page.scroll_top().into(), furthest.into())
+    })
+}
+
 fn navigation(a: App) -> impl IntoView {
+    let bar = RwSignal::new(TabBar::default());
+    listen(ev::scroll, move |_| {
+        let next = scrolled(bar.get_untracked());
+        if next != bar.get_untracked() {
+            bar.set(next);
+        }
+    });
     let item = move |tab: Tab| {
         let glyph = match tab {
             Tab::Queue => Icon::Queue,
@@ -573,13 +594,13 @@ fn navigation(a: App) -> impl IntoView {
             move || a.navigate(tab),
         )
     };
-    view! {<header>
+    view! {<header class:under=move||bar.get().under_title>
         <h1>{move||a.tab.get().title()}</h1>
-        <nav class="tabs" aria-label="Primary">{Tab::ALL.into_iter().map(item).collect_view()}</nav>
+        <nav class="tabs" class:small=move||bar.get().small aria-label="Primary">{Tab::ALL.into_iter().map(item).collect_view()}</nav>
         <div class="tools">
             <button class="live" aria-label="Fleet status" title="Fleet status, limits and quotas" class:good=move||a.recent() on:click=move|_|a.show(Sheet::Limits)>{move||if a.recent(){"● Live"}else if a.board.with(|b|b.stale){"● Stale"}else{"● Connecting"}}</button>
             {move||{let n=a.board.with(|b|b.open_asks().len()); (n>0).then(||view!{
-                <button class="warn" aria-label=format!("{n} needs you") on:click=move|_|a.show(Sheet::Requests)>{icon(Icon::Alert)}{n}<span class="wide">"needs you"</span></button>
+                <button class="need" aria-label=format!("{n} needs you") on:click=move|_|a.show(Sheet::Requests)>{icon(Icon::Alert)}{n}<span class="wide">"needs you"</span></button>
             })}}
             <button on:click=move|_|a.refresh() aria-label="Refresh" title="Refresh" disabled=move||a.refreshing.get()>{icon(Icon::Refresh)}</button>
             {readiness(a)}<button aria-label="Settings" title="Settings" on:click=move|_|a.show(Sheet::Settings)>{icon(Icon::Settings)}</button>
@@ -601,7 +622,7 @@ pub fn app() -> impl IntoView {
     view! {
         {navigation(a)}
         <main>
-        {move||a.board.with(|b|b.last_error.clone()).map(|msg|view!{<div role="alert" class="warn">{msg}" "<button on:click=move|_|a.refresh()>"Retry"</button></div>})}
+        {move||a.board.with(|b|b.last_error.clone()).map(|msg|view!{<div role="alert">{msg}" "<button on:click=move|_|a.refresh()>"Retry"</button></div>})}
         {move||a.new_build.get().then(||view!{<button on:click=move|_|drop(window().location().reload())>"Update available · Reload"</button>})}
 
         {move||a.board.with(|b|b.snapshot.status.is_none()&&b.last_error.is_none()).then(||empty("Loading fleet…"))}

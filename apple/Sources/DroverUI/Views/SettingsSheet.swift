@@ -42,7 +42,7 @@ internal struct SettingsSheet: View {
                 Spacer()
                 TagBadge(
                     text: notif.permission.label,
-                    tone: notif.permission.isGranted ? .good : (notif.permission == .denied ? .bad : .warn)
+                    tone: notif.permission.isGranted ? .good : (notif.permission == .denied ? .bad : .neutral)
                 )
             }
 
@@ -119,7 +119,7 @@ internal struct SettingsSheet: View {
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "gauge.with.dots.needle.67percent")
-                        .foregroundStyle(look.palette.cyan)
+                        .foregroundStyle(look.palette.link)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Limits & usage")
                             .ui(14, .semibold, look)
@@ -173,11 +173,11 @@ internal struct SettingsSheet: View {
         case .unavailable, .unscanned:
             look.palette.mute
         case .partial:
-            look.palette.cyan
+            look.palette.link
         case .ready:
             look.palette.green
         case .gaps(_, let required):
-            required > 0 ? look.palette.red : look.palette.amber
+            required > 0 ? look.palette.red : look.palette.mute
         }
     }
 

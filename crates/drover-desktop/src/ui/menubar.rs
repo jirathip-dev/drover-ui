@@ -60,7 +60,7 @@ pub(super) fn install(app: Entity<DroverApp>, cx: &mut App) {
         Err(err) => {
             app.update(cx, |app, cx| {
                 app.ui
-                    .show_toast(format!("menu bar item unavailable: {err}"), Tone::Warn);
+                    .show_toast(format!("menu bar item unavailable: {err}"), Tone::Bad);
                 cx.notify();
             });
             None
@@ -395,8 +395,8 @@ impl FleetPopover {
                 row(6.0)
                     .h(px(ALERT_HEIGHT))
                     .px(px(14.0))
-                    .child(glyph(Icon::Alert, hsla(p.warn), 13.0))
-                    .child(toned(alert.clone(), 12.0, Tone::Warn, p).min_w(px(0.0)).truncate())
+                    .child(glyph(Icon::Alert, hsla(p.bad), 13.0))
+                    .child(toned(alert.clone(), 12.0, Tone::Bad, p).min_w(px(0.0)).truncate())
             }))
             .child(stats(&model.stats, p))
             .when(!model.quotas.is_empty(), |c| {

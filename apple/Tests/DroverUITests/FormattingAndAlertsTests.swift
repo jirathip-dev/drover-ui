@@ -575,7 +575,7 @@ func makeAccountGroup(provider: String, name: String, limited: Bool) -> FfiAccou
         ("CHANGES_REQUESTED", .bad),
         ("FAIL", .bad),
         ("BLOCKED", .bad),
-        ("token expired", .warn),
+        ("token expired", .neutral),
         ("PASS", .good),
         ("ok", .good),
         ("all ok", .good),

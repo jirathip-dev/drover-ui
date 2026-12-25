@@ -110,7 +110,7 @@ export function checkAdapters(read = source) {
   assert.match(browser,/\.detail_only/);
   assert.match(css,/\.phase-icon\.moving\{animation:phase-work /);
   const inks = {role:["purple","purple"], model:["cyan","cyan"], muted:["mute","mute"],
-    success:["ok","green"], warning:["warn","amber"], reference:["link","link"], error:["bad","red"]};
+    success:["ok","green"], need:["need","need"], text:["fg","foreground"], reference:["link","link"], error:["bad","red"]};
   for(const [token,role] of Object.entries(design.syntax)){
     const [rustInk,swiftInk]=inks[role];
     const selectors=[...css.matchAll(/([^{}]+)\{color:var\(--(\w+)\)/g)];
@@ -120,6 +120,30 @@ export function checkAdapters(read = source) {
     assert(gp.split("\n").some(line=>line.includes(quoted)&&line.includes("=> hsla(p."+rustInk+")")),"GPUI "+token+" expects "+role);
     assert(swift.split("\n").some(line=>line.includes(quoted)&&line.includes(": colors."+swiftInk)),"Swift "+token+" expects "+role);
   }
+  const amber = {
+    [desktop]: {"ui/queue.rs":1, "ui/shell.rs":4, "ui/sheets/issue.rs":1, "ui/style.rs":2, "model/menubar.rs":1},
+    [web]: {"web/asks.rs":2, "web/mod.rs":3, "web/queue.rs":1},
+    [apple]: {"AskViews.swift":2, "Components.swift":1, "IssueDetailSheet.swift":1, "Presentation.swift":2, "RootView.swift":2},
+  };
+  for (const [dir, allowed] of Object.entries(amber)) {
+    const used={};
+    for (const name of readdirSync(dir,{recursive:true})) {
+      if (!/\.(rs|swift)$/.test(name) || /tests?[/.]/.test(name)) continue;
+      const count=read(dir+name).match(/Tone::Need\b|"need"|(?<!case )\.need\b/g)?.length;
+      if (count) used[name]=count;
+    }
+    assert.deepEqual(used,allowed,dir+" must use amber only for what needs you");
+  }
+  assert.deepEqual([...css.matchAll(/([^{}\n]+)\{[^{}]*var\(--need\)/g)].map(rule=>rule[1]),[".need"],"CSS must use amber only for what needs you");
+  assert.match(browser,/bar\.scrolled\(/,"Web tab bar must use the shared rule");
+  assert.match(gp,/self\.tab_bar\.scrolled\(/,"GPUI tab bar must use the shared rule");
+  assert.match(swift,/\.tabBarMinimizeBehavior\(\.onScrollDown\)/,"Swift tab bar must shrink");
+  for (const name of ["QueueLinks","QueueView","LanesView","EventsView"]) {
+    assert.match(read(apple+name+".swift"),/\.softCard\(look\)/,name+" rows must sit in soft cards");
+  }
+  const queue=read(apple+"QueueLinks.swift");
+  assert.match(queue,/ForEach\(QueueCard\.group\([^)]*\)\) \{[\s\S]*?ForEach\(card\.rows\) \{ row\(\$0, last: \$0\.id == /,"Swift Queue rows must keep the ID of their issue");
+  assert.doesNotMatch(queue,/id: \\\.(?:self|lowerBound|offset|0)\b(?!\) \{ row in\s*PullAction)/,"Swift Queue rows must keep the ID of their issue");
   for(const [dir,code] of [[web,browser],[desktop,gp],[apple,swift]]) {
     assert.doesNotMatch(code,/(?:\.child\(|\.navigationTitle\(|<h1>\s*)"drover"|class="(?:wordmark|brand|app-logo)"/i,dir+" repeats the launcher in the app");
   }

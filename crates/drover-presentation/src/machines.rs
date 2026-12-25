@@ -112,7 +112,7 @@ fn slots(label: &str, (active, max): (usize, usize)) -> Option<SlotCount> {
     (active > 0 || max > 0).then(|| SlotCount {
         label: format!("{label} {active}/{max}"),
         tone: if max > 0 && active >= max {
-            Tone::Warn
+            Tone::Accent
         } else {
             Tone::Muted
         },

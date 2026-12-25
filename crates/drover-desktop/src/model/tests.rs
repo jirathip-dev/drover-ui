@@ -218,14 +218,14 @@ fn quota_and_account_helpers() {
     assert_eq!(window_left_pct(&win), 60);
     assert_eq!(pace_left_pct(&win, now), Some(50));
     assert_eq!(fmt_reset_in(win.resets_at, now).as_deref(), Some("resets in 2h 30m"));
-    assert_eq!(quota_tone(100), Tone::Ok);
-    assert_eq!(quota_tone(60), Tone::Ok);
-    assert_eq!(quota_tone(50), Tone::Ok);
-    assert_eq!(quota_tone(49), Tone::Warn);
-    assert_eq!(quota_tone(40), Tone::Warn);
-    assert_eq!(quota_tone(35), Tone::Warn);
-    assert_eq!(quota_tone(20), Tone::Warn);
-    assert_eq!(quota_tone(15), Tone::Warn);
+    assert_eq!(quota_tone(100), Tone::Muted);
+    assert_eq!(quota_tone(60), Tone::Muted);
+    assert_eq!(quota_tone(50), Tone::Muted);
+    assert_eq!(quota_tone(49), Tone::Muted);
+    assert_eq!(quota_tone(40), Tone::Muted);
+    assert_eq!(quota_tone(35), Tone::Muted);
+    assert_eq!(quota_tone(20), Tone::Muted);
+    assert_eq!(quota_tone(15), Tone::Muted);
     assert_eq!(quota_tone(14), Tone::Bad);
     assert_eq!(quota_tone(10), Tone::Bad);
     assert_eq!(quota_tone(0), Tone::Bad);
@@ -1929,8 +1929,8 @@ fn effective_job_status_uses_finished_lane_exit_code_and_custom_kind_tag() {
 
     assert_eq!(job_tone_tag(&base_job), Some(("backup".to_owned(), Tone::Muted)));
     for (kind, want) in [
-        ("ratchet", Some(("ratchet".to_owned(), Tone::Purple))),
-        ("builtin", Some(("built-in".to_owned(), Tone::Cyan))),
+        ("ratchet", Some(("ratchet".to_owned(), Tone::Accent))),
+        ("builtin", Some(("built-in".to_owned(), Tone::Accent))),
         ("agent", None),
         ("scheduled", None),
         ("", None),
@@ -3399,7 +3399,7 @@ fn job_run_409_conflict_retains_lock_until_hold_timeout_expires() {
         assert!(ui.begin_job_run("drover-ui", "perf"));
         backend.run_job("drover-ui".to_owned(), "perf".to_owned());
         let (tone, keep_running, hold_id) = wait_for_job_run_finished(&mut rx, &mut ui).await;
-        assert_eq!((tone, keep_running), (Tone::Warn, true));
+        assert_eq!((tone, keep_running), (Tone::Muted, true));
         let expected_hold = hold_id.expect("409 hold_id");
 
         tokio::time::timeout(Duration::from_secs(15), async {
@@ -5029,7 +5029,7 @@ fn new_issue_validates_repo_across_reconnect() {
     }
     assert!(!ui.can_submit_new_issue(new_issue_form(&ui)));
     assert!(ui.begin_new_issue_submit().is_none());
-    assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Warn));
+    assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Bad));
 
     ui.apply_board_update(board_with_repos(&["beta"]));
     assert_eq!(new_issue_form(&ui).repo, "beta");
@@ -5039,7 +5039,7 @@ fn new_issue_validates_repo_across_reconnect() {
     assert!(!ui.can_submit_new_issue(new_issue_form(&ui)));
     ui.toast.dismiss();
     assert!(ui.begin_new_issue_submit().is_none());
-    assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Warn));
+    assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Bad));
 
     ui.select_repo("alpha");
     assert_eq!(ui.default_repo().as_deref(), Some("beta"));

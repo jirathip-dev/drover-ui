@@ -40,9 +40,11 @@ mod tests {
     fn apple_timeouts_match_the_shared_ones_for_every_tone() {
         for tone in [
             Tone::Ok,
-            Tone::Warn,
+            Tone::Need,
             Tone::Bad,
             Tone::Accent,
+            Tone::Blue,
+            Tone::Pink,
             Tone::Purple,
             Tone::Cyan,
             Tone::Muted,

@@ -1,6 +1,50 @@
 import DroverFFI
 import SwiftUI
 
+/// One line of the queue. Its ID follows the issue, not the position, so an open dialog stays with its own row.
+enum QueueLine: Identifiable {
+    case section(String, UInt64)
+    case epic(String, UInt64, folded: Bool, id: String)
+    case bundle(FfiBundle, UInt64)
+    case issue(FfiQueueEntry, bundled: Bool)
+    var key: String {
+        if case let .issue(entry, _) = self { entry.id } else { "" }
+    }
+    var id: String {
+        switch self {
+        case .section(let name, _): "section-" + name
+        case .epic(_, _, _, let id): "epic-" + id
+        case .bundle(let bundle, _): "bundle-" + bundle.key
+        case .issue(let entry, _): entry.id
+        }
+    }
+}
+
+/// A section title, or the card with every line of that section.
+struct QueueCard: Identifiable {
+    struct Row: Identifiable {
+        let line: QueueLine
+        let rail: FfiRailRow
+        var id: String { line.id }
+    }
+    let id: String
+    let titled: Bool
+    var rows: [Row]
+
+    static func group(_ lines: [QueueLine], _ rails: [FfiRailRow]) -> [QueueCard] {
+        zip(lines, rails).reduce(into: []) { cards, item in
+            let row = Row(line: item.0, rail: item.1)
+            if case .section = row.line {
+                cards.append(QueueCard(id: row.id, titled: true, rows: [row]))
+            } else if let last = cards.indices.last, !cards[last].titled {
+                cards[last].rows.append(row)
+            } else {
+                cards.append(QueueCard(id: "card-" + (cards.last?.id ?? ""), titled: false, rows: [row]))
+            }
+        }
+    }
+}
+
 struct QueueRows: View {
     @Environment(\.look) private var look
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -11,25 +55,7 @@ struct QueueRows: View {
     @State private var focus: String?
     @State private var folded: Set<String> = []
 
-    private enum Line {
-        case section(String, UInt64)
-        case epic(String, UInt64, folded: Bool, id: String)
-        case bundle(FfiBundle, UInt64)
-        case issue(FfiQueueEntry, bundled: Bool)
-        var key: String {
-            if case let .issue(entry, _) = self { entry.id } else { "" }
-        }
-        var id: String {
-            switch self {
-            case .section(let name, _): "section-" + name
-            case .epic(_, _, _, let id): id
-            case .bundle(let bundle, _): "bundle-" + bundle.key
-            case .issue(let entry, _): entry.id
-            }
-        }
-    }
-
-    private var lines: [Line] {
+    private var lines: [QueueLine] {
         let labels = groupEpics ? model.epicNames : [:]
         let rows = Dictionary((model.snapshot.presentation?.entries ?? []).map { ("\($0.repo)#\($0.issue)", $0) }) { first, _ in first }
         let active = entries.filter { rows[$0.id]?.inProgress == true }
@@ -60,38 +86,49 @@ struct QueueRows: View {
         let rails = queueRails(keys: keys, edges: graph ? model.snapshot.presentation?.graph ?? [] : [],
                                focus: focus, compact: sizeClass == .compact)
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(zip(rows, rails)), id: \.0.id) { line, rail in
-                content(line)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.trailing, CGFloat(rail.width))
-                    .background(rail.focused ? look.palette.link.opacity(0.09) : Color.clear)
-                    .overlay(alignment: .trailing) {
-                        if rail.width > 0 {
-                            DependencyRail(rail: rail, key: line.key) { focus = rail.focused ? nil : line.key }
-                        }
-                    }
+            ForEach(QueueCard.group(rows, rails)) { card in
+                if card.titled {
+                    ForEach(card.rows) { row($0, last: true) }.padding(.horizontal, 14)
+                } else {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(card.rows) { row($0, last: $0.id == card.rows.last?.id) }
+                    }.softCard(look)
+                }
             }
         }
         .onChange(of: keys) { focus = nil }
         .onChange(of: graph) { focus = nil }
     }
 
-    @ViewBuilder private func content(_ line: Line) -> some View {
+    private func row(_ row: QueueCard.Row, last: Bool) -> some View {
+        let (line, rail) = (row.line, row.rail)
+        return content(line, last: last)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.trailing, CGFloat(rail.width))
+            .background(rail.focused ? look.palette.link.opacity(0.09) : Color.clear)
+            .overlay(alignment: .trailing) {
+                if rail.width > 0 {
+                    DependencyRail(rail: rail, key: line.key) { focus = rail.focused ? nil : line.key }
+                }
+            }
+    }
+
+    @ViewBuilder private func content(_ line: QueueLine, last: Bool) -> some View {
         switch line {
         case .section(let name, let count):
             Text("\(name) · \(count)").font(.subheadline.weight(.medium))
-                .foregroundStyle(look.palette.mute).padding(.vertical, Metrics.inline).accessibilityAddTraits(.isHeader)
+                .foregroundStyle(look.palette.mute).padding(.top, 14).padding(.bottom, Metrics.inline).accessibilityAddTraits(.isHeader)
         case .epic(let slug, let count, let closed, _):
             Button {
                 if !folded.insert(slug).inserted { folded.remove(slug) }
             } label: {
                 Label("\(slug) · \(model.epicProgressLabel(slug, visible: Int(count)))", systemImage: closed ? "chevron.right" : "chevron.down")
-                    .font(.subheadline.weight(.medium)).foregroundStyle(look.palette.purple).frame(minHeight: 44)
+                    .font(.subheadline.weight(.medium)).foregroundStyle(look.palette.mute).frame(minHeight: 44)
             }
         case .bundle(let bundle, let shown):
             BundleHeading(model: model, bundle: bundle, shown: shown).padding(.top, Metrics.inline)
         case .issue(let entry, let bundled):
-            QueueRowCard(entry: entry, model: model)
+            QueueRowCard(entry: entry, model: model, last: last)
                 .padding(.leading, bundled ? Metrics.row : 0)
                 .overlay(alignment: .leading) {
                     if bundled { look.palette.line.frame(width: 2).accessibilityHidden(true) }
@@ -152,8 +189,8 @@ private struct DependencyRail: View {
             }
             if rail.node {
                 let dot = Path(ellipseIn: CGRect(x: 3, y: y - 4, width: 8, height: 8))
-                context.fill(dot, with: .color(rail.focused ? palette.link : rail.blocked ? palette.background : palette.mute))
-                if rail.blocked { context.stroke(dot, with: .color(palette.amber), lineWidth: 1.6) }
+                context.fill(dot, with: .color(rail.focused ? palette.link : rail.blocked ? palette.raised : palette.mute))
+                if rail.blocked { context.stroke(dot, with: .color(palette.mute), lineWidth: 1.6) }
             }
         }
         .frame(width: CGFloat(rail.width))
@@ -184,9 +221,11 @@ struct QueuePulls: View {
     var body: some View {
         if !rows.isEmpty {
             DisclosureGroup(isExpanded: $expanded) {
-                ForEach(rows, id: \.self) { row in
-                    PullAction(model: model, pr: row)
-                }
+                VStack(spacing: 0) {
+                    ForEach(rows, id: \.self) { row in
+                        PullAction(model: model, pr: row, last: row == rows.last)
+                    }
+                }.softCard(look).padding(.top, Metrics.inline)
             } label: {
                 Label("Untracked & draft PRs · \(rows.count)", systemImage: FfiIcon.pull.symbol)
                     .font(.subheadline.weight(.medium)).foregroundStyle(look.palette.mute)
@@ -199,6 +238,7 @@ private struct PullAction: View {
     @Environment(\.look) private var look
     let model: BoardModel
     let pr: FfiPullRow
+    let last: Bool
     @State private var linking = false
     @State private var ready = false
 
@@ -211,7 +251,7 @@ private struct PullAction: View {
                     Link(ref, destination: url).foregroundStyle(look.palette.link)
                 } else { Text(ref) }
                 Text(pr.tracked ? "In queue" : "Untracked")
-                if pr.draft { Text("Draft").foregroundStyle(look.palette.amber) }
+                if pr.draft { Text("Draft") }
                 if !pr.branch.isEmpty { Text(pr.branch).font(.system(.caption, design: .monospaced)) }
             }.font(.footnote).foregroundStyle(look.palette.mute)
             if let hold = pr.hold { Text(hold).font(.footnote).foregroundStyle(look.palette.mute) }
@@ -234,6 +274,6 @@ private struct PullAction: View {
             }.font(.subheadline).tint(look.palette.link)
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, Metrics.row)
-        .overlay(alignment: .bottom) { RowRule() }
+        .overlay(alignment: .bottom) { if !last { RowRule() } }
     }
 }

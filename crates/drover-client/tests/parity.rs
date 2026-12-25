@@ -54,7 +54,7 @@ fn cross_client_lane_states() -> Result<(), Box<dyn Error>> {
     );
     for (field, tone) in [
         ("PR #14", Tone::Accent),
-        ("fix", Tone::Ok),
+        ("fix", Tone::Pink),
         ("gpt-6", Tone::Muted),
         ("codex/test", Tone::Muted),
         ("42% CPU", Tone::Muted),

@@ -244,7 +244,7 @@ impl Span {
         let tone = match column % 4 {
             0 => Tone::Cyan,
             1 => Tone::Purple,
-            2 => Tone::Warn,
+            2 => Tone::Blue,
             _ => Tone::Accent,
         };
         let focused = focus.filter(|i| self.connects(*i));

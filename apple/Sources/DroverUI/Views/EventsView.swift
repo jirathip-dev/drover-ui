@@ -34,13 +34,16 @@ internal struct EventsView: View {
 
                 if !events.isEmpty {
                     let early = events[max(0, events.count - 10)].seq
-                    ForEach(events) { ev in
-                        EventRowCard(event: ev, nowSecs: model.referenceNow) {
-                            model.selectedEvent = ev
+                    LazyVStack(spacing: 0) {
+                        ForEach(events) { ev in
+                            EventRowCard(event: ev, nowSecs: model.referenceNow, last: ev.id == events.last?.id) {
+                                model.selectedEvent = ev
+                            }
+                            .onAppear { if ev.seq == early { fill(nearEnd: true) } }
                         }
-                        .padding(.horizontal, 16)
-                        .onAppear { if ev.seq == early { fill(nearEnd: true) } }
                     }
+                    .softCard(look)
+                    .padding(.horizontal, 16)
                 } else if model.eventsPending {
                     ProgressView("Loading older events…")
                         .frame(maxWidth: .infinity)
@@ -62,6 +65,7 @@ internal struct EventsView: View {
             }
             .padding(.bottom, 28)
         }
+        .scrollEdgeEffectStyle(.soft, for: .all)
         .background(Backdrop())
         .refreshable { await model.refresh() }
         .onChange(
@@ -113,8 +117,9 @@ internal struct EventsView: View {
                     kindChip(kind, label: kind.replacingOccurrences(of: "-", with: " ").capitalized)
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 16).padding(.vertical, 6)
         }
+        .scrollClipDisabled()
     }
 
     private func kindChip(_ kind: String?, label: String) -> some View {
@@ -124,9 +129,12 @@ internal struct EventsView: View {
         }
         .font(.system(size: 11, weight: selected ? .bold : .medium))
         .foregroundStyle(selected ? look.palette.background : look.palette.mute)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .background(selected ? look.palette.lead : look.cardFill, in: RoundedRectangle(cornerRadius: look.radius(10)))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background {
+            if selected { RoundedRectangle(cornerRadius: CGFloat(look.soft.controlRadius)).fill(look.palette.lead) }
+            else { Color.clear.lifted(look, radius: look.soft.controlRadius) }
+        }
         .buttonStyle(.plain)
     }
 }
@@ -135,6 +143,7 @@ internal struct EventRowCard: View {
     @Environment(\.look) private var look
     let event: FfiEventRecord
     let nowSecs: Int64
+    var last = false
     let onTap: () -> Void
 
     private var parsed: ParsedEventData { ParsedEventData.parse(event.dataJson) }
@@ -165,8 +174,8 @@ internal struct EventRowCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .multilineTextAlignment(.leading)
-            .padding(.vertical, 6).padding(.bottom, 6)
-            .overlay(alignment: .bottom) { RowRule() }
+            .padding(.vertical, 10)
+            .overlay(alignment: .bottom) { if !last { RowRule() } }
             .contentShape(Rectangle())
         }.buttonStyle(.plain)
     }

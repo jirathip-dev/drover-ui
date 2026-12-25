@@ -49,12 +49,9 @@ public enum Formatting {
         return fraction
     }
 
-    /// Semantic tone for remaining quota percentage (`>= 35%` good, `15-34%` warn, `< 15%` bad).
+    /// Remaining quota is grey, and red once it runs low.
     public static func quotaTone(leftPct: UInt32?) -> Tone {
-        guard let left = leftPct else { return .neutral }
-        if left >= 35 { return .good }
-        if left >= 15 { return .warn }
-        return .bad
+        leftPct.map { Tone(DroverFFI.quotaTone(leftPct: $0)) } ?? .neutral
     }
 
     /// Formats RSS bytes cleanly (`412 MB`, `1.8 GB`).
@@ -146,7 +143,7 @@ public enum Formatting {
                 || token == "success" || token == "succeeded" || token == "clean" || token == "green"
         }
         if isGood { return .good }
-        return .warn
+        return .neutral
     }
 }
 

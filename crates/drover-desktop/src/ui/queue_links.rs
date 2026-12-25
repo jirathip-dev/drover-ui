@@ -48,7 +48,7 @@ impl Ui<'_> {
         }
         let fill = match (selected, blocked) {
             (true, _) => p.link,
-            (_, true) => p.bg,
+            (_, true) => p.raised,
             _ => p.mute,
         };
         let dot = div()
@@ -56,7 +56,7 @@ impl Ui<'_> {
             .rounded_full()
             .size(px(8.))
             .bg(hsla(fill))
-            .when(blocked, |r| r.border_2().border_color(hsla(p.warn)));
+            .when(blocked, |r| r.border_2().border_color(hsla(p.mute)));
         gutter
             .id(format!("rail-{key}"))
             .flex()
@@ -87,7 +87,7 @@ impl Ui<'_> {
             app.ui.pulls_open ^= true;
             app.ui.cancel_pull_confirm();
         });
-        let shown = rows.iter().filter(|_| open).map(|pr| self.pull(pr));
+        let shown = self.soft(rows.iter().filter(|_| open).map(|pr| self.pull(pr)));
         Some(col(0.).child(heading).children(shown))
     }
 
@@ -103,7 +103,7 @@ impl Ui<'_> {
         let info = wrap_row(8.0)
             .child(title)
             .child(self.muted(if pr.tracked { "In queue" } else { "Untracked" }, 12.))
-            .children(pr.draft.then(|| self.toned("Draft", 12., Tone::Warn)))
+            .children(pr.draft.then(|| self.toned("Draft", 12., Tone::Muted)))
             .child(self.mono(pr.branch.clone()))
             .children(pr.hold.clone().map(|hold| self.muted(hold, 12.)))
             .children(link.map(|n| self.link(&id, pr, n, busy)))

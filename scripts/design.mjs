@@ -4,12 +4,20 @@ import { strict as assert } from "node:assert";
 export const design = JSON.parse(readFileSync("design/ui.json", "utf8"));
 export const modes = ["light","dark"];
 
+const kebab = name => name.replace(/[A-Z]/g, letter => "-"+letter.toLowerCase());
+const px = value => value ? value+"px" : "0";
+function layer({inset,y,blur,spread,color,opacity}) {
+  const [r,g,b] = color.match(/../g).map(part => parseInt(part,16));
+  return (inset?"inset ":"")+["0",px(y),px(blur),px(spread)].join(" ")+" rgb("+r+" "+g+" "+b+"/"+opacity/1000+")";
+}
 function tokens(mode) {
-  const colors = Object.entries(design[mode]).map(([name,value]) => "  --"+name+": #"+value+";").join("\n");
-  return "{\n  color-scheme: "+mode+";\n"+colors+"\n}";
+  const colors = Object.entries(design[mode]).map(([name,value]) => "  --"+kebab(name)+": #"+value+";");
+  const shadows = Object.entries(design.shadows[mode]).map(([name,layers]) => "  --"+name+"-shadow: "+layers.map(layer).join(",")+";");
+  return "{\n  color-scheme: "+mode+";\n"+[...colors,...shadows].join("\n")+"\n}";
 }
 const sizes = [
   ...Object.entries(design.space).map(([name,value]) => "--"+name+"-gap:"+value+"px"),
+  ...Object.entries(design.radius).map(([name,value]) => "--"+name+"-radius:"+value+"px"),
   "--bar-cycle:"+design.activity.cycleMs+"ms",
 ].join(";");
 export const css = [
@@ -28,8 +36,8 @@ export function syncStyles(path) {
 }
 syncStyles("dist/board.css");
 
-const rust = {bg:'background',card:'surface',edge:'edge',line:'line',fg:'text',mute:'muted',accent:'text',link:'reference',ok:'success',warn:'warning',bad:'error',purple:'role',cyan:'model'};
-const swift = {bg:'background',card:'surface',edge:'edge',line:'line',fg:'text',mute:'muted',lead:'text',link:'reference',g:'success',a:'warning',r:'error',p:'role',c:'model'};
+const rust = {bg:'background',card:'surface',raised:'raised',raised_end:'raisedEnd',edge:'edge',line:'line',fg:'text',mute:'muted',accent:'text',link:'reference',ok:'success',need:'need',bad:'error',blue:'build',pink:'fix',purple:'role',cyan:'model'};
+const swift = {bg:'background',card:'surface',raised:'raised',raisedEnd:'raisedEnd',edge:'edge',line:'line',fg:'text',mute:'muted',lead:'text',link:'reference',g:'success',a:'need',r:'error',b:'build',f:'fix',p:'role',c:'model'};
 function native(path, pattern, roles) {
   const before=readFileSync(path,'utf8');
   const matched=new Set();

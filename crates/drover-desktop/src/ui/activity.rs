@@ -293,7 +293,7 @@ impl Ui<'_> {
                 let header = between(6.)
                     .child(self.muted(block.label.clone(), 12.))
                     .child(self.copy(format!("copy-{idx}"), &block.text()));
-                section = section.bg(hsla(self.p.card)).rounded(px(9.)).p(px(10.)).child(header);
+                section = section.bg(hsla(self.p.card)).rounded(px(14.)).p(px(10.)).child(header);
             }
             "prompt" | "tool" => {
                 let (label, can_fold, long) = self.command_label(block);
@@ -377,7 +377,7 @@ impl Ui<'_> {
 
     pub(super) fn diff(self, diff: &LoadedDiff, repo: &str, number: u64) -> Div {
         let summary = diff.patch.summary;
-        let notice = summary.notice().map(|text| self.toned(text, 12., Tone::Warn));
+        let notice = summary.notice().map(|text| self.muted(text, 12.));
         let full = notice.as_ref().and_then(|_| self.s.full_diff_url(repo, number));
         let full = full.map(|url| {
             self.btn("full-diff", "Open full diff", Tone::Accent, move |_, cx| {
@@ -392,8 +392,8 @@ impl Ui<'_> {
         let lines = diff.patch.block.lines.iter();
         col(2.)
             .bg(hsla(self.p.card))
-            .rounded(px(8.))
-            .p(px(10.))
+            .rounded(px(14.))
+            .p(px(12.))
             .text_size(px(12.))
             .child(between(8.).child(heading).child(self.copy("copy-diff", &diff.raw)))
             .children(lines.map(|line| styled_line(0, line, "diff", self.p).font_family("Menlo")))
@@ -521,7 +521,7 @@ fn ink(key: &str, p: &Palette, base: Hsla) -> Hsla {
         "type" => hsla(p.cyan),
         "comment" => hsla(p.mute),
         "string" => hsla(p.ok),
-        "number" => hsla(p.warn),
+        "number" => hsla(p.fg),
         "macro" | "link" | "inline" => hsla(p.link),
         _ => base,
     }

@@ -5,6 +5,7 @@ pub mod fleet;
 pub mod forge;
 pub mod gates;
 mod highlight;
+pub mod look;
 pub mod machines;
 pub mod ops;
 pub mod rails;
@@ -17,13 +18,15 @@ pub mod work;
 use drover_protocol::{AccountInfo, AccountSummary, AskRecord, UsageWindow};
 use serde_json::Value;
 
-/// Tone used to color status indicators, quota bars, and badges.
+/// What a color means. `Need` is amber and only ever says that something needs the owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Ok,
-    Warn,
+    Need,
     Bad,
     Accent,
+    Blue,
+    Pink,
     Purple,
     Cyan,
     Muted,
@@ -168,16 +171,10 @@ pub fn pace_left_pct(win: &UsageWindow, now_sec: i64) -> Option<u32> {
     u32::try_from(left * 100 / span_secs).ok()
 }
 
-/// Color tone for remaining quota percentage (`>= 50` green, `15..50` amber, `< 15` red), matching Web `quotaTone`.
+/// Remaining quota is grey, and red once less than 15 percent is left.
 #[must_use]
 pub const fn quota_tone(left_pct: u32) -> Tone {
-    if left_pct >= 50 {
-        Tone::Ok
-    } else if left_pct >= 15 {
-        Tone::Warn
-    } else {
-        Tone::Bad
-    }
+    if left_pct >= 15 { Tone::Muted } else { Tone::Bad }
 }
 
 /// Short display prefix for a Shed provider name.

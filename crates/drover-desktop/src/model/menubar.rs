@@ -219,7 +219,7 @@ impl Popover {
             .filter(|q| fleet::active_check(snapshot, q, true))
             .count();
         let disk = match disk_reading(&snapshot.events) {
-            DiskReading::Low { free_bytes, .. } => (fmt_gb(free_bytes), Tone::Warn),
+            DiskReading::Low { free_bytes, .. } => (fmt_gb(free_bytes), Tone::Bad),
             DiskReading::Healthy => ("OK".to_owned(), Tone::Ok),
             DiskReading::Unknown => ("—".to_owned(), Tone::Muted),
         };
@@ -228,8 +228,8 @@ impl Popover {
             alerts: health_alerts(board, fresh),
             stats: vec![
                 Stat::count("Active lanes", lanes.len(), Tone::Ok),
-                Stat::count("Checking", checking, Tone::Purple),
-                Stat::count("Open asks", asks.len(), Tone::Warn),
+                Stat::count("Checking", checking, Tone::Cyan),
+                Stat::count("Open asks", asks.len(), Tone::Need),
                 Stat {
                     label: "Free disk".to_owned(),
                     value: disk.0,
@@ -295,8 +295,8 @@ fn count(n: usize) -> f32 {
 fn connection_status(board: &BoardState) -> (String, Tone) {
     let (label, tone) = match board.connection {
         ConnectionState::Live => ("Live", Tone::Ok),
-        ConnectionState::Connecting => ("Connecting", Tone::Warn),
-        ConnectionState::Reconnecting => ("Reconnecting", Tone::Warn),
+        ConnectionState::Connecting => ("Connecting", Tone::Muted),
+        ConnectionState::Reconnecting => ("Reconnecting", Tone::Muted),
         ConnectionState::Offline | ConnectionState::Disconnected if board.snapshot.fetched_at > 0 => {
             ("Offline, last known state", Tone::Bad)
         }

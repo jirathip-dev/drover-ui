@@ -168,7 +168,7 @@ internal struct IssueDetailSheet: View {
                     .foregroundStyle(look.palette.cyan).font(.subheadline.weight(.medium))
             }
             if model.openAsks.contains(where: { $0.repo == entry.repo && $0.issue == entry.issue }) {
-                Button("Needs you", systemImage: FfiIcon.alert.symbol) { requests = true }.foregroundStyle(look.palette.amber)
+                Button("Needs you", systemImage: FfiIcon.alert.symbol) { requests = true }.foregroundStyle(look.palette.need)
             }
         }
     }
@@ -176,7 +176,7 @@ internal struct IssueDetailSheet: View {
     private var technical: some View {
         VStack(alignment: .leading, spacing: Metrics.inline) {
             FieldLine {
-                if liveEntry.isSpike { Text("Spike").foregroundStyle(look.palette.purple) }
+                if liveEntry.isSpike { Text("Spike").foregroundStyle(look.palette.link) }
                 if liveEntry.round > 0 {
                     let cap = model.maxRounds(for: liveEntry.repo)
                     Text(cap > 0 ? "Round \(liveEntry.round)/\(cap)" : "Round \(liveEntry.round)")
@@ -230,7 +230,7 @@ internal struct IssueDetailSheet: View {
                 actionButton(
                     liveEntry.stage == .parked ? "Unpark" : "Park",
                     icon: liveEntry.stage == .parked ? "play.fill" : "pause.fill",
-                    tone: .warn
+                    tone: .accent
                 ) {
                     Task { await model.togglePark(liveEntry) }
                 }
@@ -239,7 +239,7 @@ internal struct IssueDetailSheet: View {
 
             HStack(spacing: 8) {
                 if let lane = liveEntry.lane, !lane.isEmpty {
-                    actionButton("Lane Logs", icon: "terminal", tone: .cyan) {
+                    actionButton("Lane Logs", icon: "terminal", tone: .accent) {
                         self.lane = model.snapshot.lanes.first { $0.name == lane }
                     }
                 }
@@ -272,7 +272,7 @@ internal struct IssueDetailSheet: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(look.palette.mute)
             if edited && original != liveEntry.blockedBy {
-                Button("Prerequisites changed. Load latest") { loadBlockers() }.foregroundStyle(look.palette.amber)
+                Button("Prerequisites changed. Load latest") { loadBlockers() }.foregroundStyle(look.palette.red)
             }
             HStack(spacing: 8) {
                 TextField("e.g. #49, #50 (empty to clear)", text: $blockersText)
@@ -287,7 +287,7 @@ internal struct IssueDetailSheet: View {
                     let parsed = Formatting.parseBlockers(blockersText, excluding: liveEntry.issue)
                     guard active && original == liveEntry.blockedBy else { return }
                     guard blockersText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !parsed.isEmpty else {
-                        model.showToast("Enter valid issue numbers or clear the field", tone: .warn)
+                        model.showToast("Enter valid issue numbers or clear the field", tone: .bad)
                         return
                     }
                     Task {

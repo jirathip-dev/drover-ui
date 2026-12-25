@@ -1973,14 +1973,14 @@ private func makeDoneWindowState(doneHours: UInt64, doneIssues: [UInt64], revisi
     let refreshesBefore409 = service.refreshCount
     service.setRunJobOverride(.failure(.Http(status: 409, message: "already running")))
     await model.runJob(ratchetJob)
-    #expect(model.toast?.tone == .warn)
+    #expect(model.toast?.tone == .neutral)
     #expect(model.toast?.text.contains("already running") == true)
     #expect(service.refreshCount == refreshesBefore409 + 1)
 
     // HTTP 404 / 501 unsupported -> warning toast without noisy error.
     service.setRunJobOverride(.failure(.Http(status: 404, message: "not found")))
     await model.runJob(ratchetJob)
-    #expect(model.toast?.tone == .warn)
+    #expect(model.toast?.tone == .bad)
     #expect(model.toast?.text.contains("not available") == true)
 
     // Explicit `{"ok":false}` body -> bad toast.

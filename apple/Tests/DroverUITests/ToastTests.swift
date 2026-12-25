@@ -87,7 +87,7 @@ private struct ToastBench {
     }
 }
 
-@Test(arguments: [(Tone.neutral, 4_000), (.good, 4_000), (.accent, 4_000), (.warn, 7_000), (.bad, 7_000)])
+@Test(arguments: [(Tone.neutral, 4_000), (.good, 4_000), (.accent, 4_000), (.need, 7_000), (.bad, 7_000)])
 @MainActor func aToastDismissesItselfAfterTheTimeoutForItsTone(tone: Tone, millis: Int) async {
     let bench = ToastBench()
     await bench.show("Saved", tone)

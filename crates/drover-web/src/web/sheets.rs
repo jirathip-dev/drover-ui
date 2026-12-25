@@ -1,7 +1,7 @@
 use super::{
     App, BTreeMap, BoardSnapshot, ForgeItem, Icon, Sheet, alerts, api, asks, badge, captioned, clipboard, confirm,
     contains, empty, events, fleet, fmt, forge_url, html, icon, lanes, link, machines, model, opens, ops, pressed,
-    queue, rich, rows_or, save, section, spawn_local, toast, tone,
+    queue, rich, rows_or, save, section, soft, spawn_local, toast, tone,
 };
 use drover_client::{HostIssue, IssueCreateRequest, IssueStage, QueueAddRequest, QueueEntry};
 use drover_presentation::repos::RepoFilter;
@@ -193,7 +193,7 @@ fn backlog(a: App) -> AnyView {
                     view!{<div class="split"><div class="grow">{queue::issue_button(a,&name,n,&i.title,&i.labels)}</div>
                     <button disabled=move||a.request.get() on:click=move|_|enqueue(a,r.clone(),n,false,spike.get_untracked())>{move||if spike.get(){"Queue spike"}else{"Queue"}}</button></div>}.into_any()
                 }).collect();
-                rows_or(rows,"No matching unqueued issues")
+                rows_or(soft(rows).into_iter().collect(),"No matching unqueued issues")
             }),
         })}
     }.into_any()

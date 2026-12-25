@@ -37,8 +37,8 @@ const lightness=hex=>hex.match(/../g).map(v=>parseInt(v,16)/255)
   .reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0);
 for(const mode of modes){
   const palette=design[mode];
-  for(const role of ['text','muted','reference','role','model','success','warning','error']){
-    for(const base of ['background','surface','code']){
+  for(const role of ['text','muted','reference','build','fix','role','model','success','need','error']){
+    for(const base of ['background','surface','raised','raisedEnd','code']){
       test(mode+' '+role+' legible on '+base,()=>{
         const a=lightness(palette[role]),b=lightness(palette[base]);
         assert((Math.max(a,b)+.05)/(Math.min(a,b)+.05)>=4.5,role+' has insufficient contrast');
@@ -52,6 +52,14 @@ test('styles honor motion preferences, flexible columns and zoom',()=>{
   assert.doesNotMatch(html,/maximum-scale|user-scalable=no/);
   assert.deepEqual(design.space,{inline:8,row:12,sheet:16});
   assert.deepEqual(design.activity,{bars:3,cycleMs:900,staleSeconds:45});
+});
+test('stages use the approved colors',()=>{
+  const roles=['build','fix','role','model','success','need','background'];
+  const approved={
+    dark:['8ab8f2','ee9bc8','b9a6f7','6dd0c6','8fd09b','f0b45c','161616'],
+    light:['1f5fb0','a8357c','6846b8','0b6b6b','2b7040','94580d','f6f5f4'],
+  };
+  for(const mode of modes) assert.deepEqual(roles.map(role=>design[mode][role]),approved[mode],mode);
 });
 test('WASM entry point, service worker and icons have distinct roles',async()=>{
   const root=readdirSync('dist');
@@ -153,7 +161,17 @@ test("adapters reject appearance and behavioral drift",()=>{
     ["Views/QueueView.swift","ui?.aloneNote","ui?.waitReason",/must show bundles/],
     ["web/queue.rs","use ",'const NAME: &str = "Bundle of";\nuse ',/bundle text from the shared client/],
     ["ui/queue.rs","use ",'const NAME: &str = "in a batch";\nuse ',/bundle text from the shared client/],
-    ["ui/shell.rs","use ",'.child("drover")\nuse ',/repeats the launcher/]
+    ["ui/shell.rs","use ",'.child("drover")\nuse ',/repeats the launcher/],
+    ["dist/board.css",".need{color:var(--need)}",".need,.stale{color:var(--need)}",/amber only for what needs you/],
+    ["ui/shell.rs","use ","const LOW: Tone = Tone::Need;\nuse ",/amber only for what needs you/],
+    ["src/web/mod.rs","use ","const LOW: Tone = Tone::Need;\nuse ",/amber only for what needs you/],
+    ["Views/LimitsSheet.swift","import ","let low = Tone.need\nimport ",/amber only for what needs you/],
+    ["src/web/mod.rs","bar.scrolled(","local_bar(",/tab bar must use the shared rule/],
+    ["ui/mod.rs","self.tab_bar.scrolled(","local_bar(",/tab bar must use the shared rule/],
+    ["Views/RootView.swift",".tabBarMinimizeBehavior(.onScrollDown)","",/tab bar must shrink/],
+    ["Views/EventsView.swift",".softCard(look)","",/rows must sit in soft cards/],
+    ["Views/QueueLinks.swift","ForEach(card.rows) { row($0, last: $0.id ==","ForEach(card.rows.indices, id: \\.self) { row(card.rows[$0], last: $0 ==",/keep the ID of their issue/],
+    ["Views/QueueLinks.swift","ForEach(QueueCard.group(rows, rails))","ForEach(Array(QueueCard.group(rows, rails).enumerated()), id: \\.offset)",/keep the ID of their issue/]
   ];
   for(const [suffix,from,to,message] of cases){
     assert.throws(()=>checkAdapters(name=>{

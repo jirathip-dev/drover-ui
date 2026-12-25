@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Use neutral greys in Light and Dark on Web, desktop and Apple, and give each stage its own colour: building blue,
+  fixing pink, review purple, checking teal, merged green and failed red. Amber now only means something needs you.
+  Rows sit in soft rounded cards, and the tab bar floats and shrinks while you scroll down (#146).
 - Replace the logo with a slate horse on the iPhone, Mac, web and README, with a one-colour version in the menu bar. On
   iPhone and iPad, Settings has an app icon choice: Match iPhone (the default), Light or Dark. The Mac app on macOS 26
   and later and the browser tab icon follow the system, so they have no setting (#151).

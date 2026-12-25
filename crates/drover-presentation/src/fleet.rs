@@ -252,6 +252,15 @@ pub fn job_moving(s: &BoardSnapshot, active_lane: Option<&str>, fresh: bool) -> 
         .is_some_and(|lane| lane_row(s, lane, fresh).moving)
 }
 
+fn lane_tone(lane: &LaneInfo, q: Option<&QueueEntry>, group: LaneGroup, asked: bool) -> Tone {
+    if group != LaneGroup::Needs {
+        return board::lane_state_tone(&lane.state);
+    }
+    let waits =
+        asked || lane.state == "waiting-approval" || q.is_some_and(|entry| entry.stage == IssueStage::WaitingAsk);
+    if waits { Tone::Need } else { Tone::Muted }
+}
+
 #[must_use]
 pub fn lane_row(s: &BoardSnapshot, lane: &LaneInfo, fresh: bool) -> LaneRow {
     let target = lane.repo.as_deref().zip(lane.issue);
@@ -288,11 +297,7 @@ pub fn lane_row(s: &BoardSnapshot, lane: &LaneInfo, fresh: bool) -> LaneRow {
         } else {
             lane.state.replace('-', " ")
         },
-        tone: if needs {
-            Tone::Warn
-        } else {
-            board::lane_state_tone(&lane.state)
-        },
+        tone: lane_tone(lane, q, group, ask.is_some()),
         group,
         moving: fresh
             && phase.cycle_ms > 0
@@ -305,7 +310,7 @@ pub fn lane_row(s: &BoardSnapshot, lane: &LaneInfo, fresh: bool) -> LaneRow {
         reason,
         details: {
             let paused = lane.repo.as_deref().is_some_and(|r| repo_paused(s, r));
-            let mark = paused.then(|| LaneField::new(REPO_PAUSED.into(), Tone::Warn, None));
+            let mark = paused.then(|| LaneField::new(REPO_PAUSED.into(), Tone::Accent, None));
             mark.into_iter()
                 .chain(lane_details(lane, q, machines::lane_machine(s, lane)))
                 .collect()
@@ -477,6 +482,27 @@ pub fn edges(s: &BoardSnapshot, repo: &str) -> Vec<Edge> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_waiting_lane_is_amber_only_when_it_needs_the_owner() {
+        let lane = |state: &str| -> LaneInfo {
+            serde_json::from_value(serde_json::json!({"name": "a", "repo": "app", "issue": 1, "state": state})).unwrap()
+        };
+        let mut board = BoardSnapshot::default();
+        for (state, tone) in [
+            ("waiting-approval", Tone::Need),
+            ("blocked", Tone::Muted),
+            ("rate-limited", Tone::Muted),
+        ] {
+            assert_eq!(lane_row(&board, &lane(state), true).tone, tone, "{state}");
+        }
+        let ask = serde_json::json!({
+            "id": "q", "repo": "app", "issue": 1, "question": "Ship it?", "status": "open", "created_at": 1,
+        });
+        board.asks.push(serde_json::from_value(ask).unwrap());
+        assert_eq!(lane_row(&board, &lane("blocked"), true).tone, Tone::Need);
+    }
+
     #[test]
     fn identity_and_resources_are_visible_without_repeated_role() {
         let lane = LaneInfo {

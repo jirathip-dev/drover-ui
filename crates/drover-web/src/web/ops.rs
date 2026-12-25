@@ -1,6 +1,6 @@
 use super::{
     App, BoardSnapshot, ClientError, Duration, Icon, Sheet, Tone, activity, api, clipboard, confirm, contains, empty,
-    events, fleet, fmt, icon, icons, machines, queue, rich, rows_or, section, spawn_local, tone,
+    events, fleet, fmt, icon, icons, machines, queue, rich, rows_or, section, soft, spawn_local, tone,
 };
 use drover_client::{AccountInfo, JobInfo, OpsRepoRequest, StatusSnapshot};
 use drover_presentation::ops as jobs;
@@ -26,7 +26,7 @@ pub(super) fn spark(values: &[f64]) -> AnyView {
 }
 fn left(account: Option<&AccountInfo>) -> AnyView {
     if account.is_some_and(fmt::account_is_signed_out) {
-        return view! {<span class="warn">"Signed out"</span>}.into_any();
+        return view! {<span class="bad">"Signed out"</span>}.into_any();
     }
     let Some(n) = account.and_then(fmt::account_left_pct) else {
         return view! {<small>"—"</small>}.into_any();
@@ -65,7 +65,7 @@ fn account_row(account: &AccountInfo, active: bool, ts: i64) -> AnyView {
             let reset=fmt::fmt_reset_in(w.resets_at,ts);
             view!{<div class="window"><span>{w.label.clone()}</span>
                 <span class=tone(fmt::quota_tone(remaining))>{remaining}"% left"</span>
-                <meter min="0" max="100" value=remaining aria-label="Percent left"></meter>
+                <meter class=tone(fmt::quota_tone(remaining)) min="0" max="100" value=remaining aria-label="Percent left"></meter>
                 <small>{pace.map(|p|format!("{p}% of window left · "))}{reset.map(|v|format!("resets {v}"))}</small></div>}
         }).collect_view()}
     </article>}.into_any()
@@ -84,7 +84,7 @@ pub(super) fn limits(a: App, s: &BoardSnapshot) -> AnyView {
     {st.accounts.iter().map(|g|view!{
         <h3>{icon(icons::provider(&g.provider))}{g.provider.clone()}</h3>
         {(!g.rotation.is_empty()).then(||view!{<small>"Rotation · "{g.rotation.join(" → ")}</small>})}
-        {g.accounts.iter().map(|account|account_row(account,g.active.as_ref()==Some(&account.name),ts)).collect_view()}
+        {soft(g.accounts.iter().map(|account|account_row(account,g.active.as_ref()==Some(&account.name),ts)).collect())}
     }).collect_view()}
     {fmt::parse_host_health(st.host.as_ref(),st.backup.as_ref()).map(|h|view!{<h3>{h.name}</h3>
         {h.facts.into_iter().map(|(k,v)|view!{<div class="between"><span>{k}</span><code>{v}</code></div>}).collect_view()}
@@ -95,7 +95,7 @@ pub(super) fn limits(a: App, s: &BoardSnapshot) -> AnyView {
 pub(super) fn pause(a: App, repo: &str, paused: bool) -> AnyView {
     let name = repo.to_owned();
     let label = if paused { "Resume" } else { "Pause" };
-    view!{<button class=if paused{"good"}else{"warn"} on:click=move|_|{
+    view!{<button class:good=paused on:click=move|_|{
         let r=name.clone();
         if confirm(&format!("{label} scheduling for {r}?")){
             a.action(async move{api().set_repo_paused(&r,!paused,Some("ui")).await},if paused{"Resumed"}else{"Paused"},false);
@@ -119,21 +119,21 @@ pub(super) fn setup(a: App, s: &BoardSnapshot, query: &str) -> AnyView {
         "Setup data unavailable".to_owned()
     };
     view!{<p>{summary}</p>
-        {s.setup_error.clone().map(|msg|view!{<p role="alert" class="warn">{msg}</p>})}
+        {s.setup_error.clone().map(|msg|view!{<p role="alert">{msg}</p>})}
         {normalized.scanned_at.map(|ts|view!{<small>"Scanned "{fmt::fmt_age(ts,a.clock.get())}</small>})}
         {(normalized.total==0&&normalized.available).then(||empty("No setup gaps"))}
         {normalized.groups.into_iter().filter_map(|(name,ts,gaps)|{
             let matched=gaps.into_iter().filter(|v|contains(&format!("{name} {} {} {} {}",v.gap,v.fix,v.scope,v.feature),query)).collect::<Vec<_>>();
             if matched.is_empty(){return None}
             Some(view!{<h3>{name}" "{ts.map(|t|fmt::fmt_age(t,a.clock.get()))}</h3>
-            {matched.into_iter().map(|gap|{
+            {soft(matched.into_iter().map(|gap|{
                 let fix=gap.fix.clone();
-                view!{<article class="item"><strong class=if gap.required{"warn"}else{"muted"}>{gap.status}" · "{gap.feature}</strong>
+                view!{<article class="item"><strong class=if gap.required{"bad"}else{"muted"}>{gap.status}" · "{gap.feature}</strong>
                 <p>{gap.gap}</p><small>{gap.scope}</small>
                 {(!fix.is_empty()).then(||view!{<pre>{gap.fix}</pre><button on:click=move|_|clipboard(a,&fix)>{icon(Icon::Copy)}"Copy fix"</button>})}
                 {gap.linked_issue.map(|(repo,n)|queue::issue_button(a,&repo,n,"Linked issue",&[]))}
-                </article>}
-            }).collect_view()}})
+                </article>}.into_any()
+            }).collect())}})
         }).collect_view()}
     }.into_any()
 }
@@ -190,11 +190,11 @@ fn start_job(a: App, repo: String, name: String) {
         a.submitting.update(|n| *n = n.saturating_sub(1));
         let (message, tone, requested) = match result {
             Ok(_) => ("Job requested".to_owned(), Tone::Ok, true),
-            Err(ClientError::Http { status: 409, .. }) => ("Job already running".to_owned(), Tone::Warn, true),
+            Err(ClientError::Http { status: 409, .. }) => ("Job already running".to_owned(), Tone::Muted, true),
             Err(ClientError::Http {
                 status: 404 | 405 | 501,
                 ..
-            }) => ("This server cannot start individual jobs".to_owned(), Tone::Warn, false),
+            }) => ("This server cannot start individual jobs".to_owned(), Tone::Bad, false),
             Err(e) => (e.to_string(), Tone::Bad, false),
         };
         a.message(&message, tone);
@@ -246,19 +246,19 @@ pub(super) fn detail(a: App, s: &BoardSnapshot, repo: &str, job: &str) -> AnyVie
     let status = a.jobs.with(|v| jobs::effective_job_status(j, &s.lanes, v));
     let ts = a.clock.get();
     let recent = jobs::job_events_for(&s.events, repo, job);
-    view!{<h3>{repo.to_owned()}</h3>{job_row(a,s,j)}
+    view!{<h3>{repo.to_owned()}</h3>{soft(vec![job_row(a,s,j)])}
         {status.active_lane.map(|lane|view!{<button class="link" on:click=move|_|a.show(Sheet::Lane(lane.clone()))>"View active lane"</button>})}
         {jobs::job_open_issue(j).map(|i|queue::issue_button(a,repo,i.number,&i.title,&[]))}
         {j.last_summary.as_ref().or(j.summary.as_ref()).map(|v|rich::text(a,v,false))}
-        {j.metrics.iter().map(|m|{
+        {soft(j.metrics.iter().map(|m|{
             let t=jobs::metric_trend(m);
             let value=m.value.as_ref().map_or_else(||"—".to_owned(),|v|v.as_str().map_or_else(||v.to_string(),str::to_owned));
             view!{<article class="item"><strong>{m.name.clone()}" · "{value}" "{m.unit.clone()}</strong>
-                <div class="between"><span class=tone(t.tone)>{t.label}" "{t.prev_text}</span>{spark(&m.history)}</div></article>}
-        }).collect_view()}
+                <div class="between"><span class=tone(t.tone)>{t.label}" "{t.prev_text}</span>{spark(&m.history)}</div></article>}.into_any()
+        }).collect())}
         {j.last_tail.as_ref().map(|v|rich::text(a,v,true))}
         <h3>"Recent activity"</h3>{recent.is_empty().then(||empty("No recent job events"))}
-        {recent.into_iter().map(|e|events::row(a,e,ts)).collect_view()}
+        {soft(recent.into_iter().map(|e|events::row(a,e,ts)).collect())}
     }.into_any()
 }
 fn list(a: App, s: &BoardSnapshot) -> AnyView {
@@ -291,7 +291,7 @@ pub(super) fn page(a: App) -> impl IntoView {
     let query = a.jobs_query;
     view! {
         <input type="search" aria-label="Filter jobs" placeholder="Filter jobs or repositories" prop:value=move||query.get() on:input=move|e|query.set(event_target_value(&e))/>
-        {move||a.read(|s|s.jobs_error.clone().map(|v|view!{<p role="alert" class="warn">{v}</p>}))}
+        {move||a.read(|s|s.jobs_error.clone().map(|v|view!{<p role="alert">{v}</p>}))}
         {move||a.read(|s|list(a,s))}
         <details class="fleet-actions"><summary>"Fleet actions"</summary>
         <div class="ops">{ACTIONS.into_iter().map(|(label,summary)| {

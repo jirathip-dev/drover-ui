@@ -43,8 +43,8 @@ impl Ui<'_> {
                 let count = rows.clone().count();
                 (count > 0).then(|| {
                     col(0.0)
-                        .child(self.heading(format!("{} · {count}", group.label()), group.tone()))
-                        .children(rows.map(|(lane, item)| self.lane_row(lane, item)))
+                        .child(self.heading(format!("{} · {count}", group.label()), Tone::Muted))
+                        .children(self.soft(rows.map(|(lane, item)| self.lane_row(lane, item))))
                 })
             }))
     }
@@ -85,10 +85,10 @@ impl Ui<'_> {
                 .child(self.mono(lane.name.clone()))
         });
         let reason = item.reason.clone().map(|why| {
-            let why = self.toned(why, 12.0, Tone::Warn).min_w(px(0.));
+            let why = self.toned(why, 12.0, item.tone).min_w(px(0.));
             row(5.0)
                 .pl(px(20.0))
-                .child(self.icon(Icon::Alert, Tone::Warn, 14.0))
+                .child(self.icon(Icon::Alert, item.tone, 14.0))
                 .child(why.when(!expanded, gpui::Styled::truncate))
         });
         col(5.0).child(title).child(fields).children(ids).children(reason)

@@ -45,7 +45,7 @@ fn row(a: App, s: &BoardSnapshot, l: &LaneInfo, r: fleet::LaneRow) -> AnyView {
             <span class=format!("{} {}",tone(if r.moving{r.phase.tone}else{r.tone}),super::rhythm(r.phase))
                 style:--cycle=format!("{}ms",r.phase.cycle_ms)>{activity(r.moving)}</span>
             <div class="grow"><div class="headline" title=r.title.clone()><strong>{r.reference}</strong>" "{r.title.clone()}</div>{meta}
-                {r.reason.map(|text|view!{<div class="reason warn">{text}</div>})}</div>
+                {r.reason.map(|text|view!{<div class=format!("reason {}",tone(r.tone))>{text}</div>})}</div>
             <div class="end">{(!r.moving).then(||view!{<small class=tone(r.tone)>{r.state}</small>})}<small>{age}</small></div>
         </button>
     }.into_any()
@@ -214,7 +214,7 @@ fn lane_header(a: App, s: &BoardSnapshot, t: Tail) -> AnyView {
     let branch = lane.branch.clone().unwrap_or_default();
     let since = lane.since.map_or_else(String::new, |t| fmt::fmt_age(t, s.fetched_at));
     view!{<div class="between"><strong>{link(r.reference,issue.as_deref().unwrap_or_default())}" "{r.title}</strong><span class=tone(r.tone)>{activity(r.moving)}" "{r.state}" "{since}</span></div>
-        {meta}{r.reason.map(|text|view!{<p class="warn">{text}</p>})}
+        {meta}{r.reason.map(|text|view!{<p class=tone(r.tone)>{text}</p>})}
         <div class="meta">{(!branch.is_empty()).then(||view!{<span>{icon(Icon::Branch)}<code>{branch}</code></span>})}<code>{name}</code>
         {(!lane.cwd.is_empty()).then(||view!{<code>{lane.cwd.clone()}</code>})}</div>
     }.into_any()
@@ -226,7 +226,7 @@ fn stop(a: App, t: Tail, kill: bool) {
     if let Some(notice) = t.run.with_value(RunBinding::unconfirmed_notice) {
         t.run.update_value(RunBinding::acknowledge);
         t.fetch();
-        a.message(&notice, Tone::Warn);
+        a.message(&notice, Tone::Muted);
         return;
     }
     let name = t.name();
@@ -266,7 +266,7 @@ pub(super) fn detail(a: App, name: &str) -> AnyView {
             {move||if !t.loaded.get(){empty("Loading output…")}else if t.text.with(String::is_empty){empty("No output yet")}else if t.raw.get(){view!{<pre>{t.text.get()}</pre>}.into_any()}else{t.text.with(|text|rich::text(a,text,true))}}
         </div>
         {move||a.read(|s|t.live(s)).then(||view!{
-            <div class="actions"><button class="warn" disabled=move||!a.recent() on:click=move|_|stop(a,t,false)>"Stop gracefully"</button>
+            <div class="actions"><button disabled=move||!a.recent() on:click=move|_|stop(a,t,false)>"Stop gracefully"</button>
                 <button class="bad" disabled=move||!a.recent() on:click=move|_|stop(a,t,true)>"Kill…"</button></div>
         })}
     }.into_any()

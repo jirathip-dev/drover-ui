@@ -13,14 +13,15 @@ only synthetic identifiers.
 2. Rebuild the checked-in release with `scripts/build-web.sh` after a client or web change.
 3. Run `node scripts/check-ui.mjs` and `node --test scripts/ui.test.mjs`. The adapter checks
    cover shared entry points, syntax roles, spacing, motion and header branding. Negative tests
-   deliberately disconnect an adapter. Contrast is checked on all three background colours.
+   deliberately disconnect an adapter. Contrast is checked for every ink on the page, cards, fields and code.
 4. Run `cargo nextest run --locked --workspace` and `./.gatekeeper/run check`.
    The UI gate runs the shared client parity cases, Node tests and the WASM lint. It also checks
    the bundle fingerprint. Rebuild Apple bindings via `scripts/build-apple-ffi.sh` and run
    `(cd apple && swift test)` when the Apple or Rust interface changes.
 5. Run the built application with a local Playwright installation. Set `PLAYWRIGHT_CORE` to
    the installed package path if needed and set `CAPTURES` to a private directory for screenshots.
-   Run `node scripts/browser.mjs chromium 1280`, `node scripts/browser.mjs chromium 320` and
+   Run `node scripts/browser.mjs chromium 1280`, `node scripts/browser.mjs chromium 360`,
+   `node scripts/browser.mjs chromium 320` and
    `node scripts/browser.mjs webkit 390`. The browser driver intercepts the API and the event
    stream. Never direct these mutation tests at a live server.
 
@@ -30,8 +31,10 @@ Save private Light and Dark captures for each renderer at the commit being revie
 the fixture, viewport, native OS, and any missing evidence. Shared cases verify behavior and
 token use. The captures need visual review for layout, clipping, text, and tap targets.
 
-- Verify compact top navigation on wide windows, phone bottom tabs, one Live indicator,
-  and a readable title for the selected view. Keep native iOS glass. Check Reduce Motion.
+- Verify the floating tab bar at every width, one Live indicator and a readable title for the selected view. The bar
+  shrinks while scrolling down and grows back when scrolling up, and the last row scrolls clear of it. Keep native
+  iOS glass. Check Reduce Motion.
+- Check that amber only marks what needs you, and that each stage keeps its own colour in Light and Dark.
 - Check totals under Live, rolling merge windows, searchable active, idle and paused repos, global asks
   outside the current filter, PR holds, graph focus and epic grouping separately. Historical
   prerequisites must not be shown as active blockers. Check both untracked and draft PRs.
@@ -42,6 +45,7 @@ token use. The captures need visual review for layout, clipping, text, and tap t
   Check dense graphs where a rail would cross another. Overflow endpoints remain selectable.
   Check two-line Queue rows and short blocker lists. Verify per-phase motion on fresh work in Queue
   and Lanes and static icons for backlog and merged items.
+- On Apple, open Remove from queue on one row and let another row leave the list. The dialog must stay with its own issue.
 - Check the issue sheet, blockers, diff, backlog, Spike, create, ask, image and confirmation states.
   Confirm that outside click, Escape and native swipe affect just the top layer. Protect edits and
   in-flight requests. Check that returning restores the previous filter and selection.

@@ -127,7 +127,7 @@ struct MachineTests {
 
     @Test func theFleetLineShowsEveryMachineAndWrapsOnAPhone() {
         let slots = ["heavy 5/5", "checks Mini 2/3", "checks Nimbus North 1/3", "checks Rack 9 0/1"]
-            .map { FfiSlotCount(label: $0, tone: $0 == "heavy 5/5" ? .warn : .muted) }
+            .map { FfiSlotCount(label: $0, tone: $0 == "heavy 5/5" ? .accent : .muted) }
         let line = spoken(SlotLine(slots: slots))
         #expect(slots.allSatisfy { line.labels.contains($0.label) }, "\(line.labels)")
         #expect(line.height > spoken(SlotLine(slots: Array(slots.prefix(1)))).height)

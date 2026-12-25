@@ -25,6 +25,7 @@ struct LanesView: View {
             }
             .padding(.bottom, 28)
         }
+        .scrollEdgeEffectStyle(.soft, for: .all)
         .background(Backdrop())
         .refreshable { await model.refresh() }
     }
@@ -45,12 +46,13 @@ struct LanesView: View {
                 if let rows = groups[key] {
                     Text("\(key.prefix(1).uppercased())\(key.dropFirst()) · \(rows.count)")
                         .font(.subheadline.weight(.medium)).foregroundStyle(look.palette.mute)
-                        .padding(.horizontal, Metrics.sheet)
+                        .padding(.horizontal, Metrics.sheet + 14).padding(.top, 6)
                         .accessibilityAddTraits(.isHeader)
-                    ForEach(rows) { lane in
-                        LaneRowCard(lane: lane, model: model)
-                            .padding(.horizontal, Metrics.sheet)
+                    LazyVStack(spacing: 0) {
+                        ForEach(rows) { LaneRowCard(lane: $0, model: model, last: $0.id == rows.last?.id) }
                     }
+                    .softCard(look)
+                    .padding(.horizontal, Metrics.sheet)
                 }
             }
         }
@@ -61,13 +63,14 @@ struct LaneRowCard: View {
     @Environment(\.look) private var look
     let lane: FfiLaneInfo
     let model: BoardModel
+    var last = false
     @State private var confirmKill = false
 
     var body: some View {
         Button { model.selectedLane = lane } label: {
             LaneHeading(lane: lane, model: model)
-                .padding(.bottom, Metrics.row)
-                .overlay(alignment: .bottom) { RowRule() }
+                .padding(.vertical, Metrics.row)
+                .overlay(alignment: .bottom) { if !last { RowRule() } }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -145,7 +148,7 @@ struct LaneHeading: View {
                     }
                     if let reason = row.reason {
                         Label(reason, systemImage: "exclamationmark.circle")
-                            .foregroundStyle(look.palette.amber).font(.footnote)
+                            .foregroundStyle(row.tone.color(look.palette)).font(.footnote)
                             .lineLimit(expanded ? nil : 1)
                     }
                 } else {

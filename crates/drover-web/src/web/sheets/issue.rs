@@ -33,7 +33,7 @@ fn move_top(a: App, target: Target) {
     });
     ordered.sort_unstable();
     if !ordered.iter().any(|(_, i)| *i == n) {
-        a.message("Issue left the queue", Tone::Warn);
+        a.message("Issue left the queue", Tone::Bad);
         return;
     }
     let others = ordered.into_iter().map(|(_, i)| i).filter(|i| *i != n);
@@ -144,7 +144,7 @@ fn queued_meta(a: App, s: &BoardSnapshot, q: &QueueEntry) -> AnyView {
             {q.pr_number.map(|num|view!{<span class="link">{icon(Icon::Pull)}{link(format!("PR #{num}"),&forge_url(s,ForgeItem::Pull,&q.repo,num,q.pr_url.as_deref()))}</span>
                 {q.pr_draft.then(||queue::ready(a,&q.repo,num))}})}
             {lane_link(a,q)}
-            {(running && status.moving).then(||view!{<strong class="cyan">"Checks running"{status.started.map(|ts|move||format!(" · {}",fmt::fmt_age(ts,a.clock.get())))}</strong>})}
+            {(running && status.moving).then(||view!{<strong class="model">"Checks running"{status.started.map(|ts|move||format!(" · {}",fmt::fmt_age(ts,a.clock.get())))}</strong>})}
         </div>
         {queue::sharing(a,s,q)}
         {queue::reason(a,s,q)}
@@ -159,7 +159,7 @@ fn overview(a: App, s: &BoardSnapshot, target: Target) -> AnyView {
     view! {<h3 class="issue-title">{link(fleet::issue_title(s,&repo,n),&url)}</h3>
         {queued.map(|q|queued_meta(a,s,q))}
         <div class="meta places">{machines::issue_places(s,&repo,queued).into_iter().map(captioned).collect_view()}</div>
-        {fleet::done_record(s,&repo,n).is_some().then(||view!{<small class="role">{icon(Icon::Merge)}" Merged"</small>})}
+        {fleet::done_record(s,&repo,n).is_some().then(||view!{<small class="good">{icon(Icon::Merge)}" Merged"</small>})}
     }
     .into_any()
 }

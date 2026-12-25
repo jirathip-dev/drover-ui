@@ -23,10 +23,8 @@ fn verify_quota_left_pct_and_tone_partition() {
 
     let left: u32 = kani::any();
     let tone = quota_tone(left);
-    if left >= 50 {
-        assert_eq!(tone, Tone::Ok);
-    } else if left >= 15 {
-        assert_eq!(tone, Tone::Warn);
+    if left >= 15 {
+        assert_eq!(tone, Tone::Muted);
     } else {
         assert_eq!(tone, Tone::Bad);
     }

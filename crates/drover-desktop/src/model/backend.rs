@@ -673,7 +673,7 @@ impl DesktopBackend {
             let (message, tone, hold_id) = match ctx.client().job_run(&repo, &job, true).await {
                 Ok(_) => (format!("started {repo}/{job}"), Tone::Ok, Some(hold)),
                 Err(ClientError::Http { status: 409, .. }) => {
-                    (format!("{repo}/{job} is already running"), Tone::Warn, Some(hold))
+                    (format!("{repo}/{job} is already running"), Tone::Muted, Some(hold))
                 }
                 Err(err) => (format!("run {repo}/{job} failed: {err}"), Tone::Bad, None),
             };

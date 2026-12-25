@@ -207,7 +207,7 @@ internal struct EventDetailSheet: View {
                     } label: {
                         Label("Lane \(lane)", systemImage: "terminal")
                             .mono(11, .semibold)
-                            .foregroundStyle(look.palette.cyan)
+                            .foregroundStyle(look.palette.link)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .panelCard(look, radius: 8)

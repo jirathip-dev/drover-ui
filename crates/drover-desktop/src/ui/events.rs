@@ -8,14 +8,14 @@ use crate::model::fmt::board::{EventFilter, event_summary};
 use crate::model::fmt::{Tone, day_bucket, fmt_age};
 
 use super::DroverApp;
-use super::style::{Layout, Ui, between, col, row, wrap_row};
+use super::style::{Layout, Ui, col, row, wrap_row};
 
 const NEAR_END: f32 = 600.0;
 
 impl DroverApp {
     pub(super) fn follow_events(&mut self, cx: &mut Context<Self>) {
-        let below = self.events_scroll.max_offset().y;
-        let near_end = below > px(0.0) && below + self.events_scroll.offset().y < px(NEAR_END);
+        let below = self.scroll.max_offset().y;
+        let near_end = below > px(0.0) && below + self.scroll.offset().y < px(NEAR_END);
         if self.backend.follow_events(&mut self.ui, near_end) {
             cx.notify();
         }
@@ -36,8 +36,7 @@ impl Ui<'_> {
             })
         });
         col(8.0)
-            .child(between(8.0).child(self.bold("events", 14.0)).children(clear))
-            .child(self.repo_filters())
+            .child(row(8.0).child(self.repo_filters()).children(clear))
             .children(self.hidden_repos())
             .child(wrap_row(6.0).children(filters))
             .child(self.search("Search events, actors or output…"))
@@ -60,7 +59,7 @@ impl Ui<'_> {
         let days = events.chunk_by(|a, b| day_bucket(a.ts) == day_bucket(b.ts));
         days.fold(col(0.0), |list, day| {
             list.children(day.first().map(|ev| self.heading(day_bucket(ev.ts), Tone::Muted)))
-                .children(day.iter().map(|ev| self.event_row(ev)))
+                .children(self.soft(day.iter().map(|ev| self.event_row(ev))))
         })
     }
 

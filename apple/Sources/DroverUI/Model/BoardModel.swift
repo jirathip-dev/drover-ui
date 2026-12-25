@@ -1259,7 +1259,7 @@ public final class BoardModel {
         if case .ask(let id) = link { notifications.markAskSeen(id) }
         guard !hasUnsavedEdits else {
             waitingLink = link
-            showToast("Save or discard your edits to open the alert", tone: .warn)
+            showToast("Save or discard your edits to open the alert", tone: .bad)
             return
         }
         closeSheets()
@@ -1509,7 +1509,7 @@ public final class BoardModel {
             let result = try await captured.laneControlBound(run: bound, kill: false, actor: self.actorName)
             guard self.isCurrentConnection(captured, generation: gen) else { return }
             if result.ok {
-                self.showToast("Stop sent to \(lane.name)", tone: .warn)
+                self.showToast("Stop sent to \(lane.name)", tone: .neutral)
             } else {
                 self.showToast("Could not stop \(lane.name)", tone: .bad)
             }
@@ -1525,7 +1525,7 @@ public final class BoardModel {
             let result = try await captured.laneControlBound(run: bound, kill: true, actor: self.actorName)
             guard self.isCurrentConnection(captured, generation: gen) else { return }
             if result.ok {
-                self.showToast("Killed \(lane.name)", tone: .warn)
+                self.showToast("Killed \(lane.name)", tone: .neutral)
             } else {
                 self.showToast("Could not kill \(lane.name)", tone: .bad)
             }
@@ -1672,12 +1672,12 @@ public final class BoardModel {
             guard generation == gen else { return }
             if case .Http(let status, _) = err {
                 if status == 409 {
-                    showToast("\(job.repo)/\(job.job) is already running", tone: .warn)
+                    showToast("\(job.repo)/\(job.job) is already running", tone: .neutral)
                     await refresh()
                     return
                 }
                 if status == 404 || status == 405 || status == 501 {
-                    showToast("Single-job run is not available on this Drover server yet", tone: .warn)
+                    showToast("Single-job run is not available on this Drover server yet", tone: .bad)
                     return
                 }
             }
