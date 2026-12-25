@@ -14,4 +14,13 @@ Shortcuts work when no text field has focus and no modifier key (`Ctrl`, `Alt`, 
 | `←` `→`, `Esc` | In a mockup image lightbox: the previous or next image, close |
 | `Enter` | In the blockers field of an issue sheet: save |
 
+In the Mac menu bar panel:
+
+| Key | Does |
+|---|---|
+| `Tab`, `↓` | The next control |
+| `Shift` + `Tab`, `↑` | The previous control |
+| `Enter`, `Space` | Use the control |
+| `Esc` | Close the "..." menu, then the panel |
+
 See `register_shortcuts` in `crates/drover-web/src/web/mod.rs` and the interaction checks in `scripts/browser.mjs`.

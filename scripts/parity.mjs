@@ -169,8 +169,14 @@ export function checkAdapters(read = source) {
     assert(gp.split("\n").some(line=>line.includes(quoted)&&line.includes("=> hsla(p."+rustInk+")")),"GPUI "+token+" expects "+role);
     assert(swift.split("\n").some(line=>line.includes(quoted)&&line.includes(": colors."+swiftInk)),"Swift "+token+" expects "+role);
   }
+  const panel=read(desktop+"ui/menubar.rs");
+  assert(panel.includes("pets::pose(act, false, 0)"),"The menu bar must show still pets");
+  assert.doesNotMatch(panel,/with_animation|phase_icon|beat\(|state_end/,"Nothing may move in the menu bar");
+  assert.match(panel,/on_focus_lost\(window, \|this, window, cx\| window\.focus\(&this\.focus, cx\)\)/,"The menu bar panel must keep the keyboard");
+  assert.deepEqual(panel.match(/self\.menu\s*[&|^]?=(?![=>])[^;,]*/g),["self.menu = !self.menu","self.menu = false"],"The menu bar menu must close through close_menu");
+  assert.match(panel,/self\.menu = false;\s*window\.focus\(&self\.more, cx\);/,"The menu bar menu must close through close_menu");
   const amber = {
-    [desktop]: {"ui/fleet.rs":3, "ui/queue.rs":1, "ui/shell.rs":4, "ui/sheets/issue.rs":1, "ui/style.rs":2, "model/menubar.rs":1},
+    [desktop]: {"ui/fleet.rs":3, "ui/queue.rs":1, "ui/shell.rs":4, "ui/sheets/issue.rs":1, "ui/style.rs":2, "ui/menubar.rs":1},
     [web]: {"web/asks.rs":2, "web/fleet_page.rs":2, "web/mod.rs":3, "web/queue.rs":1},
     [apple]: {"AskViews.swift":2, "Components.swift":1, "FleetView.swift":5, "IssueDetailSheet.swift":1, "Presentation.swift":2, "RootView.swift":2, "RowActions.swift":3},
   };

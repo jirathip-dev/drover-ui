@@ -292,21 +292,10 @@ fn paint(sheet: &Sheet, edge: bool, pose: Pose, bounds: Bounds<Pixels>, window: 
     drop(window.paint_image(bounds, whole(bounds), Corners::default(), sheet.image.clone(), 0, false));
 }
 
-impl Ui<'_> {
-    pub(super) fn portrait(self, picture: &Picture, pose: Pose, height: f32, at: (f32, f32)) -> Option<AnyElement> {
-        let sheet = self.app.pets.sheet(picture, false)?.clone();
-        Some(self.stand(sheet, pose, height, at))
-    }
-
-    pub(super) fn still_portrait(self, picture: &Picture, height: f32, at: (f32, f32)) -> Option<AnyElement> {
-        let sheet = self.app.pets.sheet(picture, true)?.clone();
-        Some(self.stand(sheet, Pose { row: 0, ..STILL }, height, at))
-    }
-
-    fn stand(self, sheet: Sheet, pose: Pose, height: f32, (middle, ground): (f32, f32)) -> AnyElement {
-        let place = sheet.stance.place(height);
-        let edge = self.p.dark;
-        let draw = move |bounds, (), window: &mut Window, _: &mut App| paint(&sheet, edge, pose, bounds, window);
+impl Sheet {
+    fn stand(self, edge: bool, pose: Pose, height: f32, (middle, ground): (f32, f32)) -> AnyElement {
+        let place = self.stance.place(height);
+        let draw = move |bounds, (), window: &mut Window, _: &mut App| paint(&self, edge, pose, bounds, window);
         let portrait = canvas(|_, _, _| (), draw)
             .absolute()
             .left(px(middle - place.width / 2.))
@@ -314,5 +303,30 @@ impl Ui<'_> {
             .w(px(place.width))
             .h(px(place.height));
         portrait.into_any_element()
+    }
+}
+
+impl Gallery {
+    pub(super) fn portrait(
+        &self,
+        picture: &Picture,
+        edge: bool,
+        pose: Pose,
+        height: f32,
+        at: (f32, f32),
+    ) -> Option<AnyElement> {
+        let sheet = self.sheet(picture, false)?.clone();
+        Some(sheet.stand(edge, pose, height, at))
+    }
+}
+
+impl Ui<'_> {
+    pub(super) fn portrait(self, picture: &Picture, pose: Pose, height: f32, at: (f32, f32)) -> Option<AnyElement> {
+        self.app.pets.portrait(picture, self.p.dark, pose, height, at)
+    }
+
+    pub(super) fn still_portrait(self, picture: &Picture, height: f32, at: (f32, f32)) -> Option<AnyElement> {
+        let sheet = self.app.pets.sheet(picture, true)?.clone();
+        Some(sheet.stand(self.p.dark, Pose { row: 0, ..STILL }, height, at))
     }
 }

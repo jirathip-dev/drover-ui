@@ -17,7 +17,7 @@ use crate::model::controller::ActiveSheet;
 use crate::model::fmt::{Tone, fmt_age};
 
 const HERD: f32 = 400.;
-const GLOW: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><radialGradient id="g"><stop/><stop offset="1" stop-opacity="0"/></radialGradient><rect width="64" height="64" fill="url(#g)"/></svg>"#;
+pub(super) const GLOW: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><radialGradient id="g"><stop/><stop offset="1" stop-opacity="0"/></radialGradient><rect width="64" height="64" fill="url(#g)"/></svg>"#;
 const GROUND: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 104 28"><radialGradient id="g"><stop/><stop offset="1" stop-opacity="0"/></radialGradient><rect width="104" height="28" fill="url(#g)"/></svg>"#;
 
 #[derive(Clone, Copy)]
@@ -30,7 +30,12 @@ impl Clock {
     }
 }
 
-fn cloud(art: &'static str, color: Hsla, (width, height): (f32, f32), (middle, center): (f32, f32)) -> gpui::Svg {
+pub(super) fn cloud(
+    art: &'static str,
+    color: Hsla,
+    (width, height): (f32, f32),
+    (middle, center): (f32, f32),
+) -> gpui::Svg {
     gpui::svg()
         .data(art.as_bytes())
         .absolute()
@@ -39,6 +44,16 @@ fn cloud(art: &'static str, color: Hsla, (width, height): (f32, f32), (middle, c
         .w(px(width))
         .h(px(height))
         .text_color(color)
+}
+
+pub(super) fn call(size: f32, (middle, ground): (f32, f32), color: Hsla) -> Div {
+    txt("?", size * 0.46, color)
+        .absolute()
+        .left(px(middle + size * 0.45))
+        .bottom(px(ground + size * 0.68))
+        .line_height(px(size * 0.46))
+        .font_family(".AppleSystemUIFontRounded")
+        .font_weight(FontWeight::EXTRA_BOLD)
 }
 
 impl DroverApp {
@@ -61,15 +76,6 @@ impl Ui<'_> {
         let (middle, ground) = (width / 2., size * 0.25);
         let alarm = self.tint(Tone::Need);
         let shade = black().opacity(if self.p.dark { 0.5 } else { 0.16 });
-        let call = || {
-            txt("?", size * 0.46, alarm)
-                .absolute()
-                .left(px(middle + size * 0.45))
-                .bottom(px(ground + size * 0.68))
-                .line_height(px(size * 0.46))
-                .font_family(".AppleSystemUIFontRounded")
-                .font_weight(FontWeight::EXTRA_BOLD)
-        };
         let (pose, lane) = (self.clock.pose(pet.act, pet.moving, pet.offset_ms), pet.lane);
         div()
             .id(format!("pet-{lane}"))
@@ -96,7 +102,7 @@ impl Ui<'_> {
                 )
             }))
             .children(self.portrait(&pet.picture, pose, size, (middle, ground)))
-            .children(pet.needs.then(call))
+            .children(pet.needs.then(|| call(size, (middle, ground), alarm)))
             .on_click(self.on(move |app, cx| app.open_lane_tail(&lane, cx)))
     }
 

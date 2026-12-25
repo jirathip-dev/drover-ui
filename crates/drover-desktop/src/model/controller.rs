@@ -1137,18 +1137,12 @@ impl UiState {
         true
     }
 
-    pub(crate) fn open_requests(&mut self) {
-        if self.yields_to_menu_bar() {
-            self.open_sheet(ActiveSheet::Requests);
-        }
-    }
-
-    pub(crate) fn open_lanes(&mut self) {
+    pub(crate) fn open_from_menu_bar(&mut self, tab: Tab) {
         if self.yields_to_menu_bar() {
             while self.sheet.is_some() {
                 self.close_sheet();
             }
-            self.select_tab(Tab::Lanes);
+            self.select_tab(tab);
         }
     }
 

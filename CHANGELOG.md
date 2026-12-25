@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Make the Mac menu bar panel shorter. It has an amber card for each thing that needs you, then up to five lanes with
+  their pet, title and stage icon, then quota as small bars that are grey unless low. Refresh is at the top, and a
+  "..." menu holds Launch at login, Hide Dock icon when closed and Quit. The menu bar item shows a number only when
+  something needs you, and is dimmed while offline. The panel no longer shows free disk or the backup state. A full
+  disk shows as a card while it stops lanes. Tab, the arrow keys, Enter and Escape reach every control (#153).
 - Choose a pet for each agent in Settings > Pets, on Web, desktop and Apple. Drover saves it, so every device follows.
   Add a pet from a link or a zip file, see it before you keep it, and remove an added pet after a question that names
   the agents that use it. A pet that Drover refuses shows Drover's own reason. Drover must fetch a link before the app

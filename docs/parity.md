@@ -44,6 +44,9 @@ token use. The captures need visual review for layout, clipping, text, and tap t
   picture that is missing. Dark pets need their light edge in Dark.
 - Check Queue and Lanes rows with an agent, with an agent nobody knows and with none yet. Titles line up, and a list of
   200 rows scrolls smoothly because each picture is decoded once.
+- Check the Mac menu bar panel with 0, 1 and 20 lanes, several questions, low quota, and stale and offline data. Nothing
+  in it moves. The menu bar number matches Fleet's list and is absent when nothing needs you. Reach every control with
+  the keyboard.
 - Check each widget size and the Live Activity in Light, Dark and tinted, with something that needs you, with nothing,
   and with data from hours ago. Pets are still, the amber number matches Fleet, and old data shows its age.
 - Check Settings > Pets on every client: choose a pet for each agent, add one by link and by file, refuse both, and remove

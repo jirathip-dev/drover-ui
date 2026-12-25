@@ -78,6 +78,15 @@ fn shadows(layers: &[Shadow]) -> Vec<BoxShadow> {
     layers.collect()
 }
 
+pub(super) fn lifted<E: Styled>(element: E, radius: i16, p: &Palette) -> E {
+    let from = linear_color_stop(hsla(p.raised), 0.);
+    let to = linear_color_stop(hsla(p.raised_end), 1.);
+    element
+        .rounded(px(f32::from(radius)))
+        .bg(linear_gradient(180., from, to))
+        .shadow(shadows(look::raised(p.dark)))
+}
+
 pub(crate) fn col(gap: f32) -> Div {
     let d = div().w_full().flex().flex_col();
     if gap > 0.0 { d.gap(px(gap)) } else { d }
@@ -195,12 +204,7 @@ impl<'a> Ui<'a> {
     }
 
     pub(crate) fn lifted<E: Styled>(self, element: E, radius: i16) -> E {
-        let from = linear_color_stop(hsla(self.p.raised), 0.);
-        let to = linear_color_stop(hsla(self.p.raised_end), 1.);
-        element
-            .rounded(px(f32::from(radius)))
-            .bg(linear_gradient(180., from, to))
-            .shadow(shadows(look::raised(self.p.dark)))
+        lifted(element, radius, self.p)
     }
 
     pub(crate) fn soft<R: Styled + IntoElement>(self, rows: impl IntoIterator<Item = R>) -> Option<Div> {

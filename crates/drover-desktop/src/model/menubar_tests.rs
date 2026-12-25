@@ -3,7 +3,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use drover_client::{AskRecord, BoardState, ConnectionState, EventRecord};
+use drover_client::icons::Icon;
+use drover_client::{AskRecord, BoardState, ConnectionState};
+use drover_presentation::overview::Opens;
 use gpui::{SvgRenderer, size};
 use serde_json::{Value, json};
 
@@ -12,29 +14,13 @@ use crate::model::controller::{ActiveSheet, NewIssueState, UiState};
 use crate::model::fmt::Tone;
 use crate::model::login_item::LoginItem;
 use crate::model::menubar::{
-    Anchor, Badge, BadgeLevel, DiskReading, POPOVER_WIDTH, Popover, PopoverToggle, Stat, ToggleAction, disk_reading,
-    dock_hidden, fmt_gb, health_alerts, quits_after_close, template_rgba,
+    Anchor, Badge, Command, MENU_PAD, MENU_TOP, MenuKey, POPOVER_WIDTH, Popover, PopoverToggle, Status, ToggleAction,
+    dock_hidden, menu_height, menu_key, quits_after_close, template_rgba,
 };
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const NOW: i64 = 1_700_000_000;
-
-fn event(seq: i64, ts: i64, kind: &str, data: Value) -> EventRecord {
-    let mut ev: EventRecord =
-        serde_json::from_value(json!({"seq": seq, "ts": ts, "repo": "drover", "kind": kind})).expect("event");
-    ev.data = data;
-    ev
-}
-
-fn disk_warning(seq: i64, ts: i64) -> EventRecord {
-    let data = json!({"available_bytes": 67_747_520_512_u64, "used_pct": 86, "threshold_pct": 85});
-    event(seq, ts, "disk-warning", data)
-}
-
-fn housekeep(seq: i64, ts: i64) -> EventRecord {
-    event(seq, ts, "housekeep", json!({"outcome": "busy"}))
-}
 
 fn ask(id: &str, status: &str) -> AskRecord {
     serde_json::from_value(json!({
@@ -61,192 +47,331 @@ fn busy_board(asks: usize, lanes: usize) -> BoardState {
     board
 }
 
-#[test]
-fn badge_priority_is_offline_alert_asks_lanes_idle() {
-    let mut state = busy_board(3, 2);
-    state.snapshot.events = vec![disk_warning(1, NOW)];
-    state.connection = ConnectionState::Offline;
-    let level = |state: &BoardState| Badge::project(state, true).level;
-    assert_eq!(level(&state), BadgeLevel::Offline);
-    state.connection = ConnectionState::Disconnected;
-    assert_eq!(level(&state), BadgeLevel::Offline);
-    state.connection = ConnectionState::Live;
-    assert_eq!(level(&state), BadgeLevel::Alert);
-    state.snapshot.events.clear();
-    assert_eq!(level(&state), BadgeLevel::Asks);
-    state.snapshot.asks = vec![ask("done", "answered")];
-    assert_eq!(level(&state), BadgeLevel::Lanes);
-    state.snapshot.lanes.clear();
-    assert_eq!(level(&state), BadgeLevel::Idle);
+fn badge(state: &BoardState, fresh: bool) -> Badge {
+    Badge::project(state, fresh, NOW)
+}
+
+fn panel(state: &BoardState) -> Popover {
+    Popover::project(state, true, NOW)
+}
+
+fn needing(items: &Value) -> BoardState {
+    let mut state = busy_board(0, 1);
+    state.snapshot.needs_you = serde_json::from_value(json!({"ok": false, "items": items})).expect("needs");
+    state
 }
 
 #[test]
-fn badge_text_keeps_the_ask_count_beside_an_alert() {
-    let badge = |level, asks| Badge {
-        level,
-        asks,
-        tooltip: String::new(),
-    };
-    assert_eq!(badge(BadgeLevel::Offline, 3).title().as_deref(), Some("×"));
-    assert_eq!(badge(BadgeLevel::Alert, 0).title().as_deref(), Some("!"));
-    assert_eq!(badge(BadgeLevel::Alert, 3).title().as_deref(), Some("! 3"));
-    assert_eq!(badge(BadgeLevel::Asks, 99).title().as_deref(), Some("99"));
-    assert_eq!(badge(BadgeLevel::Asks, 100).title().as_deref(), Some("99+"));
-    assert_eq!(badge(BadgeLevel::Lanes, 0).title(), None);
-    assert_eq!(badge(BadgeLevel::Idle, 0).title(), None);
-    assert!(badge(BadgeLevel::Offline, 0).dimmed());
-    assert!(!badge(BadgeLevel::Alert, 0).dimmed());
-}
+fn the_menu_bar_shows_a_number_only_when_something_needs_you() {
+    let shown = |asks, lanes| badge(&busy_board(asks, lanes), true).title();
+    assert_eq!(shown(0, 0), None);
+    assert_eq!(shown(0, 20), None);
+    assert_eq!(shown(1, 2).as_deref(), Some("1"));
+    assert_eq!(shown(99, 0).as_deref(), Some("99"));
+    assert_eq!(shown(100, 0).as_deref(), Some("99+"));
 
-#[test]
-fn badge_tooltip_names_every_signal() {
-    let mut state = busy_board(1, 2);
-    assert_eq!(
-        Badge::project(&state, true).tooltip,
-        "Drover: 1 open ask · 2 active lanes"
-    );
-    state.snapshot.events = vec![disk_warning(1, NOW)];
-    assert_eq!(
-        Badge::project(&state, true).tooltip,
-        "Drover: Disk 86% full, 67 GB free · 1 open ask · 2 active lanes"
-    );
+    let mut state = busy_board(0, 2);
     state.connection = ConnectionState::Offline;
     assert_eq!(
-        Badge::project(&state, false).tooltip,
-        "Drover: Offline · 1 open ask · 2 active lanes"
+        (badge(&state, false).title(), badge(&state, false).dimmed),
+        (None, true)
     );
-    assert_eq!(Badge::project(&busy_board(0, 0), true).tooltip, "Drover: Idle");
-}
-
-#[test]
-fn degraded_feed_and_failed_backup_raise_alerts() {
-    let mut state = busy_board(0, 0);
-    assert_eq!(health_alerts(&state, true), Vec::<String>::new());
-    assert_eq!(health_alerts(&state, false), ["Fleet data is out of date"]);
     state.connection = ConnectionState::Reconnecting;
-    assert_eq!(health_alerts(&state, false), ["Reconnecting"]);
-    state.connection = ConnectionState::Connecting;
-    assert_eq!(health_alerts(&state, false), Vec::<String>::new());
-
-    let backed = |state: &str| {
-        board(json!({"fetched_at": NOW, "status": {"host": {"name": "mini"}, "backup": {"state": state}}}))
-    };
-    assert_eq!(health_alerts(&backed("failing"), true), ["Backup failing"]);
-    assert_eq!(health_alerts(&backed("streaming"), true), Vec::<String>::new());
-    assert_eq!(health_alerts(&board(json!({})), false), Vec::<String>::new());
+    assert_eq!(
+        (badge(&state, false).title(), badge(&state, false).dimmed),
+        (None, false)
+    );
+    let stuck = json!([{"id": "stuck-lane:lane-0", "kind": "stuck-lane", "repo": "drover-ui", "issue": 1}]);
+    assert_eq!(badge(&needing(&stuck), true).title().as_deref(), Some("1"));
 }
 
 #[test]
-fn disk_warning_clears_only_after_a_later_clean_pass() {
-    let low = DiskReading::Low {
-        free_bytes: 67_747_520_512,
-        used_pct: 86,
-    };
-    assert_eq!(disk_reading(&[]), DiskReading::Unknown);
-    assert_eq!(disk_reading(&[disk_warning(5, NOW), housekeep(6, NOW)]), low);
-    assert_eq!(disk_reading(&[housekeep(6, NOW + 60), disk_warning(5, NOW)]), low);
-    assert_eq!(
-        disk_reading(&[housekeep(9, NOW + 600), housekeep(6, NOW), disk_warning(5, NOW)]),
-        DiskReading::Healthy
-    );
-    assert_eq!(
-        disk_reading(&[disk_warning(12, NOW + 1200), housekeep(9, NOW + 600)]),
-        low
-    );
-    assert_eq!(disk_reading(&[housekeep(6, NOW)]), DiskReading::Unknown);
-    assert_eq!(
-        disk_reading(&[event(4, NOW, "queued", json!({})), housekeep(6, NOW)]),
-        DiskReading::Healthy
-    );
-    assert_eq!(
-        disk_reading(&[event(4, NOW, "disk-warning", json!({}))]),
-        DiskReading::Unknown
-    );
-    assert_eq!(fmt_gb(999_999_999), "0 GB");
-}
-
-fn shown(stats: &[Stat]) -> Vec<(&str, &str, Tone)> {
-    stats
-        .iter()
-        .map(|s| (s.label.as_str(), s.value.as_str(), s.tone))
-        .collect()
+fn a_question_in_a_paused_repo_stays_quiet() {
+    let mut state = busy_board(2, 0);
+    state.snapshot.status = serde_json::from_value(json!({"repos": [
+        {"name": "drover-ui", "paused": true, "in_flight": 0, "effective_cap": 1, "configured_cap": 1}
+    ]}))
+    .expect("status");
+    assert_eq!(badge(&state, true).title(), None);
+    assert_eq!(panel(&state).needs, []);
 }
 
 #[test]
-fn popover_projects_counts_quota_and_rows() {
-    let mut state = board(json!({
+fn the_tooltip_says_what_the_number_counts() {
+    let tooltip = |state: &BoardState, fresh| badge(state, fresh).tooltip;
+    let mut state = busy_board(1, 2);
+    assert_eq!(tooltip(&state, true), "Drover: 1 needs you · 2 lanes");
+    assert_eq!(tooltip(&busy_board(2, 1), true), "Drover: 2 need you · 1 lane");
+    assert_eq!(tooltip(&busy_board(0, 0), true), "Drover: All good");
+    assert_eq!(tooltip(&state, false), "Drover: Out of date · 1 needs you · 2 lanes");
+    state.connection = ConnectionState::Offline;
+    assert_eq!(tooltip(&state, false), "Drover: Offline · 1 needs you · 2 lanes");
+    assert_eq!(tooltip(&BoardState::default(), false), "Drover: Offline");
+}
+
+#[test]
+fn only_a_live_board_has_a_status_without_words() {
+    let mut state = busy_board(0, 1);
+    let status = |state: &BoardState, fresh, now| Popover::project(state, fresh, now).status;
+    let worded = |tone, words: &str| Status {
+        tone,
+        spoken: words.to_owned(),
+        words: Some(words.to_owned()),
+    };
+    let live = status(&state, true, NOW);
+    assert_eq!((live.tone, live.spoken.as_str(), live.words), (Tone::Ok, "Live", None));
+    assert_eq!(
+        status(&state, false, NOW + 300),
+        worded(Tone::Muted, "Out of date · 5m ago")
+    );
+    state.connection = ConnectionState::Offline;
+    assert_eq!(status(&state, false, NOW + 300), worded(Tone::Bad, "Offline · 5m ago"));
+    assert_eq!(panel(&state).lanes.len(), 1);
+
+    let mut empty = BoardState {
+        connection: ConnectionState::Connecting,
+        ..BoardState::default()
+    };
+    assert_eq!(status(&empty, false, NOW), worded(Tone::Muted, "Loading"));
+    empty.connection = ConnectionState::Offline;
+    assert_eq!(status(&empty, false, NOW), worded(Tone::Bad, "Offline"));
+}
+
+#[test]
+fn a_row_has_the_pet_the_title_and_the_stage_of_its_lane() {
+    let lane = |n: u64, role: &str, acp: Value| json!({"name": format!("l{n}"), "repo": "drover-ui", "issue": n, "state": "running", "role": role, "acp": acp});
+    let state = board(json!({
         "fetched_at": NOW,
-        "status": {
-            "heavy": {"active": 1, "max": 2, "holders": [{"repo": "drover-ui", "issue": 2, "lane": "x", "role": "check"}]},
-            "accounts": [
-                {"provider": "claude", "active": "work", "accounts": [{"name": "work", "state": "signed_in", "left_pct": 80}]},
-                {"provider": "antigravity-acp", "active": "a", "accounts": [{"name": "a", "state": "signed_in", "left_pct": 9}]},
-                {"provider": "codex", "accounts": [{"name": "b", "state": "signed_out", "left_pct": 50}]}
-            ]
-        },
         "queue": [
-            {"repo": "drover-ui", "issue": 2, "stage": "checking"},
+            {"repo": "drover-ui", "issue": 2, "stage": "checking", "waiting": "checks running"},
             {"repo": "drover-ui", "issue": 3, "stage": "checking"}
         ],
+        "issues": [{"repo": "drover-ui", "number": 1, "title": "Short panel", "state": "open"}],
         "lanes": [
-            {"name": "live", "repo": "drover-ui", "issue": 1, "state": "running"},
+            lane(1, "impl", json!("antigravity-acp")), lane(4, "fix", json!("claude")), lane(5, "review", Value::Null),
             {"name": "gone", "repo": "drover-ui", "issue": 9, "state": "done"}
         ]
     }));
-    state.snapshot.asks = vec![ask("a", "open"), ask("b", "answered")];
-    state.snapshot.events = vec![disk_warning(1, NOW)];
-    let model = Popover::project(&state, true, NOW);
+    let model = panel(&state);
+    let rows: Vec<_> = model
+        .lanes
+        .iter()
+        .map(|row| {
+            let pet = row.pet.as_ref().map(|pet| pet.picture.id.as_str());
+            (
+                row.reference.as_str(),
+                row.title.as_str(),
+                row.signal.icon,
+                row.signal.tone,
+                pet,
+            )
+        })
+        .collect();
     assert_eq!(
-        shown(&model.stats),
+        rows,
         [
-            ("Active lanes", "1", Tone::Ok),
-            ("Checking", "1", Tone::Cyan),
-            ("Open asks", "1", Tone::Need),
-            ("Free disk", "67 GB", Tone::Bad),
+            ("drover-ui#1", "Short panel", Icon::Code, Tone::Blue, Some("drop")),
+            ("drover-ui#4", "", Icon::Fix, Tone::Pink, Some("horse")),
+            ("drover-ui#5", "", Icon::Review, Tone::Purple, None),
         ]
     );
+    let spoken: Vec<_> = model.lanes.iter().map(super::menubar::LaneLine::spoken).collect();
     assert_eq!(
-        shown(&model.quotas),
-        [("claude", "80%", Tone::Muted), ("antigravity", "9%", Tone::Bad)]
+        spoken,
+        [
+            "drover-ui#1, Short panel, Building",
+            "drover-ui#4, Fixing",
+            "drover-ui#5, In review"
+        ]
     );
-    assert_eq!(model.status, ("Live".to_owned(), Tone::Ok));
-    let [row] = model.asks.as_slice() else {
-        panic!("one open ask");
-    };
+    assert_eq!(model.lanes_label.as_deref(), Some("3 lanes"));
     assert_eq!(
-        (
-            row.id.as_str(),
-            row.target.as_str(),
-            row.question.as_str(),
-            row.age.as_str()
-        ),
-        ("a", "drover-ui#7", "Ship it?", "2m")
+        model.checks(),
+        Some((Icon::Setup, Tone::Cyan, "1 check running".to_owned()))
     );
-    let [lane] = model.lanes.as_slice() else {
-        panic!("one live lane");
-    };
-    assert_eq!(lane.name, "live");
-    assert!(lane.title.contains("drover-ui#1"), "{}", lane.title);
+    assert_eq!(model.pictures().count(), 2);
+    assert_eq!(panel(&busy_board(0, 1)).checks(), None);
 }
 
 #[test]
-fn popover_caps_lists_and_sizes_to_content() {
-    let empty = Popover::project(&busy_board(0, 0), true, NOW);
-    let full = Popover::project(&busy_board(9, 9), true, NOW);
-    assert_eq!((full.asks.len(), full.more_asks), (3, 6));
-    assert_eq!((full.lanes.len(), full.more_lanes), (5, 4));
-    assert_eq!((empty.more_asks, empty.more_lanes), (0, 0));
-    assert!((empty.height() - 377.0).abs() < f32::EPSILON, "{}", empty.height());
-    assert!((full.height() - 671.0).abs() < f32::EPSILON, "{}", full.height());
+fn a_long_list_ends_with_how_many_more() {
+    let rows = |count| {
+        let model = panel(&busy_board(0, count));
+        (
+            model.lanes_label.unwrap_or_default(),
+            model.lanes.len(),
+            model.more_lanes,
+        )
+    };
+    assert_eq!(rows(0), ("No lanes working".to_owned(), 0, 0));
+    assert_eq!(rows(1), ("1 lane".to_owned(), 1, 0));
+    assert_eq!(rows(5), ("5 lanes".to_owned(), 5, 0));
+    assert_eq!(rows(7), ("7 lanes".to_owned(), 5, 2));
+    assert_eq!(rows(20), ("20 lanes".to_owned(), 5, 15));
+    assert_eq!(panel(&BoardState::default()).lanes_label, None);
+}
 
-    let mut offline = busy_board(1, 0);
-    offline.connection = ConnectionState::Offline;
+#[test]
+fn each_question_gets_a_card() {
+    let model = panel(&busy_board(2, 0));
+    let cards: Vec<_> = model
+        .needs
+        .iter()
+        .map(|card| {
+            (
+                card.ask_id(),
+                card.reference.as_str(),
+                card.text.as_str(),
+                card.age.as_str(),
+            )
+        })
+        .collect();
     assert_eq!(
-        Popover::project(&offline, false, NOW).status,
-        ("Offline, last known state".to_owned(), Tone::Bad)
+        cards,
+        [
+            (Some("ask-0"), "drover-ui#7", "Ship it?", "2m"),
+            (Some("ask-1"), "drover-ui#7", "Ship it?", "2m"),
+        ]
     );
-    offline.snapshot.fetched_at = 0;
-    assert_eq!(Popover::project(&offline, false, NOW).status.0, "Offline");
+    assert_eq!(
+        model.needs.first().map(super::menubar::NeedCard::spoken).as_deref(),
+        Some("drover-ui#7, needs you, Ship it?")
+    );
+    let many = panel(&busy_board(9, 9));
+    assert_eq!((many.needs.len(), many.more_needs), (3, 6));
+}
+
+#[test]
+fn a_card_does_not_repeat_its_reference() {
+    let text = |title: &str| {
+        let item = json!([{"id": "ask:q1", "kind": "ask", "repo": "atlas", "issue": 4, "title": title}]);
+        panel(&needing(&item))
+            .needs
+            .first()
+            .map_or_default(|card| card.text.clone())
+    };
+    assert_eq!(text("atlas#4 spike finished: read it"), "Spike finished: read it");
+    assert_eq!(text("atlas#4: état"), "État");
+    assert_eq!(text("atlas#41 is next"), "atlas#41 is next");
+    assert_eq!(text("## **ship it?**"), "ship it?");
+    assert_eq!(text("atlas#4"), "Needs you");
+    assert_eq!(text("**"), "Needs you");
+}
+
+#[test]
+fn the_disk_shows_only_while_it_stops_lanes() {
+    let warning = json!({"seq": 1, "ts": NOW, "repo": "drover", "kind": "disk-warning",
+        "data": {"available_bytes": 67_747_520_512_u64, "used_pct": 86, "threshold_pct": 85}});
+    let mut state = busy_board(0, 1);
+    state.snapshot.events = vec![serde_json::from_value(warning).expect("event")];
+    let quiet = panel(&state);
+    assert_eq!((quiet.needs.len(), quiet.notes.len()), (0, 0));
+    assert_eq!(badge(&state, true).title(), None);
+
+    let full = needing(&json!([
+        {"id": "stuck-lane:disk", "kind": "stuck-lane", "repo": "*", "title": "The disk is too full to start lanes"}
+    ]));
+    let model = panel(&full);
+    let [card] = model.needs.as_slice() else {
+        panic!("one card for the disk");
+    };
+    assert_eq!(
+        (card.text.as_str(), &card.opens, card.ask_id()),
+        ("The disk is too full to start lanes", &Opens::Nothing, None)
+    );
+}
+
+#[test]
+fn a_source_that_could_not_be_read_is_named() {
+    let mut state = busy_board(0, 0);
+    state.snapshot.needs_you = serde_json::from_value(json!({
+        "ok": false, "items": [], "unreadable": [{"source": "asks", "detail": "busy"}]
+    }))
+    .expect("needs");
+    assert_eq!(panel(&state).notes, ["Could not read questions"]);
+    assert_eq!(badge(&state, true).tooltip, "Drover: Check incomplete");
+}
+
+#[test]
+fn quota_is_low_under_fifteen_percent() {
+    let group = |provider: &str, state: &str, left: u32| json!({"provider": provider, "active": "a", "accounts": [{"name": "a", "state": state, "left_pct": left}]});
+    let state = board(json!({"fetched_at": NOW, "status": {"accounts": [
+        group("claude", "signed_in", 78), group("codex", "signed_in", 0), group("antigravity-acp", "signed_in", 15),
+        group("gemini", "signed_in", 14), group("other", "signed_out", 50)
+    ]}}));
+    let model = panel(&state);
+    let bars: Vec<_> = model
+        .quotas
+        .iter()
+        .map(|q| (q.provider.as_str(), q.left_pct, q.low()))
+        .collect();
+    assert_eq!(
+        bars,
+        [
+            ("claude", 78, false),
+            ("codex", 0, true),
+            ("antigravity", 15, false),
+            ("gemini", 14, true)
+        ]
+    );
+    assert_eq!(panel(&busy_board(0, 1)).quotas, []);
+}
+
+#[test]
+fn the_window_is_as_tall_as_its_content() {
+    let height = |state: &BoardState| panel(state).height(false);
+    let near = |have: f32, want: f32| assert!((have - want).abs() < 0.01, "{have} is not {want}");
+    near(height(&BoardState::default()), 104.0);
+    near(height(&busy_board(0, 0)), 139.0);
+    near(height(&busy_board(0, 1)), 182.0);
+    near(height(&busy_board(0, 20)), 367.0);
+    near(height(&busy_board(2, 1)), 354.0);
+    near(height(&busy_board(9, 0)), 425.0);
+
+    let groups = |count: usize| {
+        let group = json!({"provider": "claude", "accounts": [{"name": "a", "state": "signed_in", "left_pct": 80}]});
+        board(json!({"fetched_at": NOW, "status": {"accounts": vec![group; count]}}))
+    };
+    near(height(&groups(3)), 224.0);
+    near(height(&groups(4)), 262.5);
+
+    let short = panel(&busy_board(0, 0));
+    near(short.height(true), MENU_TOP + menu_height() + MENU_PAD * 2.0);
+    let tall = panel(&busy_board(3, 5));
+    near(tall.height(true), tall.height(false));
+}
+
+#[test]
+fn every_command_has_one_place_and_a_key_reaches_it() {
+    let placed: Vec<_> = Command::HEADER
+        .into_iter()
+        .chain(Command::MENU)
+        .chain([Command::FOOTER])
+        .map(Command::label)
+        .collect();
+    assert_eq!(
+        placed,
+        [
+            "Refresh",
+            "More",
+            "Launch at login",
+            "Hide Dock icon when closed",
+            "Quit Drover",
+            "Open Drover"
+        ]
+    );
+    for (key, shift, wanted) in [
+        ("tab", false, Some(MenuKey::Next)),
+        ("down", false, Some(MenuKey::Next)),
+        ("tab", true, Some(MenuKey::Previous)),
+        ("up", false, Some(MenuKey::Previous)),
+        ("escape", false, Some(MenuKey::Dismiss)),
+        ("enter", false, None),
+        ("space", false, None),
+        ("q", false, None),
+    ] {
+        assert_eq!(menu_key(key, shift), wanted, "{key}");
+    }
 }
 
 #[test]
@@ -300,7 +425,7 @@ fn popover_stays_on_the_clicked_screen() {
         screen_bottom: 0.0,
         ..anchor(2800.0)
     };
-    assert!((tiny.max_height() - 44.0).abs() < f64::EPSILON);
+    assert!((tiny.max_height() - 46.0).abs() < f64::EPSILON);
 }
 
 #[test]
@@ -354,7 +479,7 @@ fn menu_bar_ask_opens_first_in_requests() {
     let order = |ui: &UiState| -> Vec<String> { ui.asks_in_view_order().iter().map(|a| a.id.clone()).collect() };
     assert_eq!(order(&ui), ["ask-2", "ask-0", "ask-1"]);
 
-    ui.open_requests();
+    ui.open_sheet(ActiveSheet::Requests);
     assert_eq!(ui.focused_ask, None);
     assert_eq!(order(&ui), ["ask-0", "ask-1", "ask-2"]);
 
@@ -372,8 +497,7 @@ fn menu_bar_navigation_never_drops_unsaved_edits() {
     }));
     let draft = ui.sheet.clone();
     assert!(!ui.open_ask("ask-0"));
-    ui.open_requests();
-    ui.open_lanes();
+    ui.open_from_menu_bar(Tab::Lanes);
     assert_eq!(ui.sheet, draft);
     assert_eq!(ui.prefs.tab, Tab::Fleet);
     assert!(ui.toast.current().is_some());
@@ -384,7 +508,7 @@ fn menu_bar_navigation_never_drops_unsaved_edits() {
     assert!(!ui.yields_to_menu_bar());
 
     ui.sheet_parents.clear();
-    ui.open_lanes();
+    ui.open_from_menu_bar(Tab::Lanes);
     assert_eq!((ui.sheet.is_none(), ui.prefs.tab), (true, Tab::Lanes));
 }
 

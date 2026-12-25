@@ -26,7 +26,7 @@ explicit, and old requests cannot silently replace the active sheet.
 | `crates/drover-protocol` | Wire models, SSE parser, run binding and deterministic `BoardState` reducer. No transport dependencies, so every other crate can build on it early. |
 | `crates/drover-presentation` | Formatting and view rules shared by Leptos, GPUI and SwiftUI. Builds in parallel with `drover-client`; import it directly, never through the client. |
 | `crates/drover-client` | Pure-Rust typed HTTP/SSE client for `/api/v1/*`, reconnecting stream loop, and atomic offline `SnapshotCache`. Re-exports `drover-protocol`. Uses Apple `native-tls` on macOS/iOS and plain HTTP on Linux CI. |
-| `crates/drover-desktop` | GPUI macOS app. One `DroverApp` entity owns the stream and outlives its window, so the main window and the menu bar popover share the same state. `src/model/menubar.rs` holds the badge, popover and toggle rules; `src/ui/menubar.rs` draws them. |
+| `crates/drover-desktop` | GPUI macOS app. One `DroverApp` entity owns the stream and outlives its window, so the main window and the menu bar popover share the same state. `src/model/menubar.rs` holds the badge, panel, command and toggle rules; `src/ui/menubar.rs` draws them. |
 | `crates/drover-ffi` | Thin UniFFI `0.33.0` bridge exposing typed `DroverFfiClient` state, write actions, `SseDecoder`, and async `BoardListener` callbacks to Swift 6. |
 | `scripts/build-apple-ffi.sh` | Builds `DroverFFIRust.xcframework` and generates `drover_ffi.swift` bindings via `uniffi-bindgen`. |
 | `apple/DroverFFI` | Swift 6 package wrapping `DroverFFIRust.xcframework` and `drover_ffi.swift` with Swift Testing smoke tests. |
