@@ -4,11 +4,12 @@ Shortcuts work when no text field has focus and no modifier key (`Ctrl`, `Alt`, 
 
 | Key | Does |
 |---|---|
-| `1` | The `queue` tab |
-| `2` | The `events` tab |
-| `3` | The `lanes` tab |
-| `4` | Open Jobs from Queue |
-| `/` | Focus the filter |
+| `1` | The `fleet` tab |
+| `2` | The `queue` tab |
+| `3` | The `events` tab |
+| `4` | The `lanes` tab |
+| `5` | Open Jobs from Queue |
+| `/` | Focus the filter. On Fleet, open Queue first |
 | `Esc` | Close the top sheet or lightbox. Confirm before discarding a draft |
 | `←` `→`, `Esc` | In a mockup image lightbox: the previous or next image, close |
 | `Enter` | In the blockers field of an issue sheet: save |

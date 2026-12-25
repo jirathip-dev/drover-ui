@@ -8,7 +8,7 @@ export const patch='diff --git a/main.rs b/main.rs\n--- a/main.rs\n+++ b/main.rs
 export const largePatch=Array.from({length:100},(_,n)=>`diff --git a/${n}.rs b/${n}.rs\n--- a/${n}.rs\n+++ b/${n}.rs\n@@ -1 +1,95 @@\n--- old\n`
   +`+let long = "${'x'.repeat(300)}";\n`+'+++ new\n'.repeat(94)).join('');
 export const domain = 'https://drover.invalid';
-const mime={html:'text/html',js:'text/javascript',css:'text/css',wasm:'application/octet-stream',png:'image/png',svg:'image/svg+xml',txt:'text/plain',webmanifest:'application/manifest+json'};
+const newer={'/needs-you':'needs','/pets':'pets'}, mime={html:'text/html',js:'text/javascript',css:'text/css',wasm:'application/octet-stream',png:'image/png',svg:'image/svg+xml',txt:'text/plain',webmanifest:'application/manifest+json'};
 const earlier={seq:1024,kind:'older-event',repo:'atlas',data:{title:'Loaded earlier activity'}};
 function olderEvents(state,params) {
   const first=state.board.events[0], before=Number(params.get('before_seq')), kinds=params.get('kind')?.split(',');
@@ -84,6 +84,15 @@ export async function mock(page) {
         return route.fulfill({json:mutation(state,path,data)});
       }
       if (path==='/events'&&u.searchParams.has('before_seq')) await state.holdEvents;
+      if(path in newer){
+        const answer=state[newer[path]];
+        return route.fulfill(answer?{json:answer}:{status:404,json:{error:'Not found'}});
+      }
+      if(/^\/pets\/[a-z]+\/sheet$/.test(path)){
+        await state.holdSheets;
+        const body=state.sheets?.[path.split('/')[2]];
+        return route.fulfill(body?{contentType:'image/png',body}:{status:404,json:{error:'Not found'}});
+      }
       const json=boardResponse(state,path,u.searchParams);
       if(json!==null)return route.fulfill({json,headers:{'x-build':state.header??'header-one'}});
       state.errors.push('unexpected read '+path);

@@ -38,6 +38,10 @@ token use. The captures need visual review for layout, clipping, text, and tap t
   shrinks while scrolling down and grows back when scrolling up, and the last row scrolls clear of it. Keep native
   iOS glass. Check Reduce Motion.
 - Check that amber only marks what needs you, and that each stage keeps its own colour in Light and Dark.
+- Check Fleet with 0, 1, 8 and 30 working lanes, and with one and many things that need you. Each pet shows the same
+  state on every client. Check that pets keep still with Reduce Motion, on a hidden tab, in the background and on old
+  data, and that old data never says "All good". Repeat with a server without `needs-you` and `pets`, and with a pet
+  picture that is missing. Dark pets need their light edge in Dark.
 - Check totals under Live, rolling merge windows, searchable active, idle and paused repos, global asks
   outside the current filter, PR holds, graph focus and epic grouping separately. Historical
   prerequisites must not be shown as active blockers. Check both untracked and draft PRs.

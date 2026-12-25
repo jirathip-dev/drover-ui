@@ -8,6 +8,7 @@ pub mod error;
 pub mod events;
 pub mod links;
 pub mod look;
+pub mod overview;
 pub mod presentation;
 pub mod push;
 pub mod repos;

@@ -98,7 +98,7 @@ pub(super) fn page(a: App) -> impl IntoView {
         pressed(fmt::done_window_label(h), move || a.hours.get() == h, choose)
     };
     view! {
-        <div class="searchbar queue-toolbar">{super::filters(a)}{super::search(a)}
+        <div class="searchbar queue-toolbar">{super::filters(a)}{super::search(a,"Filter issues, repos or labels")}
             <button class="graph-switch" aria-pressed=move||selected(graph().get()) on:click=move|_|graph().update(|x|*x= !*x)>{icon(Icon::Graph)}"Graph"</button>
             <button class="view-switch" class:active=move||mode.get()||a.epics.get() aria-label="View options" title="View options" on:click=move|_|a.show(Sheet::View)>{icon(Icon::Ops)}<span class="wide">"View"</span></button>
             <button on:click=move|_|a.open_jobs()>{icon(Icon::Jobs)}"Jobs"</button>

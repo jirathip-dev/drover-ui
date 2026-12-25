@@ -1,12 +1,13 @@
 use super::*;
 
-const KEYS: [&str; 16] = [
+const KEYS: [&str; 17] = [
     "escape",
     "Escape",
     "1",
     "2",
     "3",
     "4",
+    "5",
     "s",
     "S",
     "/",

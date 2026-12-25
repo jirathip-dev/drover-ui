@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum Tab {
     #[default]
+    Fleet,
     #[serde(alias = "jobs", alias = "ops")]
     Queue,
     Events,
@@ -19,6 +20,7 @@ impl Tab {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Fleet => "fleet",
             Self::Queue => "queue",
             Self::Events => "events",
             Self::Lanes => "lanes",
@@ -29,6 +31,7 @@ impl Tab {
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
+            Self::Fleet => "Fleet",
             Self::Queue => "Queue",
             Self::Events => "Events",
             Self::Lanes => "Lanes",

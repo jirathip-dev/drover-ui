@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::models::{
-    AskRecord, DEFAULT_DONE_HOURS, DashboardStats, EventRecord, FleetIssue, IssueStage, JobInfo, LaneInfo, QueueEntry,
-    RecentDoneItem, RepoStatus, SetupSnapshot, StatusSnapshot,
+    AskRecord, DEFAULT_DONE_HOURS, DashboardStats, EventRecord, FleetIssue, IssueStage, JobInfo, LaneInfo, NeedsYou,
+    PetList, QueueEntry, RecentDoneItem, RepoStatus, SetupSnapshot, StatusSnapshot,
 };
 use crate::sse::SseEvent;
 
@@ -45,6 +45,18 @@ pub struct BoardSnapshot {
     /// Transient fetch error from `GET /api/v1/jobs` (`None` on success or `404`/`405`/`501` unsupported). When `Some`, [`BoardState::reduce`] preserves any previously loaded `jobs` instead of clearing it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jobs_error: Option<String>,
+    /// What waits for the owner, or `None` when the server is too old to say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs_you: Option<NeedsYou>,
+    /// Transient fetch error from `GET /api/v1/needs-you`. When `Some`, [`BoardState::reduce`] keeps the last answer and nobody may call the board good.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs_you_error: Option<String>,
+    /// The server's pets, or `None` when the server is too old to have any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pets: Option<PetList>,
+    /// Transient fetch error from `GET /api/v1/pets`. When `Some`, [`BoardState::reduce`] keeps the last pets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pets_error: Option<String>,
 }
 
 impl Default for BoardSnapshot {
@@ -65,6 +77,10 @@ impl Default for BoardSnapshot {
             setup_error: None,
             jobs: None,
             jobs_error: None,
+            needs_you: None,
+            needs_you_error: None,
+            pets: None,
+            pets_error: None,
         }
     }
 }
@@ -330,6 +346,12 @@ impl BoardState {
         if snapshot.jobs.is_none() && snapshot.jobs_error.is_some() {
             snapshot.jobs = self.snapshot.jobs.take();
         }
+        if snapshot.needs_you.is_none() && snapshot.needs_you_error.is_some() {
+            snapshot.needs_you = self.snapshot.needs_you.take();
+        }
+        if snapshot.pets.is_none() && snapshot.pets_error.is_some() {
+            snapshot.pets = self.snapshot.pets.take();
+        }
         self.snapshot = snapshot;
         self.trim_events();
         self.stale = false;
@@ -387,7 +409,17 @@ impl BoardState {
         let listed = remove_where(&mut self.snapshot.asks, same);
         let status = self.snapshot.status.as_mut();
         let counted = status.is_some_and(|status| remove_where(&mut status.open_asks, same));
-        StateChange::only_changed(listed || counted)
+        let needed = self.settle_need(&format!("ask:{}", answered.id));
+        StateChange::only_changed(listed || counted || needed)
+    }
+
+    fn settle_need(&mut self, id: &str) -> bool {
+        let Some(needs) = self.snapshot.needs_you.as_mut() else {
+            return false;
+        };
+        let settled = remove_where(&mut needs.items, |item| item.id == id);
+        needs.ok |= settled && needs.items.is_empty() && needs.unreadable.is_empty();
+        settled
     }
 
     fn apply_repo_pause(&mut self, updated: &RepoStatus) -> StateChange {

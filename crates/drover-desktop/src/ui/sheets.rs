@@ -319,7 +319,9 @@ impl Ui<'_> {
                 InputTarget::SettingsActor,
             ))
             .children(st.error.as_ref().map(|err| self.failed(err, 11.0)))
-            .child(self.btn("set-save", "connect & save", Tone::Ok, |app, _| app.submit_settings()))
+            .child(self.btn("set-save", "connect & save", Tone::Ok, |app, cx| {
+                app.submit_settings(cx);
+            }))
     }
 
     fn token_settings(self, st: &SettingsSheetState) -> Div {
@@ -479,7 +481,7 @@ impl Ui<'_> {
     }
 }
 
-fn image_format(bytes: &[u8], name: &str) -> ImageFormat {
+pub(super) fn image_format(bytes: &[u8], name: &str) -> ImageFormat {
     match bytes {
         [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => ImageFormat::Png,
         [0xff, 0xd8, 0xff, ..] => ImageFormat::Jpeg,

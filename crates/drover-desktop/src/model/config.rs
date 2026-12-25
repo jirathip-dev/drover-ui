@@ -56,7 +56,7 @@ impl Default for Prefs {
             server_url: DEFAULT_SERVER_URL.to_owned(),
             actor: DEFAULT_ACTOR.to_owned(),
             scheme: SchemeId::System,
-            tab: Tab::Queue,
+            tab: Tab::Fleet,
             done_hours: DEFAULT_DONE_HOURS,
             done_expanded: false,
             repos_expanded: false,

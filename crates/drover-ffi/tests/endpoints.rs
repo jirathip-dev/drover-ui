@@ -139,6 +139,7 @@ async fn spawn_fleet() -> String {
                 }
             }),
         )
+        .route("/api/v1/pets/{id}/sheet", get(|| async { [80_u8, 69, 84] }))
         .route(
             "/api/v1/asks/{id}/images/{name}",
             get(|| async { ([("content-type", "image/png")], vec![137_u8, 80, 78, 71]) }),
@@ -208,6 +209,8 @@ async fn ffi_read_endpoints_return_server_payloads() -> Result<(), FfiError> {
         Some("a1".into())
     );
     assert_eq!(c.ask_image("a1".into(), "m.png".into()).await?, [137, 80, 78, 71]);
+    assert_eq!(c.pet_sheet("/api/v1/pets/drop/sheet?v=1".into()).await?, [80, 69, 84]);
+    assert!(c.pet_sheet("https://example.com/sheet".into()).await.is_err());
     let events = c.events(None, Some(5), None, vec![]).await?;
     assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), [12]);
     assert_eq!(c.issues(None, true).await?.first().map(|i| i.number), Some(7));

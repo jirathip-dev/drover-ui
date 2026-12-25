@@ -8,6 +8,8 @@ mod highlight;
 pub mod look;
 pub mod machines;
 pub mod ops;
+pub mod overview;
+pub mod pets;
 pub mod rails;
 pub mod repos;
 pub mod signal;

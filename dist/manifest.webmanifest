@@ -27,6 +27,10 @@
   ],
   "shortcuts": [
     {
+      "name": "Fleet",
+      "url": "/#fleet"
+    },
+    {
       "name": "Queue",
       "url": "/#queue"
     },

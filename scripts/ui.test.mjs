@@ -68,7 +68,7 @@ test('WASM entry point, service worker and icons have distinct roles',async()=>{
   const bundle=await WebAssembly.compile(read('dist/drover_web_bg.wasm'));
   assert(WebAssembly.Module.exports(bundle).some(e=>e.name==='__wbindgen_start'));
   assert.equal(manifest.display,'standalone');
-  assert.deepEqual(manifest.shortcuts.map(s=>s.url),['/#queue','/#events','/#lanes','/#jobs']);
+  assert.deepEqual(manifest.shortcuts.map(s=>s.url),['/#fleet','/#queue','/#events','/#lanes','/#jobs']);
   for(const mode of modes){
     const icon='favicon-'+mode+'.png';
     assert(html.includes('sizes="32x32" media="(prefers-color-scheme: '+mode+')" href="/'+icon+'"'));
@@ -76,11 +76,16 @@ test('WASM entry point, service worker and icons have distinct roles',async()=>{
     assert.equal(file.readUInt32BE(16),32);assert.equal(file.readUInt32BE(20),32);
   }
 });
+const pets=['bunny','drop','horse','sheepdog'];
 test('every icon is drawn from the approved horse and no old logo is left',()=>{
   const catalog='apple/App/Drover/Assets.xcassets/';
   assert.deepEqual(readdirSync('assets/logo').sort(),['drover-dark.svg','drover-light.svg','drover-menubar.svg']);
   assert.deepEqual(readdirSync('dist').filter(n=>n.endsWith('.png')).sort(),
-    ['favicon-dark.png','favicon-light.png','icon-180.png','icon-192.png','icon-512.png']);
+    ['favicon-dark.png','favicon-light.png','icon-180.png','icon-192.png','icon-512.png',...pets.map(id=>'pet-'+id+'.png')]);
+  for(const id of pets){
+    const sheet=read('dist/pet-'+id+'.png');
+    assert.deepEqual([sheet.readUInt32BE(16),sheet.readUInt32BE(20)],[1536,1872],id);
+  }
   assert.deepEqual(readdirSync(catalog,{recursive:true}).filter(n=>n.endsWith('.png')).sort(),
     ['AppIcon.appiconset/icon-dark.png','AppIcon.appiconset/icon-light.png','AppIconDark.appiconset/icon-dark.png','AppIconLight.appiconset/icon-light.png']);
   const drawn={light:['dist/favicon-light.png','dist/icon-180.png','dist/icon-192.png','dist/icon-512.png',catalog+'AppIcon.appiconset/icon-light.png',catalog+'AppIconLight.appiconset/icon-light.png'],
@@ -174,6 +179,12 @@ test("adapters reject appearance and behavioral drift",()=>{
     ["ui/mod.rs","self.tab_bar.scrolled(","local_bar(",/tab bar must use the shared rule/],
     ["Views/RootView.swift",".tabBarMinimizeBehavior(.onScrollDown)","",/tab bar must shrink/],
     ["Views/EventsView.swift",".softCard(look)","",/rows must sit in soft cards/],
+    ["web/fleet_page.rs","prefers-reduced-motion","prefers-contrast",/must show the shared Fleet screen/],
+    ["ui/fleet.rs","window.is_window_active()","true",/must show the shared Fleet screen/],
+    ["ui/fleet.rs","screen.headline(link","local_headline(link",/must show the shared Fleet screen/],
+    ["Views/FleetView.swift","petPose(","localPose(",/must show the shared Fleet screen/],
+    ["Views/FleetView.swift","fresh && !reduce","!reduce",/must show the shared Fleet screen/],
+    ["Views/FleetView.swift","import SwiftUI",'import SwiftUI\nlet good = "All good"',/Fleet text from the shared client/],
     ["Views/QueueLinks.swift","ForEach(card.rows) { row($0, last: $0.id ==","ForEach(card.rows.indices, id: \\.self) { row(card.rows[$0], last: $0 ==",/keep the ID of their issue/],
     ["Views/QueueLinks.swift","ForEach(QueueCard.group(rows, rails))","ForEach(Array(QueueCard.group(rows, rails).enumerated()), id: \\.offset)",/keep the ID of their issue/]
   ];

@@ -94,6 +94,10 @@ pub(crate) enum BackendEvent {
         image_name: String,
         result: Result<Vec<u8>, String>,
     },
+    PetSheetLoaded {
+        sheet: String,
+        result: Result<Vec<u8>, String>,
+    },
     AskAnswerFinished {
         ask_id: String,
         result: Result<(), String>,
@@ -619,6 +623,13 @@ impl DesktopBackend {
                 image_name,
                 result,
             });
+        });
+    }
+
+    pub(crate) fn load_pet_sheet(&self, sheet: String) {
+        self.spawn_ctx(move |ctx| async move {
+            let result = ctx.client().pet_sheet(&sheet).await.map_err(reason);
+            ctx.send(BackendEvent::PetSheetLoaded { sheet, result });
         });
     }
 

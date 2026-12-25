@@ -41,6 +41,7 @@ fn lane_info(l: FfiLaneInfo) -> LaneInfo {
         cwd: l.cwd,
         exit: l.exit,
         since: l.since,
+        acp: l.acp,
         ..LaneInfo::default()
     }
 }

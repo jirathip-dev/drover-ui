@@ -1,21 +1,26 @@
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 pub enum Tab {
     #[default]
+    Fleet,
     Queue,
     Events,
     Lanes,
 }
 impl Tab {
-    pub const ALL: [Self; 3] = [Self::Queue, Self::Events, Self::Lanes];
+    pub const ALL: [Self; 4] = [Self::Fleet, Self::Queue, Self::Events, Self::Lanes];
     pub(crate) fn opens_jobs(value: &str) -> bool {
         matches!(value.trim_start_matches('#'), "jobs" | "ops")
     }
     pub fn select(value: &str) -> Self {
+        if Self::opens_jobs(value) {
+            return Self::Queue;
+        }
         let id = value.trim_start_matches('#');
         Self::ALL.into_iter().find(|tab| tab.id() == id).unwrap_or_default()
     }
     pub const fn id(self) -> &'static str {
         match self {
+            Self::Fleet => "fleet",
             Self::Queue => "queue",
             Self::Events => "events",
             Self::Lanes => "lanes",
@@ -23,6 +28,7 @@ impl Tab {
     }
     pub const fn title(self) -> &'static str {
         match self {
+            Self::Fleet => "Fleet",
             Self::Queue => "Queue",
             Self::Events => "Events",
             Self::Lanes => "Lanes",
@@ -54,12 +60,13 @@ mod tests {
     fn old_preferences_and_routes() {
         for t in Tab::ALL {
             assert_eq!(Tab::select(t.id()), t);
-            assert!(matches!(t.title(), "Queue" | "Events" | "Lanes"));
+            assert!(matches!(t.title(), "Fleet" | "Queue" | "Events" | "Lanes"));
         }
         assert_eq!(Tab::select("#ops"), Tab::Queue);
         assert!(Tab::opens_jobs("#ops") && Tab::opens_jobs("jobs"));
-        assert_eq!(Tab::ALL.len(), 3);
-        assert_eq!(Tab::select("scene"), Tab::Queue);
+        assert_eq!(Tab::select("jobs"), Tab::Queue);
+        assert_eq!(Tab::ALL, [Tab::Fleet, Tab::Queue, Tab::Events, Tab::Lanes]);
+        assert_eq!([Tab::select("scene"), Tab::select(""), Tab::default()], [Tab::Fleet; 3]);
         assert_eq!(scheme("github-dark"), "clean-dark");
         assert_eq!(scheme("paper"), "clean-light");
         assert_eq!(scheme(""), "system");

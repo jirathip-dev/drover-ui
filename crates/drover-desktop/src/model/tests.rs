@@ -177,10 +177,15 @@ fn keyboard_shortcuts_match_spec() {
         meta: false,
     };
     let board = KeyContext::default();
-    assert_eq!(map_key(plain("1"), board), Some(KeyAction::SwitchTab(Tab::Queue)));
-    assert_eq!(map_key(plain("2"), board), Some(KeyAction::SwitchTab(Tab::Events)));
-    assert_eq!(map_key(plain("3"), board), Some(KeyAction::SwitchTab(Tab::Lanes)));
-    assert_eq!(map_key(plain("4"), board), Some(KeyAction::OpenJobs));
+    for (key, tab) in [
+        ("1", Tab::Fleet),
+        ("2", Tab::Queue),
+        ("3", Tab::Events),
+        ("4", Tab::Lanes),
+    ] {
+        assert_eq!(map_key(plain(key), board), Some(KeyAction::SwitchTab(tab)));
+    }
+    assert_eq!(map_key(plain("5"), board), Some(KeyAction::OpenJobs));
     assert_eq!(map_key(plain("s"), board), None);
     assert_eq!(map_key(plain("/"), board), Some(KeyAction::FocusFilter));
     assert_eq!(map_key(plain("r"), board), Some(KeyAction::Refresh));
@@ -205,6 +210,7 @@ fn keyboard_shortcuts_match_spec() {
         Some(KeyAction::BlurInput)
     );
     assert_eq!(serde_json::from_str::<Tab>(r#""jobs""#).unwrap(), Tab::Queue);
+    assert_eq!((Tab::default(), Prefs::default().tab), (Tab::Fleet, Tab::Fleet));
 }
 
 #[test]
@@ -555,6 +561,7 @@ fn mock_board_routes() -> Router {
         .route("/api/v1/lanes/{name}/kill", post(|| async { axum::Json(json!({"ok": true})) }))
         .route("/api/v1/asks", get(|| async { axum::Json(json!([{"id": "ask-1", "repo": "drover-ui", "issue": 50, "kind": "design-approval", "question": "Ship?", "status": "open", "images": ["mock.png"]}])) }))
         .route("/api/v1/asks/{id}/answer", post(|Path(id): Path<String>| async move { axum::Json(json!({"id": id, "repo": "drover-ui", "status": "answered", "answer": "Approve"})) }))
+        .route("/api/v1/pets/fox/sheet", get(|| async { b"\x89PNG fox".to_vec() }))
         .route("/api/v1/asks/{id}/images/{name}", get(|| async { ([("content-type", "image/png")], b"\x89PNG\r\n\x1a\n".to_vec()) }))
 }
 
@@ -631,7 +638,7 @@ async fn wait_for_initial_snapshot(rx: &mut UnboundedReceiver<SessionEvent>) {
 }
 
 async fn verify_command_responses(rx: &mut UnboundedReceiver<SessionEvent>) {
-    let mut seen = [false; 7];
+    let mut seen = [false; 9];
     tokio::time::timeout(Duration::from_secs(15), async {
         while !seen.iter().all(|v| *v) {
             match rx.recv().await.map(|m| m.event) {
@@ -648,6 +655,10 @@ async fn verify_command_responses(rx: &mut UnboundedReceiver<SessionEvent>) {
                     ..
                 }) => seen[5] = true,
                 Some(BackendEvent::JobRunFinished { tone: Tone::Ok, .. }) => seen[6] = true,
+                Some(BackendEvent::PetSheetLoaded { sheet, result }) if sheet.contains("fox") => {
+                    seen[7] = result.is_ok_and(|bytes| bytes.ends_with(b"fox"));
+                }
+                Some(BackendEvent::PetSheetLoaded { result, .. }) => seen[8] = result.is_err(),
                 Some(_) => {}
                 None => break,
             }
@@ -655,7 +666,7 @@ async fn verify_command_responses(rx: &mut UnboundedReceiver<SessionEvent>) {
     })
     .await
     .expect("timed out waiting for command responses");
-    assert_eq!(seen, [true; 7], "missing command responses: {seen:?}");
+    assert_eq!(seen, [true; 9], "missing command responses: {seen:?}");
 }
 
 #[test]
@@ -675,6 +686,9 @@ fn desktop_backend_roundtrips_snapshot_and_commands_against_mock_server() {
         backend.load_event_pr(3, 10, "drover-ui".to_owned(), 99);
         backend.load_event_diff(3, 10, "drover-ui".to_owned(), 99);
         backend.load_ask_image(1, "ask-1".to_owned(), "mock.png".to_owned());
+        for sheet in ["fox", "lost"] {
+            backend.load_pet_sheet(format!("/api/v1/pets/{sheet}/sheet?v=1"));
+        }
         backend.run_fleet_op("housekeep".to_owned(), "housekeep".to_owned(), None);
         backend.run_job("drover-ui".to_owned(), "perf".to_owned());
         backend.answer_ask("ask-1".to_owned(), "Approve".to_owned(), "desktop".to_owned());

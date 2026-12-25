@@ -47,6 +47,7 @@ extension FfiIcon {
         switch self {
         case .pull: "arrow.triangle.pull"
         case .branch: "arrow.triangle.branch"
+        case .fleet: "square.grid.2x2"
         case .queue: "checklist"
         case .events: "text.alignleft"
         case .lanes: "waveform.path.ecg"

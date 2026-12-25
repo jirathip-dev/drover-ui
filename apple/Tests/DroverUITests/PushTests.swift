@@ -450,7 +450,7 @@ struct PushTests {
         model.hasUnsavedEdits = true
         model.open(.lanes)
         model.disconnect()
-        #expect(model.selectedTab == .queue)
+        #expect(model.selectedTab == .fleet)
     }
 
     @Test func startingRegistersTheDeviceExceptInDemoMode() async throws {

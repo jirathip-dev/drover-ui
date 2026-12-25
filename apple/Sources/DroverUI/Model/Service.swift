@@ -57,6 +57,7 @@ public protocol BoardService: AnyObject, Sendable {
     func health() async throws -> FfiHealth
     func laneTail(name: String, lines: UInt32?) async throws -> FfiLaneTail
     func askImage(id: String, name: String) async throws -> Data
+    func petSheet(sheet: String) async throws -> Data
     func events(repo: String?, limit: UInt32?, beforeSeq: Int64?, kinds: [String]) async throws -> [FfiEventRecord]
     func repoPrs(repo: String, open: Bool) async throws -> [FfiHostPr]
     func prDiff(repo: String, number: UInt64) async throws -> String
@@ -91,6 +92,7 @@ public protocol BoardService: AnyObject, Sendable {
 }
 
 public extension BoardService {
+    func petSheet(sheet: String) async throws -> Data { throw FfiError.Http(status: 404, message: "") }
     func markPrReady(repo: String, number: UInt64) async throws {
         throw CocoaError(.featureUnsupported)
     }

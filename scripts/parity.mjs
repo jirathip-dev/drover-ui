@@ -57,6 +57,21 @@ export function checkAdapters(read = source) {
     for (const use of uses) assert(code.includes(use),dir+" must show bundles with "+use);
     if (dir!==ffi) assert.doesNotMatch(code,/"Bundle of|"Checks alone|"[^"\n]*\bbatch(?:es)?\b[^"\n]*"/i,dir+" must take bundle text from the shared client");
   }
+  const shared=clients.get(ffi);
+  for (const use of ["Overview::new(", ".headline(", "pets::pose(", "Stance::read(", "pets::built_in("]) {
+    assert(shared.includes(use),ffi+" must share the Fleet screen with "+use);
+  }
+  for (const [name, uses] of [
+    [web+"web/fleet_page.rs", ["Overview::new", ".headline(link", "pets::pose(", "pets::sheet_rows(", "Stance::read(", "pets::stand_in(", ".hidden()", "prefers-reduced-motion"]],
+    [desktop+"ui/fleet.rs", [".headline(link", "pets::pose(", "is_window_active()", "reduce_motion()", "link == Link::Live"]],
+    [desktop+"ui/pets.rs", ["pets::sheet_rows(", "Stance::read(", "pets::built_in("]],
+    [apple+"FleetView.swift", ["model.overview", "overviewHeadline(", "petPose(", "petPlace(", "phase == .active", "!reduce", "fresh &&"]],
+    ["apple/Sources/DroverUI/Model/PetArt.swift", ["presentation?.overview", "petSheetRows(", "petStance("]],
+  ]) {
+    const code=read(name);
+    for (const use of uses) assert(code.includes(use),name+" must show the shared Fleet screen with "+use);
+    assert.doesNotMatch(code,/"(?:All good|Needs a look|Out of date|Offline|No lanes working)/,name+" must take Fleet text from the shared client");
+  }
   const sheets=read(apple+"BoardSheet.swift");
   assert.equal(swift.match(/\.sheet\(|(?<![\w.])sheet\((item|isPresented)|\.fullScreenCover\(/g)?.length,2,"Swift sheets must use boardSheet");
   assert.equal(sheets.match(/\.modifier\(SheetNotice\(model: model\)\)/g)?.length,2,"Swift sheets must show notices");
@@ -131,9 +146,9 @@ export function checkAdapters(read = source) {
     assert(swift.split("\n").some(line=>line.includes(quoted)&&line.includes(": colors."+swiftInk)),"Swift "+token+" expects "+role);
   }
   const amber = {
-    [desktop]: {"ui/queue.rs":1, "ui/shell.rs":4, "ui/sheets/issue.rs":1, "ui/style.rs":2, "model/menubar.rs":1},
-    [web]: {"web/asks.rs":2, "web/mod.rs":3, "web/queue.rs":1},
-    [apple]: {"AskViews.swift":2, "Components.swift":1, "IssueDetailSheet.swift":1, "Presentation.swift":2, "RootView.swift":2},
+    [desktop]: {"ui/fleet.rs":3, "ui/queue.rs":1, "ui/shell.rs":4, "ui/sheets/issue.rs":1, "ui/style.rs":2, "model/menubar.rs":1},
+    [web]: {"web/asks.rs":2, "web/fleet_page.rs":2, "web/mod.rs":3, "web/queue.rs":1},
+    [apple]: {"AskViews.swift":2, "Components.swift":1, "FleetView.swift":5, "IssueDetailSheet.swift":1, "Presentation.swift":2, "RootView.swift":2},
   };
   for (const [dir, allowed] of Object.entries(amber)) {
     const used={};
@@ -148,7 +163,7 @@ export function checkAdapters(read = source) {
   assert.match(browser,/bar\.scrolled\(/,"Web tab bar must use the shared rule");
   assert.match(gp,/self\.tab_bar\.scrolled\(/,"GPUI tab bar must use the shared rule");
   assert.match(swift,/\.tabBarMinimizeBehavior\(\.onScrollDown\)/,"Swift tab bar must shrink");
-  for (const name of ["QueueLinks","QueueView","LanesView","EventsView"]) {
+  for (const name of ["FleetView","QueueLinks","QueueView","LanesView","EventsView"]) {
     assert.match(read(apple+name+".swift"),/\.softCard\(look\)/,name+" rows must sit in soft cards");
   }
   const queue=read(apple+"QueueLinks.swift");

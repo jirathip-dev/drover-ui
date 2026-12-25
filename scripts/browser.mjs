@@ -1,5 +1,5 @@
 import {createRequire} from 'node:module';
-import {mkdirSync} from 'node:fs';
+import {mkdirSync,readFileSync} from 'node:fs';
 import {mock,domain,output,largePatch,bundles,current,eventKinds} from './mock-board.mjs';
 import assert from 'node:assert/strict';
 const playwright=createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE||'playwright-core');
@@ -232,12 +232,12 @@ const sharing=async()=>{
 };
 const actions=async()=>{
   state.board.issues[0].body += '\n\n1. **Bold _inside_**\n   - [x] Done\n\n|Client|Result|\n|:--|--:|\n|Web|~~Fail~~|\n\n[Unsafe](javascript:alert(1))';
-  await page.goto(domain+'/');
+  await page.goto(domain+'/#queue');
   await wait(item("Serialize offline"));
   await snap('queue');assert.equal(await page.locator('header img,header .brand,header .logo').count(),0);
   assert.equal(await page.evaluate(()=>window.streamUrl),'/api/v1/stream');
   assert.equal(await main.locator('.summary').count(),0);
-  assert.equal(await nav.getByRole('button').count(),3);
+  assert.equal(await nav.getByRole('button').count(),4);
   assert.equal(await main.locator('.item.compact-row').count(),6);
   assert.equal(await item('Serialize offline').locator('.phase-icon.moving').count(),1);
   assert.equal(await item('Follow the selected lane').locator('.stepped.moving').count(),1);
@@ -383,7 +383,15 @@ const actions=async()=>{
   await click('‹ Back',modal);assert.equal(await modal.locator('.ops').isVisible(),false);await fold('Fleet actions');
   for(const label of [/^Drive/,/^Housekeep/,/^Mirror sync/,/^Mirror watch/,/^Run due jobs/])await click(label,modal.locator('.ops'));
   assert.deepEqual(state.writes,[]);assert(state.dialogs.length>=9,JSON.stringify(state.dialogs));
-  await close();await page.keyboard.press('4');await top('Jobs');await close();await page.keyboard.press('1');await wait(main.locator('.queue-toolbar'));
+  await close();await page.keyboard.press('5');await top('Jobs');await close();await page.keyboard.press('1');await wait(main.locator('.fleet'));
+  const filterFocused=()=>page.waitForFunction(()=>document.activeElement.id==='search');
+  await page.keyboard.press('/');await wait(main.locator('.queue-toolbar'));await filterFocused();assert.equal(await page.evaluate(()=>location.hash),'#queue');
+  await page.keyboard.type('offline');assert.equal(await page.locator('#search').inputValue(),'offline');await page.locator('#search').blur();
+  for(const [key,hint] of [['3','Search events, actors or payloads'],['4','Filter lanes, models or repos'],['2','Filter issues, repos or labels']]){
+    await page.keyboard.press(key);await wait(page.getByPlaceholder(hint,{exact:true}));
+    await page.keyboard.press('/');await filterFocused();await page.locator('#search').blur();
+  }
+  await wait(main.locator('.queue-toolbar'));
   await page.keyboard.press('/');assert.equal(await page.evaluate(()=>document.activeElement.id),'search');await page.keyboard.type('no results 454');await snap('filtered');await page.locator('#search').fill('');await page.locator('#search').blur();
   const send=async (name,path,root=page)=>{
     const size=state.writes.length;
@@ -455,7 +463,7 @@ const actions=async()=>{
   await wait(button('Retry'));assert.equal(await main.locator('.moving').count(),0);
   await snap('stale');state.fail.clear();await click('Retry');await wait(main.locator('.moving'));
   state.board.issues=[];state.board.lanes=[];state.board.events=[];state.board.queue=[];state.board.jobs=[];state.board.asks=[];state.board.recent_done=[];state.board.status.repos=[];
-  await tick();for (const name of ['Events','Lanes','Queue']){await tab(name);await snap('empty-'+name);}
+  await tick();for (const name of ['Fleet','Events','Lanes','Queue']){await tab(name);await snap('empty-'+name);}
   await jobs();await named('empty-Jobs');await close();
   await click('Settings');await tick();
   assert.equal(await button(/Update available/).count(),0);
@@ -608,7 +616,69 @@ const softLook=async()=>{
     assert.deepEqual(s.errors,[]);await view.close();
   }));
 };
+const pet=name=>readFileSync('dist/pet-'+name+'.png');
+const fleetView=async()=>{
+  await Promise.all(['light','dark'].map(async scheme=>{
+    const view=await browser.newPage({viewport:{width,height:mobile?844:900},isMobile:mobile,hasTouch:mobile,colorScheme:scheme,deviceScaleFactor:2});
+    view.setDefaultTimeout(5000);
+    const s=await mock(view),b=s.board,root=view.locator('main'),pets=root.locator('button.pet:not(.rest)'),open=view.locator('dialog[open]');
+    const base=b.lanes[0],roles=['fix','impl','review','checks'],agents=['claude-acp','antigravity-acp','codex-acp'];
+    const says=async(title,detail)=>{
+      await wait(root.locator('.verdict h2').getByText(title,{exact:true}));
+      assert.equal(await root.locator('.verdict p').innerText(),detail);
+    };
+    const live=async()=>{const done=view.waitForResponse(r=>r.url().includes('/api/v1/pets'));await view.evaluate(()=>window.mockStream.dispatchEvent(new Event('update')));await (await done).finished();await view.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));};
+    const drawn=n=>view.waitForFunction(n=>{const all=[...document.querySelectorAll('.pet .portrait')];
+      return all.length===n&&all.every(el=>el.width===192&&el.getContext('2d').getImageData(0,0,192,208).data.some(v=>v));},n);
+    const frames=()=>view.evaluate(()=>[...document.querySelectorAll('.pet .portrait')].map(el=>el.getContext('2d').getImageData(0,0,192,208).data.reduce((sum,v,n)=>(sum*31+v+n)>>>0,7)));
+    const moves=async want=>{const first=await frames();await view.waitForTimeout(700);const next=await frames();assert.equal(first.some((sum,n)=>sum!==next[n]),want,'pets move: '+want);};
+    const shot=async name=>{
+      if(process.env.CAPTURES)await view.screenshot({path:process.env.CAPTURES+'/'+mode+width+'-fleet-'+name+'-'+scheme+'.png'});
+      const extra=await view.evaluate(()=>document.documentElement.scrollWidth-innerWidth);assert(extra<=0,name+' scrolls sideways by '+extra);
+    };
+    const crew=n=>Array.from({length:n},(_,i)=>({...base,name:'drv-atlas-'+(200+i),repo:'atlas',issue:200+i,role:roles[i%4],acp:agents[i%3],state:'working',exit:null}));
+    const staff=async n=>{b.lanes=crew(n);await live();await drawn(Math.min(n,n>24?23:24));};
+    const ask={...b.asks[0]};
+    b.asks=[];b.queue=[];b.lanes=[];
+    await view.goto(domain+'/');await wait(view.locator('header h1').getByText('Fleet',{exact:true}));
+    assert.equal(await view.locator('nav button').first().innerText(),'Fleet');
+    await says('All good','');await wait(root.getByText('No lanes working'));assert.equal(await pets.count(),0);await shot('0');
+    await staff(1);await says('All good','1 lane working');await shot('1');
+    b.asks=[{...ask,id:'q207',repo:'atlas',issue:207,question:'Keep the old import format?'}];
+    await staff(8);await says('Needs a look','1 thing');await shot('8');
+    assert.equal(await root.locator('.pet .call').count(),1);assert.match(await pets.nth(7).getAttribute('aria-label'),/atlas#207.*needs you/);
+    await moves(true);
+    const asked=root.locator('.need-row').first();assert.match(await asked.innerText(),/atlas#207\s+Keep the old import format\?/);
+    await asked.click();await wait(open.getByText('Keep the old import format?'));await view.keyboard.press('Escape');await open.waitFor({state:'detached'});
+    await pets.first().click();await wait(open.locator('#tail'));await view.keyboard.press('Escape');await open.waitFor({state:'detached'});
+    await view.emulateMedia({colorScheme:scheme,reducedMotion:'reduce'});await staff(8);
+    await view.waitForFunction(()=>true);await view.waitForTimeout(5200);await moves(false);await shot('still');
+    await view.emulateMedia({colorScheme:scheme,reducedMotion:'no-preference'});await view.waitForTimeout(5200);await moves(true);
+    const hide=on=>view.evaluate(on=>{Object.defineProperty(document,'hidden',{configurable:true,get:()=>on});document.dispatchEvent(new Event('visibilitychange',{bubbles:true}));},on);
+    await hide(true);await moves(false);await hide(false);await moves(true);
+    await staff(30);assert.equal(await pets.count(),23);assert.equal(await root.locator('.rest').innerText(),'+7');await says('Needs a look','1 thing');await shot('30');
+    b.asks=Array.from({length:12},(_,n)=>({...ask,id:'q'+n,repo:'atlas',issue:200+n,question:'Question '+n}));
+    await staff(12);await says('Needs a look','12 things');assert.equal(await root.locator('.need-row').count(),12);await shot('many');
+    b.asks=[];await staff(8);
+    const since=Math.floor(Date.now()/1000)-700,sheet=id=>({id,name:id,rows:9,sheet:'/api/v1/pets/'+id+'/sheet?v=1'});
+    s.sheets={fox:pet('bunny')};s.pets={pets:[sheet('fox'),sheet('lost')],agents:{claude:'fox',codex:'lost'},default:'fox'};
+    s.needs={ok:false,items:[{id:'stuck-lane:drv-atlas-201',kind:'stuck-lane',repo:'atlas',issue:201,pr:38,title:'Import old recipes',since,agent:'antigravity'},
+      {id:'mirror:atlas:main:example.com',kind:'mirror',repo:'atlas',issue:null,pr:null,title:'The mirror refuses each push',since,agent:null}],unreadable:[{source:'lanes',repo:null,detail:'busy'}]};
+    await live();await says('Needs a look','2 things · Could not read lanes');await drawn(8);
+    assert.match(await root.locator('.need-row').first().innerText(),/Stuck\s+PR #38\s+11m/);assert.equal(await root.locator('div.need-row').count(),1);
+    const stacked=await root.locator('.need-row .state-end').evaluateAll(all=>all.map(end=>{
+      const [mark,age]=['.phase-icon','.age'].map(part=>end.querySelector(part).getBoundingClientRect());
+      return age.top>=mark.bottom-1&&Math.abs(age.right-mark.right)<=2&&mark.width>=17;
+    }));
+    assert.deepEqual(stacked,[true,true],'the age must stay below the icon');await shot('server');
+    s.needs={ok:true,items:[],unreadable:[]};await live();await says('All good','8 lanes working');
+    s.fail.add('/status');await view.evaluate(()=>window.mockStream.dispatchEvent(new Event('update')));
+    await wait(root.locator('.verdict h2').getByText('Out of date',{exact:true}));assert.match(await root.locator('.verdict p').innerText(),/^Last update/);
+    assert.equal(await root.getByText('All good').count(),0);await moves(false);await shot('stale');
+    assert.deepEqual(s.errors,[]);await view.close();
+  }));
+};
 const only=process.argv[4];
-try{if(!only)await actions();if(!only||only==='repos')await repoFilter();if(!only||only==='toasts')await toasts();if(!only||only==='look')await softLook();console.log('ok',mode,width);}
+try{if(!only)await actions();if(!only||only==='repos')await repoFilter();if(!only||only==='toasts')await toasts();if(!only||only==='look')await softLook();if(!only||only==='fleet')await fleetView();console.log('ok',mode,width);}
 catch(err){console.log(String(err.stack||err).slice(0,1400),state.errors.slice(0,2),state.requests.slice(-11),(await page.locator('body').innerText()).slice(0,560));process.exitCode=1;}
 finally{await browser.close();}

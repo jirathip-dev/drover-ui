@@ -111,6 +111,10 @@ public struct RootView: View {
 
     private var compactLayout: some View {
         TabView(selection: $model.selectedTab) {
+            tabNavigation(.fleet) { FleetView(model: model) }
+                .tabItem { Label(BoardTab.fleet.title, systemImage: BoardTab.fleet.icon) }
+                .tag(BoardTab.fleet)
+
             tabNavigation(.queue) { QueueView(model: model) }
                 .tabItem { Label(BoardTab.queue.title, systemImage: BoardTab.queue.icon) }
                 .badge(model.allOpenAsksCount)
@@ -206,6 +210,7 @@ public struct RootView: View {
     @ViewBuilder
     private var activeTabContent: some View {
         switch model.selectedTab {
+        case .fleet: FleetView(model: model)
         case .queue: QueueView(model: model)
         case .events: EventsView(model: model)
         case .lanes: LanesView(model: model)
@@ -216,7 +221,7 @@ public struct RootView: View {
         switch tab {
         case .queue: model.allOpenAsksCount
         case .lanes: model.liveLaneCount
-        case .events: nil
+        case .fleet, .events: nil
         }
     }
 

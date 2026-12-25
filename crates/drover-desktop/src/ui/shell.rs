@@ -273,6 +273,7 @@ impl Ui<'_> {
 
     fn tab(self, tab: Tab, small: bool) -> Stateful<Div> {
         let icon = match tab {
+            Tab::Fleet => Icon::Fleet,
             Tab::Queue => Icon::Queue,
             Tab::Events => Icon::Events,
             Tab::Lanes => Icon::Lanes,
@@ -302,7 +303,7 @@ impl Ui<'_> {
 
     pub(super) fn tab_bar(self) -> Div {
         let small = self.app.tab_bar.small;
-        let tabs = [Tab::Queue, Tab::Events, Tab::Lanes].map(|tab| self.tab(tab, small));
+        let tabs = [Tab::Fleet, Tab::Queue, Tab::Events, Tab::Lanes].map(|tab| self.tab(tab, small));
         let bar = self.lifted(row(4.0), BAR_RADIUS).occlude().children(tabs);
         let (from, to) = if small { (BAR, SMALL_BAR) } else { (SMALL_BAR, BAR) };
         let bar = if self.app.bar_turns == 0 || self.cx.reduce_motion() {

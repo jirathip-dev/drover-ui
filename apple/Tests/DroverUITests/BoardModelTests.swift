@@ -101,7 +101,7 @@ private func makeModel(
         )
         #expect(model.selectedTab == .queue)
         #expect(model.showJobs)
-        #expect(BoardTab.allCases == [.queue, .events, .lanes])
+        #expect(BoardTab.allCases == [.fleet, .queue, .events, .lanes])
     }
 }
 
@@ -268,6 +268,7 @@ final class ControlledBoardService: BoardService, @unchecked Sendable {
     private let inner: FixtureBoardService
     private let lock = NSLock()
     private var holdMutations = false
+    private var sheets: [String: Data] = [:]
     private var enteredContinuation: CheckedContinuation<Void, Never>?
     private var releaseContinuation: CheckedContinuation<Void, Never>?
     private var holdLaneStop = false
@@ -591,6 +592,14 @@ final class ControlledBoardService: BoardService, @unchecked Sendable {
     }
     func laneTail(name: String, lines: UInt32?) async throws -> FfiLaneTail { try await inner.laneTail(name: name, lines: lines) }
     func askImage(id: String, name: String) async throws -> Data { try await inner.askImage(id: id, name: name) }
+    var petSheets: [String: Data] {
+        get { lock.withLock { sheets } }
+        set { lock.withLock { sheets = newValue } }
+    }
+    func petSheet(sheet: String) async throws -> Data {
+        guard let data = petSheets[sheet] else { throw FfiError.Http(status: 404, message: "no such pet") }
+        return data
+    }
     func events(repo: String?, limit: UInt32?, beforeSeq: Int64?, kinds: [String]) async throws -> [FfiEventRecord] {
         let (handler, archive) = lock.withLock {
             recordedBeforeSeqs.append(beforeSeq)

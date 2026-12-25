@@ -97,7 +97,12 @@ public enum SetupReadiness: Equatable, Sendable {
 @Observable
 public final class BoardModel {
     private(set) var lastSnapshotReceipt = Date.distantPast
-    public private(set) var boardState: FfiBoardState = .empty
+    public private(set) var boardState: FfiBoardState = .empty {
+        didSet {
+            let live = { (state: FfiBoardState) in state.connection == .live && !state.stale }
+            if live(boardState), !live(oldValue) { retryPets() }
+        }
+    }
     public private(set) var service: (any BoardService)?
     public private(set) var isDemoMode: Bool = false
     public private(set) var isRefreshing: Bool = false
@@ -111,7 +116,7 @@ public final class BoardModel {
     private let toastSleep: @Sendable (Duration) async throws -> Void
     public private(set) var serverURL: String?
 
-    public var selectedTab: BoardTab = .queue
+    public var selectedTab: BoardTab = .fleet
     /// Which repositories Queue, Lanes and Events show. Not saved, so every start and server shows the active ones.
     public var repoFilter: FfiRepoFilter = .active { didSet { leaveEventsFilter() } }
     /// The single selected repository, or `nil` while several are shown.
@@ -232,6 +237,10 @@ public final class BoardModel {
     private var inFlightOlderEvents: InFlightOlderEventsRequest?
     private var snoozedUntil: [String: Date] = [:]
     private var askImageCache: [String: Data] = [:]
+    /// Pet pictures by their key. `nil` inside means that the picture cannot be read.
+    private(set) var petArt: [String: PetArt?] = [:]
+    /// Changes when a missing picture is worth another try.
+    private(set) var petRound = 0
     private let maxRetainedEvents: Int
     private let maxPagedEvents: Int
 
@@ -251,7 +260,7 @@ public final class BoardModel {
         share: FleetShare = FleetShare(),
         cachePath: String? = nil,
         actorName: String = "ios",
-        initialTab: BoardTab = .queue,
+        initialTab: BoardTab = .fleet,
         reconnectBaseDelay: Duration = .seconds(2),
         reconnectSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         toastSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
@@ -300,7 +309,8 @@ public final class BoardModel {
         actorName: String = "ios"
     ) -> BoardModel {
         let rawTab = flagValue("-tab", in: arguments)
-        let initialTab = rawTab.flatMap(BoardTab.init(rawValue:)) ?? .queue
+        let jobs = rawTab == "jobs" || rawTab == "ops"
+        let initialTab = rawTab.flatMap(BoardTab.init(rawValue:)) ?? (jobs ? .queue : .fleet)
         let schemeOverride = flagValue("-scheme", in: arguments).map(SchemeID.migrated)
 
         let model: BoardModel
@@ -367,7 +377,7 @@ public final class BoardModel {
         }
 
         if let schemeOverride { model.preferences.followSystem = false; model.preferences.scheme = schemeOverride }
-        if rawTab == "jobs" || rawTab == "ops" { model.showJobs = true }
+        if jobs { model.showJobs = true }
         if arguments.contains("-limits") { model.showLimits = true }
         if arguments.contains("-setup") { model.showSetup = true }
         if arguments.contains("-settings") { model.showSettings = true }
@@ -1143,6 +1153,7 @@ public final class BoardModel {
         boardState = .empty
         resetEventHistory()
         askImageCache = [:]
+        petArt = [:]
         resetConnectionScopedUIState()
         showSettings = false
         showServerSetup = true
@@ -1194,6 +1205,7 @@ public final class BoardModel {
         serverURL = next.baseURLString
         resetEventHistory()
         askImageCache = [:]
+        petArt = [:]
         resetConnectionScopedUIState()
         next.setMaxRetainedEvents(UInt32(min(self.maxRetainedEvents, Int(UInt32.max))))
         applyBoardState(next.currentState())
@@ -1342,6 +1354,31 @@ public final class BoardModel {
         guard isCurrentConnection(captured, generation: gen) else { return nil }
         askImageCache[key] = data
         return data
+    }
+
+    func loadPets(_ pictures: Set<FfiPicture>) async {
+        for picture in pictures where art(for: picture) == nil {
+            if petArt[picture.key] == nil { await loadPet(picture) }
+            if case .some(.none) = petArt[picture.key], petArt[picture.own.key] == nil { await loadPet(picture.own) }
+        }
+    }
+
+    private func loadPet(_ picture: FfiPicture) async {
+        let (captured, gen) = (service, generation)
+        var data: Data?
+        if let sheet = picture.sheet {
+            data = try? await captured?.petSheet(sheet: sheet)
+        } else {
+            data = builtInPet(id: picture.id)
+        }
+        let art = await Task.detached { data.flatMap(PetArt.init(data:)) }.value
+        guard generation == gen, !Task.isCancelled else { return }
+        petArt[picture.key] = .some(art)
+    }
+
+    private func retryPets() {
+        petArt = petArt.filter { $0.value != nil }
+        petRound += 1
     }
 
     public func moveToTop(_ entry: FfiQueueEntry) async {

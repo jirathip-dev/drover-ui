@@ -20,6 +20,7 @@ mod alerts;
 mod asks;
 mod build;
 mod events;
+mod fleet_page;
 mod lanes;
 mod ops;
 mod queue;
@@ -50,6 +51,7 @@ struct AppState {
     appearance: RwSignal<String>,
     gallery: RwSignal<Option<(Vec<String>, usize)>>,
     older: RwSignal<events::OlderEvents>,
+    pets: fleet_page::Gallery,
     jobs: RwSignal<HashSet<String>>,
     submitting: RwSignal<usize>,
     dirty: RwSignal<bool>,
@@ -406,6 +408,14 @@ impl AppState {
         }
         window().scroll_to_with_x_and_y(0., 0.);
     }
+    fn filter(&'static self) {
+        if self.tab.get_untracked() == Tab::Fleet {
+            self.navigate(Tab::Queue);
+            request_animation_frame(focus_search);
+        } else {
+            focus_search();
+        }
+    }
     fn reduce(&self, action: ReducerAction) {
         self.board.update(|b| {
             b.reduce(action);
@@ -530,19 +540,23 @@ fn register_shortcuts(a: App) {
             "Escape" if sheet => a.dismiss(),
             "Escape" if writing() => drop(html(document().active_element()).map(|el| el.blur())),
             _ if sheet || writing() => return,
-            "/" => drop(html(document().get_element_by_id("search")).map(|el| el.focus())),
-            "1" => a.navigate(Tab::Queue),
-            "2" => a.navigate(Tab::Events),
-            "3" => a.navigate(Tab::Lanes),
-            "4" => a.open_jobs(),
+            "/" => a.filter(),
+            "1" => a.navigate(Tab::Fleet),
+            "2" => a.navigate(Tab::Queue),
+            "3" => a.navigate(Tab::Events),
+            "4" => a.navigate(Tab::Lanes),
+            "5" => a.open_jobs(),
             _ => return,
         }
         e.prevent_default();
     });
 }
 
-fn search(a: App) -> impl IntoView {
-    view! {<input id="search" type="search" placeholder=move||match a.tab.get(){Tab::Queue=>"Filter issues, repos or labels",Tab::Lanes=>"Filter lanes, models or repos",Tab::Events=>"Search events, actors or payloads"} aria-label="Search" prop:value=move||a.query.get() on:input=move|e|a.query.set(event_target_value(&e))/>}
+fn focus_search() {
+    drop(html(document().get_element_by_id("search")).map(|el| el.focus()));
+}
+fn search(a: App, hint: &'static str) -> impl IntoView {
+    view! {<input id="search" type="search" placeholder=hint aria-label="Search" prop:value=move||a.query.get() on:input=move|e|a.query.set(event_target_value(&e))/>}
 }
 
 fn filters(a: App) -> impl IntoView {
@@ -600,6 +614,7 @@ fn navigation(a: App) -> impl IntoView {
     });
     let item = move |tab: Tab| {
         let glyph = match tab {
+            Tab::Fleet => Icon::Fleet,
             Tab::Queue => Icon::Queue,
             Tab::Events => Icon::Events,
             Tab::Lanes => Icon::Lanes,
@@ -641,14 +656,14 @@ pub fn app() -> impl IntoView {
         {move||a.board.with(|b|b.last_error.clone()).map(|msg|view!{<div role="alert">{msg}" "<button on:click=move|_|a.refresh()>"Retry"</button></div>})}
         {move||a.new_build.get().then(||view!{<button on:click=move|_|drop(window().location().reload())>"Update available · Reload"</button>})}
 
-        {move||a.board.with(|b|b.snapshot.status.is_none()&&b.last_error.is_none()).then(||empty("Loading fleet…"))}
-        {move||(a.tab.get()!=Tab::Queue).then(||view!{
-            <div class="searchbar">{filters(a)}{search(a)}
+        {move||(a.tab.get()!=Tab::Fleet&&a.board.with(|b|b.snapshot.status.is_none()&&b.last_error.is_none())).then(||empty("Loading fleet…"))}
+        {move||matches!(a.tab.get(),Tab::Events|Tab::Lanes).then(||view!{
+            <div class="searchbar">{filters(a)}{search(a,if a.tab.get()==Tab::Lanes{"Filter lanes, models or repos"}else{"Search events, actors or payloads"})}
                 {(a.tab.get()==Tab::Lanes).then(||view!{<button on:click=move|_|ops::drive(a)>"Drive now"</button>})}
             </div>
             {hidden_repos(a)}
         })}
-        {move||match a.tab.get(){Tab::Queue=>queue::page(a).into_any(),Tab::Events=>events::page(a).into_any(),Tab::Lanes=>lanes::page(a).into_any()}}
+        {move||match a.tab.get(){Tab::Fleet=>fleet_page::page(a).into_any(),Tab::Queue=>queue::page(a).into_any(),Tab::Events=>events::page(a).into_any(),Tab::Lanes=>lanes::page(a).into_any()}}
         </main>
         {sheets::container(a)}
         {asks::gallery(a)}

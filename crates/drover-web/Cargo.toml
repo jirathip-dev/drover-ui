@@ -17,6 +17,7 @@ serde_json.workspace = true
 wasm-bindgen-futures.workspace = true
 wasm-bindgen = { workspace = true }
 web-sys = { workspace = true, features = [
+    "CanvasRenderingContext2d",
     "CssStyleDeclaration",
     "Document",
     "DomTokenList",
@@ -24,10 +25,13 @@ web-sys = { workspace = true, features = [
     "Event",
     "EventTarget",
     "History",
+    "HtmlCanvasElement",
     "HtmlElement",
+    "HtmlImageElement",
     "HtmlInputElement",
     "HtmlSelectElement",
     "HtmlTextAreaElement",
+    "ImageData",
     "KeyboardEvent",
     "Location",
     "MediaQueryList",

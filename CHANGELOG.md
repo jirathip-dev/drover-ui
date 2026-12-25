@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Open on Fleet, a new first tab on Web, desktop and Apple. It shows one pet for each working lane, whose movement says
+  if the lane is building, in review or waiting for you, then "All good" or "Needs a look" with a row for each thing.
+  Pets keep still with Reduce Motion, in the background and on old data, which is never called good. The list and the
+  pets come from Drover when it has them. Until then the app uses open asks and its own horse, sheepdog, drop and bunny.
+  The number keys moved up by one: `1` is Fleet and `5` opens Jobs. On Fleet, `/` opens Queue and focuses its filter
+  (#148).
 - Show normal states as one coloured icon with the age below it on Queue, Lanes and Events, on Web, desktop and Apple.
   Words stay for checks that failed, for what needs you and for rare events, and an unknown state shows its own text.
   A job lane shows the Jobs icon and its job's name.

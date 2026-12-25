@@ -39,7 +39,12 @@ Matches the Web UI's `refresh()` behavior: `/setup` and `/jobs` never fail the r
 refresh. `404`/`405`/`501` degrades softly to `None` with no error, while transient failures
 (`5xx`, timeout, network) record `setup_error`/`jobs_error` so `crate::BoardState::reduce`
 preserves any previously loaded `setup`/`jobs` while still updating status, queue, lanes, asks,
-and events.
+and events. `/needs-you` and `/pets` follow the same rule.
+
+**`pet_sheet`**
+
+Reads a pet picture from the path that the server gave in `GET /api/v1/pets`. Only `/api/v1/pets/<id>/sheet`, with an
+optional query, is fetched, so a server cannot send the client to another address. A picture over 16 MiB is refused.
 
 ## [`crates/drover-client/src/http_native.rs`](../crates/drover-client/src/http_native.rs)
 
@@ -193,6 +198,28 @@ label or count, and no client guesses a name.
 
 A running check wins over the issue's lane. Both are read from the queue and lane lists first, then from the status
 feed, because Drover adds `check` and `runs_on` to `GET /api/v1/status`.
+
+## [`crates/drover-presentation/src/overview.rs`](../crates/drover-presentation/src/overview.rs)
+
+**`Overview`**
+
+The Fleet screen. `items` comes from `GET /api/v1/needs-you`. A server without it gives `None`, and then open asks of
+repos that are not paused take its place. A lane that waits for approval is always an item. At most 24 cells show. When
+there are more lanes, 23 pets show and `more` counts the rest, and lanes that need you keep their pets.
+
+**`Overview::headline`**
+
+"All good" needs a live board, no items and no source that could not be read. Old data says "Out of date" or "Offline"
+with the time of the last update.
+
+## [`crates/drover-presentation/src/pets.rs`](../crates/drover-presentation/src/pets.rs)
+
+A picture has cells of 192 by 208 pixels, 8 to a row, in 9 or 11 rows. Row 6 is waiting, row 7 is working and row 8 is
+reviewing. Clients draw the cells as they are in the file. A picture of another size, or one that cannot be loaded, is
+replaced by the app's own pet with the same name, or by the horse. The app tries it again after the board comes back.
+
+`Stance` measures one cell, so that every pet is equally tall and stands on the same ground line. A pet that is `dark`
+gets a light edge on a dark page.
 
 ## [`crates/drover-presentation/src/fleet.rs`](../crates/drover-presentation/src/fleet.rs)
 

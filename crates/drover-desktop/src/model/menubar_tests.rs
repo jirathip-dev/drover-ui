@@ -375,7 +375,7 @@ fn menu_bar_navigation_never_drops_unsaved_edits() {
     ui.open_requests();
     ui.open_lanes();
     assert_eq!(ui.sheet, draft);
-    assert_eq!(ui.prefs.tab, Tab::Queue);
+    assert_eq!(ui.prefs.tab, Tab::Fleet);
     assert!(ui.toast.current().is_some());
 
     ui.sheet = None;

@@ -305,6 +305,23 @@ details:has(>.soft){border:0}
 .source>div{min-width:max-content}
 .source .add,.source .del{background:color-mix(in srgb,currentColor 9%,transparent)}
 .source .meta{display:block;margin:0;color:var(--muted)}
+.herd{display:flex;flex-wrap:wrap;justify-content:center;width:min(100%,400px);margin:26px auto 0;padding:0;list-style:none}
+.herd li{width:calc(100%/var(--columns));height:var(--row)}
+button.pet{position:relative;display:block!important;width:100%;height:100%;min-height:0;padding:0;border-radius:18px}
+button.pet:enabled:hover{background:none}
+.pet>*,.row-pet>*{position:absolute;left:50%;bottom:calc(var(--pet)*.25);transform:translate(-50%)}
+.ground{width:calc(var(--pet)*1.04);height:calc(var(--pet)*.28);margin-bottom:calc(var(--pet)*-.17);background:radial-gradient(closest-side,light-dark(rgb(0 0 0/.16),rgb(0 0 0/.5)),transparent)}
+.glow{width:calc(var(--pet)*1.42);height:calc(var(--pet)*1.42);margin-bottom:calc(var(--pet)*-.33);background:radial-gradient(closest-side,currentColor,transparent);opacity:.3}
+.call{margin:0 0 calc(var(--pet)*.68) calc(var(--pet)*.58);font:800 calc(var(--pet)*.46)/1 ui-rounded,"SF Pro Rounded",system-ui}
+.portrait.dark{filter:drop-shadow(0 0 1.5px light-dark(transparent,rgb(255 255 255/.7)))}
+button.rest{display:grid!important;place-content:center;color:var(--muted);font-size:1.05rem;font-variant-numeric:tabular-nums}
+.quiet{margin-top:26px}
+.verdict{text-align:center;margin:18px 0 22px}
+.verdict h2{margin:0;color:var(--text);font-size:1.62rem;font-weight:680;letter-spacing:-.04em;line-height:1.25}
+.verdict p{margin:4px 0 0}
+.verdict p:empty{display:none}
+.row-pet{--pet:0px;position:relative;flex:none;width:38px;height:36px;margin-top:3px}
+.row-pet>*{bottom:3px}
 .toast{position:fixed;bottom:calc(98px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);background:var(--text);color:var(--background);padding:3px 4px 3px 16px;border-radius:var(--control-radius);width:max-content;max-width:92%;z-index:9;box-shadow:0 6px 28px #0002;pointer-events:none;display:flex;align-items:center;gap:6px}
 dialog .toast{bottom:calc(84px + env(safe-area-inset-bottom))}
 .toast>span{min-width:0;overflow-wrap:anywhere;padding-block:6px}

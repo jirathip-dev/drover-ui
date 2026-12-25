@@ -1,5 +1,5 @@
 use super::*;
-use crate::models::WorkflowState;
+use crate::models::{NeedItem, Pet, Unreadable, WorkflowState};
 
 fn sample_entry(repo: &str, issue: u64, position: i64) -> QueueEntry {
     QueueEntry {
@@ -941,9 +941,17 @@ fn merge_events_keeps_the_last_duplicate_and_incoming_over_existing() {
 }
 
 #[test]
-fn snapshots_keep_prior_setup_and_jobs_only_when_the_new_fetch_failed() {
+fn snapshots_keep_prior_optional_answers_only_when_the_new_fetch_failed() {
     let setup = |repos: usize| SetupSnapshot {
         repos: vec![serde_json::from_value(serde_json::json!({"repo": "r"})).unwrap(); repos],
+    };
+    let needs = |items: usize| NeedsYou {
+        items: vec![NeedItem::default(); items],
+        ..NeedsYou::default()
+    };
+    let pets = |count: usize| PetList {
+        pets: vec![Pet::default(); count],
+        ..PetList::default()
     };
     let failed = || Some("fetch failed".to_owned());
     let cases = [
@@ -956,15 +964,51 @@ fn snapshots_keep_prior_setup_and_jobs_only_when_the_new_fetch_failed() {
         let mut state = BoardState::default();
         state.snapshot.setup = Some(setup(1));
         state.snapshot.jobs = Some(vec![JobInfo::default()]);
+        state.snapshot.needs_you = Some(needs(1));
+        state.snapshot.pets = Some(pets(1));
         state.reduce(ReducerAction::SnapshotReceived(BoardSnapshot {
             setup: incoming.map(setup),
             setup_error: error.clone(),
             jobs: incoming.map(|n| vec![JobInfo::default(); n]),
             jobs_error: error.clone(),
+            needs_you: incoming.map(needs),
+            needs_you_error: error.clone(),
+            pets: incoming.map(pets),
+            pets_error: error.clone(),
             ..BoardSnapshot::default()
         }));
         let at = format!("incoming {incoming:?}, error {error:?}");
         assert_eq!(state.snapshot.setup.map(|s| s.repos.len()), kept, "{at}: setup");
         assert_eq!(state.snapshot.jobs.map(|j| j.len()), kept, "{at}: jobs");
+        assert_eq!(state.snapshot.needs_you.map(|n| n.items.len()), kept, "{at}: needs you");
+        assert_eq!(state.snapshot.pets.map(|p| p.pets.len()), kept, "{at}: pets");
+    }
+}
+
+#[test]
+fn an_answered_question_leaves_what_needs_you_at_once() {
+    let ask: AskRecord = serde_json::from_value(serde_json::json!({
+        "id": "q1", "repo": "atlas", "question": "Ship it?", "status": "answered"
+    }))
+    .unwrap();
+    let item = |id: &str| NeedItem {
+        id: id.into(),
+        ..NeedItem::default()
+    };
+    for (ids, unreadable, ok) in [
+        (&["ask:q1"][..], 0, true),
+        (&["ask:q1"], 1, false),
+        (&["ask:q1", "ask:q12"], 0, false),
+    ] {
+        let mut state = BoardState::default();
+        assert!(!state.reduce(ReducerAction::AskAnswered(ask.clone())).changed);
+        state.snapshot.needs_you = Some(NeedsYou {
+            ok: false,
+            items: ids.iter().map(|id| item(id)).collect(),
+            unreadable: vec![Unreadable::default(); unreadable],
+        });
+        assert!(state.reduce(ReducerAction::AskAnswered(ask.clone())).changed);
+        let needs = state.snapshot.needs_you.unwrap();
+        assert_eq!((needs.items.len(), needs.ok), (ids.len() - 1, ok), "{ids:?}");
     }
 }

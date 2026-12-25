@@ -1,8 +1,10 @@
 mod activity;
 mod events;
+mod fleet;
 mod jobs;
 mod lanes;
 mod menubar;
+mod pets;
 mod queue;
 mod queue_links;
 mod sheets;
@@ -13,7 +15,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use drover_client::{ClientConfig, EventRecord};
-use drover_presentation::look::TabBar;
+use drover_presentation::{look::TabBar, overview::Overview};
 use gpui::prelude::*;
 use gpui::{
     App, Application, Bounds, Context, FocusHandle, KeyDownEvent, ScrollHandle, Task, TitlebarOptions, Window,
@@ -89,6 +91,8 @@ pub(crate) struct DroverApp {
     scrolled_tab: Tab,
     tab_bar: TabBar,
     bar_turns: usize,
+    pets: pets::Gallery,
+    started: std::time::Instant,
 }
 
 impl DroverApp {
@@ -146,6 +150,8 @@ impl DroverApp {
             scrolled_tab: Tab::default(),
             tab_bar: TabBar::default(),
             bar_turns: 0,
+            pets: pets::Gallery::default(),
+            started: std::time::Instant::now(),
         };
         if let Some(bundle) = app_bundle.as_deref() {
             drop(acknowledge_startup_if_pending(bundle));
@@ -178,6 +184,7 @@ impl DroverApp {
             if window.is_window_active() {
                 sync_motion(cx);
             }
+            cx.notify();
         })
         .detach();
         cx.observe_window_bounds(window, |this, window, _| this.window_size = window.viewport_size())
@@ -365,7 +372,7 @@ impl DroverApp {
         }
     }
 
-    fn submit_settings(&mut self) {
+    fn submit_settings(&mut self, cx: &mut Context<Self>) {
         let Some(sub) = self.ui.prepare_settings_submission() else {
             return;
         };
@@ -374,6 +381,7 @@ impl DroverApp {
         match self.backend.reconnect(cfg) {
             Ok(session_id) => {
                 self.snooze_timer = None;
+                self.forget_pets(cx);
                 self.ui
                     .apply_settings_reconnect(sub.url, sub.actor, sub.credential, session_id);
                 self.persist_prefs();
@@ -433,12 +441,17 @@ impl DroverApp {
             _ if !app_wide && !self.ui.accepts_session(msg.session_id) => return,
             BackendEvent::LaneTailLoaded { sheet_id, name, result } => self.receive_tail(sheet_id, &name, result),
             BackendEvent::BoardUpdated(state) => {
+                let was_fresh = self.fresh();
                 let fetched_at = state.snapshot.fetched_at;
                 if !state.stale && fetched_at > 0 && fetched_at != self.ui.board.snapshot.fetched_at {
                     self.received_snapshot(cx);
                 }
                 self.ui.apply_board_update(*state);
+                if !was_fresh && self.fresh() {
+                    self.pets.retry_missing();
+                }
             }
+            BackendEvent::PetSheetLoaded { sheet, result } => self.receive_pet(sheet, result.ok(), cx),
             event => self.ui.apply_backend_event(event),
         }
         cx.notify();
@@ -466,7 +479,7 @@ impl DroverApp {
         } else if let Some(target) = self.ui.active_input.clone().filter(|_| !self.ui.confirm_discard) {
             let multi = target.is_multiline();
             if key.eq_ignore_ascii_case("enter") && !multi {
-                self.submit_input(&target);
+                self.submit_input(&target, cx);
             } else if let Some(buf) = self.ui.input_mut(&target) {
                 if mods.platform && !mods.control && !mods.alt && key.eq_ignore_ascii_case("v") {
                     if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -481,13 +494,13 @@ impl DroverApp {
         cx.notify();
     }
 
-    fn submit_input(&mut self, target: &InputTarget) {
+    fn submit_input(&mut self, target: &InputTarget, cx: &mut Context<Self>) {
         match target {
             InputTarget::AskReply(ask_id) => self.submit_ask_reply(ask_id),
             InputTarget::IssueBlockers => self.submit_blockers(),
             InputTarget::NewIssueTitle | InputTarget::NewIssueLabels => self.submit_new_issue(),
             InputTarget::SettingsUrl | InputTarget::SettingsToken | InputTarget::SettingsActor => {
-                self.submit_settings();
+                self.submit_settings(cx);
             }
             InputTarget::Search | InputTarget::SheetSearch | InputTarget::BacklogSearch | InputTarget::NewIssueBody => {
                 self.ui.clear_input();
@@ -526,6 +539,11 @@ impl Render for DroverApp {
             this.follow_events(cx);
         });
         let palette = self.window_palette(window);
+        let tab = self.ui.prefs.tab;
+        let screen = (tab == Tab::Fleet).then(|| Overview::new(&self.ui.board.snapshot));
+        if let Some(screen) = &screen {
+            self.gather_pets(screen, cx);
+        }
         let ui = Ui {
             app: self,
             s: &self.ui,
@@ -533,7 +551,8 @@ impl Render for DroverApp {
             cx,
             now: now_unix_secs(),
         };
-        let main_body = match self.ui.prefs.tab {
+        let main_body = match tab {
+            Tab::Fleet => ui.fleet_tab(screen.unwrap_or_default(), window),
             Tab::Queue => ui.queue_tab(window.viewport_size().width <= px(560.)),
             Tab::Events => ui.events_tab(),
             Tab::Lanes => ui.lanes_tab(),
