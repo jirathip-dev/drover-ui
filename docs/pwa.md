@@ -11,6 +11,9 @@ Browsers install a PWA only from a secure origin: `http://127.0.0.1` or `localho
 phone, serve drover over HTTPS on a private network you control, for example a tailnet name such as
 `https://host-a.tailnet.example`; never expose it publicly ([SECURITY.md](../SECURITY.md)).
 
+The tab icon follows the system's light or dark appearance. An installed board keeps the light icon, because browsers
+cannot switch it.
+
 An installed board updates itself like a tab does: when a newer build is served it reloads
 ([releases.md](releases.md)).
 

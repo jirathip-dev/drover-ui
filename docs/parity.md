@@ -69,5 +69,6 @@ token use. The captures need visual review for layout, clipping, text, and tap t
   The apps say bundle, never batch, except in text the server wrote. An older server shows neither.
 - Check Jobs from Queue, the selected repo first, scope of fleet actions, job details and return.
   Check setup, limits, settings, server connection, stale and error recovery.
+  On iPhone, change App icon in Settings, restart, and check that the choice and the Home Screen icon stay.
   Apple uses its own server and notification controls. Browser push and install behavior depend
   on browser support. Keep login material and real fleet contents out of captures and commits.

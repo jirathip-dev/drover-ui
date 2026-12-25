@@ -1,8 +1,10 @@
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use drover_client::{AskRecord, BoardState, ConnectionState, EventRecord};
+use gpui::{SvgRenderer, size};
 use serde_json::{Value, json};
 
 use crate::model::config::{LaunchOverrides, Prefs, Tab, load_prefs_checked, save_prefs};
@@ -308,6 +310,32 @@ fn status_image_is_black_with_source_alpha() {
         [0, 0, 0, 200, 0, 0, 0, 0]
     );
     assert_eq!(template_rgba(&[9, 8, 7, 200], true), [0, 0, 0, 100]);
+}
+
+#[test]
+fn status_image_keeps_the_horse_clear_at_18_px() {
+    let svg = include_bytes!("../../../../assets/logo/drover-menubar.svg");
+    let image = SvgRenderer::new(Arc::new(()))
+        .render_single_frame(svg, 0.25)
+        .expect("render");
+    assert_eq!(image.size(0).map(|edge| edge.0), size(18, 18));
+    let alpha: Vec<u8> = template_rgba(image.as_bytes(0).expect("pixels"), false)
+        .into_iter()
+        .skip(3)
+        .step_by(4)
+        .collect();
+    let at = |x: usize, y: usize| alpha.get(y * 18 + x).copied().expect("inside the image");
+    for (part, x, y) in [("left ear", 4, 2), ("right ear", 13, 2), ("face", 9, 8)] {
+        assert!(at(x, y) > 200, "{part} is solid: {}", at(x, y));
+    }
+    for (part, x, y) in [
+        ("left eye", 5, 9),
+        ("right eye", 12, 9),
+        ("nose", 9, 14),
+        ("corner", 0, 0),
+    ] {
+        assert!(at(x, y) < 90, "{part} is open: {}", at(x, y));
+    }
 }
 
 fn ui_with_asks() -> UiState {

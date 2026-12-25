@@ -1,4 +1,4 @@
-# <img src="assets/logo/drover.svg" width="48" height="48" alt=""> drover-ui
+# <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logo/drover-dark.svg"><img src="assets/logo/drover-light.svg" width="48" height="48" alt=""></picture> drover-ui
 
 **The board for a drover fleet: one glance at every lane, issue and gate, on your desk or your phone.**
 

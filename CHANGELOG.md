@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Replace the logo with a slate horse on the iPhone, Mac, web and README, with a one-colour version in the menu bar. On
+  iPhone and iPad, Settings has an app icon choice: Match iPhone (the default), Light or Dark. The Mac app on macOS 26
+  and later and the browser tab icon follow the system, so they have no setting (#151).
 - Group pull requests that share one check on Queue, on Web, desktop and Apple. They sit under one heading, for example
   `Bundle of 3 · checking on Boat · 12m`, and issue detail lists the others. A reviewed pull request that has to be
   checked alone says why on its row, with the full reason in issue detail. Both stay hidden until the server sends
@@ -54,11 +57,11 @@ All notable changes to this project are documented here. The format follows
 - Move the browser board to Leptos with a shared Rust client. Keep the tab or repo name in the header,
   distinguish current dependencies from past holds, and show formatted lane Activity alongside Raw output.
 
-- Refresh Light and Dark appearance, navigation and Whisper app icons.
+- Refresh Light and Dark appearance, navigation and app icons.
 
 ### Added
 
-- A README in the style of the sibling tools, a horse logo (`assets/logo/drover.svg`), focused docs under `docs/`,
+- A README in the style of the sibling tools, a horse logo, focused docs under `docs/`,
   and the `MIT OR Apache-2.0` licence files, `CONTRIBUTING.md`, `SECURITY.md` and this changelog.
 - The issue sheet's stage stepper shows a `↻ ×N/M` pill on checks once an issue loops checks ↔ review, against the
   repo's `max_rounds` (#31).

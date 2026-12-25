@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the macOS app icon resources for Drover.app into <resources-dir>:
-#   Drover.icns  light Whisper artwork + the dedicated light 16px mark (CFBundleIconFile; macOS 14-25)
-#   Assets.car   Icon Composer icon "AppIcon" with the light Whisper artwork and its dark variant as
+#   Drover.icns  light horse (CFBundleIconFile; macOS 14-25)
+#   Assets.car   Icon Composer icon "AppIcon" with the light horse and its dark variant as
 #                the dark-appearance specialization (CFBundleIconName; macOS 26+), so the OS picks
 #                the launcher artwork from the system appearance, independent of the app's own
 #                appearance setting.
@@ -13,12 +13,11 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 iconset_dir="$root/apple/App/Drover/Assets.xcassets/AppIcon.appiconset"
-light_png="$iconset_dir/icon-1024.png"
+light_png="$iconset_dir/icon-light.png"
 dark_png="$iconset_dir/icon-dark.png"
-light_mark="$root/dist/favicon-light.png"
 
 resources="${1:?usage: scripts/macos-app-icon.sh <resources-dir>}"
-for f in "$light_png" "$dark_png" "$light_mark"; do
+for f in "$light_png" "$dark_png"; do
     [[ -f "$f" ]] || { echo "macos-app-icon.sh: icon source not found: $f" >&2; exit 1; }
 done
 mkdir -p "$resources"
@@ -26,7 +25,7 @@ mkdir -p "$resources"
 tmp="$(mktemp -d)"
 trap 'rm -rf "${tmp:?}"' EXIT
 
-# Legacy .icns fallback (light artwork; dedicated 16px mark at 16x16@1x).
+# Legacy .icns fallback (light artwork).
 iconset="$tmp/Drover.iconset"
 mkdir -p "$iconset"
 for size in 16 32 128 256 512; do
@@ -34,7 +33,6 @@ for size in 16 32 128 256 512; do
     sips -z "$size" "$size" "$light_png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
     sips -z "$double" "$double" "$light_png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
-cp "$light_mark" "$iconset/icon_16x16.png"
 iconutil -c icns "$iconset" -o "$resources/Drover.icns"
 
 # Icon Composer icon with an OS-controlled dark appearance. macOS asset-catalog app icons ignore
@@ -55,7 +53,7 @@ cat > "$icon/icon.json" <<'EOF'
             { "value" : "light.png" },
             { "appearance" : "dark", "value" : "dark.png" }
           ],
-          "name" : "Whisper"
+          "name" : "Horse"
         }
       ],
       "shadow" : { "kind" : "none", "opacity" : 0 },

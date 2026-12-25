@@ -1,4 +1,4 @@
-// Forwards the APNs device token callbacks iOS only gives to an application delegate.
+// Forwards what iOS only gives to an application delegate: launch, for the app icon, and APNs device tokens.
 #if os(iOS)
     import DroverUI
     import UIKit
@@ -12,6 +12,20 @@
             self.model = model
             watch.attach(model)
             model.push.requestDeviceToken = { UIApplication.shared.registerForRemoteNotifications() }
+        }
+
+        internal func application(
+            _ application: UIApplication,
+            didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+        ) -> Bool {
+            if application.supportsAlternateIcons {
+                Self.model?.appIcon.connect(
+                    device: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone",
+                    current: application.alternateIconName,
+                    change: { try await application.setAlternateIconName($0) }
+                )
+            }
+            return true
         }
 
         internal func application(

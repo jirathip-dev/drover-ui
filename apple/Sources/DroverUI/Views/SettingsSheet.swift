@@ -268,6 +268,21 @@ internal struct SettingsSheet: View {
                 ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) }
             }
             .pickerStyle(.segmented)
+
+            if model.appIcon.isAvailable {
+                Text("App icon")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(look.palette.mute)
+
+                Picker("App icon", selection: Binding(
+                    get: { model.appIcon.choice },
+                    set: { choice in Task { await model.chooseAppIcon(choice) } }
+                )) {
+                    ForEach(AppIconChoice.allCases, id: \.self) { Text($0.label(device: model.appIcon.device)) }
+                }
+                .pickerStyle(.segmented)
+                .disabled(model.appIcon.isChanging)
+            }
         }
         .padding(14)
         .panelCard(look, radius: 14)

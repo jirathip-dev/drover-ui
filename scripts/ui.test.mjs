@@ -4,12 +4,34 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {readFileSync as read,readdirSync} from 'node:fs';
+import {inflateSync} from 'node:zlib';
 import {design,modes} from './design.mjs';
 import {board,boardResponse,output,patch} from './mock-board.mjs';
 
 const html=read('dist/index.html','utf8');
 const css=read('dist/board.css','utf8');
 const manifest=JSON.parse(read('dist/manifest.webmanifest','utf8'));
+const pixels=png=>{
+  const width=png.readUInt32BE(16),height=png.readUInt32BE(20),chunks=[];
+  assert.deepEqual([...png.subarray(24,26)],[8,2],'expects opaque 8-bit RGB');
+  for(let at=8;at<png.length;at+=png.readUInt32BE(at)+12){
+    if(png.toString('latin1',at+4,at+8)==='IDAT') chunks.push(png.subarray(at+8,at+8+png.readUInt32BE(at)));
+  }
+  const raw=inflateSync(Buffer.concat(chunks)),stride=width*3,out=Buffer.alloc(stride*height);
+  for(let y=0,to=0;y<height;y++){
+    const filter=raw[y*(stride+1)];
+    for(let x=0;x<stride;x++,to++){
+      const a=x>2?out[to-3]:0,b=y?out[to-stride]:0,c=x>2&&y?out[to-stride-3]:0;
+      const da=Math.abs(b-c),db=Math.abs(a-c),dc=Math.abs(a+b-2*c);
+      const guess=filter===0?0:filter===1?a:filter===2?b:filter===3?(a+b)>>1:da<=db&&da<=dc?a:db<=dc?b:c;
+      out[to]=raw[to+y+1]+guess;
+    }
+  }
+  return (x,y)=>{
+    const from=(Math.floor(y*height)*width+Math.floor(x*width))*3;
+    return '#'+out.toString('hex',from,from+3);
+  };
+};
 const lightness=hex=>hex.match(/../g).map(v=>parseInt(v,16)/255)
   .map(v=>v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4)
   .reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0);
@@ -41,10 +63,40 @@ test('WASM entry point, service worker and icons have distinct roles',async()=>{
   assert.deepEqual(manifest.shortcuts.map(s=>s.url),['/#queue','/#events','/#lanes','/#jobs']);
   for(const mode of modes){
     const icon='favicon-'+mode+'.png';
-    assert(html.includes(icon));
+    assert(html.includes('sizes="32x32" media="(prefers-color-scheme: '+mode+')" href="/'+icon+'"'));
     const file=read('dist/'+icon);
-    assert.equal(file.readUInt32BE(16),16);assert.equal(file.readUInt32BE(20),16);
+    assert.equal(file.readUInt32BE(16),32);assert.equal(file.readUInt32BE(20),32);
   }
+});
+test('every icon is drawn from the approved horse and no old logo is left',()=>{
+  const catalog='apple/App/Drover/Assets.xcassets/';
+  assert.deepEqual(readdirSync('assets/logo').sort(),['drover-dark.svg','drover-light.svg','drover-menubar.svg']);
+  assert.deepEqual(readdirSync('dist').filter(n=>n.endsWith('.png')).sort(),
+    ['favicon-dark.png','favicon-light.png','icon-180.png','icon-192.png','icon-512.png']);
+  assert.deepEqual(readdirSync(catalog,{recursive:true}).filter(n=>n.endsWith('.png')).sort(),
+    ['AppIcon.appiconset/icon-dark.png','AppIcon.appiconset/icon-light.png','AppIconDark.appiconset/icon-dark.png','AppIconLight.appiconset/icon-light.png']);
+  const drawn={light:['dist/favicon-light.png','dist/icon-180.png','dist/icon-192.png','dist/icon-512.png',catalog+'AppIcon.appiconset/icon-light.png',catalog+'AppIconLight.appiconset/icon-light.png'],
+    dark:['dist/favicon-dark.png',catalog+'AppIcon.appiconset/icon-dark.png',catalog+'AppIconDark.appiconset/icon-dark.png']};
+  for(const [mode,files] of Object.entries(drawn)){
+    const svg=read('assets/logo/drover-'+mode+'.svg','utf8');
+    const face=svg.match(/<path d="M50 24[^>]*fill="(#\w{6})"/)[1],nose=svg.match(/<path d="M50 65[^>]*fill="(#\w{6})"/)[1];
+    for(const file of files){
+      const at=pixels(read(file));
+      assert.equal(at(.5,.55),face,file+' face');
+      assert.equal(at(.5,.8),nose,file+' nose');
+    }
+  }
+});
+test('the iPhone icon follows the phone or stays light or dark',()=>{
+  const catalog='apple/App/Drover/Assets.xcassets/';
+  const icons=name=>JSON.parse(read(catalog+name+'.appiconset/Contents.json','utf8')).images.map(i=>[i.appearances?.[0].value??'any',i.filename]);
+  assert.deepEqual(icons('AppIcon'),[['any','icon-light.png'],['dark','icon-dark.png']]);
+  assert.deepEqual(icons('AppIconLight'),[['any','icon-light.png'],['dark','icon-light.png']]);
+  assert.deepEqual(icons('AppIconDark'),[['any','icon-dark.png'],['dark','icon-dark.png']]);
+  const names=[...read('apple/Sources/DroverUI/Model/AppIcon.swift','utf8').matchAll(/"(AppIcon\w+)"/g)].map(m=>m[1]).join(' ');
+  const project=read('apple/App/Drover.xcodeproj/project.pbxproj','utf8');
+  const built=[...project.matchAll(/ALTERNATE_APPICON_NAMES\[sdk=iphone\*\]" = "([^"]*)"/g)].map(m=>m[1]);
+  assert.deepEqual(built,[names,names]);
 });
 test('synthetic renderer inputs cover every tab and bounded history',()=>{
   const state={board,tail:output};

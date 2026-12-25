@@ -168,6 +168,7 @@ public final class BoardModel {
     private var serverAlerts: Bool { presence != .here && (pushedAway || push.status.on) }
 
     public let push: PushCoordinator
+    public let appIcon = AppIconSetting()
     public let share: FleetShare
     public let notifications: NotificationCoordinator
     private let credentials: any CredentialStore
@@ -1716,6 +1717,15 @@ public final class BoardModel {
         toastTimer = Task { [weak self] in
             guard (try? await sleep(timeout)) != nil, !Task.isCancelled, self?.toast?.id == id else { return }
             self?.dismissToast()
+        }
+    }
+
+    /// Changes the Home Screen icon and says why when the system refuses.
+    public func chooseAppIcon(_ choice: AppIconChoice) async {
+        do {
+            try await appIcon.choose(choice)
+        } catch {
+            showToast(error.localizedDescription, tone: .bad)
         }
     }
 
