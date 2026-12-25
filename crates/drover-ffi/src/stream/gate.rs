@@ -5,7 +5,7 @@ use drover_client::{BoardState, ClientError, ConnectionState, SseEvent, StreamCa
 
 use super::BoardListener;
 use crate::error::FfiError;
-use crate::models::{FfiBoardState, FfiConnectionState, FfiStreamEvent};
+use crate::models::{FfiBoardState, FfiConnectionState};
 use crate::runtime;
 
 pub(super) struct Gate {
@@ -47,17 +47,18 @@ impl StreamCallbacks for Gate {
     }
 
     fn on_event(&self, event: SseEvent) {
-        self.call(|listener| listener.on_event(FfiStreamEvent::from(event)));
+        self.call(|listener| listener.on_event(event));
     }
 
     fn on_end(&self, error: Option<ClientError>) {
-        self.call(|listener| listener.on_end(error.map(FfiError::from)));
+        self.call(|listener| listener.on_end(error));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::FfiStreamEvent;
     use std::sync::atomic::AtomicUsize;
 
     #[derive(Default)]

@@ -13,6 +13,7 @@ internal struct LimitsSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if let stats = model.snapshot.stats { StatsStripView(stats: stats, model: model) }
+                    if let slots = model.snapshot.presentation?.slots, !slots.isEmpty { SlotLine(slots: slots) }
                     Button { setup = true } label: {
                         HStack {
                             Label(model.setupReadiness.headline, systemImage: model.setupReadiness.iconName)
@@ -128,6 +129,20 @@ internal struct LimitsSheet: View {
                 .panelCard(look, radius: 14)
             }
         }
+    }
+}
+
+/// Heavy build slots and check slots per machine, worded by the shared client.
+struct SlotLine: View {
+    @Environment(\.look) private var look
+    let slots: [FfiSlotCount]
+
+    var body: some View {
+        FieldLine(spacing: Metrics.row) {
+            ForEach(Array(slots.enumerated()), id: \.offset) { _, slot in
+                Text(verbatim: slot.label).monospacedDigit().foregroundStyle(slot.tone.color(look.palette))
+            }
+        }.font(.footnote.weight(.medium))
     }
 }
 

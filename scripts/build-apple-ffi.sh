@@ -2,7 +2,7 @@
 # Builds drover-ffi for Apple and writes the `DroverFFI` Swift package artifacts into apple/DroverFFI:
 #   DroverFFIRust.xcframework         static library for macOS (arm64 + x86_64), iOS device, and iOS Simulator (arm64)
 #   Sources/DroverFFI/drover_ffi.swift UniFFI 0.33 Swift 6 bindings generated from the same build
-# Both outputs are generated (git-ignored); rerun after any change to crates/drover-client or crates/drover-ffi.
+# Both outputs are generated (git-ignored); rerun after any change to the Rust crates it builds.
 #
 # Usage: scripts/build-apple-ffi.sh [--release] [--platforms macos,ios,ios-sim]
 #   --release     optimized libraries (default: debug)

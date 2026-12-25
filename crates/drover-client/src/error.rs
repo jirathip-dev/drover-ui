@@ -15,6 +15,7 @@ impl fmt::Display for ClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Http { status, message } if message.is_empty() => write!(f, "HTTP {status}"),
+            Self::Network { offline: true, .. } => f.write_str("Offline — unable to reach server"),
             Self::Http { message, .. }
             | Self::Network { message, .. }
             | Self::Decode { message }
@@ -59,7 +60,7 @@ impl From<reqwest::Error> for ClientError {
         }
         Self::Network {
             offline: is_offline_error(&err),
-            message: err.to_string(),
+            message: transport_message(&err),
         }
     }
 }
@@ -73,72 +74,35 @@ impl From<serde_json::Error> for ClientError {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn transport_message(err: &reqwest::Error) -> String {
+    let cause = std::error::Error::source(err)
+        .filter(|_| err.is_decode() || err.is_body())
+        .and_then(|source| causes(source).last());
+    cause.map_or_else(|| err.to_string(), |cause| format!("{err}: {cause}"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn causes<'a>(
+    err: &'a (dyn std::error::Error + 'static),
+) -> impl Iterator<Item = &'a (dyn std::error::Error + 'static)> {
+    std::iter::successors(Some(err), |err| err.source())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn is_offline_error(err: &(dyn std::error::Error + 'static)) -> bool {
-    let mut current = Some(err);
-    while let Some(source) = current {
-        if let Some(io) = source.downcast_ref::<std::io::Error>() {
-            return matches!(
+    causes(err)
+        .find_map(|err| err.downcast_ref::<std::io::Error>())
+        .is_some_and(|io| {
+            matches!(
                 io.kind(),
                 std::io::ErrorKind::NetworkUnreachable | std::io::ErrorKind::NetworkDown
-            );
-        }
-        current = source.source();
-    }
-    false
+            )
+        })
 }
 
 #[cfg(kani)]
-pub(crate) fn any_client_error() -> ClientError {
-    let variant: u8 = kani::any();
-    kani::assume(variant < 6);
-    let status: u16 = kani::any();
-    let offline: bool = kani::any();
-
-    match variant {
-        0 => ClientError::Http {
-            status,
-            message: String::new(),
-        },
-        1 => ClientError::Network {
-            message: String::new(),
-            offline,
-        },
-        2 => ClientError::Decode { message: String::new() },
-        3 => ClientError::BadUrl { url: String::new() },
-        4 => ClientError::Local { message: String::new() },
-        _ => ClientError::Cache { message: String::new() },
-    }
-}
-
-#[cfg(kani)]
-mod kani_proofs {
-    use super::*;
-
-    #[kani::proof]
-    fn verify_client_error_retryable_and_stops_stream_disjoint() {
-        let err = any_client_error();
-
-        assert!(!(err.retryable() && err.stops_stream()));
-        match &err {
-            ClientError::Http { status, .. } => {
-                assert_eq!(err.retryable(), *status >= 500 || *status == 429);
-                assert_eq!(err.stops_stream(), matches!(*status, 401 | 403 | 404));
-            }
-            ClientError::Network { .. } | ClientError::Decode { .. } => {
-                assert!(err.retryable());
-                assert!(!err.stops_stream());
-            }
-            ClientError::BadUrl { .. } | ClientError::Local { .. } => {
-                assert!(!err.retryable());
-                assert!(err.stops_stream());
-            }
-            ClientError::Cache { .. } => {
-                assert!(!err.retryable());
-                assert!(!err.stops_stream());
-            }
-        }
-    }
-}
+#[path = "error_kani.rs"]
+pub(crate) mod kani_proofs;
 
 #[cfg(test)]
 mod tests {
@@ -170,6 +134,16 @@ mod tests {
             assert!(!terminal.retryable());
             assert!(terminal.stops_stream());
         }
+    }
+
+    #[test]
+    fn network_errors_name_the_offline_state_or_keep_the_transport_message() {
+        let network = |offline| ClientError::Network {
+            message: "connection reset".into(),
+            offline,
+        };
+        assert_eq!(network(true).to_string(), "Offline — unable to reach server");
+        assert_eq!(network(false).to_string(), "connection reset");
     }
 
     #[test]

@@ -1,0 +1,3 @@
+# DroverUI supplies `errorDescription` from `ffi_error_text`; the generated one prints the raw Swift enum (#121).
+[bindings.swift]
+omit_localized_error_conformance = true

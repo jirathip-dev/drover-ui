@@ -9,6 +9,21 @@ enum Metrics {
     static let cycleMilliseconds: Double = 900
 }
 
+extension Tone {
+    /// The same tone for the shared Rust view rules.
+    var shared: FfiTone {
+        switch self {
+        case .neutral: .muted
+        case .good: .ok
+        case .warn: .warn
+        case .bad: .bad
+        case .accent: .accent
+        case .purple: .purple
+        case .cyan: .cyan
+        }
+    }
+}
+
 extension FfiTone {
     func color(_ palette: Palette) -> Color {
         switch self {
@@ -51,6 +66,11 @@ extension FfiIcon {
         case .jobs: "clock"
         case .repo: "book.closed"
         case .search: "magnifyingglass"
+        case .host: "desktopcomputer"
+        case .cloud: "cloud"
+        case .anvil: "hammer"
+        case .github: "cat"
+        case .gitlab: "pawprint"
         }
     }
 }
@@ -192,6 +212,33 @@ struct WorkSignal: View {
         }
         let wave = -cos((t - offset) * 2 * Double.pi)
         return 8 + 4 * (style?.rhythm == .steps ? min(1, max(-1, wave * 2)) : wave)
+    }
+}
+
+/// A machine or repository host. VoiceOver hears the full phrase instead of the icon and name.
+struct PlaceBadge: View {
+    let icon: FfiIcon?
+    let label: String
+    let spoken: String
+    var caption = ""
+
+    init(icon: FfiIcon?, label: String, spoken: String) {
+        (self.icon, self.label, self.spoken) = (icon, label, spoken)
+    }
+
+    init(_ badge: FfiBadge, captioned: Bool = false) {
+        self.init(icon: badge.icon, label: badge.label, spoken: badge.spoken)
+        if captioned { caption = badge.caption }
+    }
+
+    var body: some View {
+        HStack(spacing: 3) {
+            if !caption.isEmpty { Text(verbatim: caption) }
+            if let icon { Image(systemName: icon.symbol) }
+            Text(verbatim: label)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: spoken))
     }
 }
 

@@ -47,17 +47,8 @@ internal struct SettingsSheet: View {
             }
 
             Toggle(isOn: Binding(
-                get: { model.preferences.alerts.enabled },
-                set: { enabled in
-                    if enabled {
-                        Task {
-                            let granted = await notif.enableAlerts()
-                            model.preferences.alerts.enabled = granted
-                        }
-                    } else {
-                        model.preferences.alerts.enabled = false
-                    }
-                }
+                get: { model.preferences.alerts.enabled && notif.permission.isGranted },
+                set: { on in Task { await model.setAlerts(on) } }
             )) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Enable Device Notifications")
@@ -86,6 +77,19 @@ internal struct SettingsSheet: View {
                     .buttonStyle(.plain)
                     Spacer()
                 }
+            }
+
+            if model.push.supported {
+                HStack {
+                    Text("Alerts while closed")
+                        .ui(13, .regular, look)
+                    Spacer()
+                    Text(model.push.status.note)
+                        .ui(12, .medium, look)
+                        .foregroundStyle(model.push.status.on ? look.palette.green : look.palette.mute)
+                        .multilineTextAlignment(.trailing)
+                }
+                .accessibilityElement(children: .combine)
             }
 
             if let note = notif.lastStatusNote {
@@ -376,7 +380,7 @@ internal struct ServerSetupSheet: View {
             #endif
             .modifier(SheetEdits(dirty: urlText != initialURL || !tokenText.isEmpty,
                                  pending: connecting, required: model.service == nil,
-                                 cancelPending: cancelConnect))
+                                 cancelPending: cancelConnect, model: model))
             .onDisappear {
                 if model.hasPendingConnect || (connecting && connectStartGeneration == model.generation) {
                     cancelConnect()

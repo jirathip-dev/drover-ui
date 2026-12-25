@@ -1,10 +1,8 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-
-use tokio::sync::watch;
 
 use crate::cache::{CacheScope, SnapshotCache};
 use crate::client::{DroverClient, extract_error_message};
@@ -36,51 +34,16 @@ impl SetupClock {
         seq > prev
     }
 
-    /// Returns `true` if a newer setup sequence has already been applied.
-    #[must_use]
-    pub fn is_stale(&self, seq: u64) -> bool {
+    fn is_stale(&self, seq: u64) -> bool {
         seq <= self.applied.load(Ordering::SeqCst)
     }
 }
 
 #[cfg(kani)]
-mod kani_proofs {
-    use super::*;
+#[path = "stream_kani.rs"]
+mod kani_proofs;
 
-    #[kani::proof]
-    fn verify_setup_clock_monotonic_high_water_mark() {
-        let clock = SetupClock::default();
-        let s1 = clock.begin();
-        let s2 = clock.begin();
-        let s3 = clock.begin();
-        assert!(s1 < s2 && s2 < s3);
-        assert!(!clock.is_stale(s1));
-
-        let a: u64 = kani::any();
-        let b: u64 = kani::any();
-        let c: u64 = kani::any();
-
-        let ok_a = clock.try_commit(a);
-        assert_eq!(ok_a, a > 0);
-        let high_a = a;
-        assert!(clock.is_stale(a));
-
-        let ok_b = clock.try_commit(b);
-        assert_eq!(ok_b, b > high_a);
-        let high_b = high_a.max(b);
-        assert!(clock.is_stale(b));
-
-        let ok_c = clock.try_commit(c);
-        assert_eq!(ok_c, c > high_b);
-        let high_c = high_b.max(c);
-        assert!(clock.is_stale(c));
-
-        let probe: u64 = kani::any();
-        assert_eq!(clock.is_stale(probe), probe <= high_c);
-    }
-}
-
-/// Options controlling [`watch_board`] live sync behavior.
+/// Options controlling [`BoardStore::watch`] and [`BoardStore::refresh`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WatchOptions {
     /// Lookback window in hours for `recent_done` merged issues.
@@ -98,7 +61,7 @@ impl Default for WatchOptions {
     }
 }
 
-/// Sink receiving lifecycle callbacks from [`watch_board`], [`watch_board_with`], or [`refresh_into_state`].
+/// Sink receiving lifecycle callbacks from [`BoardStore::watch`], [`BoardStore::refresh`], or [`BoardStore::update`].
 pub trait StreamCallbacks: Send + Sync {
     fn on_state(&self, state: BoardState);
     fn on_connection(&self, state: ConnectionState);
@@ -106,645 +69,448 @@ pub trait StreamCallbacks: Send + Sync {
     fn on_end(&self, error: Option<ClientError>);
 }
 
-struct StreamContext<'a, F> {
-    client: &'a DroverClient,
-    initial_epoch: u64,
-    state: &'a Arc<Mutex<BoardState>>,
-    cache: Option<&'a SnapshotCache>,
-    options: &'a F,
-    refresh_gen: &'a AtomicU64,
-    setup_clock: &'a SetupClock,
-    callbacks: &'a dyn StreamCallbacks,
-}
-
-/// Drives `/api/v1/stream` with reconnects, feeding [`BoardState`], refreshing snapshots on `update` and reconnect, and updating an optional [`SnapshotCache`].
-pub async fn watch_board(
-    client: DroverClient,
-    state: Arc<Mutex<BoardState>>,
-    cache: Option<SnapshotCache>,
-    options: WatchOptions,
-    callbacks: Arc<dyn StreamCallbacks>,
-) {
-    watch_board_with(client, state, cache, move || options, callbacks).await;
-}
-
-/// Drives `/api/v1/stream` with reconnects using dynamically resolved [`WatchOptions`] on each live refresh.
-pub async fn watch_board_with<F>(
-    client: DroverClient,
-    state: Arc<Mutex<BoardState>>,
-    cache: Option<SnapshotCache>,
-    options: F,
-    callbacks: Arc<dyn StreamCallbacks>,
-) where
-    F: Fn() -> WatchOptions + Send + Sync,
-{
-    watch_board_with_generation(client, state, cache, options, Arc::new(AtomicU64::new(0)), callbacks).await;
-}
-
-/// Drives `/api/v1/stream` with reconnects using dynamically resolved [`WatchOptions`] and a shared monotonic `refresh_gen` counter so an older in-flight live refresh cannot overwrite a newer refresh or optimistic write.
-pub async fn watch_board_with_generation<F>(
-    client: DroverClient,
-    state: Arc<Mutex<BoardState>>,
-    cache: Option<SnapshotCache>,
-    options: F,
-    refresh_gen: Arc<AtomicU64>,
-    callbacks: Arc<dyn StreamCallbacks>,
-) where
-    F: Fn() -> WatchOptions + Send + Sync,
-{
-    watch_board_with_clocks(
-        client,
-        state,
-        cache,
-        options,
-        refresh_gen,
-        Arc::new(SetupClock::default()),
-        callbacks,
-    )
-    .await;
-}
-
-/// Drives `/api/v1/stream` with reconnects using shared `refresh_gen` and [`SetupClock`] trackers so standalone `/setup` refreshes and full board refreshes never clobber fresher data from one another.
-pub async fn watch_board_with_clocks<F>(
-    client: DroverClient,
-    state: Arc<Mutex<BoardState>>,
-    cache: Option<SnapshotCache>,
-    options: F,
-    refresh_gen: Arc<AtomicU64>,
-    setup_clock: Arc<SetupClock>,
-    callbacks: Arc<dyn StreamCallbacks>,
-) where
-    F: Fn() -> WatchOptions + Send + Sync,
-{
-    let initial_epoch = client.auth_epoch();
-    let mut auth_rx = client.subscribe_auth_epoch();
-    let ctx = StreamContext {
-        client: &client,
-        initial_epoch,
-        state: &state,
-        cache: cache.as_ref(),
-        options: &options,
-        refresh_gen: &refresh_gen,
-        setup_clock: &setup_clock,
-        callbacks: &*callbacks,
-    };
-
-    let mut attempt: u32 = 0;
-    let mut last_id = {
-        let guard = lock_unpoisoned(&state);
-        if client.auth_epoch() != initial_epoch {
-            return;
-        }
-        guard.last_event_id.clone().unwrap_or_default()
-    };
-    if reduce_and_notify_if_epoch(&ctx, ReducerAction::ConnectionChanged(ConnectionState::Connecting))
-        .await
-        .is_none()
-    {
-        return;
-    }
-
-    loop {
-        if client.auth_epoch() != initial_epoch {
-            return;
-        }
-        attempt = attempt.saturating_add(1);
-        let outcome = tokio::select! {
-            biased;
-            () = wait_for_auth_change(&mut auth_rx, initial_epoch) => return,
-            res = stream_attempt(&ctx, &mut last_id, attempt) => res,
-        };
-        if !handle_stream_outcome(&ctx, outcome).await {
-            return;
-        }
-        tokio::select! {
-            biased;
-            () = wait_for_auth_change(&mut auth_rx, initial_epoch) => return,
-            () = tokio::time::sleep(client.retry_delay()) => {}
-        }
-    }
-}
-
-async fn handle_stream_outcome<F>(ctx: &StreamContext<'_, F>, outcome: Result<(), ClientError>) -> bool
-where
-    F: Fn() -> WatchOptions + Send + Sync,
-{
-    match outcome {
-        Ok(()) => reduce_and_notify_if_epoch(ctx, ReducerAction::ConnectionChanged(ConnectionState::Reconnecting))
-            .await
-            .is_some(),
-        Err(err) if err.stops_stream() => {
-            if reduce_and_notify_if_epoch(ctx, ReducerAction::ErrorOccurred(err.to_string()))
-                .await
-                .is_some()
-                && reduce_and_notify_if_epoch(ctx, ReducerAction::ConnectionChanged(ConnectionState::Disconnected))
-                    .await
-                    .is_some()
-            {
-                ctx.callbacks.on_end(Some(err));
-            }
-            false
-        }
-        Err(err) => {
-            let next_conn = connection_for_error(&err);
-            reduce_and_notify_if_epoch(ctx, ReducerAction::ErrorOccurred(err.to_string()))
-                .await
-                .is_some()
-                && reduce_and_notify_if_epoch(ctx, ReducerAction::ConnectionChanged(next_conn))
-                    .await
-                    .is_some()
-        }
-    }
-}
-
-async fn stream_attempt<F>(ctx: &StreamContext<'_, F>, last_id: &mut String, attempt: u32) -> Result<(), ClientError>
-where
-    F: Fn() -> WatchOptions + Send + Sync,
-{
-    if ctx.client.auth_epoch() != ctx.initial_epoch {
-        return Ok(());
-    }
-    let mut req = ctx
-        .client
-        .request(reqwest::Method::GET, "/stream")
-        .header("accept", "text/event-stream");
-    if attempt > 1 && !last_id.is_empty() {
-        req = req.header("last-event-id", last_id.as_str());
-    }
-    let mut response = open_stream(req).await?;
-    let Some(conn_change) =
-        reduce_and_notify_if_epoch(ctx, ReducerAction::ConnectionChanged(ConnectionState::Live)).await
-    else {
-        return Ok(());
-    };
-    if conn_change.should_refresh {
-        refresh_from_stream(ctx).await?;
-        if ctx.client.auth_epoch() != ctx.initial_epoch {
-            return Ok(());
-        }
-    }
-
-    let mut parser = SseParser::new(last_id);
-    while let Some(chunk) = response.chunk().await? {
-        for event in parser.feed_events(&chunk) {
-            if ctx.client.auth_epoch() != ctx.initial_epoch {
-                return Ok(());
-            }
-            parser.last_id().clone_into(last_id);
-            ctx.callbacks.on_event(event.clone());
-            let Some(change) = reduce_and_notify_if_epoch(ctx, ReducerAction::SseEventReceived(event)).await else {
-                return Ok(());
-            };
-            if change.should_refresh {
-                refresh_from_stream(ctx).await?;
-                if ctx.client.auth_epoch() != ctx.initial_epoch {
-                    return Ok(());
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Checks refresh sequence and credential scope, reduces `snapshot`, and runs `save_cache` under the same state mutex so an older refresh (whether manual or SSE-triggered) can never overwrite newer reduced state or cache.  Returns `(applied, next_state)` where `applied` is `true` only when `snapshot` was committed and changed state.
-pub fn commit_refresh_with(
-    client: &DroverClient,
-    state: &Mutex<BoardState>,
-    seq: u64,
-    scope: &CacheScope,
-    snapshot: &BoardSnapshot,
-    save_cache: impl FnOnce(&BoardSnapshot),
-) -> (bool, BoardState) {
-    let mut guard = lock_unpoisoned(state);
-    if client.is_current_refresh(seq, scope) {
-        let change = guard.reduce(ReducerAction::SnapshotReceived(snapshot.clone()));
-        client.mark_refresh_committed(seq);
-        save_cache(snapshot);
-        return (change.changed, guard.clone());
-    }
-    (false, guard.clone())
-}
-
-struct RefreshRun<'a> {
-    client: &'a DroverClient,
-    state: &'a Arc<Mutex<BoardState>>,
-    cache: Option<&'a SnapshotCache>,
-    callbacks: &'a dyn StreamCallbacks,
+/// Identity of one board refresh; a newer refresh, invalidation, or credential change supersedes it.
+#[derive(Debug, Clone)]
+pub struct RefreshTicket {
     seq: u64,
     scope: CacheScope,
-    initial_epoch: u64,
-    cache_gen: Option<u64>,
+    epoch: u64,
+    cache_generation: Option<u64>,
 }
 
-impl<'a> RefreshRun<'a> {
-    fn begin(
-        client: &'a DroverClient,
-        state: &'a Arc<Mutex<BoardState>>,
-        cache: Option<&'a SnapshotCache>,
-        callbacks: &'a dyn StreamCallbacks,
-    ) -> Self {
-        Self {
+/// Reduced board of one client session, shared by its refreshes, live stream, and optimistic writes.
+pub struct BoardStore {
+    client: DroverClient,
+    cache: Option<SnapshotCache>,
+    state: Mutex<BoardState>,
+    /// Orders standalone `/setup` refreshes against full board refreshes.
+    pub setup_clock: SetupClock,
+    deliveries: DeliveryQueue,
+}
+
+impl BoardStore {
+    /// Creates a store for `client`, hydrated (and marked stale) from `cache` when it holds a snapshot for the client's scope.
+    #[must_use]
+    pub fn open(client: DroverClient, cache: Option<SnapshotCache>) -> Arc<Self> {
+        let mut state = BoardState::default();
+        let cached = cache.as_ref().and_then(|cache| cache.load(&client.cache_scope()).ok());
+        if let Some(snapshot) = cached.flatten() {
+            state.reduce(ReducerAction::CacheLoaded(snapshot));
+        }
+        Arc::new(Self {
             client,
-            state,
             cache,
-            callbacks,
-            seq: client.next_refresh_seq(),
-            scope: client.cache_scope(),
-            initial_epoch: client.auth_epoch(),
-            cache_gen: cache.map(SnapshotCache::generation),
+            state: Mutex::new(state),
+            setup_clock: SetupClock::default(),
+            deliveries: DeliveryQueue::default(),
+        })
+    }
+
+    /// Returns the client this store refreshes from.
+    #[must_use]
+    pub fn client(&self) -> &DroverClient {
+        &self.client
+    }
+
+    /// Returns the offline cache this store persists to, if any.
+    #[must_use]
+    pub const fn cache(&self) -> Option<&SnapshotCache> {
+        self.cache.as_ref()
+    }
+
+    /// Locks the reduced state; callbacks run without this lock held.
+    pub fn lock(&self) -> MutexGuard<'_, BoardState> {
+        lock_unpoisoned(&self.state)
+    }
+
+    /// Reserves the newest refresh identity before its first request is sent.
+    #[must_use]
+    pub fn begin_refresh(&self) -> RefreshTicket {
+        RefreshTicket {
+            seq: self.client.next_refresh_seq(),
+            scope: self.client.cache_scope(),
+            epoch: self.client.auth_epoch(),
+            cache_generation: self.cache.as_ref().map(SnapshotCache::generation),
         }
     }
 
-    async fn execute<P>(
-        self,
-        options: WatchOptions,
-        setup_clock: Option<&SetupClock>,
-        should_apply: P,
-    ) -> Result<(), ClientError>
-    where
-        P: Fn() -> bool,
-    {
-        match self
+    /// Discards refreshes still in flight; call inside [`Self::update`] so an optimistic write is not overwritten by an older snapshot.
+    pub fn supersede_refreshes(&self) {
+        self.client.next_refresh_seq();
+    }
+
+    /// Returns `true` while no newer refresh, invalidation, or credential change has superseded `refresh`.
+    #[must_use]
+    pub fn is_current(&self, refresh: &RefreshTicket) -> bool {
+        self.client.is_current_refresh(refresh.seq, &refresh.scope)
+    }
+
+    /// Reduces `snapshot` and runs `save` under one state lock if `refresh` is still current, returning whether it applied and the resulting state.
+    pub fn commit(
+        &self,
+        refresh: &RefreshTicket,
+        snapshot: &BoardSnapshot,
+        save: impl FnOnce(&BoardSnapshot),
+    ) -> (bool, BoardState) {
+        let mut state = self.lock();
+        let applied = self.is_current(refresh);
+        if applied {
+            state.reduce(ReducerAction::SnapshotReceived(snapshot.clone()));
+            self.client.mark_refresh_committed(refresh.seq);
+            save(snapshot);
+        }
+        (applied, state.clone())
+    }
+
+    /// Writes `snapshot` to the offline cache unless it was cleared since `refresh` began or `is_current()` is false.
+    pub fn persist(&self, refresh: &RefreshTicket, snapshot: &BoardSnapshot, is_current: impl FnOnce() -> bool) {
+        if let Some((cache, generation)) = self.cache.as_ref().zip(refresh.cache_generation) {
+            cache
+                .save_if_current(generation, &refresh.scope, snapshot, is_current)
+                .ok();
+        }
+    }
+
+    /// Refreshes the full board over HTTP, then reduces, persists, and delivers it only while `is_current()` holds and `options()` is unchanged.
+    pub async fn refresh(
+        self: &Arc<Self>,
+        options: impl Fn() -> WatchOptions,
+        is_current: impl Fn() -> bool,
+        callbacks: &dyn StreamCallbacks,
+    ) -> Result<(), ClientError> {
+        let refresh = self.begin_refresh();
+        let wanted = options();
+        let applies = || is_current() && options() == wanted;
+        let reserve_setup = || self.setup_clock.begin();
+        let fetched = self
             .client
-            .fetch_board_snapshot_reserving_setup(options.done_hours, options.events_limit, || {
-                setup_clock.map(SetupClock::begin)
-            })
-            .await
-        {
+            .fetch_board_reserving_setup(wanted.done_hours, wanted.events_limit, reserve_setup);
+        match fetched.await {
             Ok((snapshot, setup_seq)) => {
-                if let Some((ticket, next_state, saved_snapshot)) =
-                    self.reduce_snapshot(&should_apply, snapshot, setup_clock.zip(setup_seq))
-                {
-                    self.persist_and_deliver(ticket, next_state, saved_snapshot).await;
+                if let Some(delivery) = self.reduce_snapshot(&refresh, applies, snapshot, setup_seq) {
+                    delivery.ticket.wait_turn().await;
+                    self.persist_latest(&refresh, &delivery.state.snapshot).await;
+                    delivery.send(callbacks, || self.is_authorized(refresh.epoch)).await;
                 }
                 Ok(())
             }
-            Err(err) => self.apply_error(&should_apply, err).await,
+            Err(err) => self.fail_refresh(&refresh, applies, callbacks, err).await,
         }
     }
 
-    fn reduce_snapshot<P>(
+    /// Mutates the state under its lock and, when `mutate` reports a change, delivers it in strict reduction order after releasing the lock.
+    pub async fn update<R>(
         &self,
-        should_apply: P,
-        mut snapshot: BoardSnapshot,
-        setup_guard: Option<(&SetupClock, u64)>,
-    ) -> Option<(DeliveryTicket, BoardState, BoardSnapshot)>
-    where
-        P: FnOnce() -> bool,
-    {
-        let mut guard = lock_unpoisoned(self.state);
-        if !should_apply() || !self.client.is_current_refresh(self.seq, &self.scope) {
-            return None;
-        }
-        if let Some((clock, setup_seq)) = setup_guard {
-            let superseded = if snapshot.setup_error.is_none() {
-                !clock.try_commit(setup_seq)
-            } else {
-                clock.is_stale(setup_seq)
-            };
-            if superseded {
-                snapshot.setup.clone_from(&guard.snapshot.setup);
-                snapshot.setup_error.clone_from(&guard.snapshot.setup_error);
-            }
-        }
-        if !guard.reduce(ReducerAction::SnapshotReceived(snapshot)).changed {
-            return None;
-        }
-        self.client.mark_refresh_committed(self.seq);
-        let next_state = guard.clone();
-        let saved_snapshot = next_state.snapshot.clone();
-        Some((DeliveryTicket::acquire(self.state), next_state, saved_snapshot))
-    }
-
-    async fn persist_and_deliver(&self, ticket: DeliveryTicket, next_state: BoardState, saved_snapshot: BoardSnapshot) {
-        ticket.wait_turn().await;
-        if let (Some(store), Some(expected_gen)) = (self.cache.cloned(), self.cache_gen) {
-            let client_for_save = self.client.clone();
-            let scope_for_save = self.scope.clone();
-            let seq = self.seq;
-            tokio::task::spawn_blocking(move || {
-                store
-                    .save_if_current(expected_gen, &scope_for_save, &saved_snapshot, || {
-                        client_for_save.is_latest_committed_refresh(seq, &scope_for_save)
-                    })
-                    .ok();
-            })
-            .await
-            .ok();
-        }
-        self.deliver_state(ticket, next_state).await;
-    }
-
-    async fn apply_error<P>(&self, should_apply: &P, err: ClientError) -> Result<(), ClientError>
-    where
-        P: Fn() -> bool,
-    {
-        let (is_current, same_scope, pending) = {
-            let mut guard = lock_unpoisoned(self.state);
-            let is_current = should_apply() && self.client.is_current_refresh(self.seq, &self.scope);
-            let same_scope = self.client.cache_scope() == self.scope;
-            let pending = is_current
-                .then(|| {
-                    guard
-                        .reduce(ReducerAction::ErrorOccurred(err.to_string()))
-                        .changed
-                        .then(|| (DeliveryTicket::acquire(self.state), guard.clone()))
-                })
-                .flatten();
-            (is_current, same_scope, pending)
+        callbacks: &dyn StreamCallbacks,
+        mutate: impl FnOnce(&mut BoardState) -> (bool, R),
+    ) -> R {
+        let mutate = |state: &mut BoardState| {
+            let (changed, result) = mutate(state);
+            (StateChange::only_changed(changed), result)
         };
-        if let Some((ticket, next_state)) = pending {
-            self.deliver_state(ticket, next_state).await;
+        self.reduce_and_deliver(callbacks, || true, mutate).await
+    }
+
+    /// Drives `/api/v1/stream` with reconnects, refreshing on `update` and reconnect, until a terminal error or credential change.
+    pub async fn watch<F>(self: &Arc<Self>, options: F, callbacks: &dyn StreamCallbacks)
+    where
+        F: Fn() -> WatchOptions + Send + Sync,
+    {
+        let epoch = self.client.auth_epoch();
+        let mut auth = self.client.subscribe_auth();
+        let rotated = async {
+            auth.wait_for(|auth| auth.epoch != epoch).await.ok();
+        };
+        let watch = Watch {
+            store: self,
+            epoch,
+            options,
+            callbacks,
+        };
+        tokio::select! {
+            biased;
+            () = rotated => {}
+            () = watch.run() => {}
         }
-        if is_current || (same_scope && err.stops_stream()) {
+    }
+
+    fn is_authorized(&self, epoch: u64) -> bool {
+        self.client.auth_epoch() == epoch
+    }
+
+    fn reduce_snapshot(
+        &self,
+        refresh: &RefreshTicket,
+        applies: impl FnOnce() -> bool,
+        mut snapshot: BoardSnapshot,
+        setup_seq: u64,
+    ) -> Option<Delivery<'_>> {
+        let mut state = self.lock();
+        if !applies() || !self.is_current(refresh) {
+            return None;
+        }
+        let superseded = if snapshot.setup_error.is_none() {
+            !self.setup_clock.try_commit(setup_seq)
+        } else {
+            self.setup_clock.is_stale(setup_seq)
+        };
+        if superseded {
+            snapshot.setup.clone_from(&state.snapshot.setup);
+            snapshot.setup_error.clone_from(&state.snapshot.setup_error);
+        }
+        let change = state.reduce(ReducerAction::SnapshotReceived(snapshot));
+        self.client.mark_refresh_committed(refresh.seq);
+        self.deliveries.enqueue(change, &state)
+    }
+
+    async fn persist_latest(self: &Arc<Self>, refresh: &RefreshTicket, snapshot: &BoardSnapshot) {
+        if self.cache.is_none() {
+            return;
+        }
+        let (store, refresh, snapshot) = (Arc::clone(self), refresh.clone(), snapshot.clone());
+        let save = move || {
+            let latest = || store.client.is_latest_committed_refresh(refresh.seq, &refresh.scope);
+            store.persist(&refresh, &snapshot, latest);
+        };
+        tokio::task::spawn_blocking(save).await.ok();
+    }
+
+    async fn fail_refresh(
+        &self,
+        refresh: &RefreshTicket,
+        applies: impl Fn() -> bool,
+        callbacks: &dyn StreamCallbacks,
+        err: ClientError,
+    ) -> Result<(), ClientError> {
+        let record = |state: &mut BoardState| {
+            if applies() && self.is_current(refresh) {
+                return (state.reduce(ReducerAction::ErrorOccurred(err.to_string())), true);
+            }
+            let refused = err.stops_stream() && self.client.cache_scope() == refresh.scope;
+            (StateChange::default(), refused)
+        };
+        let live = || self.is_authorized(refresh.epoch);
+        if self.reduce_and_deliver(callbacks, live, record).await {
             Err(err)
         } else {
             Ok(())
         }
     }
 
-    async fn deliver_state(&self, ticket: DeliveryTicket, next_state: BoardState) {
-        ticket
-            .deliver(|| {
-                if self.client.auth_epoch() == self.initial_epoch {
-                    self.callbacks.on_state(next_state);
-                }
-            })
-            .await;
+    async fn reduce_and_deliver<R>(
+        &self,
+        callbacks: &dyn StreamCallbacks,
+        live: impl Fn() -> bool,
+        mutate: impl FnOnce(&mut BoardState) -> (StateChange, R),
+    ) -> R {
+        let (result, delivery) = {
+            let mut state = self.lock();
+            let (change, result) = mutate(&mut state);
+            (result, self.deliveries.enqueue(change, &state))
+        };
+        if let Some(delivery) = delivery {
+            delivery.send(callbacks, live).await;
+        }
+        result
     }
 }
 
-async fn refresh_from_stream<F>(ctx: &StreamContext<'_, F>) -> Result<(), ClientError>
-where
-    F: Fn() -> WatchOptions + Send + Sync,
-{
-    let req_gen = ctx.refresh_gen.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
-    let run = RefreshRun::begin(ctx.client, ctx.state, ctx.cache, ctx.callbacks);
-    let req_opts = (ctx.options)();
-    run.execute(req_opts, Some(ctx.setup_clock), || {
-        ctx.client.auth_epoch() == ctx.initial_epoch
-            && (ctx.options)() == req_opts
-            && ctx.refresh_gen.load(Ordering::SeqCst) == req_gen
-    })
-    .await
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "public API forwarding shared client, state, cache, options, generation guards, predicate, and callbacks"
-)]
-/// Refreshes the full board snapshot from HTTP, reserving `refresh_gen` and `client.next_refresh_seq()` before sampling `options()` so an intervening lookback/option change cannot invalidate both concurrent refreshes.
-pub async fn refresh_into_state_with_clocks<F, P>(
-    client: &DroverClient,
-    state: &Arc<Mutex<BoardState>>,
-    cache: Option<&SnapshotCache>,
+struct Watch<'a, F> {
+    store: &'a Arc<BoardStore>,
+    epoch: u64,
     options: F,
-    refresh_gen: &AtomicU64,
-    setup_clock: &SetupClock,
-    extra_guard: P,
-    callbacks: &dyn StreamCallbacks,
-) where
-    F: Fn() -> WatchOptions,
-    P: Fn() -> bool,
-{
-    let req_gen = refresh_gen.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
-    let run = RefreshRun::begin(client, state, cache, callbacks);
-    let req_opts = options();
-    run.execute(req_opts, Some(setup_clock), || {
-        extra_guard() && options() == req_opts && refresh_gen.load(Ordering::SeqCst) == req_gen
-    })
-    .await
-    .ok();
+    callbacks: &'a dyn StreamCallbacks,
 }
 
-/// Refreshes the full board snapshot from HTTP, reduces it into `state`, persists to `cache`, and notifies listeners.
-pub async fn refresh_into_state(
-    client: &DroverClient,
-    state: &Arc<Mutex<BoardState>>,
-    cache: Option<&SnapshotCache>,
-    options: WatchOptions,
-    callbacks: &dyn StreamCallbacks,
-) {
-    refresh_into_state_if(client, state, cache, options, || true, callbacks).await;
-}
-
-/// Refreshes the full board snapshot from HTTP and applies it only if `should_apply()` is still true on completion.
-pub async fn refresh_into_state_if<P>(
-    client: &DroverClient,
-    state: &Arc<Mutex<BoardState>>,
-    cache: Option<&SnapshotCache>,
-    options: WatchOptions,
-    should_apply: P,
-    callbacks: &dyn StreamCallbacks,
-) where
-    P: Fn() -> bool,
-{
-    refresh_into_state_with_setup_clock(client, state, cache, options, None, should_apply, callbacks).await;
-}
-
-/// Refreshes the full board snapshot from HTTP, coordinating `/setup` freshness through an optional [`SetupClock`] so a concurrent standalone `/setup` refresh neither cancels the board refresh nor gets overwritten by stale gaps.
-pub async fn refresh_into_state_with_setup_clock<P>(
-    client: &DroverClient,
-    state: &Arc<Mutex<BoardState>>,
-    cache: Option<&SnapshotCache>,
-    options: WatchOptions,
-    setup_clock: Option<&SetupClock>,
-    should_apply: P,
-    callbacks: &dyn StreamCallbacks,
-) where
-    P: Fn() -> bool,
-{
-    RefreshRun::begin(client, state, cache, callbacks)
-        .execute(options, setup_clock, should_apply)
-        .await
-        .ok();
-}
-
-/// Mutates `state` under its lock and delivers the resulting snapshot via `callbacks.on_state` after releasing the lock, preserving strict reduction order against concurrent refreshes.
-pub async fn update_state_and_notify<F, R>(
-    state: &Arc<Mutex<BoardState>>,
-    callbacks: &dyn StreamCallbacks,
-    mutate: F,
-) -> R
-where
-    F: FnOnce(&mut BoardState) -> (bool, R),
-{
-    let (result, pending) = {
-        let mut guard = lock_unpoisoned(state);
-        let (changed, result) = mutate(&mut guard);
-        let pending = changed.then(|| (DeliveryTicket::acquire(state), guard.clone()));
-        (result, pending)
-    };
-    if let Some((ticket, snapshot)) = pending {
-        ticket.deliver(|| callbacks.on_state(snapshot)).await;
+impl<F: Fn() -> WatchOptions + Send + Sync> Watch<'_, F> {
+    fn is_live(&self) -> bool {
+        self.store.is_authorized(self.epoch)
     }
-    result
-}
 
-async fn wait_for_auth_change(auth_rx: &mut watch::Receiver<u64>, initial_epoch: u64) {
-    if *auth_rx.borrow() != initial_epoch {
-        return;
-    }
-    while auth_rx.changed().await.is_ok() {
-        if *auth_rx.borrow_and_update() != initial_epoch {
-            return;
+    async fn run(&self) {
+        let mut last_id = self.store.lock().last_event_id.clone().unwrap_or_default();
+        let mut resuming = false;
+        let mut live = self.connection_changed(ConnectionState::Connecting).await;
+        while live {
+            let outcome = self.attempt(&mut last_id, resuming).await;
+            resuming = true;
+            live = self.settle(outcome).await;
+            if live {
+                tokio::time::sleep(self.store.client.retry_delay()).await;
+            }
         }
     }
-    std::future::pending::<()>().await;
+
+    async fn settle(&self, outcome: Result<(), ClientError>) -> bool {
+        let Err(err) = outcome else {
+            return self.connection_changed(ConnectionState::Reconnecting).await;
+        };
+        let stops = err.stops_stream();
+        let next = match err {
+            _ if stops => ConnectionState::Disconnected,
+            ClientError::Network { offline: true, .. } => ConnectionState::Offline,
+            _ => ConnectionState::Reconnecting,
+        };
+        let recorded = self.reduce(ReducerAction::ErrorOccurred(err.to_string())).await;
+        let live = recorded.is_some() && self.connection_changed(next).await;
+        if live && stops {
+            self.callbacks.on_end(Some(err));
+        }
+        live && !stops
+    }
+
+    async fn attempt(&self, last_id: &mut String, resuming: bool) -> Result<(), ClientError> {
+        let mut request = self
+            .store
+            .client
+            .request(reqwest::Method::GET, "/stream")
+            .header("accept", "text/event-stream");
+        if resuming && !last_id.is_empty() {
+            request = request.header("last-event-id", last_id.as_str());
+        }
+        let mut response = open_stream(request).await?;
+        if !self
+            .step(ReducerAction::ConnectionChanged(ConnectionState::Live))
+            .await?
+        {
+            return Ok(());
+        }
+        let mut parser = SseParser::new(last_id);
+        while let Some(chunk) = response.chunk().await? {
+            for event in parser.feed_events(&chunk) {
+                if !self.is_live() {
+                    return Ok(());
+                }
+                parser.last_id().clone_into(last_id);
+                self.callbacks.on_event(event.clone());
+                if !self.step(ReducerAction::SseEventReceived(event)).await? {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn step(&self, action: ReducerAction) -> Result<bool, ClientError> {
+        let change = self.reduce(action).await;
+        if change.is_some_and(|change| change.should_refresh) {
+            self.store
+                .refresh(&self.options, || self.is_live(), self.callbacks)
+                .await?;
+        }
+        Ok(self.is_live())
+    }
+
+    async fn connection_changed(&self, next: ConnectionState) -> bool {
+        self.reduce(ReducerAction::ConnectionChanged(next)).await.is_some()
+    }
+
+    async fn reduce(&self, action: ReducerAction) -> Option<StateChange> {
+        let reduce = |state: &mut BoardState| {
+            let change = self.is_live().then(|| state.reduce(action));
+            (change.unwrap_or_default(), change)
+        };
+        let change = self.store.reduce_and_deliver(self.callbacks, || self.is_live(), reduce);
+        change.await.filter(|_| self.is_live())
+    }
 }
 
 async fn open_stream(request: reqwest::RequestBuilder) -> Result<reqwest::Response, ClientError> {
     let response = request.send().await?;
-    let status = response.status().as_u16();
-    if !(200..300).contains(&status) {
-        let body = read_refusal_body(response, REFUSAL_BODY_CAP, REFUSAL_BODY_BUDGET).await;
-        return Err(ClientError::Http {
-            status,
-            message: extract_error_message(&body),
-        });
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
     }
-    Ok(response)
+    let body = read_refusal_body(response, REFUSAL_BODY_CAP, REFUSAL_BODY_BUDGET).await;
+    Err(ClientError::Http {
+        status: status.as_u16(),
+        message: extract_error_message(&body),
+    })
 }
 
 async fn read_refusal_body(mut response: reqwest::Response, cap: usize, budget: Duration) -> Vec<u8> {
     let mut out = Vec::new();
-    tokio::time::timeout(budget, async {
-        while let Some(chunk) = response.chunk().await.ok().flatten() {
-            let remaining = cap.saturating_sub(out.len());
-            if remaining == 0 {
-                break;
-            }
-            if let Some(slice) = chunk.get(..remaining.min(chunk.len())) {
-                out.extend_from_slice(slice);
-            }
-            if out.len() >= cap {
-                break;
-            }
+    let read = async {
+        while out.len() < cap
+            && let Some(chunk) = response.chunk().await.ok().flatten()
+        {
+            out.extend_from_slice(&chunk);
         }
-    })
-    .await
-    .ok();
+    };
+    tokio::time::timeout(budget, read).await.ok();
+    out.truncate(cap);
     out
 }
 
-const fn connection_for_error(err: &ClientError) -> ConnectionState {
-    if matches!(err, ClientError::Network { offline: true, .. }) {
-        ConnectionState::Offline
-    } else {
-        ConnectionState::Reconnecting
-    }
-}
-
-async fn reduce_and_notify_if_epoch<F>(ctx: &StreamContext<'_, F>, action: ReducerAction) -> Option<StateChange> {
-    let (change, pending) = {
-        let mut guard = lock_unpoisoned(ctx.state);
-        if ctx.client.auth_epoch() != ctx.initial_epoch {
-            return None;
-        }
-        let change = guard.reduce(action);
-        let pending = (change.connection_changed || change.changed).then(|| {
-            (
-                DeliveryTicket::acquire(ctx.state),
-                change.connection_changed.then_some(guard.connection),
-                change.changed.then(|| guard.clone()),
-            )
-        });
-        (change, pending)
-    };
-    if let Some((ticket, next_conn, snapshot)) = pending {
-        ticket
-            .deliver(|| {
-                if ctx.client.auth_epoch() != ctx.initial_epoch {
-                    return;
-                }
-                if let Some(conn) = next_conn {
-                    ctx.callbacks.on_connection(conn);
-                }
-                if let Some(snap) = snapshot
-                    && ctx.client.auth_epoch() == ctx.initial_epoch
-                {
-                    ctx.callbacks.on_state(snap);
-                }
-            })
-            .await;
-    }
-    (ctx.client.auth_epoch() == ctx.initial_epoch).then_some(change)
-}
-
-fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(Default)]
-struct DeliveryInner {
-    next_ticket: u64,
-    pending: BTreeSet<u64>,
-}
-
-#[derive(Default)]
 struct DeliveryQueue {
-    inner: Mutex<DeliveryInner>,
-    notify: tokio::sync::Notify,
+    pending: Mutex<BTreeSet<u64>>,
+    turn: tokio::sync::Notify,
 }
 
-static DELIVERY_REGISTRY: LazyLock<Mutex<HashMap<usize, Arc<DeliveryQueue>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-struct DeliveryTicket {
-    key: usize,
-    queue: Arc<DeliveryQueue>,
-    ticket: u64,
-}
-
-impl DeliveryTicket {
-    fn acquire(state: &Arc<Mutex<BoardState>>) -> Self {
-        let key = Arc::as_ptr(state).addr();
-        let mut reg = lock_unpoisoned(&DELIVERY_REGISTRY);
-        let queue = Arc::clone(reg.entry(key).or_insert_with(|| Arc::new(DeliveryQueue::default())));
-        let ticket = {
-            let mut inner = lock_unpoisoned(&queue.inner);
-            let seq = inner.next_ticket;
-            inner.next_ticket = inner.next_ticket.saturating_add(1);
-            inner.pending.insert(seq);
-            seq
-        };
-        drop(reg);
-        Self { key, queue, ticket }
+impl DeliveryQueue {
+    fn ticket(&self) -> DeliveryTicket<'_> {
+        let mut pending = lock_unpoisoned(&self.pending);
+        let number = pending.last().map_or(0, |last| last + 1);
+        pending.insert(number);
+        DeliveryTicket { queue: self, number }
     }
 
+    fn enqueue(&self, change: StateChange, state: &BoardState) -> Option<Delivery<'_>> {
+        change.changed.then(|| Delivery {
+            ticket: self.ticket(),
+            connection: change.connection_changed.then_some(state.connection),
+            state: state.clone(),
+        })
+    }
+}
+
+struct DeliveryTicket<'a> {
+    queue: &'a DeliveryQueue,
+    number: u64,
+}
+
+impl DeliveryTicket<'_> {
     async fn wait_turn(&self) {
         loop {
-            let mut notified = pin!(self.queue.notify.notified());
-            notified.as_mut().enable();
-            if lock_unpoisoned(&self.queue.inner).pending.first() == Some(&self.ticket) {
+            let mut turn = pin!(self.queue.turn.notified());
+            turn.as_mut().enable();
+            if lock_unpoisoned(&self.queue.pending).first() == Some(&self.number) {
                 return;
             }
-            notified.await;
+            turn.await;
         }
-    }
-
-    async fn deliver(self, f: impl FnOnce()) {
-        self.wait_turn().await;
-        f();
-        drop(self);
     }
 }
 
-impl Drop for DeliveryTicket {
+impl Drop for DeliveryTicket<'_> {
     fn drop(&mut self) {
-        let mut reg = lock_unpoisoned(&DELIVERY_REGISTRY);
-        let mut inner = lock_unpoisoned(&self.queue.inner);
-        inner.pending.remove(&self.ticket);
-        if inner.pending.is_empty()
-            && reg
-                .get(&self.key)
-                .is_some_and(|existing| Arc::ptr_eq(existing, &self.queue))
+        lock_unpoisoned(&self.queue.pending).remove(&self.number);
+        self.queue.turn.notify_waiters();
+    }
+}
+
+struct Delivery<'a> {
+    ticket: DeliveryTicket<'a>,
+    connection: Option<ConnectionState>,
+    state: BoardState,
+}
+
+impl Delivery<'_> {
+    async fn send(self, callbacks: &dyn StreamCallbacks, live: impl Fn() -> bool) {
+        self.ticket.wait_turn().await;
+        if let Some(connection) = self.connection
+            && live()
         {
-            reg.remove(&self.key);
+            callbacks.on_connection(connection);
         }
-        drop(inner);
-        drop(reg);
-        self.queue.notify.notify_waiters();
+        if live() {
+            callbacks.on_state(self.state);
+        }
     }
 }
 

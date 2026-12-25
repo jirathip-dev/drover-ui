@@ -18,14 +18,16 @@ use std::time::Duration;
 
 use super::updater::{
     APP_BUNDLE_NAME, APP_EXECUTABLE_NAME, AvailableUpdate, BuildInfo, CheckOutcome, CodeSignInfo, CommitRelation,
-    EXPECTED_BUNDLE_IDENTIFIER, GitHubRelease, InstallPaths, InstallStage, PendingAppSwap, ReleaseAsset,
-    SHA256SUMS_ASSET, UpdateComparison, UpdateState, UpdaterConfig, acknowledge_pending_update, check_for_update,
-    check_launcher_output, compare_release, current_app_bundle_path, developer_id_requirement, extract_build_sha,
-    generate_ack_token, install_and_relaunch_update_with, is_hex_sha, is_valid_team_id, macos_app_asset_name,
-    map_check_outcome, parse_codesign_info, parse_commit_relation, parse_semver, parse_sha256sums,
-    parse_team_identifier, probe_effective_uid, recover_interrupted_swaps, select_latest_desktop_release, shas_match,
-    should_run_startup_update_check, validate_tar_entries, verify_sha256sums_bytes, verify_sha256sums_file,
-    verify_staged_code_signature_with,
+    EXPECTED_BUNDLE_IDENTIFIER, GitHubRelease, InstallStage, ReleaseAsset, SHA256SUMS_ASSET, UpdateComparison,
+    UpdateState, UpdaterConfig, check_for_update, check_launcher_output, collect_desktop_releases, compare_release,
+    current_app_bundle_path, developer_id_requirement, extract_build_sha, install_and_relaunch_update_with, is_hex_sha,
+    is_valid_team_id_bytes, macos_app_asset_name, map_check_outcome, parse_codesign_info, parse_commit_relation,
+    parse_semver, parse_sha256sums, shas_match, should_run_startup_update_check, validate_tar_entries,
+    verify_sha256sums_file, verify_staged_code_signature_with,
+};
+use super::updater_swap::{
+    AckWait, InstallPaths, PendingAppSwap, acknowledge_pending_update, generate_ack_token, probe_effective_uid,
+    recover_interrupted_swaps,
 };
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -79,6 +81,8 @@ fn make_release(tag: &str, commitish: &str, draft: bool, prerelease: bool, asset
         draft,
         prerelease,
         html_url: format!("https://example.invalid/{tag}"),
+        published_at: None,
+        created_at: None,
         assets: assets
             .iter()
             .map(|name| ReleaseAsset {
@@ -288,10 +292,134 @@ fn select_latest_desktop_release_skips_drafts_prereleases_and_web_only() {
         ),
     ];
 
-    let selected = select_latest_desktop_release(&releases).expect("select desktop release");
+    let selected = collect_desktop_releases(&releases)
+        .into_iter()
+        .next()
+        .expect("select desktop release");
     assert_eq!(selected.tag, "build-ddddddd");
     assert_eq!(selected.asset_name, "Drover-build-ddddddd-aarch64.app.tar.gz");
     assert_eq!(selected.target_commitish.as_deref(), Some("ddddddd"));
+}
+
+fn release_at(tag: &str, published_at: Option<&str>, created_at: Option<&str>) -> GitHubRelease {
+    let asset = macos_app_asset_name(tag);
+    GitHubRelease {
+        published_at: published_at.map(str::to_owned),
+        created_at: created_at.map(str::to_owned),
+        ..make_release(tag, "main", false, false, &[&asset, SHA256SUMS_ASSET])
+    }
+}
+
+fn collected_tags(releases: &[GitHubRelease]) -> Vec<String> {
+    collect_desktop_releases(releases)
+        .into_iter()
+        .map(|update| update.tag)
+        .collect()
+}
+
+#[test]
+fn select_latest_desktop_release_prefers_newest_published_at_over_api_order() {
+    let releases = [
+        release_at("build-fffffff", Some("2026-12-23T00:06:00Z"), None),
+        release_at("build-bbbbbbb", Some("2026-12-23T06:30:00Z"), None),
+        release_at("build-aaaaaaa", Some("2026-12-23T07:30:00Z"), None),
+    ];
+    assert_eq!(
+        collected_tags(&releases),
+        ["build-aaaaaaa", "build-bbbbbbb", "build-fffffff"]
+    );
+}
+
+#[test]
+fn select_latest_desktop_release_skips_newest_web_only_regardless_of_api_order() {
+    let web_only = GitHubRelease {
+        published_at: Some("2026-12-23T08:00:00Z".to_owned()),
+        ..make_release(
+            "build-ccccccc",
+            "main",
+            false,
+            false,
+            &["drover-ui-dist.tar.gz", SHA256SUMS_ASSET],
+        )
+    };
+    let older = release_at("build-fffffff", Some("2026-12-23T00:06:00Z"), None);
+    let newer = release_at("build-aaaaaaa", Some("2026-12-23T07:30:00Z"), None);
+    for releases in [
+        [web_only.clone(), older.clone(), newer.clone()],
+        [older.clone(), newer.clone(), web_only.clone()],
+        [newer, web_only, older],
+    ] {
+        assert_eq!(collected_tags(&releases), ["build-aaaaaaa", "build-fffffff"]);
+    }
+}
+
+#[test]
+fn desktop_release_order_falls_back_to_created_at_and_breaks_ties_by_tag() {
+    let mut releases = [
+        release_at("build-0000000", None, None),
+        release_at(
+            "build-1111111",
+            Some("2026-12-23T06:00:00Z"),
+            Some("2026-12-23T09:00:00Z"),
+        ),
+        release_at("build-2222222", None, Some("2026-12-23T07:00:00Z")),
+        release_at("build-3333333", Some("2026-12-23T06:00:00Z"), None),
+    ];
+    let expected = ["build-2222222", "build-3333333", "build-1111111", "build-0000000"];
+    assert_eq!(collected_tags(&releases), expected);
+    releases.reverse();
+    assert_eq!(collected_tags(&releases), expected);
+}
+
+#[tokio::test]
+async fn check_for_update_ignores_milestone_releases() {
+    let release = |tag: &str, sha: &str| {
+        let asset =
+            |name: String| serde_json::json!({ "name": name, "browser_download_url": "https://example.invalid/a" });
+        serde_json::json!({
+            "tag_name": tag,
+            "target_commitish": sha,
+            "assets": [asset(macos_app_asset_name(tag)), asset(SHA256SUMS_ASSET.to_owned())]
+        })
+    };
+    let milestone = release("v0.9.0", "9999999");
+    let build = release("build-9999999", "9999999");
+    let cases = [
+        (vec![milestone.clone()], None),
+        (vec![milestone, build], Some("build-9999999")),
+    ];
+    for (releases, expected) in cases {
+        let app = Router::new()
+            .route(
+                "/repos/jirathip-dev/drover-ui/releases",
+                get(move || async move { axum::Json(releases) }),
+            )
+            .route(
+                "/repos/jirathip-dev/drover-ui/compare/{spec}",
+                get(mock_compare_handler),
+            );
+        let api_base = spawn_router(app).await;
+        for running in ["build-1234567", "v0.1.0"] {
+            let cfg = UpdaterConfig {
+                api_base: api_base.clone(),
+                repo: "jirathip-dev/drover-ui".to_owned(),
+                current: BuildInfo {
+                    version: "0.1.0".to_owned(),
+                    commit_sha: Some("1234567".to_owned()),
+                    build_tag: Some(running.to_owned()),
+                    commit_timestamp: None,
+                },
+            };
+            let found = match check_for_update(&cfg).await.expect("check succeeds") {
+                CheckOutcome::Available(update) => Some(update.tag),
+                CheckOutcome::UpToDate { latest_tag } => {
+                    assert_eq!(latest_tag, None, "running={running}");
+                    None
+                }
+            };
+            assert_eq!(found.as_deref(), expected, "running={running}");
+        }
+    }
 }
 
 #[test]
@@ -305,18 +433,18 @@ fn sha256sums_parsing_and_verification() {
     );
     let parsed = parse_sha256sums(&sums);
     assert_eq!(parsed.len(), 2);
-    verify_sha256sums_bytes(&sums, asset, payload).expect("valid sha256");
-
-    let err = verify_sha256sums_bytes(&sums, asset, b"tampered").expect_err("mismatch must fail");
-    assert!(err.contains("SHA-256 mismatch"));
-
-    let missing = verify_sha256sums_bytes(&sums, "missing.tar.gz", payload).expect_err("missing entry must fail");
-    assert!(missing.contains("has no entry"));
 
     let dir = fresh_temp_dir("sumsfile");
     let p = dir.join(asset);
     fs::write(&p, payload).expect("write asset");
-    verify_sha256sums_file(&sums, asset, &p).expect("verify file");
+    verify_sha256sums_file(&sums, asset, &p).expect("valid sha256");
+
+    let missing = verify_sha256sums_file(&sums, "missing.tar.gz", &p).expect_err("missing entry must fail");
+    assert!(missing.contains("has no entry"));
+
+    fs::write(&p, b"tampered").expect("tamper asset");
+    let err = verify_sha256sums_file(&sums, asset, &p).expect_err("mismatch must fail");
+    assert!(err.contains("SHA-256 mismatch"));
     drop(fs::remove_dir_all(&dir));
 }
 
@@ -372,15 +500,12 @@ fn recoverable_swap_retains_backup_until_commit() {
     let token = generate_ack_token(tx_id);
     let staged = paths.expected_staged_app(tx_id);
     let backup = paths.expected_backup_path(tx_id);
-    let failed = paths.expected_stage_dir(tx_id).join("Drover.app.failed");
     let tx = paths.expected_tx_file(tx_id);
     write_fake_app(&staged, "new-v2");
     fs::create_dir_all(&backup).expect("stale backup");
 
-    let pending = PendingAppSwap::begin_with(&paths, tx_id, 1, &token, uid, &failed, "v0.2.0", |from, to| {
-        fs::rename(from, to)
-    })
-    .expect("swap succeeds");
+    let pending = PendingAppSwap::begin(&paths, uid, tx_id, &token, "v0.2.0", &|from, to| fs::rename(from, to))
+        .expect("swap succeeds");
     assert!(
         fs::read_to_string(paths.canonical_live_app.join("Contents/Info.plist"))
             .expect("live plist")
@@ -405,11 +530,10 @@ fn recoverable_swap_reports_rollback_failures_and_recovers_interrupted_journal()
     let token = generate_ack_token(tx_id);
     let staged = paths.expected_staged_app(tx_id);
     let backup = paths.expected_backup_path(tx_id);
-    let failed = paths.expected_stage_dir(tx_id).join("Drover.app.failed");
     let tx = paths.expected_tx_file(tx_id);
     write_fake_app(&staged, "new-v2");
 
-    let err = PendingAppSwap::begin_with(&paths, tx_id, 2, &token, uid, &failed, "v0.2.0", |from, to| {
+    let err = PendingAppSwap::begin(&paths, uid, tx_id, &token, "v0.2.0", &|from, to| {
         if from == staged {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected swap error"));
         }
@@ -427,7 +551,7 @@ fn recoverable_swap_reports_rollback_failures_and_recovers_interrupted_journal()
     assert!(!tx.exists());
 
     write_fake_app(&staged, "new-v2");
-    let err2 = PendingAppSwap::begin_with(&paths, tx_id, 2, &token, uid, &failed, "v0.2.0", |from, to| {
+    let err2 = PendingAppSwap::begin(&paths, uid, tx_id, &token, "v0.2.0", &|from, to| {
         if from == staged {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected swap error"));
         }
@@ -488,11 +612,11 @@ TeamIdentifier=ABCDE12345
     assert_eq!(parsed.team_id.as_deref(), Some("ABCDE12345"));
     assert_eq!(parsed.authorities.len(), 3);
     assert!(!parsed.adhoc);
-    assert_eq!(parse_team_identifier(sample).as_deref(), Some("ABCDE12345"));
-    assert_eq!(parse_team_identifier("TeamIdentifier=not set\n"), None);
-    assert_eq!(parse_team_identifier("unsigned"), None);
-    assert!(is_valid_team_id("ABCDE12345"));
-    assert!(!is_valid_team_id("SHORT"));
+    assert_eq!(parse_codesign_info(sample).team_id.as_deref(), Some("ABCDE12345"));
+    assert_eq!(parse_codesign_info("TeamIdentifier=not set\n").team_id, None);
+    assert_eq!(parse_codesign_info("unsigned").team_id, None);
+    assert!(is_valid_team_id_bytes(b"ABCDE12345"));
+    assert!(!is_valid_team_id_bytes(b"SHORT"));
 
     let req = developer_id_requirement(EXPECTED_BUNDLE_IDENTIFIER, "ABCDE12345").expect("valid requirement");
     assert!(req.contains(r#"identifier "com.jirathip.drover.desktop""#));
@@ -698,6 +822,7 @@ async fn paginated_releases_handler(Query(q): Query<PageQuery>) -> impl IntoResp
             "draft": false,
             "prerelease": false,
             "html_url": "https://example.invalid/old-late",
+            "published_at": "2026-12-23T09:00:00Z",
             "assets": [
                 {
                     "name": "Drover-build-0001111-aarch64.app.tar.gz",
@@ -715,6 +840,7 @@ async fn paginated_releases_handler(Query(q): Query<PageQuery>) -> impl IntoResp
             "draft": false,
             "prerelease": false,
             "html_url": "https://example.invalid/p2",
+            "published_at": "2026-12-23T08:00:00Z",
             "assets": [
                 {
                     "name": "Drover-build-9999999-aarch64.app.tar.gz",
@@ -803,6 +929,61 @@ async fn check_for_update_pages_releases_and_rejects_older_candidates() {
             latest_tag: Some("build-0001111".to_owned())
         }
     );
+}
+
+async fn misordered_pages_handler(Query(q): Query<PageQuery>) -> impl IntoResponse {
+    let release = |tag: &str, published_at: &str| {
+        let asset =
+            |name: String| serde_json::json!({ "name": name, "browser_download_url": "https://example.invalid/a" });
+        serde_json::json!({
+            "tag_name": tag,
+            "target_commitish": "main",
+            "published_at": published_at,
+            "assets": [asset(macos_app_asset_name(tag)), asset(SHA256SUMS_ASSET.to_owned())]
+        })
+    };
+    let mut headers = HeaderMap::new();
+    if q.page.unwrap_or(1) > 1 {
+        return (
+            headers,
+            axum::Json(vec![release("build-aaaaaaa", "2026-12-23T07:30:00Z")]),
+        );
+    }
+    headers.insert(
+        "link",
+        HeaderValue::from_static(r#"<http://127.0.0.1/page=2>; rel="next""#),
+    );
+    (
+        headers,
+        axum::Json(vec![release("build-fffffff", "2026-12-23T00:06:00Z")]),
+    )
+}
+
+#[tokio::test]
+async fn check_for_update_orders_candidates_across_pages() {
+    let app = Router::new()
+        .route("/repos/jirathip-dev/drover-ui/releases", get(misordered_pages_handler))
+        .route(
+            "/repos/jirathip-dev/drover-ui/compare/{spec}",
+            get(|| async { axum::Json(serde_json::json!({ "status": "ahead", "ahead_by": 1, "behind_by": 0 })) }),
+        );
+    let api_base = spawn_router(app).await;
+    for running in ["1234567", "fffffff"] {
+        let cfg = UpdaterConfig {
+            api_base: api_base.clone(),
+            repo: "jirathip-dev/drover-ui".to_owned(),
+            current: BuildInfo {
+                version: "0.1.0".to_owned(),
+                commit_sha: Some(running.to_owned()),
+                build_tag: Some(format!("build-{running}")),
+                commit_timestamp: None,
+            },
+        };
+        match check_for_update(&cfg).await.expect("check succeeds") {
+            CheckOutcome::Available(update) => assert_eq!(update.tag, "build-aaaaaaa", "running={running}"),
+            other @ CheckOutcome::UpToDate { .. } => panic!("running={running}: expected Available, got {other:?}"),
+        }
+    }
 }
 
 fn asset_download_router(tarball_bytes: Vec<u8>, good_sums: String, bad_sums: String) -> Router {
@@ -895,15 +1076,16 @@ async fn setup_install_fixture(prefix: &str) -> MockInstallFixture {
 #[tokio::test]
 async fn install_rejects_bad_checksum_and_failed_signature() {
     let fx = setup_install_fixture("e2e-reject").await;
-    let ack_timeout = Duration::from_millis(250);
-    let ack_poll = Duration::from_millis(10);
+    let ack_wait = AckWait {
+        timeout: Duration::from_millis(250),
+        poll: Duration::from_millis(10),
+    };
 
     let err = install_and_relaunch_update_with(
         &fx.bad_update,
         &fx.live_app,
-        ack_timeout,
-        ack_poll,
-        &|_| {},
+        ack_wait,
+        |_| {},
         |_, _| Ok(()),
         |from, to| fs::rename(from, to),
         |_, _, _| async { Ok(()) },
@@ -915,9 +1097,8 @@ async fn install_rejects_bad_checksum_and_failed_signature() {
     let sig_err = install_and_relaunch_update_with(
         &fx.good_update,
         &fx.live_app,
-        ack_timeout,
-        ack_poll,
-        &|_| {},
+        ack_wait,
+        |_| {},
         |_, _| Err("signature rejected".to_owned()),
         |from, to| fs::rename(from, to),
         |_, _, _| async { Ok(()) },
@@ -943,9 +1124,11 @@ async fn install_restores_previous_app_when_relaunch_fails() {
     let relaunch_err = install_and_relaunch_update_with(
         &fx.good_update,
         &fx.live_app,
-        Duration::from_millis(250),
-        Duration::from_millis(10),
-        &|_| {},
+        AckWait {
+            timeout: Duration::from_millis(250),
+            poll: Duration::from_millis(10),
+        },
+        |_| {},
         |_, _| Ok(()),
         |from, to| fs::rename(from, to),
         move |_, _, _| {
@@ -982,9 +1165,11 @@ async fn install_restores_previous_app_when_replacement_crashes_before_startup_a
     let ack_err = install_and_relaunch_update_with(
         &fx.good_update,
         &fx.live_app,
-        Duration::from_millis(15),
-        Duration::from_millis(1),
-        &|_| {},
+        AckWait {
+            timeout: Duration::from_millis(15),
+            poll: Duration::from_millis(1),
+        },
+        |_| {},
         |_, _| Ok(()),
         |from, to| fs::rename(from, to),
         move |_, tx_id, _| {
@@ -1021,9 +1206,11 @@ async fn install_reports_restoration_failure_when_relaunch_and_rollback_both_fai
     let err = install_and_relaunch_update_with(
         &fx.good_update,
         &fx.live_app,
-        Duration::from_millis(250),
-        Duration::from_millis(10),
-        &|_| {},
+        AckWait {
+            timeout: Duration::from_millis(250),
+            poll: Duration::from_millis(10),
+        },
+        |_| {},
         |_, _| Ok(()),
         |from, to| {
             if from
@@ -1056,9 +1243,11 @@ async fn install_commits_and_cleans_backup_after_replacement_acknowledges_startu
     install_and_relaunch_update_with(
         &fx.good_update,
         &fx.live_app,
-        Duration::from_secs(5),
-        Duration::from_millis(10),
-        &move |s| stages_cb.lock().expect("lock stages").push(s),
+        AckWait {
+            timeout: Duration::from_secs(5),
+            poll: Duration::from_millis(10),
+        },
+        move |s| stages_cb.lock().expect("lock stages").push(s),
         |_, _| Ok(()),
         |from, to| fs::rename(from, to),
         move |live, tx_id, ack_token| {

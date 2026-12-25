@@ -5,8 +5,21 @@ import SwiftUI
 internal struct EventsView: View {
     @Environment(\.look) private var look
     let model: BoardModel
+    @State private var atEnd = false
+
+    /// Everything that can leave the list short: a new filter, a finished load, reset history or a scroll to the end.
+    private struct Fill: Equatable {
+        let filter: BoardModel.EventsFilterKey
+        let loading: Bool
+        let end: FfiEventsEnd
+        let shown: Int
+        let atEnd: Bool
+        let onScreen: Bool
+    }
 
     internal var body: some View {
+        let events = model.filteredEvents
+        let end = model.eventsEnd
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 if !model.eventKinds.isEmpty {
@@ -17,47 +30,79 @@ internal struct EventsView: View {
                     RepoPicker(model: model)
                     BoardSearch(model: model, prompt: "Search events")
                 }.padding(.horizontal, Metrics.sheet)
+                HiddenRepos(model: model).padding(.horizontal, Metrics.sheet)
 
-                let events = model.filteredEvents
-                if events.isEmpty {
-                    EmptyStateCard(
-                        icon: "text.alignleft",
-                        title: "No matching events",
-                        subtitle: "Adjust filters, load older events, or pull to refresh the logbook."
-                    )
-                    .padding(.horizontal, 16)
-                } else {
+                if !events.isEmpty {
+                    let early = events[max(0, events.count - 10)].seq
                     ForEach(events) { ev in
                         EventRowCard(event: ev, nowSecs: model.referenceNow) {
                             model.selectedEvent = ev
                         }
                         .padding(.horizontal, 16)
+                        .onAppear { if ev.seq == early { fill(nearEnd: true) } }
                     }
+                } else if model.eventsPending {
+                    ProgressView("Loading older events…")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 28)
+                } else if model.repoView.notice()?.noneActive != true {
+                    EmptyStateCard(
+                        icon: "text.alignleft",
+                        title: "No matching events",
+                        subtitle: "Adjust filters or pull to refresh the logbook."
+                    )
+                    .padding(.horizontal, 16)
                 }
 
                 if model.service != nil {
-                    Button {
-                        Task { await model.loadOlderEvents() }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if model.isLoadingOlderEvents { ProgressView().controlSize(.small) }
-                            Text(model.isLoadingOlderEvents ? "Loading older…" : "Load older events")
-                                .mono(12, .semibold)
-                        }
-                        .foregroundStyle(look.palette.link)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .panelCard(look, radius: 12)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(model.isLoadingOlderEvents)
-                    .padding(.horizontal, 16)
+                    olderEvents(end)
+                        .onAppear { atEnd = true }
+                        .onDisappear { atEnd = false }
                 }
             }
             .padding(.bottom, 28)
         }
         .background(Backdrop())
         .refreshable { await model.refresh() }
+        .onChange(
+            of: Fill(
+                filter: model.eventsFilter, loading: model.isLoadingOlderEvents, end: end, shown: events.count,
+                atEnd: atEnd, onScreen: model.selectedTab == .events
+            ),
+            initial: true
+        ) { fill(nearEnd: atEnd) }
+    }
+
+    private func fill(nearEnd: Bool) {
+        guard model.selectedTab == .events else { return }
+        Task { await model.loadOlderEventsIfNeeded(nearEnd: nearEnd) }
+    }
+
+    private func olderEvents(_ end: FfiEventsEnd) -> some View {
+        VStack(spacing: 8) {
+            if let note = eventsNote(end: end, now: model.referenceNow) {
+                Text(note).font(.footnote).foregroundStyle(look.palette.mute)
+            }
+            if eventsCanLoad(end: end) {
+                Button {
+                    Task { await model.loadOlderEvents() }
+                } label: {
+                    HStack(spacing: 8) {
+                        if model.isLoadingOlderEvents { ProgressView().controlSize(.small) }
+                        Text(model.isLoadingOlderEvents ? "Loading older events…" : eventsButton(end: end))
+                            .mono(12, .semibold)
+                    }
+                    .foregroundStyle(look.palette.link)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .panelCard(look, radius: 12)
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isLoadingOlderEvents)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 16)
     }
 
     private var kindChips: some View {

@@ -1,0 +1,199 @@
+use super::machines::{self, Badge};
+use super::{Tone, filled, fleet, gates, text};
+use drover_protocol::{BoardSnapshot, EventRecord, IssueStage, LaneInfo, QueueEntry, icons::Icon};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Rhythm {
+    Wave,
+    Steps,
+    Breathe,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Phase {
+    pub icon: Icon,
+    pub tone: Tone,
+    pub rhythm: Rhythm,
+    pub cycle_ms: u64,
+}
+
+#[must_use]
+pub fn phase(name: &str) -> Phase {
+    let (icon, tone, rhythm, cycle_ms) = match name {
+        "fix" => (Icon::Fix, Tone::Ok, Rhythm::Wave, fleet::BAR_CYCLE_MS),
+        "checking" | "check" | "checks" => (Icon::Setup, Tone::Cyan, Rhythm::Steps, 1350),
+        "review" | "rev" | "verify" => (Icon::Review, Tone::Purple, Rhythm::Breathe, 1800),
+        "spike" | "design" | "arch" | "architect" => (Icon::Branch, Tone::Purple, Rhythm::Breathe, 1800),
+        "ready-to-merge" | "merged" => (Icon::Merge, Tone::Purple, Rhythm::Wave, 0),
+        "waiting-ask" | "parked" => (Icon::Alert, Tone::Warn, Rhythm::Wave, 0),
+        "queued" | "closed" | "unknown" => (Icon::Queue, Tone::Muted, Rhythm::Wave, 0),
+        "job" => (Icon::Jobs, Tone::Cyan, Rhythm::Wave, fleet::BAR_CYCLE_MS),
+        _ => (Icon::Code, Tone::Ok, Rhythm::Wave, fleet::BAR_CYCLE_MS),
+    };
+    Phase {
+        icon,
+        tone,
+        rhythm,
+        cycle_ms,
+    }
+}
+
+pub(super) fn lane_phase(lane: &LaneInfo, q: Option<&QueueEntry>) -> Phase {
+    phase(
+        filled(lane.role.as_deref())
+            .or_else(|| q.map(|v| v.stage.as_str()))
+            .unwrap_or("job"),
+    )
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct QueueStatus {
+    pub label: String,
+    pub phase: Phase,
+    pub moving: bool,
+    pub reason: Option<String>,
+    pub reason_tone: Tone,
+    pub started: Option<i64>,
+    pub machine: Option<Badge>,
+}
+
+#[must_use]
+pub fn brief_refs(numbers: &[u64]) -> String {
+    let (shown, rest) = numbers.split_at(numbers.len().min(2));
+    let text = fleet::refs(shown);
+    if rest.is_empty() {
+        text
+    } else {
+        format!("{text} +{}", rest.len())
+    }
+}
+
+fn reason(s: &BoardSnapshot, q: &QueueEntry, deps: &fleet::Dependencies) -> (Option<String>, Tone) {
+    let failed = q
+        .last_verdict
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|v| v.eq_ignore_ascii_case("FAIL"));
+    let wait = fleet::wait_reason(q).filter(|text| !text.eq_ignore_ascii_case(q.stage.as_str()));
+    let (reason, tone) = match wait {
+        _ if q.stage == IssueStage::WaitingAsk => return (None, Tone::Warn),
+        _ if fleet::open_ask(s, &q.repo, q.issue).is_some() => ("Needs you".to_owned(), Tone::Warn),
+        _ if !deps.pending.is_empty() => (format!("Blocked by {}", brief_refs(&deps.pending)), Tone::Warn),
+        Some(reason) => (reason.to_owned(), Tone::Warn),
+        None if q.pr_draft => ("Draft".to_owned(), Tone::Warn),
+        None if failed => ("Last review failed".to_owned(), Tone::Bad),
+        None if !deps.unknown.is_empty() => (format!("Depends on {}", brief_refs(&deps.unknown)), Tone::Muted),
+        None => return (None, Tone::Muted),
+    };
+    (Some(reason), tone)
+}
+
+fn mark_paused(s: &BoardSnapshot, q: &QueueEntry, held: (Option<String>, Tone)) -> (Option<String>, Tone) {
+    if !fleet::repo_paused(s, &q.repo) {
+        return held;
+    }
+    match held {
+        (Some(text), tone) if text.to_ascii_lowercase().contains("paused") => (Some(text), tone),
+        (Some(text), tone) => (Some(format!("{} · {text}", fleet::REPO_PAUSED)), tone),
+        (None, _) => (Some(fleet::REPO_PAUSED.to_owned()), Tone::Warn),
+    }
+}
+
+#[must_use]
+pub fn queue_status(s: &BoardSnapshot, q: &QueueEntry, checking: bool, fresh: bool) -> QueueStatus {
+    let phase = phase(q.stage.as_str());
+    let deps = fleet::dependencies(s, q);
+    let (reason, reason_tone) = mark_paused(s, q, reason(s, q, &deps));
+    let moving = fresh
+        && phase.cycle_ms > 0
+        && !q.pr_draft
+        && deps.pending.is_empty()
+        && if q.stage == IssueStage::Checking {
+            checking
+        } else {
+            fleet::wait_reason(q).is_none()
+                && s.lanes.iter().any(|lane| {
+                    lane.repo.as_deref() == Some(&q.repo)
+                        && lane.issue == Some(q.issue)
+                        && q.lane.as_ref().is_none_or(|name| lane.name == *name)
+                        && lane_phase(lane, Some(q)).icon == phase.icon
+                        && fleet::lane_row(s, lane, fresh).moving
+                })
+        };
+    let started = (moving && checking).then(|| check_start(&s.events, q)).flatten();
+    let mut label = match q.stage {
+        IssueStage::WaitingAsk => "Needs you".into(),
+        _ => q.stage.as_str().replace('-', " "),
+    };
+    if let Some(first) = label.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    QueueStatus {
+        label,
+        phase,
+        moving,
+        reason,
+        reason_tone,
+        started,
+        machine: machines::queue_machine(s, q),
+    }
+}
+
+fn check_start(events: &[EventRecord], q: &QueueEntry) -> Option<i64> {
+    let head = filled(q.head_sha.as_deref())?;
+    let ev = events
+        .iter()
+        .filter(|e| {
+            e.repo == q.repo
+                && e.issue == Some(q.issue)
+                && matches!(
+                    e.kind.as_str(),
+                    "checks-started" | "checks-pass" | "checks-fail" | "checks-error"
+                )
+                && text(&e.data, &["head_sha"]) == Some(head)
+        })
+        .max_by_key(|e| e.seq)?;
+    (ev.kind == "checks-started" && ev.ts > 0).then_some(ev.ts)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Checks {
+    pub heading: String,
+    pub tone: Tone,
+    pub tail: String,
+    pub summary: String,
+    pub gates: Vec<gates::Gate>,
+}
+
+#[must_use]
+pub fn checks<'a>(
+    q: Option<&QueueEntry>,
+    events: impl Iterator<Item = &'a EventRecord>,
+    repo: &str,
+    n: u64,
+) -> Option<Checks> {
+    let ev = events
+        .filter(|e| e.repo == repo && e.issue == Some(n) && matches!(e.kind.as_str(), "checks-pass" | "checks-fail"))
+        .max_by_key(|e| e.seq)?;
+    let head = text(&ev.data, &["head_sha"]);
+    let earlier = q.is_some_and(|entry| {
+        entry.head_sha.as_deref().is_some_and(|sha| Some(sha) != head)
+            || entry.stage == IssueStage::Checking && entry.waiting.as_deref().is_some_and(fleet::running_checks)
+    });
+    let label = if earlier { "Earlier checks" } else { "Checks" };
+    let (outcome, tone) = if ev.kind == "checks-pass" {
+        ("Passed", Tone::Ok)
+    } else {
+        ("Failed", Tone::Bad)
+    };
+    let short: String = head.unwrap_or_default().chars().take(10).collect();
+    let tail = text(&ev.data, &["tail"]).unwrap_or_default();
+    let report = gates::parse(tail);
+    Some(Checks {
+        heading: format!("{label} · {outcome} {short}").trim_end().into(),
+        tone,
+        tail: tail.to_owned(),
+        summary: report.summary,
+        gates: report.gates,
+    })
+}

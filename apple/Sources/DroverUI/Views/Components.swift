@@ -72,11 +72,20 @@ internal struct ConnectionBadge: View {
     }
 }
 
-/// Compact floating toast banner.
+/// Compact floating toast banner, dismissed by its button or an upward swipe.
 internal struct ToastBanner: View {
+    /// Smallest side of the dismiss button's tap area.
+    static let dismissTarget: CGFloat = 44
+
     @Environment(\.look) private var look
+    @GestureState private var lift: CGFloat = 0
     let notice: ToastNotice
     let onDismiss: () -> Void
+
+    /// Whether a finished drag was a deliberate upward swipe.
+    static func dismisses(_ drag: CGSize) -> Bool {
+        drag.height <= -20 && abs(drag.height) > abs(drag.width)
+    }
 
     internal var body: some View {
         let tint = notice.tone.color(in: look.palette)
@@ -86,21 +95,30 @@ internal struct ToastBanner: View {
                 .ui(13, .medium, look)
                 .foregroundStyle(look.palette.foreground)
                 .lineLimit(2)
+                .padding(.vertical, 10)
             Spacer(minLength: 4)
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(look.palette.mute)
+                    .frame(width: Self.dismissTarget, height: Self.dismissTarget)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Dismiss notice")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.leading, 14)
         .surface(look, radius: 14)
         .overlay(
             RoundedRectangle(cornerRadius: look.radius(14))
                 .strokeBorder(tint.opacity(0.45), lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .offset(y: lift)
+        .gesture(
+            DragGesture(minimumDistance: 10)
+                .updating($lift) { drag, lift, _ in lift = min(drag.translation.height, 0) }
+                .onEnded { if Self.dismisses($0.translation) { onDismiss() } }
         )
     }
 }
@@ -248,15 +266,35 @@ struct RepoPicker: View {
             presented = true
         } label: {
             HStack(spacing: 4) {
-                Text(model.selectedRepo ?? "All repos").lineLimit(1).truncationMode(.tail)
+                Text(repoFilterLabel(filter: model.repoFilter)).lineLimit(1).truncationMode(.tail)
                 Image(systemName: "chevron.down").font(.caption2)
             }.font(.subheadline.weight(.medium))
                 .foregroundStyle(model.selectedRepo == nil ? look.palette.foreground : look.palette.link)
                 .frame(minHeight: 44)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Select repository · \(model.selectedRepo ?? "All repos")")
+        .accessibilityLabel("Select repository · \(repoFilterLabel(filter: model.repoFilter))")
         .boardSheet(isPresented: $presented, model: model) { Repositories(model: model).environment(\.look, look) }
+    }
+}
+
+/// Says how many paused repositories are hidden and switches to all of them. Stands in for the list when none is active.
+struct HiddenRepos: View {
+    @Environment(\.look) private var look
+    let model: BoardModel
+
+    var body: some View {
+        if let notice = model.repoView.notice() {
+            HStack(spacing: Metrics.inline) {
+                Text(notice.text).foregroundStyle(look.palette.mute)
+                Button(notice.action) { model.repoFilter = .all }
+                    .buttonStyle(.plain).foregroundStyle(look.palette.link)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .font(.footnote)
+            .frame(maxWidth: .infinity, alignment: notice.noneActive ? .center : .leading)
+            .padding(.vertical, notice.noneActive ? 24 : 0)
+        }
     }
 }
 
@@ -275,9 +313,8 @@ private struct Repositories: View {
         let repos = model.repos.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
         NavigationStack {
             List {
-                Button { model.selectedRepo = nil; dismiss() } label: {
-                    Label("All repos", systemImage: model.selectedRepo == nil ? "checkmark" : "square.stack")
-                }
+                choice(.active)
+                choice(.all)
                 section("Active", repos.filter { !$0.paused && active($0) })
                 section("Idle", repos.filter { !$0.paused && !active($0) })
                 section("Paused", repos.filter(\.paused))
@@ -289,17 +326,29 @@ private struct Repositories: View {
         }
     }
 
+    private func choice(_ filter: FfiRepoFilter) -> some View {
+        let picked = model.repoFilter == filter
+        return Button { model.repoFilter = filter; dismiss() } label: {
+            Label(repoFilterLabel(filter: filter), systemImage: picked ? "checkmark" : "square.stack")
+        }.accessibilityAddTraits(picked ? .isSelected : [])
+    }
+
     @ViewBuilder private func section(_ title: String, _ repos: [FfiRepoStatus]) -> some View {
         if !repos.isEmpty {
             Section(title) {
                 ForEach(repos) { repo in
                     HStack {
                         Button {
-                            model.selectedRepo = repo.name
+                            model.repoFilter = .one(repo.name)
                             dismiss()
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(repo.name).font(.body.weight(.medium)).foregroundStyle(look.palette.foreground)
+                                FieldLine {
+                                    Text(repo.name).font(.body.weight(.medium)).foregroundStyle(look.palette.foreground)
+                                    if let host = repoHost(provider: repo.provider) {
+                                        PlaceBadge(host).font(.footnote).foregroundStyle(look.palette.mute)
+                                    }
+                                }
                                 Text("\(repo.inFlight)/\(repo.effectiveCap) slots · \(model.queuedCount(for: repo.name)) queued · \(repo.integration)")
                                     .font(.caption).foregroundStyle(.secondary)
                                 if repo.recoveryActive { Text("Recovery").foregroundStyle(look.palette.amber) }
@@ -325,35 +374,44 @@ private struct Repositories: View {
 
 internal struct DiffViewer: View {
     @Environment(\.look) private var look
-    let diffText: String
-
-    private var parsed: ParsedDiff { ParsedDiff.parse(diffText) }
+    let diff: LoadedDiff
+    let link: URL?
 
     internal var body: some View {
-        let diff = parsed
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                Text("\(diff.filesChanged) file(s)")
-                    .mono(11, .semibold)
-                    .foregroundStyle(look.palette.mute)
-                Text("+\(diff.additions)")
-                    .mono(11, .bold)
-                    .foregroundStyle(look.palette.green)
-                Text("-\(diff.deletions)")
-                    .mono(11, .bold)
-                    .foregroundStyle(look.palette.red)
-                Spacer()
-                Button("Copy") { Clipboard.copy(diffText) }
-                    .font(.system(size: 11, weight: .semibold))
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                FieldLine {
+                    Text(diff.patch.totals).foregroundStyle(look.palette.mute)
+                    if let notice = diff.patch.notice {
+                        Text(notice).foregroundStyle(look.palette.amber)
+                        if let link { Link("Open full diff", destination: link).foregroundStyle(look.palette.link) }
+                    }
+                }
+                .font(.system(.caption, design: .monospaced).weight(.semibold))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(diff.raw) }
+                    .font(.caption)
                     .foregroundStyle(look.palette.link)
                     .buttonStyle(.plain)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .overlay(alignment: .bottom) { RowRule() }
 
-            ActivityText(blocks: activityBlocks(raw: diffText, lane: false, diff: true))
+            ActivitySource(block: diff.patch.block)
         }
+        .padding(.vertical, 4)
+        .background(look.palette.card, in: .rect(cornerRadius: 9))
+        .textSelection(.enabled)
+    }
+}
+
+/// A pull request diff parsed once by the shared core, off the main actor.
+internal struct LoadedDiff: Sendable {
+    let raw: String
+    let patch: FfiPatch
+
+    static func parse(_ raw: String) async -> LoadedDiff {
+        await Task.detached { LoadedDiff(raw: raw, patch: patchView(raw: raw)) }.value
     }
 }
 

@@ -5,23 +5,32 @@ import SwiftUI
 struct RequestsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var model: BoardModel
+    private var focus: String? {
+        model.focusedAskID.flatMap { id in model.openAsks.contains { $0.id == id } ? id : nil }
+    }
     private var busy: Bool { model.busyIDs.contains { $0.hasPrefix("ask:") } }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                TimelineView(.periodic(from: .now, by: 15)) { tick in
-                    let asks = model.openAsks
-                    let hidden = asks.filter { model.snoozed($0, at: tick.date) }.count
-                    VStack(alignment: .leading, spacing: Metrics.sheet) {
-                        if asks.isEmpty { Text("No open requests").foregroundStyle(.secondary) }
-                        if hidden > 0 {
-                            Button("Show \(hidden) snoozed", systemImage: "clock.arrow.circlepath") { model.showAllRequests() }
-                        }
-                        ForEach(asks) { ask in
-                            AskCardView(ask: ask, model: model, hidden: model.snoozed(ask, at: tick.date))
-                        }
-                    }.padding(Metrics.sheet)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    TimelineView(.periodic(from: .now, by: 15)) { tick in
+                        let asks = model.openAsks
+                        let hidden = asks.filter { model.snoozed($0, at: tick.date) }.count
+                        VStack(alignment: .leading, spacing: Metrics.sheet) {
+                            if asks.isEmpty { Text("No open requests").foregroundStyle(.secondary) }
+                            if hidden > 0 {
+                                Button("Show \(hidden) snoozed", systemImage: "clock.arrow.circlepath") { model.showAllRequests() }
+                            }
+                            ForEach(asks) { ask in
+                                AskCardView(ask: ask, model: model, hidden: model.snoozed(ask, at: tick.date))
+                                    .id(ask.id)
+                            }
+                        }.padding(Metrics.sheet)
+                    }
+                }
+                .onChange(of: focus, initial: true) { _, id in
+                    if let id { scroll.scrollTo(id, anchor: .top) }
                 }
             }
             .background(Backdrop())

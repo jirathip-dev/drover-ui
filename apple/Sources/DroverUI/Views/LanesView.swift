@@ -12,7 +12,7 @@ struct LanesView: View {
                     RepoPicker(model: model)
                     BoardSearch(model: model, prompt: "Filter lanes or models")
                     Menu {
-                        Button("Drive now", systemImage: "play") {
+                        Button("Drive now · \(model.actionScope)", systemImage: "play") {
                             Task { await model.drive(repo: model.selectedRepo) }
                         }
                         Button("Setup", systemImage: "list.clipboard") { model.showSetup = true }
@@ -20,6 +20,7 @@ struct LanesView: View {
                         Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
                     }.accessibilityLabel("Lane actions")
                 }.padding(.horizontal, Metrics.sheet)
+                HiddenRepos(model: model).padding(.horizontal, Metrics.sheet)
                 laneSections
             }
             .padding(.bottom, 28)
@@ -34,9 +35,11 @@ struct LanesView: View {
             model.presentation(for: lane)?.section ?? (lane.isLive ? "working" : "recent")
         }
         if lanes.isEmpty {
-            EmptyStateCard(icon: "waveform.path.ecg", title: "No matching lanes",
-                           subtitle: "No active or recent lanes match these filters.")
-                .padding(.horizontal, Metrics.sheet)
+            if model.repoView.notice()?.noneActive != true {
+                EmptyStateCard(icon: "waveform.path.ecg", title: "No matching lanes",
+                               subtitle: "No active or recent lanes match these filters.")
+                    .padding(.horizontal, Metrics.sheet)
+            }
         } else {
             ForEach(["needs attention", "working", "at the gate", "recent"], id: \.self) { key in
                 if let rows = groups[key] {
@@ -99,17 +102,24 @@ struct LaneHeading: View {
 
     private func fields(_ row: FfiLaneRow, compact: Bool) -> some View {
         let items = row.details.filter { field in
-            expanded || (!field.detailOnly && (!compact || field.icon != nil || field.tone != .muted))
+            expanded || (!field.detailOnly
+                && (!compact || field.spoken != nil || field.icon != nil || field.tone != .muted))
         }
         return ForEach(Array(items.enumerated()), id: \.offset) { _, field in
-            HStack(spacing: 3) {
-                if let icon = field.icon {
-                    Image(systemName: icon.symbol).accessibilityHidden(true)
+            Group {
+                if let spoken = field.spoken {
+                    PlaceBadge(icon: field.icon, label: field.label, spoken: spoken)
+                } else {
+                    HStack(spacing: 3) {
+                        if let icon = field.icon {
+                            Image(systemName: icon.symbol).accessibilityHidden(true)
+                        }
+                        Text(verbatim: field.label).monospacedDigit()
+                    }
                 }
-                Text(verbatim: field.label).monospacedDigit()
             }
             .foregroundStyle(field.tone.color(look.palette))
-            .layoutPriority(field.tone == .muted ? 0 : 1)
+            .layoutPriority(field.tone == .muted && field.spoken == nil ? 0 : 1)
         }
     }
 

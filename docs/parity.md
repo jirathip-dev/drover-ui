@@ -1,9 +1,9 @@
 # Client parity
 
 Drover web, GPUI and the Apple apps use the same typed snapshot. Change user-visible rules in
-`crates/drover-client/src/presentation` before editing a renderer. The web client reads Rust
+`crates/drover-presentation/src` before editing a renderer. The web client reads Rust
 directly. The Apple app reads the same rows, dependency edges, PRs and parsed activity through
-`drover-ffi`. Use `design/board.json` and `design/output.txt` for reviews. These files contain
+`drover-ffi`. Use `design/board.json`, `design/bundles.json` and `design/output.txt` for reviews. These files contain
 only synthetic identifiers.
 
 ## Checks for each change
@@ -35,6 +35,9 @@ token use. The captures need visual review for layout, clipping, text, and tap t
 - Check totals under Live, rolling merge windows, searchable active, idle and paused repos, global asks
   outside the current filter, PR holds, graph focus and epic grouping separately. Historical
   prerequisites must not be shown as active blockers. Check both untracked and draft PRs.
+- Check that a fresh start shows Active repos, that All repos and one paused repo can be chosen, and that Queue, Lanes
+  and Events agree. The hidden line counts paused repos and Show all reveals them. Asks still cover hidden repos, and a
+  fleet action started from Active repos says All repos.
 - Check automatic single-repo Graph, manual overrides, filtering and rails through section headers.
   Check dense graphs where a rail would cross another. Overflow endpoints remain selectable.
   Check two-line Queue rows and short blocker lists. Verify per-phase motion on fresh work in Queue
@@ -43,11 +46,27 @@ token use. The captures need visual review for layout, clipping, text, and tap t
   Confirm that outside click, Escape and native swipe affect just the top layer. Protect edits and
   in-flight requests. Check that returning restores the previous filter and selection.
   Linking an existing PR requires confirmation and must not take an issue from an active lane.
+- Check that a toast leaves by itself, that its dismiss button works on the board and inside a sheet, and that swiping
+  up dismisses it on Apple.
 - Check event groups, search, paging, detail, raw payload, PR diff, failed and empty states.
+  Merges fills without a tap, a running load never reads as "No matching events", and a load that stops at the page
+  limit says how far back it looked. All has no missing events after another filter loaded older ones.
+  Active repos fills the list from the repos it shows, not from hidden ones.
+  A PR diff over the shared line limit shows whole-diff totals, how much is drawn and a link to the rest beside them.
+  The end of a long line stays reachable on a phone and in the smallest desktop window.
 - Compare references, phase, age and PR on Lanes, and provider, account, model, effort, CPU, memory and throughput in detail.
   Check activity, raw text, copy, line count, manual refresh, graceful stop and kill confirmation.
   Scroll back in a busy transcript and verify that a pending refresh preserves the reading position.
   Only fresh running work and actual checks can move.
+- Check a running row on this host, one on a cloud machine with an unfamiliar name, and one without machine data.
+  Idle work names no machine. Compare the slot counts in Fleet status, and the repo host in the picker and issue detail.
+  Repeat with a long machine name on a phone and with large text.
+- Check a bundle and a PR left out of one with `design/bundles.json`. Members sit together under one heading, where the
+  first member would be, and their rows do not repeat its status. Search for one member and check that the heading keeps
+  the full size and says how many are shown. Repeat with Queued only, Group by epic and Graph.
+  The note `Checks alone` stays readable on a phone. Issue detail lists the other PRs or gives the full reason.
+  A screen reader hears the heading in full words, and the note as part of its row.
+  The apps say bundle, never batch, except in text the server wrote. An older server shows neither.
 - Check Jobs from Queue, the selected repo first, scope of fleet actions, job details and return.
   Check setup, limits, settings, server connection, stale and error recovery.
   Apple uses its own server and notification controls. Browser push and install behavior depend

@@ -5,13 +5,12 @@ import SwiftUI
 
 /// Lightweight toast notification displayed above the board and inside every open sheet.
 public struct ToastNotice: Equatable, Sendable {
+    /// Differs for every toast, even when the text repeats.
+    public let id: UInt64
     public let text: String
     public let tone: Tone
-
-    public init(text: String, tone: Tone = .neutral) {
-        self.text = text
-        self.tone = tone
-    }
+    /// Tells the shared Rust rule whether a recovered board makes this toast stale.
+    public let cause: FfiToastCause
 }
 
 /// Identifies an attached ask image open in the pinch-to-zoom lightbox.
@@ -103,14 +102,30 @@ public final class BoardModel {
     public private(set) var isDemoMode: Bool = false
     public private(set) var isRefreshing: Bool = false
     public private(set) var isLoadingOlderEvents: Bool = false
+    /// What lies past the oldest event loaded for the current filter.
+    public private(set) var eventsEnd: FfiEventsEnd = .more
     public private(set) var busyIDs: Set<String> = []
     public private(set) var toast: ToastNotice?
+    private var lastToastID: UInt64 = 0
+    private var toastTimer: Task<Void, Never>?
+    private let toastSleep: @Sendable (Duration) async throws -> Void
     public private(set) var serverURL: String?
 
     public var selectedTab: BoardTab = .queue
-    public var selectedRepo: String? = nil
-    public var searchText: String = ""
-    public var selectedEventKind: String? = nil
+    /// Which repositories Queue, Lanes and Events show. Not saved, so every start and server shows the active ones.
+    public var repoFilter: FfiRepoFilter = .active { didSet { leaveEventsFilter() } }
+    /// The single selected repository, or `nil` while several are shown.
+    public var selectedRepo: String? {
+        if case .one(let name) = repoFilter { name } else { nil }
+    }
+    /// The filter resolved by the shared Active rule against the current repositories and lanes.
+    var repoView: FfiRepoView {
+        FfiRepoView(filter: repoFilter, repos: repos, lanes: snapshot.lanes)
+    }
+    /// What fleet actions cover. The active view never narrows them.
+    var actionScope: String { repoFilterScope(filter: repoFilter) }
+    public var searchText: String = "" { didSet { leaveEventsFilter() } }
+    public var selectedEventKind: String? = nil { didSet { leaveEventsFilter() } }
 
     public var preferences: UserPreferences {
         didSet {
@@ -133,7 +148,27 @@ public final class BoardModel {
     public var showSetup: Bool = false
     public var showSettings: Bool = false
     public var showServerSetup: Bool = false
+    /// Ask a tapped alert opened, scrolled into view by the requests sheet.
+    public private(set) var focusedAskID: String?
+    /// Set by an open sheet with unsaved edits; a tapped alert waits until they are saved or discarded.
+    var hasUnsavedEdits = false {
+        didSet {
+            guard !hasUnsavedEdits, let link = waitingLink else { return }
+            waitingLink = nil
+            open(link)
+        }
+    }
+    private var waitingLink: FfiDeepLink?
 
+    /// Where the app is between leaving the screen and showing a board loaded after its return.
+    private enum Presence { case here, away, returning }
+    private var presence = Presence.here
+    private var pushedAway = false
+    /// Whether the server, not the board, alerts for asks that are new right now.
+    private var serverAlerts: Bool { presence != .here && (pushedAway || push.status.on) }
+
+    public let push: PushCoordinator
+    public let share: FleetShare
     public let notifications: NotificationCoordinator
     private let credentials: any CredentialStore
     private let preferencesStore: any PreferencesStore
@@ -154,14 +189,18 @@ public final class BoardModel {
     private var pendingConnectAttempt: UInt64?
     private var wantsLiveStream: Bool = false
     private let serviceFactory: @Sendable (FfiServerConfig) throws -> any BoardService
-    private struct EventsFilterKey: Hashable {
-        let repo: String?
-        let kind: String?
+    /// Repos in view, group or raw kind, and search text. Each filter keeps its own cursor into the log.
+    struct EventsFilterKey: Hashable {
+        let view: FfiRepoView
+        let group: String?
+        let search: String
+
+        var isEverything: Bool { view.showsAll() && group == nil && search.isEmpty }
 
         func matches(_ event: FfiEventRecord) -> Bool {
-            if let repo, event.repo != repo { return false }
-            if let kind, event.kind != kind { return false }
-            return true
+            guard view.shows(repo: event.repo) else { return false }
+            if let group, !eventInGroup(kind: event.kind, dataJson: event.dataJson, group: group) { return false }
+            return search.isEmpty || eventHasText(event: event, search: search)
         }
     }
 
@@ -186,6 +225,9 @@ public final class BoardModel {
     private var eventCursors: [EventsFilterKey: Int64] = [:]
     private var eventHistoryEpoch: UInt64 = 0
     private var olderEventsRequestToken: UInt64 = 0
+    private var loadedEventsFilter = EventsFilterKey(
+        view: FfiRepoView(filter: .active, repos: [], lanes: []), group: nil, search: ""
+    )
     private var inFlightOlderEvents: InFlightOlderEventsRequest?
     private var snoozedUntil: [String: Date] = [:]
     private var askImageCache: [String: Data] = [:]
@@ -204,11 +246,14 @@ public final class BoardModel {
         credentials: any CredentialStore = ServerKeychain(),
         preferencesStore: any PreferencesStore = DefaultsPreferencesStore(),
         notifications: NotificationCoordinator = NotificationCoordinator(),
+        push: PushCoordinator = PushCoordinator(),
+        share: FleetShare = FleetShare(),
         cachePath: String? = nil,
         actorName: String = "ios",
         initialTab: BoardTab = .queue,
         reconnectBaseDelay: Duration = .seconds(2),
         reconnectSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        toastSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         maxRetainedEvents: Int = BoardModel.defaultMaxRetainedEvents,
         maxPagedEvents: Int = BoardModel.defaultMaxPagedEvents,
         serviceFactory: @escaping @Sendable (FfiServerConfig) throws -> any BoardService = {
@@ -220,10 +265,13 @@ public final class BoardModel {
         self.credentials = credentials
         self.preferencesStore = preferencesStore
         self.notifications = notifications
+        self.push = push
+        self.share = share
         self.cachePath = cachePath
         self.actorName = actorName
         self.reconnectBaseDelay = reconnectBaseDelay
         self.reconnectSleep = reconnectSleep
+        self.toastSleep = toastSleep
         self.maxRetainedEvents = max(1, maxRetainedEvents)
         self.maxPagedEvents = max(1, maxPagedEvents)
         self.notifications.setMaxSeenEventSeqs(min(self.notifications.maxSeenEventSeqs, self.maxRetainedEvents))
@@ -237,6 +285,7 @@ public final class BoardModel {
         } else {
             self.showServerSetup = true
         }
+        push.attach(isDemoMode ? nil : service)
     }
 
     /// Creates a `BoardModel` from process launch arguments, environment variables, or Keychain credentials.
@@ -301,7 +350,7 @@ public final class BoardModel {
                         actorName: actorName,
                         initialTab: initialTab
                     )
-                    model.toast = ToastNotice(text: "Invalid saved server URL: \(url)", tone: .bad)
+                    model.showToast("Invalid saved server URL: \(url)", tone: .bad)
                 }
             } else {
                 model = BoardModel(
@@ -377,8 +426,9 @@ public final class BoardModel {
     }
 
     public var filteredQueue: [FfiQueueEntry] {
-        snapshot.queue.filter { entry in
-            if let repo = selectedRepo, entry.repo != repo { return false }
+        let view = repoView
+        return snapshot.queue.filter { entry in
+            guard view.shows(repo: entry.repo) else { return false }
             guard !searchText.isEmpty else { return true }
             let q = searchText.trimmingCharacters(in: .whitespaces).lowercased()
             let row = snapshot.presentation?.entries.first { $0.repo == entry.repo && $0.issue == entry.issue }
@@ -391,8 +441,9 @@ public final class BoardModel {
     }
 
     public var filteredRecentDone: [FfiRecentDone] {
-        snapshot.recentDone.filter { done in
-            if let repo = selectedRepo, done.repo != repo { return false }
+        let view = repoView
+        return snapshot.recentDone.filter { done in
+            guard view.shows(repo: done.repo) else { return false }
             guard !searchText.isEmpty else { return true }
             let q = searchText.lowercased()
             return done.repo.lowercased().contains(q)
@@ -411,24 +462,60 @@ public final class BoardModel {
         ["important", "asks", "merges", "checks", "lanes", "queue"]
     }
 
+    /// Events matching the current filter, down to where that filter has read the log without gaps.
+    /// Rows another filter loaded from further back stay out until this one reaches them.
     public var filteredEvents: [FfiEventRecord] {
-        allEvents.filter { ev in
-            if let repo = selectedRepo, ev.repo != repo { return false }
-            if let kind = selectedEventKind, !eventInGroup(kind: ev.kind, dataJson: ev.dataJson, group: kind) { return false }
-            guard !searchText.isEmpty else { return true }
-            let q = searchText.lowercased()
-            return ev.repo.lowercased().contains(q)
-                || ev.kind.lowercased().contains(q)
-                || ev.actor.lowercased().contains(q)
-                || ev.dataJson.lowercased().contains(q)
-                || (ev.issue.map { "#\($0)".contains(q) } ?? false)
+        let filter = eventsFilter
+        let floor = coverageFloor(for: filter)
+        return allEvents.filter { ev in
+            if let floor, ev.seq < floor { return false }
+            return filter.matches(ev)
         }
     }
 
+    var eventsFilter: EventsFilterKey {
+        EventsFilterKey(
+            view: repoView,
+            group: selectedEventKind,
+            search: searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        )
+    }
+
+    /// Whether an empty list is still being filled rather than known to have no matches.
+    public var eventsPending: Bool {
+        isLoadingOlderEvents || wantsOlderEvents(shown: 0, nearEnd: false)
+    }
+
+    private func wantsOlderEvents(shown: Int, nearEnd: Bool) -> Bool {
+        service != nil && !isLoadingOlderEvents && liveWindowOldestSeq != nil
+            && eventsLoadByThemselves(end: eventsEnd, shown: UInt64(shown), nearEnd: nearEnd)
+    }
+
+    private func coverageFloor(for filter: EventsFilterKey) -> Int64? {
+        [liveWindowOldestSeq, eventCursors[filter], unfilteredCoverageOldestSeq].compactMap { $0 }.min()
+    }
+
+    /// Ignores the load still running for the previous filter.
+    private func leaveEventsFilter() {
+        let filter = eventsFilter
+        guard filter != loadedEventsFilter else { return }
+        loadedEventsFilter = filter
+        cancelOlderEvents()
+        eventCursors = eventCursors.filter { $0.key.search.isEmpty || $0.key == filter }
+    }
+
+    private func cancelOlderEvents() {
+        olderEventsRequestToken &+= 1
+        inFlightOlderEvents = nil
+        isLoadingOlderEvents = false
+        eventsEnd = .more
+    }
+
     public var filteredLanes: [FfiLaneInfo] {
-        snapshot.lanes
+        let view = repoView
+        return snapshot.lanes
             .filter { lane in
-                if let repo = selectedRepo, lane.repo != repo { return false }
+                guard view.shows(repo: lane.repo) else { return false }
                 guard !searchText.isEmpty else { return true }
                 let q = searchText.lowercased()
                 let row = presentation(for: lane)
@@ -540,18 +627,22 @@ public final class BoardModel {
             lastSnapshotReceipt = .now
         }
         boardState = next
+        leaveEventsFilter()
         mergeLiveEvents(next.snapshot.events)
         if let openJob = selectedJob,
             let latest = next.snapshot.jobs?.first(where: { $0.id == openJob.id })
         {
             selectedJob = latest
         }
+        clearRecoveredToast()
+        shareFleet()
         return true
     }
 
     private func resetEventHistory() {
         eventHistoryEpoch &+= 1
         inFlightOlderEvents?.lostCoverage = true
+        eventsEnd = .more
         liveRetainedEvents = [:]
         pagedEvents = [:]
         pagedEventOrder = 0
@@ -624,6 +715,7 @@ public final class BoardModel {
         for key in Array(eventCursors.keys) {
             if evicted.contains(where: { key.matches($0) }) {
                 eventCursors.removeValue(forKey: key)
+                if key == loadedEventsFilter { eventsEnd = .more }
             }
         }
         if let inFlight = inFlightOlderEvents,
@@ -654,14 +746,24 @@ public final class BoardModel {
 
     public func start() async {
         await notifications.refreshPermission()
+        applyAlertSettings()
+        push.sync(again: true)
         guard service != nil else { return }
         wantsLiveStream = true
         reconnectTask?.cancel()
         reconnectTask = nil
+        if presence == .away { presence = .returning }
         await performRefresh()
     }
 
+    /// Leaves new asks to the server's alerts, when push is on, until a board loaded after the next `start()`.
+    public func leaveScreen() {
+        pushedAway = push.status.on || (presence != .here && pushedAway)
+        presence = .away
+    }
+
     public func stop() {
+        leaveScreen()
         suspendSubscription()
         wantsLiveStream = false
         reconnectAttempt = 0
@@ -699,7 +801,7 @@ public final class BoardModel {
                 self?.handleStreamFinished(generation: gen, streamToken: token)
             }
         } catch {
-            showToast(error.localizedDescription, tone: .bad)
+            showToast(error.localizedDescription, tone: .bad, cause: .boardRead)
             if wantsLiveStream, Self.shouldAutoReconnect(after: error as? FfiError) {
                 scheduleReconnect(for: captured, generation: gen)
             }
@@ -714,10 +816,11 @@ public final class BoardModel {
             if next.connection == .live {
                 reconnectAttempt = 0
             }
-            await notifications.process(state: next, settings: preferences.alerts)
+            await announce(next)
         case .connection(let conn):
             if conn == .live {
                 reconnectAttempt = 0
+                push.sync()
             }
             boardState = FfiBoardState(
                 revision: boardState.revision,
@@ -734,7 +837,7 @@ public final class BoardModel {
         case .end(let err):
             clearEndedStream(generation: gen, streamToken: token, error: err)
             if let err {
-                showToast("Stream ended: \(err.localizedDescription)", tone: .bad)
+                showToast("Stream ended: \(err.localizedDescription)", tone: .bad, cause: .boardRead)
             }
         }
     }
@@ -814,9 +917,7 @@ public final class BoardModel {
                 }
                 return
             }
-            if applyBoardState(next) {
-                await notifications.process(state: next, settings: preferences.alerts)
-            }
+            await showRefreshed(next)
             if wantsLiveStream, subscription == nil, isCurrentConnection(captured, generation: gen),
                 refreshToken == reqToken, preferences.doneWindow.rawValue == requestedDoneHours
             {
@@ -840,6 +941,19 @@ public final class BoardModel {
                 scheduleReconnect(for: captured, generation: gen)
             }
         }
+    }
+
+    private func showRefreshed(_ next: FfiBoardState) async {
+        let applied = applyBoardState(next)
+        let pushed = serverAlerts
+        if presence == .returning { presence = .here }
+        if applied { await announce(next, asksPushed: pushed) }
+    }
+
+    private func announce(_ next: FfiBoardState, asksPushed: Bool? = nil) async {
+        await notifications.process(
+            state: next, settings: preferences.alerts, asksPushed: asksPushed ?? serverAlerts
+        )
     }
 
     /// Mirrors Rust `ClientError::stops_stream()` (`401`, `403`, `404`, `BadUrl`, `Local`).
@@ -881,12 +995,8 @@ public final class BoardModel {
                 }
                 return
             }
-            if applyBoardState(next) {
-                if next.connection == .live {
-                    reconnectAttempt = 0
-                }
-                await notifications.process(state: next, settings: preferences.alerts)
-            }
+            if next.connection == .live, next.revision >= appliedStateRevision { reconnectAttempt = 0 }
+            await showRefreshed(next)
             if wantsLiveStream, subscription == nil, isCurrentConnection(captured, generation: gen),
                 refreshToken == reqToken, preferences.doneWindow.rawValue == requestedDoneHours
             {
@@ -896,7 +1006,7 @@ public final class BoardModel {
             guard isCurrentConnection(captured, generation: gen), refreshToken == reqToken else { return }
             let windowMatches = preferences.doneWindow.rawValue == requestedDoneHours
             if windowMatches {
-                showToast(error.localizedDescription, tone: .bad)
+                showToast(error.localizedDescription, tone: .bad, cause: .boardRead)
             }
             if wantsLiveStream, subscription == nil {
                 boardState = FfiBoardState(
@@ -999,15 +1109,14 @@ public final class BoardModel {
     public func disconnect() {
         cancelPendingConnect()
         stop()
+        presence = .here
         generation &+= 1
         appliedStateRevision = 0
         refreshToken &+= 1
         manualRefreshToken &+= 1
-        olderEventsRequestToken &+= 1
+        cancelOlderEvents()
         notifications.reset()
         isRefreshing = false
-        isLoadingOlderEvents = false
-        inFlightOlderEvents = nil
         busyIDs.removeAll()
         runningJobKeys.removeAll()
         invalidateOfflineCache()
@@ -1018,6 +1127,8 @@ public final class BoardModel {
             clearError = error
         }
         service = nil
+        push.attach(nil)
+        share.leave()
         isDemoMode = false
         serverURL = nil
         boardState = .empty
@@ -1057,19 +1168,20 @@ public final class BoardModel {
     private func replaceService(_ next: any BoardService, isDemo: Bool) {
         cancelPendingConnect()
         stop()
+        presence = .here
         generation &+= 1
         appliedStateRevision = 0
         refreshToken &+= 1
         manualRefreshToken &+= 1
-        olderEventsRequestToken &+= 1
+        cancelOlderEvents()
         notifications.reset()
         isRefreshing = false
-        isLoadingOlderEvents = false
-        inFlightOlderEvents = nil
         busyIDs.removeAll()
         runningJobKeys.removeAll()
         service = next
         isDemoMode = isDemo
+        push.attach(isDemo ? nil : next)
+        share.leave()
         serverURL = next.baseURLString
         resetEventHistory()
         askImageCache = [:]
@@ -1080,7 +1192,7 @@ public final class BoardModel {
 
     private func resetConnectionScopedUIState() {
         showAllRequests()
-        selectedRepo = nil
+        repoFilter = .active
         selectedEventKind = nil
         searchText = ""
         selectedQueueItem = nil
@@ -1095,6 +1207,105 @@ public final class BoardModel {
         showNewIssue = false
         showLimits = false
         showSetup = false
+        focusedAskID = nil
+        waitingLink = nil
+        hasUnsavedEdits = false
+    }
+
+    // MARK: - Alerts, Widgets & Live Activity
+
+    /// Turns alerts on, asking iOS for permission first, or off.
+    public func setAlerts(_ on: Bool) async {
+        let granted = on ? await notifications.enableAlerts() : false
+        preferences.alerts.enabled = granted
+        applyAlertSettings()
+    }
+
+    private func applyAlertSettings() {
+        push.setAlerts(wanted: preferences.alerts.enabled, permitted: notifications.permission.isGranted)
+    }
+
+    private func shareFleet() {
+        guard let service, !isDemoMode else { return }
+        share.publish(from: service) { [weak self] counters in
+            guard let self, !boardState.stale else { return }
+            push.fleetChanged(counters)
+        }
+    }
+
+    /// Handles a server alert that arrived while the app is open; `false` when the board raises the same ask itself.
+    func receive(_ alert: FfiPushAlert?) -> Bool {
+        var covered = false
+        if let alert, case .ask(let id) = alert.link {
+            covered = alert.shownInApp && preferences.alerts.enabled
+                && boardState.connection == .live && !boardState.stale && !serverAlerts
+                && notifications.promiseAsk(id)
+            if !covered { notifications.markAskSeen(id) }
+        }
+        Task { await refresh() }
+        return !covered
+    }
+
+    /// Opens a `drover://` link from a widget or Live Activity.
+    public func open(url: URL) {
+        guard let link = parseDeepLink(url: url.absoluteString) else { return }
+        open(link)
+    }
+
+    /// Opens what an alert, widget or Live Activity points at, after any unsaved edits are dealt with.
+    public func open(_ link: FfiDeepLink) {
+        guard service != nil else { return }
+        if case .ask(let id) = link { notifications.markAskSeen(id) }
+        guard !hasUnsavedEdits else {
+            waitingLink = link
+            showToast("Save or discard your edits to open the alert", tone: .warn)
+            return
+        }
+        closeSheets()
+        switch link {
+        case .status: showLimits = true
+        case .lanes: selectedTab = .lanes
+        case .ask(let id):
+            focusedAskID = id
+            snoozedUntil[id] = nil
+            showRequests = true
+            Task { await confirmAsk(id) }
+        }
+    }
+
+    /// Pins the fleet's Live Activity, or unpins it.
+    public func togglePinnedWatch() {
+        if push.isPinned {
+            push.unpin()
+        } else if let counters = share.latest?.counters {
+            push.pin(counters)
+        }
+    }
+
+    private func confirmAsk(_ id: String) async {
+        let gen = generation
+        let known = { self.openAsks.contains { $0.id == id } }
+        guard !known() else { return }
+        await refresh()
+        guard generation == gen, focusedAskID == id, !boardState.stale, !known() else { return }
+        showToast("That question is no longer open", tone: .neutral)
+    }
+
+    private func closeSheets() {
+        selectedQueueItem = nil
+        selectedLane = nil
+        selectedEvent = nil
+        selectedJob = nil
+        selectedAskImage = nil
+        focusedAskID = nil
+        showJobs = false
+        showRequests = false
+        showBacklog = false
+        showNewIssue = false
+        showLimits = false
+        showSetup = false
+        showSettings = false
+        showServerSetup = false
     }
 
     // MARK: - Board Mutations (Thin Delegates to Rust FFI)
@@ -1283,7 +1494,7 @@ public final class BoardModel {
             let reports = try await captured.drive(repo: repo)
             guard self.isCurrentConnection(captured, generation: gen) else { return }
             let actions = reports.reduce(0) { $0 + $1.actions.count }
-            let target = repo ?? "fleet"
+            let target = repo ?? repoFilterLabel(filter: .all)
             self.showToast("Drive \(target): \(actions) action(s)", tone: .good)
             await self.refresh()
         }
@@ -1340,72 +1551,85 @@ public final class BoardModel {
         return try await captured.repoPrs(repo: repo, open: open)
     }
 
+    /// Loads older events without a tap when the current filter shows too few, or the reader is near the end.
+    public func loadOlderEventsIfNeeded(nearEnd: Bool) async {
+        let shown = filteredEvents.count
+        guard wantsOlderEvents(shown: shown, nearEnd: nearEnd) else { return }
+        // A full cache would drop newer rows of this list to make room, so past it only a tap loads more.
+        guard shown < Int(eventsScreenful()) || pagedEvents.count < maxPagedEvents else { return }
+        await loadOlderEvents()
+    }
+
+    /// Loads about a screenful of older matches. The shared `EventLoader` picks each page and when to stop.
     public func loadOlderEvents() async {
         guard let captured = service, !isLoadingOlderEvents else { return }
         let gen = generation
         let historyEpoch = eventHistoryEpoch
         olderEventsRequestToken &+= 1
         let requestToken = olderEventsRequestToken
-        // Multi-kind groups use a broad cursor so new event kinds remain reachable.
-        let rawKind = selectedEventKind.flatMap { eventKinds.contains($0) ? nil : $0 }
-        let filter = EventsFilterKey(repo: selectedRepo, kind: rawKind)
-        let cursorCandidates = [
-            liveWindowOldestSeq,
-            eventCursors[filter],
-            unfilteredCoverageOldestSeq,
-        ].compactMap { $0 }
-        let oldest = cursorCandidates.min()
-        let pageLimit = UInt32(min(50, maxPagedEvents))
-        isLoadingOlderEvents = true
-        inFlightOlderEvents = InFlightOlderEventsRequest(
-            token: requestToken,
-            generation: gen,
-            filter: filter
+        let filter = eventsFilter
+        let oldest = coverageFloor(for: filter)
+        let loader = EventLoader(
+            view: filter.view,
+            group: filter.group,
+            search: filter.search,
+            beforeSeq: oldest,
+            page: UInt32(min(Int(eventsScreenful()), maxPagedEvents))
         )
+        isLoadingOlderEvents = true
+        eventsEnd = .more
+        inFlightOlderEvents = InFlightOlderEventsRequest(token: requestToken, generation: gen, filter: filter)
         defer {
             if generation == gen, inFlightOlderEvents?.token == requestToken {
                 inFlightOlderEvents = nil
                 isLoadingOlderEvents = false
             }
         }
-        do {
-            let kinds = filter.kind.map { [$0] } ?? []
-            let page = try await captured.events(
-                repo: filter.repo,
-                limit: pageLimit,
-                beforeSeq: oldest,
-                kinds: kinds
-            )
-            guard isCurrentConnection(captured, generation: gen),
-                eventHistoryEpoch == historyEpoch,
-                let inFlight = inFlightOlderEvents,
-                inFlight.token == requestToken
-            else { return }
-            if page.isEmpty {
-                showToast("No older events", tone: .neutral)
-            } else {
-                for ev in page {
-                    pagedEventOrder &+= 1
-                    pagedEvents[ev.seq] = PagedEventEntry(event: ev, order: pagedEventOrder)
-                }
-                if !inFlight.lostCoverage, let minSeq = page.map(\.seq).min() {
-                    eventCursors[filter] = min(eventCursors[filter] ?? minSeq, minSeq)
-                    if filter == EventsFilterKey(repo: nil, kind: nil) {
-                        if let existing = unfilteredCoverageOldestSeq {
-                            unfilteredCoverageOldestSeq = min(existing, minSeq)
-                        } else if oldest == liveWindowOldestSeq {
-                            unfilteredCoverageOldestSeq = minSeq
-                        }
-                    }
-                }
-                trimPagedEventsIfNeeded(activeFilter: filter)
-            }
-        } catch {
-            guard isCurrentConnection(captured, generation: gen),
-                inFlightOlderEvents?.token == requestToken
-            else { return }
-            showToast(error.localizedDescription, tone: .bad)
+        func isCurrent() -> Bool {
+            isCurrentConnection(captured, generation: gen) && eventHistoryEpoch == historyEpoch
+                && inFlightOlderEvents?.token == requestToken
         }
+        do {
+            if !filter.search.isEmpty {
+                try await Task.sleep(for: .milliseconds(eventsSearchPauseMs()))
+            }
+            while isCurrent(), let request = loader.request() {
+                let page = try await captured.events(
+                    repo: request.repo,
+                    limit: request.limit,
+                    beforeSeq: request.beforeSeq,
+                    kinds: request.kinds
+                )
+                guard isCurrent() else { return }
+                keepOlderEvents(loader.accept(page: page), readTo: loader.cursor(), from: oldest, filter: filter)
+                if inFlightOlderEvents?.lostCoverage == true { return }
+            }
+            if isCurrent() { eventsEnd = loader.end() ?? .more }
+        } catch {
+            guard isCurrent() else { return }
+            eventsEnd = .failed
+            showToast(error.localizedDescription, tone: .bad, cause: .boardRead)
+        }
+    }
+
+    private func keepOlderEvents(
+        _ events: [FfiEventRecord], readTo cursor: Int64?, from oldest: Int64?, filter: EventsFilterKey
+    ) {
+        for ev in events {
+            pagedEventOrder &+= 1
+            pagedEvents[ev.seq] = PagedEventEntry(event: ev, order: pagedEventOrder)
+        }
+        if inFlightOlderEvents?.lostCoverage != true, let cursor {
+            eventCursors[filter] = min(eventCursors[filter] ?? cursor, cursor)
+            if filter.isEverything {
+                if let existing = unfilteredCoverageOldestSeq {
+                    unfilteredCoverageOldestSeq = min(existing, cursor)
+                } else if oldest == liveWindowOldestSeq {
+                    unfilteredCoverageOldestSeq = cursor
+                }
+            }
+        }
+        trimPagedEventsIfNeeded(activeFilter: filter)
     }
 
     public func runOp(_ op: FleetOpKind, repo: String? = nil) async {
@@ -1476,11 +1700,33 @@ public final class BoardModel {
     }
 
     public func dismissToast() {
+        toastTimer?.cancel()
+        toastTimer = nil
         toast = nil
     }
 
-    public func showToast(_ text: String, tone: Tone = .neutral) {
-        toast = ToastNotice(text: text, tone: tone)
+    /// Shows a toast for the shared timeout of its tone, replacing the current one and its timer.
+    public func showToast(_ text: String, tone: Tone = .neutral, cause: FfiToastCause = .notice) {
+        toastTimer?.cancel()
+        lastToastID &+= 1
+        let id = lastToastID
+        toast = ToastNotice(id: id, text: text, tone: tone, cause: cause)
+        let timeout = Duration.milliseconds(toastTimeoutMs(tone: tone.shared))
+        let sleep = toastSleep
+        toastTimer = Task { [weak self] in
+            guard (try? await sleep(timeout)) != nil, !Task.isCancelled, self?.toast?.id == id else { return }
+            self?.dismissToast()
+        }
+    }
+
+    private func clearRecoveredToast() {
+        guard let toast,
+            toastClearsOnRecovery(
+                cause: toast.cause, connection: boardState.connection, stale: boardState.stale,
+                failed: boardState.lastError != nil
+            )
+        else { return }
+        dismissToast()
     }
 
     private func performBusy(_ id: String, generation gen: UInt64, work: () async throws -> Void) async {

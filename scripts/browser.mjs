@@ -1,6 +1,6 @@
 import {createRequire} from 'node:module';
 import {mkdirSync} from 'node:fs';
-import {mock,domain,output} from './mock-board.mjs';
+import {mock,domain,output,largePatch,bundles,current} from './mock-board.mjs';
 import assert from 'node:assert/strict';
 const playwright=createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE||'playwright-core');
 const mode=process.argv[2]||'chromium';
@@ -58,6 +58,144 @@ const phases=async()=>{
   await page.emulateMedia({reducedMotion:'no-preference'});
   entry.stage=lane.role='fix';await tick();await wait(row.locator('.wave.moving'));
 };
+const largeDiff=async()=>{
+  await page.evaluate(()=>{navigator.clipboard.writeText=async text=>{window.copied=text;};});
+  state.patch=largePatch;const opened=Date.now();
+  await click(/Load PR/,modal);await wait(modal.locator('.patch-notice'));
+  await page.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));
+  assert(Date.now()-opened<2500,'a large diff must not freeze the page');
+  assert.equal(await modal.locator('.patch-totals').innerText(),'100 files · +9500 −100');
+  assert.match(await modal.locator('.patch-notice').innerText(),/^Showing 8 of 100 files, 800 of 10000 lines · Open full diff$/);
+  assert.match(await modal.getByRole('link',{name:'Open full diff'}).getAttribute('href'),/\/pulls\/14\/files$/);
+  const card=modal.locator('.codeblock').filter({has:page.locator('.patch-totals')}),source=card.locator('.source');
+  assert.equal(await source.locator('>div').count(),800);
+  await modal.locator('.patch-totals').evaluate(el=>el.scrollIntoView({block:'center'}));await snap('large-patch');
+  const end=await source.evaluate(el=>{el.scrollLeft=el.scrollWidth;const row=el.querySelector('.add').lastElementChild.getBoundingClientRect(),box=el.getBoundingClientRect();
+    return {scrolled:el.scrollLeft,inside:row.right<=box.right+1&&box.right<=innerWidth+1};});
+  assert(end.scrolled>0&&end.inside,'the end of a long line must scroll into view');
+  await click('Copy',card);await page.waitForFunction(size=>window.copied?.length===size,largePatch.length);
+  delete state.patch;
+};
+const history=async()=>{
+  const group=name=>click(name,main.locator('[aria-label="Event groups"]'));
+  const asked=()=>state.requests.filter(r=>r.includes('before_seq=')).map(r=>new URLSearchParams(r.split('?')[1]));
+  const titles=()=>main.locator('.item strong').allInnerTexts();
+  const rows=n=>page.waitForFunction(n=>document.querySelectorAll('main .item').length>=n,n);
+  const kinds=seq=>seq%1000===0?'merged':seq%400===1?'queue-added':'update-failed';
+  state.log={total:90000,event:seq=>({kind:kinds(seq),repo:seq%4?'ledger':'atlas',data:{title:'Row '+seq}})};
+  const live=state.board.events;
+  const recent=Array.from({length:120},(_,n)=>({...live[0],seq:90120-n,kind:'update-failed',data:{title:'Row '+(90120-n)}}));
+  await tab('Lanes');state.board.events=recent;await tick();state.requests.length=0;await tab('Events');await rows(120);
+  assert.deepEqual(asked(),[],'a full screen must not load by itself');
+
+  await group('merges');await rows(50);
+  assert(asked().every(q=>q.get('kind')==='merged'),'Merges must ask for its kind');
+  assert((await titles()).every(t=>Number(t.split(' ')[1])%1000===0));await snap('events-merges');
+  await main.locator('.item').last().click();await wait(modal.getByText(/Row \d+000/));await close();
+
+  await group('all');await rows(120);assert.equal(await main.locator('.item').count(),120);
+  state.requests.length=0;await page.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));await rows(220);
+  assert.equal(asked()[0].get('kind'),null);assert.equal(asked()[0].get('before_seq'),'90001');
+  const seqs=(await titles()).map(t=>Number(t.split(' ')[1]));
+  assert(seqs.every((seq,n)=>n===0||seqs[n-1]===seq+1),'All must have no missing events');
+  await page.evaluate(()=>scrollTo(0,0));
+
+  let release;state.requests.length=0;state.holdEvents=new Promise(done=>{release=done;});
+  await group('queue');await wait(main.getByText('Loading older events…'));
+  assert.equal(await main.getByText('No matching events').count(),0);await snap('events-loading');
+  while(!asked().length)await page.waitForTimeout(20);
+  delete state.holdEvents;await group('merges');await rows(50);release();await page.waitForTimeout(200);
+  assert((await titles()).every(t=>Number(t.split(' ')[1])%1000===0),'an old load must not add rows');
+  await wait(button('Load older events',main));assert(await button('Load older events',main).isEnabled());
+
+  state.requests.length=0;await group('asks');await wait(main.getByText(/^Searched back .* Older events may match\.$/));
+  assert.equal(asked().length,8);assert.equal(await main.getByText('No older events.').count(),0);await snap('events-page-limit');
+  const reached=Number(asked().at(-1).get('before_seq'))-500;
+  await click('Search further back',main);while(asked().length<16)await page.waitForTimeout(20);
+  assert.equal(asked()[8].get('before_seq'),String(reached));await wait(button('Search further back',main));
+
+  state.requests.length=0;await repos();await item('atlas',modal).locator('.stretch').click();
+  await group('merges');await rows(50);
+  assert(asked().filter(q=>q.get('kind')==='merged').every(q=>q.get('repo')==='atlas'),'the repo goes to the server');
+  state.fail.add('/events');await page.locator('#search').fill('row 1000');await wait(button('Retry loading older events',main));
+  state.fail.clear();await click('Retry loading older events',main);await rows(1);
+  await page.locator('#search').fill('');await repos();await click('All repos',modal);
+  state.board.events=live;delete state.log;await tab('Queue');await tick();
+};
+const places=async()=>{
+  const status=state.board.status,saved=structuredClone(status),queue=state.board.queue;
+  const cloud='Runs on Nimbus North, cloud machine',badge=(row,name)=>row.getByRole('img',{name,exact:true});
+  const visible=async el=>{
+    const [inside,text]=await el.evaluate(e=>{
+      const box=e.getBoundingClientRect(),line=e.parentElement.getBoundingClientRect(),name=e.lastElementChild;
+      return [box.left>=0&&box.right<=Math.min(line.right,innerWidth)+1,[name.scrollWidth,name.clientWidth]];
+    });
+    assert(inside,'the machine must fit its row');return text[0]<=text[1]+1;
+  };
+  const host=badge(item('Serialize offline'),'Runs on Mini, host machine'),check=badge(item('Follow the selected lane'),cloud);
+  assert.equal(await host.innerText(),'Mini');assert(await visible(host));assert(await visible(check));
+  assert.notEqual(await host.locator('path').getAttribute('d'),await check.locator('path').getAttribute('d'));
+  assert(await host.locator('.icon').isVisible());
+  assert.equal(await main.locator('.compact-row .badge').count(),2,'idle work must not name a machine');
+  await item('Follow the selected lane').click();await wait(modal.getByText('Runs on Nimbus North'));await wait(modal.getByText('Hosted on Anvil'));assert.match(await modal.locator('.places').innerText(),/Runs on Nimbus North\s+Hosted on Anvil/);
+  for(const name of [cloud,'Hosted on Anvil'])assert.equal(await badge(modal.locator('.places'),name).count(),1,'issue detail must read '+name);
+  await snap('issue-places');await close();
+  await item('Move live output').click();await wait(modal.getByText('Hosted on Anvil'));assert.equal(await modal.getByText('Runs on').count(),0);await close();
+  await click('Fleet status');
+  for(const text of ['heavy 1/4','checks Mini 2/3','checks Nimbus North 1/3','checks Rack 9 2/2'])await wait(modal.locator('.quota').getByText(text,{exact:true}));
+  assert.equal(await modal.locator('.quota .warn').first().innerText(),'checks Rack 9 2/2');await snap('slots');await close();
+  await repos();
+  for(const [repo,name] of [['atlas','Anvil'],['beta','GitHub'],['ledger','new-forge']])await wait(badge(item(repo,modal),'Hosted on '+name));
+  assert.equal(await item('ledger',modal).locator('.badge .icon').count(),0);assert.equal(await item('idle',modal).locator('.badge').count(),0);
+  await snap('hosts');await close();
+  await tab('Lanes');
+  await wait(badge(main.locator('.lane').nth(0),cloud));assert(await visible(badge(main.locator('.lane').nth(0),cloud)),'a paused lane must still name its machine');await wait(badge(item('Serialize offline'),'Runs on Mini, host machine'));
+  assert.equal(await main.locator('.lane .badge').count(),2);await snap('lanes-places');
+  await page.locator('#search').fill('nimbus');await page.waitForFunction(()=>document.querySelectorAll('main .lane').length===1);await page.locator('#search').fill('');
+  await tab('Queue');
+  const long='Extremely long machine name '.repeat(5).trim();
+  status.active_lanes[0].runs_on.name=long;status.repos[0].provider=long;await tick();
+  assert.equal(await visible(badge(item('Serialize offline'),'Runs on '+long+', host machine')),false);await snap('long-machine');
+  await repos();await wait(badge(item('atlas',modal),'Hosted on '+long));await snap('long-host');await close();
+  for(const key of ['queue_items','check_slots','active_lanes'])delete status[key];
+  for(const repo of status.repos)delete repo.provider;
+  await tick();assert.equal(await main.locator('.badge').count(),0,'an older server names no machine');
+  await item('Follow the selected lane').click();await wait(modal.locator('.issue-title'));assert.equal(await modal.getByText(/Runs on|Hosted on/).count(),0);await close();
+  await click('Fleet status');await wait(modal.getByText('heavy 1/4',{exact:true}));assert.equal(await modal.getByText(/^checks /).count(),0);await close();
+  assert.equal(state.board.queue,queue);state.board.status=saved;await tick();
+};
+const sharing=async()=>{
+  const saved=state.board,heads=main.locator('h3.bundle');
+  state.board={...saved,...current(bundles)};state.board.stats=saved.stats;await tick();
+  await wait(heads);assert.equal(await heads.count(),1);
+  assert.match(await heads.innerText(),/^Bundle of 3 · checking on Nimbus North · 12m$/);
+  assert.equal(await main.getByRole('heading',{name:'Bundle of 3 pull requests, checking on Nimbus North, for 12 minutes'}).count(),1);
+  assert.equal(await heads.locator('.stepped.moving').count(),1);
+  const rows=await main.locator('.queue-line').evaluateAll(lines=>lines.map(line=>line.querySelector('h2,h3')?.innerText??line.querySelector('strong').innerText));
+  assert.deepEqual(rows.map(text=>text.replace(/ · checking.*/,'')),['In progress · 5','atlas#1','Bundle of 3','atlas#5','atlas#10','atlas#11','atlas#9','Queued · 1','atlas#12']);
+  assert.equal(await main.locator('.bundled').count(),3);
+  for(const member of await main.locator('.bundled').all()){
+    assert.doesNotMatch(await member.innerText(),/checking|checks|batch|Nimbus|Running/i,'a member must not repeat the shared status');
+    assert.match(await member.innerText(),/PR #\d+/);assert.equal(await member.locator('.moving').count(),0);
+  }
+  const left=item('Rename the release branch'),note=left.locator('.alone');
+  assert.equal(await note.innerText(),'Checks alone: conflicts with staging');assert(await note.isVisible());
+  assert.equal(await main.getByRole('button',{name:/Rename the release branch.*Checks alone: conflicts with staging/}).count(),1);
+  assert.equal(await main.locator('.alone').count(),1);await snap('bundle');
+  await page.locator('#search').fill('reading');await wait(main.getByText(/^Bundle of 3 · 1 shown · checking on Nimbus North · 12m$/));
+  assert.equal(await main.locator('.bundled').count(),1);await snap('bundle-filtered');await page.locator('#search').fill('');
+  await wait(item('Show the merge window'));
+  await item('Keep the reading position').click();await wait(modal.locator('.peers'));
+  assert.deepEqual(await modal.locator('.peers li').allInnerTexts(),['PR #19 · Follow the selected lane','PR #26 · Show the merge window in local time']);
+  assert.equal(await modal.getByText(/in batch/).count(),0);await snap('bundle-detail');await close();
+  await left.click();await wait(modal.getByText('Checks alone: it does not merge into the integration branch',{exact:true}));
+  assert.equal(await modal.locator('.peers').count(),0);await snap('alone-detail');await close();
+  for(const entry of state.board.status.queue_items){if(entry.batch)entry.batch.state='rebasing';if(entry.checks_alone)entry.checks_alone.code='new_rule';}
+  await tick();await wait(main.getByText(/^Bundle of 3 · rebasing · 12m$/));await wait(main.getByText('Checks alone: new rule',{exact:true}));
+  for(const entry of state.board.status.queue_items){delete entry.batch;delete entry.checks_alone;}
+  await tick();await heads.waitFor({state:'detached'});assert.equal(await main.locator('.bundled,.alone').count(),0,'an older server sends no bundles');
+  state.board=saved;await tick();await wait(item('Serialize offline'));
+};
 const actions=async()=>{
   state.board.issues[0].body += '\n\n1. **Bold _inside_**\n   - [x] Done\n\n|Client|Result|\n|:--|--:|\n|Web|~~Fail~~|\n\n[Unsafe](javascript:alert(1))';
   await page.goto(domain+'/');
@@ -73,7 +211,7 @@ const actions=async()=>{
   assert.equal(await item('Move live output').locator('.reason').innerText(),'Blocked by #1');
   assert.equal(await item('Improve retry').locator('.reason').count(),0);
   assert.match(await item('Improve retry').innerText(),/needs you/i);
-  await phases();
+  await phases();await places();await sharing();
   const checking=item('Follow the selected lane');
   assert.doesNotMatch(await checking.innerText(),/Running ·/);
   const started={...state.board.events[0],seq:2001,kind:'checks-started',issue:5,
@@ -149,6 +287,7 @@ const actions=async()=>{
   await fold('Technical details');
   await wait(modal.getByText('rust/tests' ,{exact:true}));
   await click(/Load PR/,modal);await wait(modal.locator('.add'));await snap('issue-patch');
+  assert.equal(await modal.locator('.patch-notice').count(),0);await largeDiff();
   await fold('Queue actions');await modal.locator('.blockers input').fill('2,3');await tick();
   assert.equal(await modal.locator('.blockers input').inputValue(),'2,3');
   await outside();assert.match(state.dialogs.at(-1),/Discard/);
@@ -179,7 +318,8 @@ const actions=async()=>{
   for(const group of ['important','asks','merges','checks','lanes','queue','all'])await click(group,main.locator('[aria-label="Event groups"]'));
   await main.locator('.item').first().click();await named('event');
   await click(/Load PR/,modal);await wait(modal.locator('.del'));await modal.getByText('Raw JSON',{exact:true}).click();await snap('event-diff');await close();
-  await click('Load earlier events');await wait(main.getByText(/earlier activity|older-event/i));
+  await wait(main.getByText(/earlier activity|older-event/i));await wait(main.getByText('No older events.'));
+  await history();
   await tab('Lanes');await snap('lanes');
   const working=item('Serialize offline');assert.equal(await working.locator('.activity i').count(),3);
   assert.doesNotMatch(await working.innerText(),/CPU|MiB|GiB/);
@@ -278,6 +418,117 @@ const actions=async()=>{
   await tick();await wait(modal);await close();await wait(button(/Update available/));
   assert.deepEqual(state.errors,[]);
 };
-try{await actions();console.log('ok',mode,width);}
+const toasts=async()=>{
+  const view=await browser.newPage({viewport:{width,height:mobile?844:900},isMobile:mobile,hasTouch:mobile,deviceScaleFactor:1});
+  view.setDefaultTimeout(3000);
+  const start=Date.now();
+  await view.clock.install({time:start});await view.clock.pauseAt(start+1000);
+  const s=await mock(view);
+  s.accept=true;
+  await view.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async()=>{}}}));
+  await view.goto(domain+'/#events');
+  const open=view.locator('dialog[open]'),run=ms=>view.clock.runFor(ms);
+  const toast=(text,root=view)=>root.locator('.toast').filter({hasText:text}).last();
+  const shown=async(text,root)=>{for(let i=0;i<40&&!await toast(text,root).count();i++){await run(1);await view.waitForTimeout(5);}await wait(toast(text,root));};
+  const gone=async()=>{assert.equal(await view.locator('.toast').count(),0,'the toast should be gone');};
+  const stays=async(ms,text)=>{await run(ms-60);await wait(toast(text));await run(120);await gone();};
+  const settle=async()=>{for(let i=0;i<20;i++){await run(1);await view.waitForTimeout(5);}};
+  const live=async()=>{await view.evaluate(()=>window.mockStream.dispatchEvent(new Event('update')));await settle();};
+  for(let i=0;i<40&&!await view.locator('main .item').count();i++){await run(5);await view.waitForTimeout(10);}
+  await view.locator('main .item').first().click();
+  await open.getByText('Raw JSON',{exact:true}).click();
+  const copy=open.getByRole('button',{name:'Copy JSON'});
+  await copy.click();await shown('Copied',open);
+  await stays(4000,'Copied');
+  await copy.click();await shown('Copied',open);await run(3000);
+  await copy.click();await settle();await run(3000);
+  await wait(toast('Copied'));await run(1200);await gone();
+  await copy.click();await shown('Copied',open);
+  const dismiss=toast('Copied',open).getByRole('button',{name:'Dismiss notice'});
+  const box=await dismiss.boundingBox();
+  if(mobile)assert(box.width>=44&&box.height>=44,'dismiss target '+box.width+'x'+box.height);
+  await view.mouse.click(box.x+box.width-2,box.y+box.height/2);await gone();await wait(open);
+  await open.getByRole('button',{name:'Close'}).click();
+  const older=view.getByRole('button',{name:'Retry loading older events'});
+  s.fail.add('/events');
+  await view.getByRole('button',{name:'merges',exact:true}).click();await shown('Synthetic failure');await settle();
+  await stays(7000,'Synthetic failure');
+  await older.click();await shown('Synthetic failure');
+  await live();await wait(toast('Synthetic failure'));
+  s.fail.clear();await live();await gone();
+  await view.getByRole('button',{name:'Lanes',exact:true}).first().click();
+  s.fail.add('/drive');
+  await view.getByRole('button',{name:'Drive now'}).click();await shown('Synthetic failure');
+  await live();await wait(toast('Synthetic failure'));
+  assert.deepEqual(s.errors,[]);
+  await view.close();
+};
+const repoFilter=async()=>{
+  const view=await browser.newPage({viewport:{width,height:mobile?844:900},isMobile:mobile,hasTouch:mobile,deviceScaleFactor:1});
+  view.setDefaultTimeout(3000);
+  const s=await mock(view),b=s.board;
+  const off={...b.status.repos[0],name:'vault',paused:true,queued:1};
+  b.status.repos.push(off);
+  b.queue.push({...b.queue[1],repo:'vault',issue:70,title:'Vault work'},{...b.queue[1],repo:'beta',issue:71,title:'Beta work'});
+  b.lanes.push({...b.lanes[3],name:'drv-vault-70',repo:'vault',issue:70});
+  b.events.unshift({...b.events[0],seq:3003,repo:'',issue:null,kind:'housekeep',data:{title:'Fleet cleanup'}},
+    {...b.events[0],seq:3002,repo:'vault',issue:70,kind:'lane-failed',data:{title:'Vault failure'}},
+    {...b.events[0],seq:3001,repo:'beta',issue:71,kind:'spawned',data:{title:'Beta event'}});
+  b.asks.push({...b.asks[0],id:'q70',repo:'vault',issue:70,question:'Open the vault?'});
+  const root=view.locator('main'),open=view.locator('dialog[open]');
+  const go=(name,at=view)=>at.getByRole('button',{name,exact:typeof name==='string'}).first().click();
+  const go_tab=async name=>{await go(name,view.locator('nav'));await wait(view.locator('header h1').getByText(name,{exact:true}));};
+  const label=async want=>assert.equal((await root.locator('.repo-select span').innerText()).trim(),want);
+  const live=async()=>{const done=view.waitForResponse(r=>r.url().includes('/api/v1/jobs'));await view.evaluate(()=>window.mockStream.dispatchEvent(new Event('update')));await done;await view.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));};
+  const rows={Queue:['Vault work','Beta work'],Lanes:['vault#70','beta#'],Events:['Vault failure','Beta event']};
+  const shows=async(vault,beta)=>{
+    for(const [name,[hidden,kept]] of Object.entries(rows)){
+      await go_tab(name);
+      for(const [text,want] of [[hidden,vault],[kept,beta]]){
+        await root.locator('.item').filter({hasText:text}).first().waitFor({state:want?'visible':'detached'}).catch(()=>assert.fail(name+' '+text+' expected '+want));
+      }
+    }
+    assert.equal(await root.locator('.item').filter({hasText:'Fleet cleanup'}).count(),Number(vault===0||beta===1));
+    const overflow=await view.evaluate(()=>document.documentElement.scrollWidth-innerWidth);assert(overflow<=1,'overflow '+overflow);
+  };
+  const choose=async name=>{await go(/^Select repository/);await go(name,open);await open.waitFor({state:'detached'});};
+  const note=root.locator('.hidden-repos');
+  const shot=async name=>{if(process.env.CAPTURES)await view.screenshot({path:process.env.CAPTURES+'/'+mode+width+'-'+name+'.png'});};
+  await view.goto(domain+'/#queue');await wait(note);
+  await label('Active repos');assert.equal(await note.innerText(),'1 paused repo hidden · Show all');await shot('repos-active');
+  assert.match(await root.locator('.item').filter({hasText:'Beta work'}).innerText(),/Repo paused · Blocked by #1/);
+  await shows(0,1);
+  await go_tab('Queue');s.log={total:1000,event:seq=>({kind:'update-failed',repo:seq%10?'vault':'beta',data:{title:'Log '+seq}})};
+  s.requests.length=0;await go_tab('Events');await view.waitForFunction(()=>document.querySelectorAll('main .item').length>=50);
+  assert.equal(await root.locator('.item').filter({hasText:'vault'}).count(),0,'hidden repos must stay out of older events');
+  assert(s.requests.filter(r=>r.includes('before_seq=')).every(r=>!r.includes('repo=')));await shot('repos-events');
+  await go_tab('Lanes');delete s.log;assert.match(await root.locator('.item').filter({hasText:'beta#2'}).first().innerText(),/Repo paused/);
+  await go(/needs you/i);await wait(open.getByText('Open the vault?'));assert.match(await view.locator('header .tools .warn').first().innerText(),/2/);
+  await go('Close',open);await open.waitFor({state:'detached'});
+  await go_tab('Queue');await go('Show all');await label('All repos');assert.equal(await note.count(),0);
+  await shows(1,1);await label('All repos');
+  await go(/^Select repository/);assert.equal((await open.locator('[aria-current="true"]').innerText()).trim(),'All repos');await shot('repos-sheet');
+  await open.locator('.item').filter({hasText:'vault'}).locator('.stretch').click();await open.waitFor({state:'detached'});
+  await label('vault');await shows(1,0);
+  await view.reload();await wait(note);await label('Active repos');
+  off.paused=false;await live();await note.waitFor({state:'detached'});await shows(1,1);
+  off.paused=true;await live();await wait(note);await shows(0,1);
+  b.lanes.find(l=>l.name==='drv-vault-70').state='blocked';await live();await shows(1,1);
+  b.lanes.find(l=>l.name==='drv-vault-70').state='exited';await live();await shows(0,1);
+  await go_tab('Lanes');await go('Drive now');assert.match(s.dialogs.at(-1),/^Drive for All repos\?/);
+  await go_tab('Queue');await go('Jobs',root);await open.locator('summary').filter({hasText:'Fleet actions'}).click();
+  assert.match(await open.locator('.ops button').first().innerText(),/All repos/);
+  s.accept=true;const sent=view.waitForRequest(r=>r.url().endsWith('/api/v1/drive'));await go(/^Drive/,open.locator('.ops'));
+  assert.equal(JSON.parse((await sent).postData()||'{}').repo??null,null);
+  await go('Close',open);await open.waitFor({state:'detached'});
+  for(const repo of b.status.repos)repo.paused=true;
+  b.lanes.length=0;await live();await wait(root.getByText(/^No active repos · 5 paused repos hidden/));await shot('repos-none');
+  assert.equal(await root.getByText('No matching queue items').count(),0);
+  await go('Show all');await label('All repos');await wait(root.locator('.item').filter({hasText:'Vault work'}));
+  assert.deepEqual(s.errors,[]);
+  await view.close();
+};
+const only=process.argv[4];
+try{if(!only)await actions();if(!only||only==='repos')await repoFilter();if(!only||only==='toasts')await toasts();console.log('ok',mode,width);}
 catch(err){console.log(String(err.stack||err).slice(0,1400),state.errors.slice(0,2),state.requests.slice(-11),(await page.locator('body').innerText()).slice(0,560));process.exitCode=1;}
 finally{await browser.close();}

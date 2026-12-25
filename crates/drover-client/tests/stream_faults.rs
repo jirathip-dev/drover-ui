@@ -1,29 +1,22 @@
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::http::StatusCode;
 use axum::response::sse::Event;
-use drover_client::{
-    BoardState, ClientConfig, ConnectionState, DroverClient, SetupClock, SseEvent, WatchOptions,
-    refresh_into_state_with_clocks, watch_board,
-};
+use drover_client::{BoardState, BoardStore, ClientConfig, ConnectionState, DroverClient, SseEvent, WatchOptions};
 use tokio::sync::mpsc;
 
-use crate::{ChannelSink, Signal, mock};
+use crate::{ChannelSink, Signal, mock, watch_board};
 
 fn spawn_watch(
     client: &DroverClient,
     state: BoardState,
 ) -> (mpsc::UnboundedReceiver<Signal>, tokio::task::JoinHandle<()>) {
     let (tx, rx) = mpsc::unbounded_channel();
-    let handle = tokio::spawn(watch_board(
-        client.clone(),
-        Arc::new(Mutex::new(state)),
-        None,
-        WatchOptions::default(),
-        Arc::new(ChannelSink(tx)),
-    ));
+    let store = BoardStore::open(client.clone(), None);
+    *store.lock() = state;
+    let handle = tokio::spawn(watch_board(store, Arc::new(ChannelSink(tx))));
     (rx, handle)
 }
 
@@ -121,8 +114,7 @@ async fn token_rotation_interrupts_the_reconnect_backoff() {
 }
 
 async fn guarded_refresh(url: &str, extra_guard: bool, options_drift: bool) -> i64 {
-    let client = client_with_retry(url, 100);
-    let state = Arc::new(Mutex::new(BoardState::default()));
+    let store = BoardStore::open(client_with_retry(url, 100), None);
     let calls = AtomicUsize::new(0);
     let options = || {
         let call = calls.fetch_add(1, Ordering::SeqCst);
@@ -132,18 +124,8 @@ async fn guarded_refresh(url: &str, extra_guard: bool, options_drift: bool) -> i
         }
     };
     let (tx, _rx) = mpsc::unbounded_channel();
-    refresh_into_state_with_clocks(
-        &client,
-        &state,
-        None,
-        options,
-        &AtomicU64::new(0),
-        &SetupClock::default(),
-        || extra_guard,
-        &ChannelSink(tx),
-    )
-    .await;
-    state.lock().unwrap().snapshot.fetched_at
+    store.refresh(options, || extra_guard, &ChannelSink(tx)).await.ok();
+    store.lock().snapshot.fetched_at
 }
 
 #[tokio::test]

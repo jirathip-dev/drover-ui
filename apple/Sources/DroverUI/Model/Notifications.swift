@@ -31,6 +31,9 @@ public final class ForegroundNotificationDelegate: NSObject, UNUserNotificationC
     public static let shared = ForegroundNotificationDelegate()
     public static let foregroundOptions: UNNotificationPresentationOptions = [.banner, .list, .sound]
 
+    /// Board that opens tapped alerts and already shows some of the server's alerts itself.
+    @MainActor public static weak var board: BoardModel?
+
     public override init() {
         super.init()
     }
@@ -50,7 +53,37 @@ public final class ForegroundNotificationDelegate: NSObject, UNUserNotificationC
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        completionHandler(Self.foregroundOptions)
+        guard notification.request.trigger is UNPushNotificationTrigger else {
+            completionHandler(Self.foregroundOptions)
+            return
+        }
+        let alert = Self.alert(in: notification)
+        nonisolated(unsafe) let finish = completionHandler
+        Task { @MainActor in
+            finish(Self.board?.receive(alert) == false ? [] : Self.foregroundOptions)
+        }
+    }
+
+    public func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let opened = response.actionIdentifier == UNNotificationDefaultActionIdentifier
+        let alert = opened ? Self.alert(in: response.notification) : nil
+        nonisolated(unsafe) let finish = completionHandler
+        Task { @MainActor in
+            if let alert { Self.board?.open(alert.link) }
+            finish()
+        }
+    }
+
+    private static func alert(in notification: UNNotification) -> FfiPushAlert? {
+        let info = notification.request.content.userInfo
+        guard JSONSerialization.isValidJSONObject(info),
+            let json = try? JSONSerialization.data(withJSONObject: info)
+        else { return nil }
+        return parsePushAlert(userInfo: String(decoding: json, as: UTF8.self))
     }
 }
 
@@ -68,6 +101,8 @@ public extension NotificationDispatcher {
 
 /// Live `UNUserNotificationCenter` implementation for iPhone, iPad, and macOS.
 public struct SystemNotificationDispatcher: NotificationDispatcher, Sendable {
+    static let askPrefix = "drover-ask-"
+
     public init() {}
 
     public func installForegroundDelegate() async {
@@ -104,6 +139,9 @@ public struct SystemNotificationDispatcher: NotificationDispatcher, Sendable {
         if let subtitle { content.subtitle = subtitle }
         content.body = body
         content.sound = .default
+        if id.hasPrefix(Self.askPrefix) {
+            content.userInfo = ["kind": "ask", "ask_id": String(id.dropFirst(Self.askPrefix.count))]
+        }
         let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
         try? await UNUserNotificationCenter.current().add(request)
     }
@@ -126,6 +164,10 @@ public final class NotificationCoordinator {
     private var primed = false
     private var primedLimits = false
     private var seenAskIDs: Set<String> = []
+    /// Open asks recorded without a local alert, so a server alert for one of them still has to show.
+    private var quietAskIDs: Set<String> = []
+    /// Asks whose server alert was hidden because the board announces them.
+    private var promisedAskIDs: Set<String> = []
     private var seenEventSeqs: Set<Int64> = []
     private var evictedEventSeqFloor: Int64?
     private var lastEventWindowNewestSeq: Int64?
@@ -152,6 +194,8 @@ public final class NotificationCoordinator {
         primed = false
         primedLimits = false
         seenAskIDs.removeAll()
+        quietAskIDs.removeAll()
+        promisedAskIDs.removeAll()
         resetEventDeduplication()
         seenLimitedAccounts.removeAll()
     }
@@ -162,6 +206,18 @@ public final class NotificationCoordinator {
         seenEventSeqs.removeAll()
         evictedEventSeqFloor = nil
         lastEventWindowNewestSeq = nil
+    }
+
+    /// Records an ask the owner already met in a server alert, so the board does not announce it again.
+    func markAskSeen(_ id: String) {
+        seenAskIDs.insert(id)
+    }
+
+    /// Whether the board has announced this ask or will once it loads; `false` when it was recorded quietly.
+    func promiseAsk(_ id: String) -> Bool {
+        guard !quietAskIDs.contains(id) else { return false }
+        promisedAskIDs.insert(id)
+        return true
     }
 
     public func refreshPermission() async {
@@ -193,8 +249,9 @@ public final class NotificationCoordinator {
         lastStatusNote = "Test notification delivered"
     }
 
-    /// Evaluates a freshly reduced `FfiBoardState` and posts native notifications for newly arrived alerts.
-    public func process(state: FfiBoardState, settings: AlertSettings) async {
+    /// Evaluates a freshly reduced `FfiBoardState` and posts native notifications for newly arrived alerts;
+    /// with `asksPushed`, the server already alerted for the new asks and they are only recorded.
+    public func process(state: FfiBoardState, settings: AlertSettings, asksPushed: Bool = false) async {
         let currentEpoch = epoch
         let snap = state.snapshot
         let hasStatus = snap.status != nil
@@ -209,7 +266,7 @@ public final class NotificationCoordinator {
 
         if !primed {
             primed = true
-            seenAskIDs = Set(openAsks.map(\.id))
+            recordQuietly(openAsks)
             seenEventSeqs = Set(recentEvents.map(\.seq))
             evictedEventSeqFloor = nil
             lastEventWindowNewestSeq = recentEvents.map(\.seq).max()
@@ -222,6 +279,7 @@ public final class NotificationCoordinator {
         }
 
         syncEventWindow(for: recentEvents)
+        if asksPushed { recordQuietly(openAsks) }
 
         guard settings.enabled else {
             seenAskIDs.formUnion(openAsks.map(\.id))
@@ -242,7 +300,7 @@ public final class NotificationCoordinator {
             for ask in openAsks where seenAskIDs.insert(ask.id).inserted {
                 let target = ask.issue.map { "\(ask.repo)#\($0)" } ?? ask.repo
                 deliveries.append((
-                    id: "drover-ask-\(ask.id)",
+                    id: SystemNotificationDispatcher.askPrefix + ask.id,
                     title: "Needs You · \(target)",
                     subtitle: ask.kind.isEmpty ? nil : ask.kind.uppercased(),
                     body: ask.question
@@ -303,6 +361,12 @@ public final class NotificationCoordinator {
                 subtitle: item.subtitle,
                 body: item.body
             )
+        }
+    }
+
+    private func recordQuietly(_ asks: [FfiAskRecord]) {
+        for ask in asks where !promisedAskIDs.contains(ask.id) && seenAskIDs.insert(ask.id).inserted {
+            quietAskIDs.insert(ask.id)
         }
     }
 

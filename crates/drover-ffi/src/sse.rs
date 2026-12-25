@@ -32,8 +32,7 @@ impl SseDecoder {
     #[must_use]
     /// Feeds one byte `chunk`, returning every complete stream event in order.
     pub fn feed(&self, chunk: Vec<u8>) -> Vec<FfiStreamEvent> {
-        let events = self.lock().feed_events(&chunk);
-        events.into_iter().map(FfiStreamEvent::from).collect()
+        self.lock().feed_events(&chunk)
     }
 
     /// Returns the last non-empty SSE `id:` seen so far.

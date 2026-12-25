@@ -1,24 +1,15 @@
-use super::{
-    DroverApp,
-    style::{between, btn, chip, col, empty_line, fg, glyph, hsla, muted, row, toned, wrap_row},
-};
-use crate::model::{
-    controller::{ActiveSheet, LaneTailState},
-    fmt::Tone,
-    theme::Palette,
-};
-use drover_client::{
-    icons::Icon,
-    presentation::{
-        fleet,
-        run::TailFollow,
-        transcript::{self, Block, Line, Span},
-    },
-};
+use super::DroverApp;
+use super::style::{Layout, Ui, between, col, hsla, row, wrap_row};
+use crate::model::controller::{ActiveSheet, LaneTailState, LoadedDiff};
+use crate::model::fmt::Tone;
+use crate::model::theme::Palette;
+use drover_client::icons::Icon;
+use drover_presentation::transcript::{self, Block, Line, Span};
+use drover_presentation::{fleet, run::TailFollow};
 use gpui::prelude::*;
 use gpui::{
     ClipboardItem, Context, Div, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveText, ScrollEvent,
-    ScrollHandle, SharedString, StrikethroughStyle, StyledText, TextStyle, UnderlineStyle, div, px,
+    ScrollHandle, SharedString, Stateful, StrikethroughStyle, StyledText, TextRun, TextStyle, UnderlineStyle, div, px,
 };
 use std::{collections::HashSet, time::Duration};
 
@@ -59,7 +50,7 @@ impl DroverApp {
         cx.spawn(async move |weak, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(4)).await;
-                let keep = weak.update(cx, |this, _| {
+                let keep = weak.update(cx, |this, cx| {
                     if this.ui.current_sheet_id() != Some(sheet_id) {
                         return this.ui.is_sheet_open(sheet_id);
                     }
@@ -67,6 +58,7 @@ impl DroverApp {
                         return false;
                     };
                     if !lt.loading
+                        && super::menubar::is_main_open(cx)
                         && this
                             .activity
                             .tick
@@ -140,284 +132,272 @@ impl DroverApp {
     }
 }
 
-pub(super) fn transcript_view(
-    app: &DroverApp,
-    state: &LaneTailState,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> Div {
-    let activity = &app.activity;
-    let mut result = col(fleet::INLINE_SPACE)
-        .flex_1()
-        .min_h(px(0.0))
-        .child(toolbar(activity, state, palette, cx));
-    if let Some(err) = &state.error {
-        result = result.child(toned(err.clone(), 13.0, Tone::Bad, palette));
-    }
-    let Some(tail) = state.tail.as_deref().filter(|tail| !tail.is_empty()) else {
-        return result.child(empty_line(
-            if state.loading {
+impl Ui<'_> {
+    pub(super) fn transcript(self, state: &LaneTailState) -> Div {
+        let activity = &self.app.activity;
+        let result = col(fleet::INLINE_SPACE)
+            .flex_1()
+            .min_h(px(0.0))
+            .child(self.transcript_toolbar(activity, state))
+            .children(state.error.as_ref().map(|err| self.failed(err, 13.0)));
+        let Some(tail) = state.tail.as_deref().filter(|tail| !tail.is_empty()) else {
+            let msg = if state.loading {
                 "Loading output…"
             } else {
                 "No output yet"
-            },
-            palette,
-        ));
-    };
-    let mut lines = col(fleet::INLINE_SPACE)
-        .id("lane-output")
-        .flex_1()
-        .min_h(px(0.0))
-        .overflow_y_scroll()
-        .track_scroll(&activity.scroll)
-        .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-            if event.delta.pixel_delta(px(16.0)).y > px(0.0) && this.activity.following {
-                this.activity.following = false;
-                cx.notify();
-            }
-        }));
-    if activity.raw {
-        lines = lines.child(fg(tail.to_owned(), 12.0, palette).font_family("Menlo").flex_shrink_0());
-    } else {
-        for (idx, block) in activity.blocks.iter().enumerate() {
-            lines = lines.child(section(idx, block, activity.expanded.contains(&idx), palette, cx).flex_shrink_0());
-        }
-    }
-    result.child(lines)
-}
-
-fn toolbar(activity: &Activity, state: &LaneTailState, p: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let mut actions = wrap_row(5.).w_full();
-    for (raw, label) in [(false, "Activity"), (true, "Raw")] {
-        actions = actions.child(chip(label, label, p, activity.raw == raw).on_click(cx.listener(
-            move |this, _, _, cx| {
-                this.activity.raw = raw;
-                if this.activity.following {
-                    this.activity.scroll.scroll_to_bottom();
-                }
-                cx.notify();
-            },
-        )));
-    }
-    actions = actions.child(div().flex_1());
-    for count in [140, 300, 500] {
-        actions = actions.child(
-            chip(format!("lines-{count}"), count.to_string(), p, count == activity.lines)
-                .aria_label(format!("{count} lines"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(ActiveSheet::LaneTail(s)) = &this.ui.sheet
-                        && !s.loading
-                    {
-                        this.activity.lines = count;
-                        this.activity.following = true;
-                        this.activity.expanded.clear();
-                        this.refresh_tail(false);
-                        cx.notify();
-                    }
-                })),
-        );
-    }
-    actions
-        .child(
-            btn(
-                "follow",
-                if activity.following {
-                    "Following"
-                } else {
-                    "Jump to latest"
-                },
-                p,
-                Some(Tone::Accent),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.activity.following = !this.activity.following;
-                if this.activity.following {
-                    this.activity.scroll.scroll_to_bottom();
-                    this.refresh_tail(false);
-                }
-                cx.notify();
-            })),
-        )
-        .when_some(state.tail.as_ref(), |r, t| {
-            r.child(copy("copy-log".to_owned(), t.clone(), p, cx))
-        })
-}
-
-pub(super) fn copy(id: String, text: String, p: &Palette, cx: &Context<DroverApp>) -> gpui::Stateful<Div> {
-    btn(id, "Copy", p, Some(Tone::Accent))
-        .flex()
-        .items_center()
-        .gap(px(5.))
-        .child(glyph(Icon::Copy, hsla(p.link), 13.))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-            this.ui.show_toast("Copied", Tone::Ok);
-            cx.notify();
-        }))
-}
-
-fn command_label(block: &Block, p: &Palette) -> (Div, bool, bool) {
-    let (cmd, long) = block.command();
-    let prompt = block.kind == "prompt";
-    let can_fold = (prompt || long) && block.status != "failed";
-    let text = if prompt {
-        format!("Original request · {} lines", block.lines.len())
-    } else {
-        cmd
-    };
-    let tone = match block.status.as_str() {
-        "failed" => Tone::Bad,
-        "completed" => Tone::Ok,
-        _ => Tone::Muted,
-    };
-    let label = row(6.)
-        .w_full()
-        .child(glyph(
-            if prompt { Icon::Events } else { Icon::Codex },
-            hsla(p.mute),
-            15.,
-        ))
-        .child(fg(text, 12., p).flex_1().when(!prompt, |r| r.font_family("Menlo")))
-        .child(toned(block.status.clone(), 12., tone, p));
-    (label, can_fold, long)
-}
-
-pub(super) fn rich_text(
-    id: impl Into<SharedString>,
-    text: &str,
-    p: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> gpui::Stateful<Div> {
-    transcript::parse(text, false)
-        .iter()
-        .enumerate()
-        .fold(col(fleet::INLINE_SPACE), |r, (idx, block)| {
-            r.child(section(idx, block, true, p, cx).flex_shrink_0())
-        })
-        .id(id.into())
-}
-
-fn section(idx: usize, block: &Block, expanded: bool, p: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let depth = f32::from(block.indent) * 14. + f32::from(block.quoted.saturating_sub(1)) * 9.;
-    let body = block_body(idx, block, expanded, p, cx).flex_1().min_w(px(0.));
-    row(7.).w_full().items_start().pl(px(depth)).child(
-        row(7.)
-            .items_start()
+            };
+            return result.child(self.empty(msg));
+        };
+        let lines = col(fleet::INLINE_SPACE)
+            .id("lane-output")
             .flex_1()
-            .min_w(px(0.))
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .track_scroll(&activity.scroll)
+            .on_scroll(self.cx.listener(|app, event: &ScrollEvent, _, cx| {
+                if event.delta.pixel_delta(px(16.0)).y > px(0.0) && app.activity.following {
+                    app.activity.following = false;
+                    cx.notify();
+                }
+            }));
+        result.child(if activity.raw {
+            lines.child(self.fg(tail.to_owned(), 12.0).font_family("Menlo").flex_shrink_0())
+        } else {
+            let blocks = activity.blocks.iter().enumerate();
+            lines.children(blocks.map(|(idx, block)| self.block(idx, block, activity.expanded.contains(&idx))))
+        })
+    }
+
+    fn transcript_toolbar(self, activity: &Activity, state: &LaneTailState) -> Div {
+        let modes = [(false, "Activity"), (true, "Raw")].map(|(raw, label)| {
+            self.chip(label, label, activity.raw == raw, move |app, _| {
+                app.activity.raw = raw;
+                if app.activity.following {
+                    app.activity.scroll.scroll_to_bottom();
+                }
+            })
+        });
+        let counts = [140, 300, 500].map(|count| {
+            let active = count == activity.lines;
+            let chip = self.chip(format!("lines-{count}"), count.to_string(), active, move |app, _| {
+                if matches!(&app.ui.sheet, Some(ActiveSheet::LaneTail(lane)) if !lane.loading) {
+                    app.activity.lines = count;
+                    app.activity.following = true;
+                    app.activity.expanded.clear();
+                    app.refresh_tail(false);
+                }
+            });
+            chip.aria_label(format!("{count} lines"))
+        });
+        let follow_label = if activity.following {
+            "Following"
+        } else {
+            "Jump to latest"
+        };
+        let follow = self.btn("follow", follow_label, Tone::Accent, |app, _| {
+            app.activity.following ^= true;
+            if app.activity.following {
+                app.activity.scroll.scroll_to_bottom();
+                app.refresh_tail(false);
+            }
+        });
+        wrap_row(5.)
+            .w_full()
+            .children(modes)
+            .child(div().flex_1())
+            .children(counts)
+            .child(follow)
+            .children(state.tail.as_ref().map(|tail| self.copy("copy-log", tail)))
+    }
+
+    pub(super) fn copy(self, id: impl Into<SharedString>, text: &str) -> Stateful<Div> {
+        self.copy_as(id, "Copy", Tone::Accent, text, "Copied".to_owned())
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .child(self.icon(Icon::Copy, Tone::Accent, 13.))
+    }
+
+    pub(super) fn copy_as(
+        self,
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        tone: Tone,
+        text: &str,
+        notice: String,
+    ) -> Stateful<Div> {
+        let text = text.to_owned();
+        self.btn(id, label, tone, move |app, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            app.ui.show_toast(notice.clone(), Tone::Ok);
+        })
+    }
+
+    fn command_label(self, block: &Block) -> (Div, bool, bool) {
+        let (cmd, long) = block.command();
+        let prompt = block.kind == "prompt";
+        let can_fold = (prompt || long) && block.status != "failed";
+        let (icon, text) = if prompt {
+            (Icon::Events, format!("Original request · {} lines", block.lines.len()))
+        } else {
+            (Icon::Codex, cmd)
+        };
+        let tone = match block.status.as_str() {
+            "failed" => Tone::Bad,
+            "completed" => Tone::Ok,
+            _ => Tone::Muted,
+        };
+        let text = self.fg(text, 12.).flex_1().when(!prompt, |r| r.font_family("Menlo"));
+        let label = row(6.)
+            .w_full()
+            .child(self.icon(icon, Tone::Muted, 15.))
+            .child(text)
+            .child(self.toned(block.status.clone(), 12., tone));
+        (label, can_fold, long)
+    }
+
+    pub(super) fn rich_text(self, id: impl Into<SharedString>, text: &str) -> Stateful<Div> {
+        let blocks = transcript::parse(text, false);
+        let blocks = blocks.iter().enumerate();
+        col(fleet::INLINE_SPACE)
+            .children(blocks.map(|(idx, block)| self.block(idx, block, true)))
+            .id(id.into())
+    }
+
+    fn block(self, idx: usize, block: &Block, expanded: bool) -> Div {
+        let depth = f32::from(block.indent) * 14. + f32::from(block.quoted.saturating_sub(1)) * 9.;
+        let content = row(7.)
+            .items_start()
+            .fill()
             .id(("md", idx))
             .when(block.quoted > 0, |r| {
-                r.border_l_2().border_color(hsla(p.edge)).pl(px(9.))
+                r.border_l_2().border_color(hsla(self.p.edge)).pl(px(9.))
             })
-            .when(!block.marker.is_empty(), |r| {
-                r.child(muted(block.marker.clone(), 13., p))
-            })
-            .child(body),
-    )
-}
+            .children((!block.marker.is_empty()).then(|| self.muted(block.marker.clone(), 13.)))
+            .child(self.block_body(idx, block, expanded).fill());
+        row(7.)
+            .w_full()
+            .items_start()
+            .flex_shrink_0()
+            .pl(px(depth))
+            .child(content)
+    }
 
-fn block_body(idx: usize, block: &Block, expanded: bool, p: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let mut section = col(4.).w_full();
-    if block.kind == "rule" {
-        return section.h(px(1.)).my(px(6.)).bg(hsla(p.edge));
-    }
-    if block.kind == "table" {
-        return table(block, p);
-    }
-    let source = matches!(block.kind, "code" | "diff");
-    if source {
-        section = section.bg(hsla(p.card)).rounded(px(9.)).p(px(10.)).child(
-            between(6.).child(muted(block.label.clone(), 12., p)).child(copy(
-                format!("copy-{idx}"),
-                block.text(),
-                p,
-                cx,
-            )),
-        );
-    }
-    if block.kind == "prompt" || block.kind == "tool" {
-        let (label, can_fold, long) = command_label(block, p);
-        if can_fold {
-            section = section.child(
-                label
-                    .id(SharedString::from(format!("block-{idx}")))
-                    .cursor_pointer()
-                    .child(muted(if expanded { "Hide" } else { "Show" }, 12., p))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.activity.following = false;
-                        if !this.activity.expanded.remove(&idx) {
-                            this.activity.expanded.insert(idx);
-                        }
-                        cx.notify();
-                    })),
-            );
-            if !expanded {
-                return section;
+    fn block_body(self, idx: usize, block: &Block, expanded: bool) -> Div {
+        let mut section = col(4.);
+        let source = matches!(block.kind, "code" | "diff");
+        match block.kind {
+            "rule" => return section.h(px(1.)).my(px(6.)).bg(hsla(self.p.edge)),
+            "table" => return self.table(block),
+            "code" | "diff" => {
+                let header = between(6.)
+                    .child(self.muted(block.label.clone(), 12.))
+                    .child(self.copy(format!("copy-{idx}"), &block.text()));
+                section = section.bg(hsla(self.p.card)).rounded(px(9.)).p(px(10.)).child(header);
             }
+            "prompt" | "tool" => {
+                let (label, can_fold, long) = self.command_label(block);
+                let folded = if can_fold { !expanded } else { !long };
+                if can_fold {
+                    let fold = label
+                        .id(format!("block-{idx}"))
+                        .cursor_pointer()
+                        .child(self.muted(if expanded { "Hide" } else { "Show" }, 12.))
+                        .on_click(self.on(move |app, _| {
+                            app.activity.following = false;
+                            if !app.activity.expanded.remove(&idx) {
+                                app.activity.expanded.insert(idx);
+                            }
+                        }));
+                    section = section.child(fold);
+                } else {
+                    section = section.child(label);
+                }
+                if folded {
+                    return section;
+                }
+            }
+            _ => {}
+        }
+        if block.kind == "heading" {
+            let size = match block.label.as_str() {
+                "h1" => 18.,
+                "h2" => 16.,
+                _ => 14.,
+            };
+            section = section.font_weight(FontWeight::SEMIBOLD).text_size(px(size)).mt(px(6.));
+        } else if source || block.kind == "tool" {
+            section = section.font_family("Menlo").text_size(px(12.));
         } else {
-            section = section.child(label);
-            if !long {
-                return section;
-            }
+            section = section.text_size(px(13.));
         }
+        let lines = block.lines.iter().enumerate();
+        section.children(lines.map(|(n, line)| styled_line(n, line, block.kind, self.p)))
     }
-    if block.kind == "heading" {
-        let size = match block.label.as_str() {
-            "h1" => 18.,
-            "h2" => 16.,
-            _ => 14.,
-        };
-        section = section.font_weight(FontWeight::SEMIBOLD).text_size(px(size)).mt(px(6.));
-    } else if source || block.kind == "tool" {
-        section = section.font_family("Menlo").text_size(px(12.));
-    } else {
-        section = section.text_size(px(13.));
-    }
-    for (n, line) in block.lines.iter().enumerate() {
-        section = section.child(styled_line(n, line, block.kind, p));
-    }
-    section
-}
 
-fn table(block: &Block, p: &Palette) -> Div {
-    let count = block.columns.len().max(1);
-    let widths = (0..count)
-        .map(|i| {
-            let longest = block
-                .lines
-                .iter()
-                .skip(i)
-                .step_by(count)
-                .map(|cell| cell.text().chars().count())
-                .max()
-                .unwrap_or_default();
+    fn table(self, block: &Block) -> Div {
+        let count = block.columns.len().max(1);
+        let width = |i| {
+            let cells = block.lines.iter().skip(i).step_by(count);
+            let longest = cells.map(|cell| cell.text().chars().count()).max().unwrap_or_default();
             px(f32::from(u16::try_from(longest.clamp(7, 32)).unwrap_or(20)) * 7. + 16.)
-        })
-        .collect::<Vec<_>>();
-    let mut table = div()
-        .flex()
-        .flex_col()
-        .flex_shrink_0()
-        .text_size(px(12.))
-        .border_1()
-        .border_color(hsla(p.edge));
-    for (n, cells) in block.lines.chunks(count).enumerate() {
-        let mut tr = row(0.).items_start().when(n.is_multiple_of(2), |r| r.bg(hsla(p.card)));
-        for (i, ((line, width), align)) in cells.iter().zip(&widths).zip(&block.columns).enumerate() {
-            let cell = styled_line(n * count + i, line, block.kind, p)
-                .w(*width)
-                .flex_shrink_0()
-                .p(px(6.))
-                .when(line.kind == "th", |c| c.font_weight(FontWeight::SEMIBOLD))
-                .when(*align == "right", gpui::Styled::text_right)
-                .when(*align == "center", gpui::Styled::text_center);
-            tr = tr.child(cell);
-        }
-        table = table.child(tr);
+        };
+        let columns = (0..count).map(width).zip(&block.columns).collect::<Vec<_>>();
+        let rows = block.lines.chunks(count).enumerate().map(|(n, cells)| {
+            let cells = cells
+                .iter()
+                .zip(&columns)
+                .enumerate()
+                .map(|(i, (line, (width, align)))| {
+                    styled_line(n * count + i, line, block.kind, self.p)
+                        .w(*width)
+                        .flex_shrink_0()
+                        .p(px(6.))
+                        .when(line.kind == "th", |c| c.font_weight(FontWeight::SEMIBOLD))
+                        .when(**align == "right", gpui::Styled::text_right)
+                        .when(**align == "center", gpui::Styled::text_center)
+                });
+            row(0.)
+                .items_start()
+                .when(n.is_multiple_of(2), |r| r.bg(hsla(self.p.card)))
+                .children(cells)
+        });
+        let table = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .text_size(px(12.))
+            .border_1()
+            .border_color(hsla(self.p.edge))
+            .children(rows);
+        div()
+            .w_full()
+            .child(div().w_full().id("table").overflow_x_scroll().child(table))
     }
-    div()
-        .w_full()
-        .child(div().w_full().id("table").overflow_x_scroll().child(table))
+
+    pub(super) fn diff(self, diff: &LoadedDiff, repo: &str, number: u64) -> Div {
+        let summary = diff.patch.summary;
+        let notice = summary.notice().map(|text| self.toned(text, 12., Tone::Warn));
+        let full = notice.as_ref().and_then(|_| self.s.full_diff_url(repo, number));
+        let full = full.map(|url| {
+            self.btn("full-diff", "Open full diff", Tone::Accent, move |_, cx| {
+                cx.open_url(&url);
+            })
+        });
+        let heading = wrap_row(8.)
+            .fill()
+            .child(self.muted(summary.totals(), 12.))
+            .children(notice)
+            .children(full);
+        let lines = diff.patch.block.lines.iter();
+        col(2.)
+            .bg(hsla(self.p.card))
+            .rounded(px(8.))
+            .p(px(10.))
+            .text_size(px(12.))
+            .child(between(8.).child(heading).child(self.copy("copy-diff", &diff.raw)))
+            .children(lines.map(|line| styled_line(0, line, "diff", self.p).font_family("Menlo")))
+    }
 }
 
 fn highlight(s: &Span, p: &Palette, base: Hsla) -> HighlightStyle {
@@ -494,8 +474,7 @@ struct Paragraph {
 }
 
 impl Paragraph {
-    fn words(&mut self, base: &TextStyle) -> StyledText {
-        let text = std::mem::take(&mut self.text);
+    fn runs(&mut self, base: &TextStyle) -> Vec<TextRun> {
         let mut runs: Vec<_> = self
             .highlights
             .drain(..)
@@ -508,9 +487,14 @@ impl Paragraph {
             })
             .collect();
         if runs.is_empty() {
-            runs.push(base.to_run(text.len()));
+            runs.push(base.to_run(self.text.len()));
         }
-        StyledText::new(text).with_runs(runs)
+        runs
+    }
+
+    fn words(&mut self, base: &TextStyle) -> StyledText {
+        let runs = self.runs(base);
+        StyledText::new(std::mem::take(&mut self.text)).with_runs(runs)
     }
 }
 
@@ -543,34 +527,10 @@ fn ink(key: &str, p: &Palette, base: Hsla) -> Hsla {
     }
 }
 
-pub(super) fn diff(raw: &str, p: &Palette, cx: &Context<DroverApp>) -> Div {
-    let stats = drover_client::presentation::board::diff_stats(raw);
-    let mut changes = col(2.)
-        .bg(hsla(p.card))
-        .rounded(px(8.))
-        .p(px(10.))
-        .text_size(px(12.))
-        .child(
-            between(8.)
-                .child(muted(
-                    format!("{} files · +{} −{}", stats.files, stats.additions, stats.deletions),
-                    12.,
-                    p,
-                ))
-                .child(copy("copy-diff".into(), raw.to_owned(), p, cx)),
-        );
-    let lines = transcript::diff(raw).lines;
-    for line in lines.iter().take(500) {
-        changes = changes.child(styled_line(0, line, "diff", p).font_family("Menlo"));
-    }
-    changes.when(lines.len() > 500, |r| {
-        r.child(muted("First 500 lines shown. Copy includes the full diff.", 12., p))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn text_of(raw: &str, lane: bool) -> Vec<String> {
         let palette = crate::model::theme::SchemeId::CleanLight.palette();
@@ -585,6 +545,30 @@ mod tests {
                 text
             })
             .collect()
+    }
+
+    #[test]
+    fn long_diff_lines_wrap_inside_the_smallest_window() {
+        let shaper = gpui::WindowTextSystem::new(Arc::new(gpui::TextSystem::new(Arc::new(gpui::NoopTextSystem))));
+        let palette = crate::model::theme::SchemeId::CleanLight.palette();
+        let base = TextStyle::default();
+        assert_eq!(base.white_space, gpui::WhiteSpace::Normal);
+        let width = crate::ui::MIN_WINDOW.width - px(120.);
+        let long = format!(
+            "diff --git a/x.rs b/x.rs\n+let x = \"{}\"; {}",
+            "x".repeat(400),
+            "word ".repeat(80)
+        );
+        for line in transcript::patch(&long).block.lines {
+            let mut paragraph = paragraph(0, &line, &palette, hsla(palette.fg));
+            let runs = paragraph.runs(&base);
+            let text: SharedString = paragraph.text.clone().into();
+            let rows = shaper
+                .shape_text(text.clone(), px(12.), &runs, Some(width), None)
+                .unwrap();
+            assert_eq!(rows.first().unwrap().wrap_boundaries.is_empty(), !text.starts_with('+'));
+            assert!(rows.iter().all(|row| row.size(px(18.)).width <= width), "{text}");
+        }
     }
 
     #[test]

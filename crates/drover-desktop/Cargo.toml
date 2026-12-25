@@ -14,10 +14,11 @@ path = "src/main.rs"
 [features]
 # Native macOS GPUI shell; enabled by default, disabled for headless model verification (e.g. Kani).
 default = ["gui"]
-gui = ["dep:gpui", "dep:gpui_platform_macos"]
+gui = ["dep:gpui", "dep:gpui_platform_macos", "dep:objc2", "dep:tray-icon"]
 
 [dependencies]
 drover-client.workspace = true
+drover-presentation.workspace = true
 drover-desktop-assets.workspace = true
 drover-updater.workspace = true
 serde.workspace = true
@@ -27,6 +28,8 @@ tokio = { workspace = true, features = ["rt-multi-thread", "net", "time"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui = { workspace = true, optional = true }
 gpui_platform_macos = { workspace = true, optional = true }
+objc2 = { workspace = true, optional = true }
+tray-icon = { workspace = true, optional = true }
 
 [dev-dependencies]
 axum.workspace = true

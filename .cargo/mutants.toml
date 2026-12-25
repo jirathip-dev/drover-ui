@@ -3,7 +3,6 @@ test_tool = "nextest"
 # Stop at the first failure without waiting for slower watch tests, so a caught mutant never reports as a timeout.
 additional_cargo_test_args = ["--max-fail=1:immediate"]
 # Kani-only code (cfg(kani)) never builds under cargo test, so every mutant in it would survive.
-# exclude_re misses struct-field deletions, so proofs with struct literals live in *_kani.rs files.
+# Every proof lives in a *_kani.rs file, so one glob covers them and a [law] gate can hold the proof without the code.
 # The uniffi-bindgen binary only forwards to UniFFI's CLI and is built with the bindgen feature, never under tests.
 exclude_globs = ["crates/**/*_kani.rs", "crates/drover-ffi/src/bin/**"]
-exclude_re = ["kani_proofs::", "any_client_error"]

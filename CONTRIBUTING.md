@@ -33,7 +33,8 @@ Use Node 22 or newer. For interaction and screenshot checks see [Client parity](
 
 ## Rules of the code
 
-- Keep the client in `crates/drover-client` and browser views in `crates/drover-web`. Generate the bindings.
+- Keep wire models and reducers in `crates/drover-protocol`, view rules in `crates/drover-presentation`, transport in
+  `crates/drover-client` and browser views in `crates/drover-web`. Generate the bindings.
 - Render server data as text nodes. Avoid evaluation, HTML injection and inline script handlers.
 - Change palette, spacing and motion values in `design/ui.json` and verify the platform outputs.
 - Keep the companion dashboard separate. Keep appearance choices to System, Light and Dark.

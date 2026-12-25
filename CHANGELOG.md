@@ -6,6 +6,37 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Group pull requests that share one check on Queue, on Web, desktop and Apple. They sit under one heading, for example
+  `Bundle of 3 · checking on Boat · 12m`, and issue detail lists the others. A reviewed pull request that has to be
+  checked alone says why on its row, with the full reason in issue detail. Both stay hidden until the server sends
+  them (#140).
+- Show the machine beside running work on Queue and Lanes, and `Runs on` in issue detail, on Web, desktop and Apple.
+  Fleet status counts check slots for each machine, for example `checks Mini 2/3`. The repo picker and issue detail show
+  which service hosts a repo. Machine labels and check counts stay hidden until the server sends them (#139).
+- Show only active repos by default on every client. Active means not paused, or paused with a live lane. The repo
+  picker offers Active repos, All repos or one repo for Queue, Lanes and Events, and a line says how many paused repos
+  are hidden. Asks still cover every repo, and fleet actions say All repos when that is what they run on (#130).
+- Load older events that match the Events filter on Web, desktop and Apple. Merges now asks the server for merges, and
+  the other groups and search read further back until about a screenful matches. Older events load by themselves when a
+  filter shows too few or you near the end of the list. A load that stops early says how far back it looked (#129).
+- Offer the newest published desktop build in `Drover.app`'s updater. It could pick an older one because GitHub does not
+  list same-day releases in publish order (#123).
+- Give `Drover.app` a dark Dock and Finder icon that follows the system appearance on macOS 26 and later. Older macOS
+  versions keep the light icon (#122).
+- Show plain error text on Apple instead of the raw Swift `FfiError` value, and "Offline — unable to reach server" when
+  the device has no network. Apple and desktop now retry a read once when its connection drops mid-reply (#121).
+- Show a pull request diff's full totals on every client. Web, desktop and Apple now draw the first 800 lines, say how
+  much is shown beside the totals and link to the full diff. Copy still takes all of it (#116).
+- Toasts now dismiss themselves on every client: 4 seconds for confirmations, 7 for warnings and errors. A newer toast
+  always gets its full time. A live refresh clears an earlier refresh or connection error. The web board has a dismiss
+  button, and on Apple the button is larger and swiping up works too (#120).
+- Add `v0.x.y` milestone releases beside `build-<sha7>`, with this changelog's section as the notes. The newest one is
+  marked Latest. `Drover.app` keeps updating itself from `build-<sha7>` releases and ignores `v*` ones.
+- Add iOS push alerts while the app is closed, Home and Lock Screen widgets, and a Live Activity you can pin from the
+  board. Settings shows alerts as on only after iOS, Apple and the server have all accepted the device (#113).
+- Add a macOS menu bar item to `Drover.app` with a badge for offline, health alerts and open asks. Its popover shows
+  fleet counts, quota left, open asks and active lanes, and can launch Drover at login or hide the Dock icon.
+  Closing the main window now keeps Drover running in the menu bar. Quit from the popover or the Dock.
 - Connect dependencies alongside the displayed Queue rows. Simplify filters, bring Jobs into
   Queue and put capacity details under Live. Use matching phase cues across Web, GPUI and iOS.
 - Surface requests, blockers and checks before the formatted issue description. Render nested

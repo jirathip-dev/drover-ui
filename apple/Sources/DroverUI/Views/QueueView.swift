@@ -16,6 +16,7 @@ internal struct QueueView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 filterRow.padding(.horizontal, Metrics.sheet)
+                HiddenRepos(model: model).padding(.horizontal, Metrics.sheet)
                 queueSection.padding(.horizontal, Metrics.sheet)
                 if !queuedOnly {
                     QueuePulls(model: model).padding(.horizontal, Metrics.sheet)
@@ -85,7 +86,7 @@ internal struct QueueView: View {
             if let name = model.selectedRepo, let repo = model.repoStatus(named: name) {
                 Button(repo.paused ? "Resume \(name)" : "Pause \(name)") { Task { await model.toggleRepoPause(repo) } }
             }
-            Button("Drive now", systemImage: "play") { Task { await model.drive(repo: model.selectedRepo) } }
+            Button("Drive now · \(model.actionScope)", systemImage: "play") { Task { await model.drive(repo: model.selectedRepo) } }
         } label: {
             Image(systemName: "slider.horizontal.3")
                 .frame(width: 44, height: 44)
@@ -103,12 +104,14 @@ internal struct QueueView: View {
             return !queuedOnly || !(model.presentation(for: entry)?.inProgress ?? (entry.stage != .queued))
         }
         if items.isEmpty {
-            EmptyStateCard(
-                icon: "checkmark.circle",
-                title: "Queue is clear",
-                subtitle: model.selectedRepo.map { "No queued issues in \($0). Open View → Backlog to enqueue work." }
-                    ?? "No active queued issues. Open View → Backlog or tap + to add work."
-            )
+            if model.repoView.notice()?.noneActive != true {
+                EmptyStateCard(
+                    icon: "checkmark.circle",
+                    title: "Queue is clear",
+                    subtitle: model.selectedRepo.map { "No queued issues in \($0). Open View → Backlog to enqueue work." }
+                        ?? "No active queued issues. Open View → Backlog or tap + to add work."
+                )
+            }
         } else if model.preferences.groupByRepo && model.selectedRepo == nil {
             let grouped = Dictionary(grouping: items, by: \.repo)
             let repoNames = grouped.keys.sorted()
@@ -199,6 +202,27 @@ internal struct QueueView: View {
     }
 }
 
+/// The other pull requests that share this issue's check, or the full reason it is checked alone.
+struct BundleDetail: View {
+    @Environment(\.look) private var look
+    let model: BoardModel
+    let entry: FfiQueueEntry
+
+    var body: some View {
+        let ui = model.presentation(for: entry)
+        if let bundle = model.snapshot.presentation?.bundles.first(where: { $0.key == ui?.bundle }) {
+            VStack(alignment: .leading, spacing: 5) {
+                BundleHeading(model: model, bundle: bundle, shown: bundle.size)
+                ForEach(ui?.companions ?? [], id: \.self) { Text(verbatim: $0) }
+            }.font(.footnote).fixedSize(horizontal: false, vertical: true)
+        }
+        if let reason = ui?.aloneReason {
+            Text(verbatim: reason).font(.footnote).foregroundStyle(look.palette.mute)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct QueueReasons: View {
     @Environment(\.look) private var look
     let model: BoardModel
@@ -231,12 +255,28 @@ struct QueueReasons: View {
 
 struct QueueRowCard: View {
     @Environment(\.look) private var look
+    @Environment(\.dynamicTypeSize) private var typeSize
     let entry: FfiQueueEntry
     let model: BoardModel
     @State private var removing = false
 
+    @ViewBuilder private func facts(_ status: FfiQueueStatus?, color: Color) -> some View {
+        let label = status?.label ?? entry.stage.label.capitalized
+        if !label.isEmpty { Text(label).foregroundStyle(color).fontWeight(.medium) }
+        if let pr = entry.prNumber {
+            Label("PR #\(pr)", systemImage: FfiIcon.pull.symbol).foregroundStyle(look.palette.link)
+        }
+        if let machine = status?.machine {
+            PlaceBadge(machine).foregroundStyle(look.palette.mute)
+        }
+        if let reason = status?.reason {
+            Text(verbatim: reason).foregroundStyle(status?.reasonTone.color(look.palette) ?? look.palette.mute)
+                .layoutPriority(-1)
+        }
+    }
+
     private func age(_ ui: FfiQueueRow?) -> String {
-        if ui?.checksRunning == true, let since = ui?.status.started, model.fresh(at: .now) {
+        if ui?.checksRunning == true, let since = ui?.rowStatus.started, model.fresh(at: .now) {
             return "Running · " + Formatting.relativeAge(from: since, now: model.referenceNow)
         }
         return Formatting.relativeAge(from: entry.updatedAt, now: model.referenceNow)
@@ -244,7 +284,7 @@ struct QueueRowCard: View {
 
     var body: some View {
         let ui = model.presentation(for: entry)
-        let status = ui?.status
+        let status = ui?.rowStatus
         let color = status?.phase.tone.color(look.palette) ?? entry.stage.tone.color(in: look.palette)
         let title = entry.title ?? model.snapshot.issues.first { $0.repo == entry.repo && $0.number == entry.issue }?.title ?? ""
         return Button { model.selectedQueueItem = entry } label: {
@@ -257,17 +297,14 @@ struct QueueRowCard: View {
                     .foregroundStyle(color).padding(.top, 2)
                 VStack(alignment: .leading, spacing: 4) {
                     RowTitle(title: title, state: "", tone: color, age: age(ui), reference: entry.id)
-                    HStack(spacing: 7) {
-                        Text(status?.label ?? entry.stage.label.capitalized).foregroundStyle(color).fontWeight(.medium)
-                        if let pr = entry.prNumber {
-                            Label("PR #\(pr)", systemImage: FfiIcon.pull.symbol).foregroundStyle(look.palette.link)
-                        }
-                        if let reason = status?.reason {
-                            Text(verbatim: reason).foregroundStyle(status?.reasonTone.color(look.palette) ?? look.palette.mute)
-                                .layoutPriority(-1)
-                        }
+                    if typeSize.isAccessibilitySize {
+                        FieldLine { facts(status, color: color) }.font(.footnote)
+                    } else {
+                        HStack(spacing: 7) { facts(status, color: color) }.font(.footnote).lineLimit(1)
                     }
-                    .font(.footnote).lineLimit(1)
+                    if let note = ui?.aloneNote {
+                        Text(verbatim: note).font(.footnote).foregroundStyle(look.palette.mute)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

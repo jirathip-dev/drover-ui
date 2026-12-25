@@ -326,69 +326,6 @@ public struct ParsedEventData: Sendable, Equatable {
     }
 }
 
-/// Parsed unified diff lines and summary statistics for inline PR diff viewing.
-public struct ParsedDiff: Sendable, Equatable {
-    public enum Kind: Sendable, Equatable {
-        case file, meta, hunk, added, removed, context
-    }
-
-    public struct Line: Sendable, Identifiable, Equatable {
-        public let id: Int
-        public let kind: Kind
-        public let text: String
-    }
-
-    public let lines: [Line]
-    public let additions: Int
-    public let deletions: Int
-    public let filesChanged: Int
-    public let truncated: Bool
-
-    public static func parse(_ diff: String, maxLines: Int = 800) -> ParsedDiff {
-        var result: [Line] = []
-        var additions = 0
-        var deletions = 0
-        var files = 0
-        var inHunk = false
-        let rawLines = diff.split(separator: "\n", omittingEmptySubsequences: false)
-        let truncated = rawLines.count > maxLines
-        for (idx, sub) in rawLines.prefix(maxLines).enumerated() {
-            let line = String(sub)
-            let kind: Kind
-            if line.hasPrefix("diff --git ") {
-                kind = .file
-                files += 1
-                inHunk = false
-            } else if line.hasPrefix("@@") {
-                kind = .hunk
-                inHunk = true
-            } else if !inHunk,
-                line.hasPrefix("+++ ") || line.hasPrefix("--- ") || line.hasPrefix("index ")
-                    || line.hasPrefix("old mode ") || line.hasPrefix("new mode ")
-                    || line.hasPrefix("new file mode ") || line.hasPrefix("deleted file mode ")
-                    || line.hasPrefix("rename from ") || line.hasPrefix("rename to ")
-                    || line.hasPrefix("similarity index ") || line.hasPrefix("Binary files ")
-            {
-                kind = .meta
-            } else if inHunk, line.hasPrefix("\\ ") {
-                kind = .meta
-            } else if line.hasPrefix("+") {
-                kind = .added
-                additions += 1
-            } else if line.hasPrefix("-") {
-                kind = .removed
-                deletions += 1
-            } else {
-                kind = .context
-            }
-            result.append(Line(id: idx, kind: kind, text: line))
-        }
-        return ParsedDiff(
-            lines: result, additions: additions, deletions: deletions, filesChanged: files, truncated: truncated
-        )
-    }
-}
-
 /// Splits an owner ask question into lead summary, numbered open questions, and optional collapsible spec.
 public struct ParsedAsk: Sendable, Equatable {
     public let lead: String

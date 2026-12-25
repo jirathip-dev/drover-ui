@@ -1,775 +1,430 @@
-use super::super::activity::{copy, rich_text};
-use drover_client::{
-    QueueEntry,
-    icons::Icon,
-    presentation::{board::VerdictEntry, fleet, work},
-};
+use drover_client::{HostIssue, IssueStage, QueueAddRequest, QueueEntry, icons::Icon};
+use drover_presentation::board::VerdictEntry;
+use drover_presentation::{fleet, machines, work};
 use gpui::prelude::*;
-use gpui::{Context, Div, div, px};
+use gpui::{Div, FontWeight, Stateful, div, px};
 
-use crate::model::controller::{ActiveSheet, BacklogSheetState, IssueSheetState, NewIssueState};
-use crate::model::fmt::board::{StepState, filter_backlog_issues, issue_verdicts, workflow_steps};
-use crate::model::fmt::{Tone, fmt_age, now_unix_secs};
-use crate::model::theme::Palette;
-
-use super::super::DroverApp;
-use super::super::input::{FieldState, InputTarget, text_field_box, text_field_box_with_state};
-use super::super::style::{
-    between, bracket_btn, btn, card, chip, col, empty_line, fg, fg_bold, glyph, headline, hsla, list_row, muted, pill,
-    row, section_heading, tone_hsla, toned, wrap_row,
+use crate::model::backend::DesktopBackend;
+use crate::model::controller::{
+    ActiveSheet, BacklogSheetState, InputTarget, IssueDiff, IssueSheetState, NewIssueState,
 };
+use crate::model::fmt::board::{StepState, filter_backlog_issues, issue_verdicts, workflow_steps};
+use crate::model::fmt::{Tone, fmt_age, queue_key};
 
-pub(crate) fn render_issue_sheet(
-    app: &DroverApp,
-    sheet: &IssueSheetState,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> Div {
-    let q = app.ui.find_queue_entry(&sheet.repo, sheet.number);
-    let snap = &app.ui.board.snapshot;
-    let events = snap.events.iter().chain(&sheet.extra_events);
-    let verdicts = issue_verdicts(q, events.clone(), &sheet.repo, sheet.number);
-    let failed = verdicts.first().filter(|v| v.tone == Tone::Bad);
-    let history = verdicts.iter().skip(usize::from(failed.is_some()));
-    let mut content = col(12.)
-        .child(render_issue_meta(sheet, q, now_unix_secs(), palette))
-        .when_some(q, |c, entry| attention(c, app, entry, palette, cx))
-        .when_some(failed, |c, v| c.child(render_verdict("latest", v, palette, cx)))
-        .when(!sheet.body.trim().is_empty(), |c| {
-            c.child(section_heading("Description", Tone::Muted, palette))
-                .child(rich_text("description", &sheet.body, palette, cx))
-        })
-        .child(disclosure("Queue actions", sheet, palette, cx))
-        .when(sheet.sections.contains("Queue actions"), |c| {
-            c.child(render_issue_actions(app, sheet, q, palette, cx))
-        })
-        .child(disclosure("Technical details", sheet, palette, cx));
-    if sheet.sections.contains("Technical details") {
-        let checks = work::checks(q, events, &sheet.repo, sheet.number);
-        content = content.child(technical(sheet, q, checks, palette, cx));
-    }
-    if history.len() > 0 {
-        content = content.child(disclosure("Review history", sheet, palette, cx));
-        if sheet.sections.contains("Review history") {
-            for (idx, v) in history.enumerate() {
-                content = content.child(render_verdict(&idx.to_string(), v, palette, cx));
-            }
-        }
-    }
-    content.when_some(sheet.extra_events_error.as_ref(), |c, err| {
-        c.child(toned(
-            format!("Could not refresh issue history · {err}"),
-            12.,
-            Tone::Warn,
-            palette,
-        ))
-    })
-}
+use super::super::style::{Ui, between, chevron, col, hsla, row, wrap_row};
 
-fn disclosure(
-    label: &'static str,
-    sheet: &IssueSheetState,
-    p: &Palette,
-    cx: &Context<DroverApp>,
-) -> gpui::Stateful<Div> {
-    let arrow = if sheet.sections.contains(label) { "▾" } else { "▸" };
-    fg_bold(format!("{arrow}  {label}"), 13., p)
-        .id(label)
-        .py(px(7.))
-        .border_t_1()
-        .border_color(hsla(p.line))
-        .cursor_pointer()
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if let Some(ActiveSheet::Issue(view)) = &mut this.ui.sheet {
-                if !view.sections.remove(label) {
-                    view.sections.insert(label);
-                }
-                this.ui.clear_input();
-                cx.notify();
-            }
-        }))
-}
-
-fn attention(content: Div, app: &DroverApp, q: &QueueEntry, p: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let snap = &app.ui.board.snapshot;
-    let fresh = app.fresh();
-    let running = fleet::active_check(snap, q, fresh);
-    let status = work::queue_status(snap, q, running, fresh);
-    let mut content = super::super::queue::conditions(content, app, q, p);
-    if running && status.moving {
-        let age = status
-            .started
-            .map_or_default(|ts| format!(" · {}", fmt_age(ts, now_unix_secs())));
-        content = content.child(toned(format!("Checks running{age}"), 13., Tone::Cyan, p));
-    }
-    for ask in snap
-        .asks
-        .iter()
-        .filter(|a| a.is_open() && a.repo == q.repo && a.issue == Some(q.issue))
-    {
-        content = content
-            .child(rich_text(format!("ask-{}", ask.id), &ask.question, p, cx))
-            .child(
-                btn(format!("respond-{}", ask.id), "Needs you →", p, Some(Tone::Warn)).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.ui.open_sheet(ActiveSheet::Requests);
-                        cx.notify();
-                    },
-                )),
-            );
-    }
-    content
-}
-
-fn technical(
-    sheet: &IssueSheetState,
-    q: Option<&QueueEntry>,
-    checks: Option<work::Checks>,
-    p: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> Div {
-    let mut body = col(8.).when(!sheet.labels.is_empty(), |r| {
-        r.child(muted(sheet.labels.join(" · "), 12., p))
-    });
-    if let Some(entry) = q {
-        body = body
-            .child(render_workflow_bar(entry, p))
-            .child(muted(
-                format!(
-                    "Round {}  {}",
-                    entry.round,
-                    entry.head_sha.as_deref().unwrap_or_default()
-                ),
-                12.,
-                p,
-            ))
-            .when_some(entry.lane.clone(), |r, name| r.child(muted(name, 12., p)));
-        if let Some(v) = &entry.workflow.verify {
-            body = body.child(if v.pass {
-                toned("Verify · Passed", 12., Tone::Ok, p)
-            } else {
-                toned("Verify · Failed", 12., Tone::Bad, p)
-            });
-        }
-        if let Some(conf) = &entry.workflow.update_conflict {
-            body = body.child(toned(
-                format!("Update conflict · {}", conf.files.join(", ")),
-                12.,
-                Tone::Bad,
-                p,
-            ));
-        }
-        for (key, note) in &entry.workflow.notes {
-            body = body
-                .child(fg_bold(key.clone(), 13., p))
-                .child(rich_text(format!("note-{key}"), note, p, cx));
-        }
-    }
-    if let Some(report) = checks {
-        body = body.child(check_results(sheet, report, p, cx));
-    }
-    body.when_some(q.and_then(|entry| entry.pr_number), |r, n| {
-        r.child(render_issue_diff(sheet, n, p, cx))
-    })
-}
-
-fn check_results(sheet: &IssueSheetState, report: work::Checks, p: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let mut body = col(8.);
-    body = body
-        .child(toned(report.heading, 13., report.tone, p))
-        .child(muted(report.summary, 12., p));
-    for gate in report.gates {
-        body = body.child(between(8.).child(fg(gate.name, 12., p)).child(toned(
-            format!("{} {}", gate.status, gate.time),
-            12.,
-            gate.tone,
-            p,
-        )));
-    }
-    if !report.tail.is_empty() {
-        body = body.child(disclosure("Check output", sheet, p, cx));
-        if sheet.sections.contains("Check output") {
-            body = body
-                .child(copy("copy-checks".into(), report.tail.clone(), p, cx))
-                .child(fg(report.tail, 12., p).font_family("Menlo"));
-        }
-    }
-    body
-}
-
-fn render_issue_diff(sheet: &IssueSheetState, n: u64, p: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let diff = sheet.diff.as_ref().filter(|d| d.number == n);
-    let label = if diff.is_some() { "Hide diff" } else { "View diff" };
-    let header = between(6.)
-        .child(
-            row(5.)
-                .child(super::super::style::glyph(
-                    drover_client::icons::Icon::Pull,
-                    hsla(p.link),
-                    14.,
-                ))
-                .child(toned(format!("PR #{n}"), 13., Tone::Accent, p)),
-        )
-        .child(
-            btn("issue-diff", label, p, Some(Tone::Accent)).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(id) = this.ui.current_sheet_id()
-                    && let Some(ActiveSheet::Issue(current)) = &mut this.ui.sheet
-                {
-                    if current.diff.as_ref().is_some_and(|d| d.number == n) {
-                        current.diff = None;
-                    } else {
-                        current.diff = Some(crate::model::controller::IssueDiff {
-                            number: n,
-                            response: None,
-                        });
-                        this.backend.load_issue_diff(id, current.repo.clone(), n);
-                    }
-                    cx.notify();
-                }
-            })),
-        );
-    col(6.).child(header).when_some(diff, |r, d| match d.response.as_ref() {
-        None => r.child(muted("Loading diff…", 12., p)),
-        Some(Err(message)) => r.child(toned(message.clone(), 12., Tone::Bad, p)),
-        Some(Ok(raw)) => r.child(super::super::activity::diff(raw, p, cx)),
-    })
-}
-
-fn render_issue_meta(sheet: &IssueSheetState, q: Option<&QueueEntry>, now: i64, palette: &Palette) -> Div {
-    let mut badges = wrap_row(6.0)
-        .child(pill(sheet.state.clone(), hsla(palette.accent)))
-        .when(sheet.paused, |r| r.child(pill("repo paused", hsla(palette.warn))));
-    if let Some(entry) = q {
-        badges = badges
-            .child(pill(
-                entry.stage.as_str(),
-                super::super::style::tone_hsla(palette, work::phase(entry.stage.as_str()).tone),
-            ))
-            .when_some(entry.pr_number, |r, pr| {
-                r.child(
-                    row(4.)
-                        .child(super::super::style::glyph(
-                            drover_client::icons::Icon::Pull,
-                            hsla(palette.link),
-                            14.,
-                        ))
-                        .child(pill(format!("PR #{pr}"), hsla(palette.link))),
-                )
-            });
-    }
-    if let Some(sha) = sheet.merge_sha.as_deref() {
-        let short: String = sha.chars().take(10).collect();
-        badges = badges.child(pill(format!("merged {short}"), hsla(palette.ok)));
-    }
-    if let Some(age) = sheet.merged_at.map(|ts| fmt_age(ts, now)).filter(|a| !a.is_empty()) {
-        badges = badges.child(muted(format!("{age} ago"), 11.0, palette));
-    }
-    col(6.0)
-        .child(fg_bold(sheet.title.clone(), 17.0, palette))
-        .child(badges)
-}
-
-fn render_workflow_bar(q: &QueueEntry, palette: &Palette) -> Div {
-    workflow_steps(q).into_iter().fold(wrap_row(4.0), |r, step| {
-        let color = match step.state {
-            StepState::Done => hsla(palette.ok),
-            StepState::Active => hsla(palette.accent),
-            StepState::Fail => hsla(palette.bad),
-            StepState::Todo => hsla(palette.mute),
+impl Ui<'_> {
+    pub(super) fn issue_sheet(self, sheet: &IssueSheetState) -> Div {
+        let q = self.s.find_queue_entry(&sheet.repo, sheet.number);
+        let events = self.snap().events.iter().chain(&sheet.extra_events);
+        let verdicts = issue_verdicts(q, events.clone(), &sheet.repo, sheet.number);
+        let failed = verdicts.first().filter(|v| v.tone == Tone::Bad);
+        let history = verdicts.iter().skip(usize::from(failed.is_some())).enumerate();
+        let content = col(12.).child(self.issue_meta(sheet, q));
+        let content = match q {
+            Some(entry) => self.attention(content, entry),
+            None => content,
         };
-        r.child(pill(step.id, color))
-    })
-}
-
-fn render_issue_actions(
-    app: &DroverApp,
-    sheet: &IssueSheetState,
-    q: Option<&QueueEntry>,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> Div {
-    let (repo, num) = (sheet.repo.clone(), sheet.number);
-    let actions = app.ui.issue_sheet_actions(sheet);
-    let mut r = wrap_row(6.0);
-
-    if let Some(entry) = q {
-        let busy = app.ui.has_edits() || app.ui.is_issue_action_busy(&entry.repo, entry.issue);
-        let is_first = app.ui.board.repo_queue_order(&entry.repo).first() == Some(&entry.issue);
-        if actions.can_queue_act {
-            r = append_active_queue_buttons(r, entry, is_first, sheet.blockers_open, busy, palette, cx);
-        }
-        r = append_remove_and_lane_buttons(r, entry, actions.can_remove, busy, palette, cx);
-    } else if actions.can_enqueue {
-        r = r.child(render_enqueue_button(
-            repo.clone(),
-            num,
-            app.ui.is_issue_enqueuing(&repo, num),
-            palette,
-            cx,
-        ));
-    }
-
-    let r_filt = repo.clone();
-    r = r.child(
-        btn("iss-filter-repo", format!("filter {repo}"), palette, None).on_click(cx.listener(move |this, _, _, cx| {
-            this.ui.show_repo_queue(&r_filt);
-            this.persist_prefs();
-            cx.notify();
-        })),
-    );
-    col(6.0)
-        .child(r)
-        .when(actions.can_queue_act && sheet.blockers_open, |c| {
-            c.child(render_blockers_editor(app, sheet, palette, cx))
-        })
-}
-
-fn render_enqueue_button(
-    repo: String,
-    num: u64,
-    enqueuing: bool,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> gpui::Stateful<Div> {
-    bracket_btn(
-        "iss-enq",
-        if enqueuing { "queuing…" } else { "enqueue" },
-        palette,
-        false,
-        Some(Tone::Ok),
-        enqueuing,
-    )
-    .on_click(cx.listener(move |this, _, _, cx| {
-        let allowed = !enqueuing
-            && matches!(
-                &this.ui.sheet,
-                Some(ActiveSheet::Issue(s))
-                    if s.repo == repo && s.number == num && this.ui.issue_sheet_actions(s).can_enqueue
-            );
-        if allowed && this.ui.begin_issue_enqueue(&repo, num) {
-            let actor = this.ui.effective_actor().to_owned();
-            let sheet_id = this.ui.current_sheet_id();
-            this.backend.queue_add(repo.clone(), num, actor, sheet_id);
-            cx.notify();
-        }
-    }))
-}
-
-fn append_active_queue_buttons(
-    mut r: Div,
-    entry: &QueueEntry,
-    is_first: bool,
-    blockers_open: bool,
-    busy: bool,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> Div {
-    let (repo_top, repo_park, num) = (entry.repo.clone(), entry.repo.clone(), entry.issue);
-    let parked = entry.stage == drover_client::IssueStage::Parked;
-    if !is_first {
-        r = r.child(
-            bracket_btn("iss-top", "move to top", palette, false, Some(Tone::Accent), busy).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    if !busy && this.ui.begin_issue_action(&repo_top, num) {
-                        let actor = this.ui.effective_actor().to_owned();
-                        let sheet_id = this.ui.current_sheet_id();
-                        this.backend.queue_move_top(repo_top.clone(), num, actor, sheet_id);
-                        cx.notify();
-                    }
-                },
-            )),
-        );
-    }
-    r.child(
-        bracket_btn(
-            "iss-park",
-            if parked { "unpark" } else { "park" },
-            palette,
-            false,
-            Some(Tone::Warn),
-            busy,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if !busy && this.ui.begin_issue_action(&repo_park, num) {
-                let actor = this.ui.effective_actor().to_owned();
-                let sheet_id = this.ui.current_sheet_id();
-                this.backend
-                    .queue_set_parked(repo_park.clone(), num, !parked, actor, sheet_id);
-                cx.notify();
-            }
-        })),
-    )
-    .child(render_blockers_toggle_button(blockers_open, palette, cx))
-}
-
-fn render_blockers_toggle_button(
-    blockers_open: bool,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> gpui::Stateful<Div> {
-    bracket_btn(
-        "iss-blockers",
-        "blockers",
-        palette,
-        blockers_open,
-        Some(Tone::Purple),
-        false,
-    )
-    .on_click(cx.listener(|this, _, _, cx| {
-        let allowed = matches!(
-            &this.ui.sheet,
-            Some(ActiveSheet::Issue(s)) if this.ui.issue_sheet_actions(s).can_queue_act
-        );
-        if !allowed {
-            return;
-        }
-        let opened = match &mut this.ui.sheet {
-            Some(ActiveSheet::Issue(s)) => {
-                s.blockers_open = !s.blockers_open;
-                Some(s.blockers_open)
-            }
-            _ => None,
+        let content = content.children(failed.map(|v| self.verdict("latest", v)));
+        let content = if sheet.body.trim().is_empty() {
+            content
+        } else {
+            content
+                .child(self.heading("Description", Tone::Muted))
+                .child(self.rich_text("description", &sheet.body))
         };
-        match opened {
-            Some(true) => this.ui.active_input = Some(InputTarget::IssueBlockers),
-            Some(false) if this.ui.active_input == Some(InputTarget::IssueBlockers) => this.ui.clear_input(),
-            _ => {}
-        }
-        cx.notify();
-    }))
-}
-
-fn append_remove_and_lane_buttons(
-    mut r: Div,
-    entry: &QueueEntry,
-    can_remove: bool,
-    busy: bool,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> Div {
-    if can_remove {
-        let (repo_rem, num) = (entry.repo.clone(), entry.issue);
-        r = r.child(
-            bracket_btn("iss-rem", "remove", palette, false, Some(Tone::Bad), busy).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    if !busy && this.ui.begin_issue_action(&repo_rem, num) {
-                        let sheet_id = this.ui.current_sheet_id();
-                        this.backend.queue_remove(repo_rem.clone(), num, sheet_id);
-                        cx.notify();
-                    }
-                },
-            )),
-        );
+        let content = self.issue_section(content, "Queue actions", sheet, || [self.issue_actions(sheet, q)]);
+        let content = self.issue_section(content, "Technical details", sheet, || {
+            let checks = work::checks(q, events, &sheet.repo, sheet.number);
+            [self.technical(sheet, q, checks)]
+        });
+        let content = if history.len() > 0 {
+            self.issue_section(content, "Review history", sheet, || {
+                history.map(|(idx, v)| self.verdict(&idx.to_string(), v))
+            })
+        } else {
+            content
+        };
+        content.children(
+            sheet
+                .extra_events_error
+                .as_ref()
+                .map(|err| self.toned(format!("Could not refresh issue history · {err}"), 12., Tone::Warn)),
+        )
     }
-    if let Some(lane_name) = entry.lane.as_deref() {
-        let lane_owned = lane_name.to_owned();
-        r = r.child(
-            btn("iss-lane", format!("lane: {lane_name}"), palette, Some(Tone::Cyan))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_lane_tail(lane_owned.clone(), cx))),
-        );
+
+    fn issue_section<I: IntoIterator<Item = Div>>(
+        self,
+        content: Div,
+        label: &'static str,
+        sheet: &IssueSheetState,
+        body: impl FnOnce() -> I,
+    ) -> Div {
+        let open = sheet.sections.contains(label);
+        let heading = self
+            .bold(format!("{}  {label}", chevron(open)), 13.)
+            .id(label)
+            .py(px(7.))
+            .border_t_1()
+            .border_color(hsla(self.p.line))
+            .cursor_pointer()
+            .on_click(self.on(move |app, _| {
+                if let Some(ActiveSheet::Issue(view)) = &mut app.ui.sheet {
+                    if !view.sections.remove(label) {
+                        view.sections.insert(label);
+                    }
+                    app.ui.clear_input();
+                }
+            }));
+        content.child(heading).children(open.then(body).into_iter().flatten())
     }
-    r
-}
 
-fn render_blockers_editor(
-    app: &DroverApp,
-    sheet: &IssueSheetState,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> Div {
-    let focused = app.ui.active_input == Some(InputTarget::IssueBlockers);
-    let busy = app.ui.is_issue_action_busy(&sheet.repo, sheet.number);
-
-    row(6.0)
-        .child(
-            div().flex_1().child(
-                text_field_box_with_state(
-                    "iss-blockers-in",
-                    &sheet.blockers_input,
-                    "blocked by issue numbers (e.g. 12, 18)…",
-                    FieldState::from_flags(focused, busy),
-                    false,
-                    false,
-                    palette,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if this.ui.focus_input(InputTarget::IssueBlockers) {
-                        cx.notify();
-                    }
-                })),
-            ),
-        )
-        .child(
-            bracket_btn("iss-blockers-set", "set", palette, false, Some(Tone::Ok), busy).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    if !busy {
-                        this.submit_active_input(&InputTarget::IssueBlockers, cx);
-                    }
-                },
-            )),
-        )
-}
-
-fn render_verdict(id: &str, v: &VerdictEntry, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let age = fmt_age(v.ts, now_unix_secs());
-    card(palette, Some(v.tone))
-        .flex()
-        .flex_col()
-        .gap(px(7.))
-        .child(
-            between(8.)
-                .child(pill(format!("{} · {}", v.kind, v.verdict), tone_hsla(palette, v.tone)))
-                .when(!age.is_empty(), |r| r.child(muted(age, 11., palette))),
-        )
-        .when(!v.body.is_empty(), |b| {
-            b.child(rich_text(format!("verdict-{id}"), &v.body, palette, cx))
-        })
-}
-
-pub(crate) fn render_new_issue_sheet(
-    app: &DroverApp,
-    form: &NewIssueState,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> Div {
-    let can_submit = app.ui.can_submit_new_issue(form);
-    let submit_label = if form.submitting { "creating…" } else { "create issue" };
-    col(8.0)
-        .child(muted("repository", 11.0, palette))
-        .child(render_new_issue_repo_picker(
-            app,
-            &form.repo,
-            form.submitting,
-            palette,
-            cx,
-        ))
-        .child(render_new_issue_fields(app, form, palette, cx))
-        .child(
-            between(8.0)
-                .child(
-                    bracket_btn(
-                        "ni-enqueue",
-                        if form.enqueue { "enqueue: yes" } else { "enqueue: no" },
-                        palette,
-                        form.enqueue,
-                        Some(Tone::Ok),
-                        form.submitting,
+    fn attention(self, content: Div, q: &QueueEntry) -> Div {
+        let (snap, fresh) = (self.snap(), self.app.fresh());
+        let content = content.children(self.sharing(q));
+        let running = fleet::active_check(snap, q, fresh);
+        let status = work::queue_status(snap, q, running, fresh);
+        let content = content
+            .children(self.conditions(q))
+            .children((running && status.moving).then(|| {
+                let age = status
+                    .started
+                    .map_or_default(|ts| format!(" · {}", fmt_age(ts, self.now)));
+                self.toned(format!("Checks running{age}"), 13., Tone::Cyan)
+            }));
+        let asks = snap.asks.iter();
+        asks.filter(|a| a.is_open() && a.repo == q.repo && a.issue == Some(q.issue))
+            .fold(content, |content, ask| {
+                content
+                    .child(self.rich_text(format!("ask-{}", ask.id), &ask.question))
+                    .child(
+                        self.btn(format!("respond-{}", ask.id), "Needs you →", Tone::Warn, |app, _| {
+                            app.ui.open_sheet(ActiveSheet::Requests);
+                        }),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(ActiveSheet::NewIssue(st)) = &mut this.ui.sheet
-                            && !st.submitting
-                        {
-                            st.enqueue = !st.enqueue;
-                        }
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    bracket_btn("ni-submit", submit_label, palette, false, Some(Tone::Ok), !can_submit)
-                        .on_click(cx.listener(|this, _, _, cx| submit_new_issue(this, cx))),
-                ),
-        )
-}
-
-fn render_new_issue_repo_picker(
-    app: &DroverApp,
-    selected: &str,
-    submitting: bool,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> Div {
-    let repos = app.ui.known_repos();
-    if repos.is_empty() {
-        return div().child(empty_line("no repositories configured on this server", palette));
+            })
     }
-    repos.iter().fold(wrap_row(6.0), |r, repo| {
-        let name = repo.name.clone();
-        r.child(
-            bracket_btn(
-                format!("ni-repo-{name}"),
-                name.clone(),
-                palette,
-                selected == repo.name,
-                None,
-                submitting,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(ActiveSheet::NewIssue(st)) = &mut this.ui.sheet
-                    && !st.submitting
-                {
-                    st.repo.clone_from(&name);
-                }
-                cx.notify();
-            })),
-        )
-    })
-}
 
-fn render_new_issue_fields(
-    app: &DroverApp,
-    form: &NewIssueState,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> Div {
-    let disabled = form.submitting;
-    let field = |id, val: &str, ph, target: InputTarget, multi: bool, cx: &mut Context<DroverApp>| {
-        let focused = app.ui.active_input.as_ref() == Some(&target);
-        text_field_box_with_state(
-            id,
-            val,
-            ph,
-            FieldState::from_flags(focused, disabled),
-            multi,
-            false,
-            palette,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if this.ui.focus_input(target.clone()) {
-                cx.notify();
+    fn technical(self, sheet: &IssueSheetState, q: Option<&QueueEntry>, checks: Option<work::Checks>) -> Div {
+        let labels = (!sheet.labels.is_empty()).then(|| self.muted(sheet.labels.join(" · "), 12.));
+        let mut body = col(8.).children(labels);
+        if let Some(entry) = q {
+            let flow = &entry.workflow;
+            let head = entry.head_sha.as_deref().unwrap_or_default();
+            let verify = flow.verify.as_ref().map(|v| {
+                let (label, tone) = if v.pass {
+                    ("Passed", Tone::Ok)
+                } else {
+                    ("Failed", Tone::Bad)
+                };
+                self.toned(format!("Verify · {label}"), 12., tone)
+            });
+            let conflict = flow.update_conflict.as_ref().map(|conflict| {
+                let label = format!("Update conflict · {}", conflict.files.join(", "));
+                self.toned(label, 12., Tone::Bad)
+            });
+            body = body
+                .child(self.workflow_bar(entry))
+                .child(self.muted(format!("Round {}  {head}", entry.round), 12.))
+                .children(entry.lane.clone().map(|name| self.muted(name, 12.)))
+                .children(verify)
+                .children(conflict);
+            for (key, note) in &flow.notes {
+                body = body
+                    .child(self.bold(key.clone(), 13.))
+                    .child(self.rich_text(format!("note-{key}"), note));
             }
-        }))
-    };
-    col(8.0)
-        .child(field(
-            "ni-title",
-            &form.title,
-            "issue title…",
-            InputTarget::NewIssueTitle,
-            false,
-            cx,
-        ))
-        .child(field(
-            "ni-labels",
-            &form.labels,
-            "labels (comma separated, e.g. feat, epic:desktop)…",
-            InputTarget::NewIssueLabels,
-            false,
-            cx,
-        ))
-        .child(field(
-            "ni-body",
-            &form.body,
-            "issue description…",
-            InputTarget::NewIssueBody,
-            true,
-            cx,
-        ))
-}
+        }
+        body.children(checks.map(|report| self.check_results(sheet, report)))
+            .children(q.and_then(|entry| entry.pr_number).map(|n| self.issue_diff(sheet, n)))
+    }
 
-pub(crate) fn submit_new_issue(app: &mut DroverApp, cx: &mut Context<DroverApp>) {
-    let Some((repo, req, sheet_id)) = app.ui.begin_new_issue_submit() else {
-        cx.notify();
-        return;
-    };
-    app.backend.create_issue(repo, req, Some(sheet_id));
-    cx.notify();
-}
+    fn check_results(self, sheet: &IssueSheetState, report: work::Checks) -> Div {
+        let gates = report.gates.into_iter().map(|gate| {
+            let status = self.toned(format!("{} {}", gate.status, gate.time), 12., gate.tone);
+            between(8.).child(self.fg(gate.name, 12.)).child(status)
+        });
+        let body = col(8.)
+            .child(self.toned(report.heading, 13., report.tone))
+            .child(self.muted(report.summary, 12.))
+            .children(gates);
+        if report.tail.is_empty() {
+            return body;
+        }
+        self.issue_section(body, "Check output", sheet, || {
+            let copy = div().child(self.copy("copy-checks", &report.tail));
+            [copy, self.fg(report.tail.clone(), 12.).font_family("Menlo")]
+        })
+    }
 
-pub(crate) fn render_backlog_sheet(
-    app: &DroverApp,
-    state: &BacklogSheetState,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> Div {
-    let picker = app.ui.known_repos().iter().fold(wrap_row(6.0), |r, repo| {
-        let name = repo.name.clone();
-        r.child(
-            chip(
-                format!("bl-repo-{name}"),
-                name.clone(),
-                palette,
-                state.repo == repo.name,
+    fn issue_diff(self, sheet: &IssueSheetState, number: u64) -> Div {
+        let diff = sheet.diff.as_ref().filter(|d| d.number == number);
+        let label = if diff.is_some() { "Hide diff" } else { "View diff" };
+        let title = row(5.)
+            .child(self.icon(Icon::Pull, Tone::Accent, 14.))
+            .child(self.toned(format!("PR #{number}"), 13., Tone::Accent));
+        let toggle = self.btn("issue-diff", label, Tone::Accent, move |app, _| {
+            let sheet_id = app.ui.sheet_id;
+            if let Some(ActiveSheet::Issue(sheet)) = &mut app.ui.sheet
+                && sheet.diff.take_if(|d| d.number == number).is_none()
+            {
+                let response = None;
+                sheet.diff = Some(IssueDiff { number, response });
+                app.backend.load_issue_diff(sheet_id, sheet.repo.clone(), number);
+            }
+        });
+        let content = diff.map(|diff| match &diff.response {
+            None => self.muted("Loading diff…", 12.),
+            Some(Err(message)) => self.failed(message, 12.),
+            Some(Ok(diff)) => self.diff(diff, &sheet.repo, number),
+        });
+        col(6.).child(between(6.).child(title).child(toggle)).children(content)
+    }
+
+    fn issue_meta(self, sheet: &IssueSheetState, q: Option<&QueueEntry>) -> Div {
+        let stage = q.map(|entry| entry.stage.as_str());
+        let sha = sheet.merge_sha.as_deref();
+        let sha = sha.map(|sha| format!("merged {}", sha.chars().take(10).collect::<String>()));
+        let age = sheet.merged_at.map(|ts| fmt_age(ts, self.now));
+        let badges = wrap_row(6.0)
+            .child(self.fg(sheet.state.clone(), 12.).font_weight(FontWeight::MEDIUM))
+            .children(sheet.paused.then(|| self.pill("repo paused", Tone::Warn)))
+            .children(stage.map(|stage| self.pill(stage, work::phase(stage).tone)))
+            .children(
+                q.and_then(|entry| entry.pr_number)
+                    .map(|n| self.pull_ref(n).font_weight(FontWeight::MEDIUM)),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.select_backlog_repo(name.clone(), cx))),
-        )
-    });
-    let stack = col(8.0).child(picker).child(
-        text_field_box(
-            "bl-search",
-            &state.search,
-            "search unqueued backlog issues…",
-            app.ui.active_input == Some(InputTarget::BacklogSearch),
-            false,
-            false,
-            palette,
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.ui.active_input = Some(InputTarget::BacklogSearch);
-            cx.notify();
-        })),
-    );
+            .children(sha.map(|sha| self.pill(sha, Tone::Ok)))
+            .children(
+                age.filter(|age| !age.is_empty())
+                    .map(|age| self.muted(format!("{age} ago"), 11.0)),
+            );
+        let places = machines::issue_places(self.snap(), &sheet.repo, q);
+        let shown = !places.is_empty();
+        let places = || wrap_row(14.).children(places.into_iter().map(|on| self.captioned(on)));
+        col(6.0)
+            .child(self.bold(sheet.title.clone(), 17.0))
+            .child(badges)
+            .children(shown.then(places))
+    }
 
-    let stack =
-        stack.child(row(8.).child(
-            chip("bl-spike", "Spike · 30 min", palette, state.spike).on_click(cx.listener(|this, _, _, cx| {
-                if let Some(ActiveSheet::Backlog(current)) = &mut this.ui.sheet {
-                    current.spike = !current.spike;
-                    cx.notify();
-                }
-            })),
-        ));
-    if state.loading {
-        return stack.child(empty_line("Loading backlog…", palette));
-    }
-    if let Some(err) = &state.error {
-        return stack.child(toned(err.clone(), 12.0, Tone::Bad, palette));
-    }
-    let filtered = filter_backlog_issues(&state.issues, &app.ui.board.snapshot.queue, &state.repo, &state.search);
-    if filtered.is_empty() {
-        return stack.child(empty_line("no unqueued open issues in this repo", palette));
-    }
-    filtered
-        .into_iter()
-        .fold(stack, |c, issue| c.child(render_backlog_row(state, issue, palette, cx)))
-}
-
-fn render_backlog_row(
-    state: &BacklogSheetState,
-    issue: &drover_client::HostIssue,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> gpui::Stateful<Div> {
-    let (repo, repo_enq, num) = (state.repo.clone(), state.repo.clone(), issue.number);
-    let enqueuing = state.enqueuing.contains(&num);
-    let queued = state.queued_now.contains(&num);
-    let spike = state.spike;
-    let click_issue = issue.clone();
-    let disabled = enqueuing || queued;
-    let label = if enqueuing {
-        "queuing…"
-    } else if queued {
-        "Queued"
-    } else if spike {
-        "Queue spike"
-    } else {
-        "Queue"
-    };
-    list_row(format!("bl-{repo}-{num}"), palette)
-        .on_click(cx.listener(move |this, _, _, cx| {
-            let sheet_id = this.ui.open_host_issue_sheet(&repo, &click_issue);
-            this.backend.load_issue_events(sheet_id, repo.clone(), num);
-            cx.notify();
+    fn workflow_bar(self, q: &QueueEntry) -> Div {
+        wrap_row(4.0).children(workflow_steps(q).into_iter().map(|step| match step.state {
+            StepState::Done => self.pill(step.id, Tone::Ok),
+            StepState::Active => self.fg(step.id, 12.).font_weight(FontWeight::MEDIUM),
+            StepState::Fail => self.pill(step.id, Tone::Bad),
+            StepState::Todo => self.pill(step.id, Tone::Muted),
         }))
-        .child(
-            row(8.0)
-                .flex_1()
-                .min_w(px(0.))
-                .child(glyph(Icon::Inbox, hsla(palette.mute), 16.))
-                .child(headline(&format!("{}#{num}", state.repo), &issue.title, false, palette)),
-        )
-        .child(
-            bracket_btn(format!("bl-enq-{num}"), label, palette, false, Some(Tone::Ok), disabled).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    if !disabled && this.ui.begin_backlog_enqueue(&repo_enq, num) {
-                        let actor = this.ui.effective_actor().to_owned();
-                        this.backend.enqueue(
-                            drover_client::QueueAddRequest::backlog(repo_enq.clone(), num, actor, spike),
-                            None,
-                        );
-                        cx.notify();
+    }
+
+    fn issue_actions(self, sheet: &IssueSheetState, q: Option<&QueueEntry>) -> Div {
+        let actions = self.s.issue_sheet_actions(sheet);
+        let repo = sheet.repo.clone();
+        let label = format!("filter {repo}");
+        let filter = self.btn("iss-filter-repo", label, None, move |app, _| {
+            app.ui.show_repo_queue(&repo);
+            app.persist_prefs();
+        });
+        let buttons = match q {
+            Some(entry) => self.queue_buttons(entry, sheet.blockers_open, actions.can_queue_act, actions.can_remove),
+            None if actions.can_enqueue => vec![self.enqueue_button(&sheet.repo, sheet.number)],
+            None => Vec::new(),
+        };
+        let editor = (actions.can_queue_act && sheet.blockers_open).then(|| self.blockers_editor(sheet));
+        col(6.0)
+            .child(wrap_row(6.0).children(buttons).child(filter))
+            .children(editor)
+    }
+
+    fn enqueue_button(self, repo: &str, num: u64) -> Stateful<Div> {
+        let repo = repo.to_owned();
+        let busy = self.s.is_issue_enqueuing(&repo, num);
+        let label = if busy { "queuing…" } else { "enqueue" };
+        self.toggle("iss-enq", label, Tone::Ok, [false, busy], move |app, _| {
+            let allowed = matches!(&app.ui.sheet, Some(ActiveSheet::Issue(s))
+                if s.repo == repo && s.number == num && app.ui.issue_sheet_actions(s).can_enqueue);
+            if allowed {
+                app.enqueue_issue(&repo, num, app.ui.current_sheet_id());
+            }
+        })
+    }
+
+    fn queue_buttons(self, q: &QueueEntry, blockers_open: bool, can_act: bool, can_remove: bool) -> Vec<Stateful<Div>> {
+        let num = q.issue;
+        let busy = [false, self.s.has_edits() || self.s.is_issue_action_busy(&q.repo, num)];
+        let act = |id: &'static str, label: &'static str, tone, send: fn(&DesktopBackend, String, u64, String, _)| {
+            let repo = q.repo.clone();
+            self.toggle(id, label, tone, busy, move |app, _| {
+                if app.ui.begin_issue_action(&repo, num) {
+                    let (actor, sheet_id) = (app.ui.effective_actor().to_owned(), app.ui.current_sheet_id());
+                    send(&app.backend, repo.clone(), num, actor, sheet_id);
+                }
+            })
+        };
+        let mut buttons = Vec::new();
+        if can_act {
+            if self.s.board.repo_queue_order(&q.repo).first() != Some(&num) {
+                buttons.push(act(
+                    "iss-top",
+                    "move to top",
+                    Tone::Accent,
+                    DesktopBackend::queue_move_top,
+                ));
+            }
+            buttons.push(if q.stage == IssueStage::Parked {
+                act("iss-park", "unpark", Tone::Warn, |backend, repo, num, actor, sheet| {
+                    backend.queue_set_parked(repo, num, false, actor, sheet);
+                })
+            } else {
+                act("iss-park", "park", Tone::Warn, |backend, repo, num, actor, sheet| {
+                    backend.queue_set_parked(repo, num, true, actor, sheet);
+                })
+            });
+            let state = [blockers_open, false];
+            buttons.push(self.toggle("iss-blockers", "blockers", Tone::Purple, state, |app, _| {
+                app.ui.toggle_blockers();
+            }));
+        }
+        if can_remove {
+            buttons.push(act("iss-rem", "remove", Tone::Bad, |backend, repo, num, _, sheet| {
+                backend.queue_remove(repo, num, sheet);
+            }));
+        }
+        let lane = q.lane.as_deref();
+        buttons.extend(lane.map(|lane| self.lane_link("iss-lane".into(), format!("lane: {lane}"), Tone::Cyan, lane)));
+        buttons
+    }
+
+    fn blockers_editor(self, sheet: &IssueSheetState) -> Div {
+        let busy = self.s.is_issue_action_busy(&sheet.repo, sheet.number);
+        let hint = "blocked by issue numbers (e.g. 12, 18)…";
+        let field = self.field(
+            "iss-blockers-in",
+            &sheet.blockers_input,
+            hint,
+            InputTarget::IssueBlockers,
+        );
+        row(6.0).child(div().flex_1().child(field)).child(self.toggle(
+            "iss-blockers-set",
+            "set",
+            Tone::Ok,
+            [false, busy],
+            |app, _| {
+                app.submit_blockers();
+            },
+        ))
+    }
+
+    fn verdict(self, id: &str, v: &VerdictEntry) -> Div {
+        let header = between(8.)
+            .child(self.pill(format!("{} · {}", v.kind, v.verdict), v.tone))
+            .child(self.muted(fmt_age(v.ts, self.now), 11.));
+        self.card(7., Some(v.tone))
+            .child(header)
+            .children((!v.body.is_empty()).then(|| self.rich_text(format!("verdict-{id}"), &v.body)))
+    }
+
+    pub(super) fn new_issue_sheet(self, form: &NewIssueState) -> Div {
+        let submitting = form.submitting;
+        let label = if submitting { "creating…" } else { "create issue" };
+        let blocked = !self.s.can_submit_new_issue(form);
+        let enqueue_label = if form.enqueue { "enqueue: yes" } else { "enqueue: no" };
+        let enqueue_state = [form.enqueue, submitting];
+        let labels_hint = "labels (comma separated, e.g. feat, epic:desktop)…";
+        let repos = self.s.known_repos();
+        let picker = repos.iter().map(|repo| {
+            let name = repo.name.clone();
+            let state = [form.repo == name, submitting];
+            self.toggle(format!("ni-repo-{name}"), name.clone(), None, state, move |app, _| {
+                if let Some(ActiveSheet::NewIssue(form)) = &mut app.ui.sheet {
+                    form.repo.clone_from(&name);
+                }
+            })
+        });
+        let actions = between(8.0)
+            .child(
+                self.toggle("ni-enqueue", enqueue_label, Tone::Ok, enqueue_state, |app, _| {
+                    if let Some(ActiveSheet::NewIssue(form)) = &mut app.ui.sheet {
+                        form.enqueue ^= true;
                     }
                 }),
-            ),
-        )
+            )
+            .child(self.toggle("ni-submit", label, Tone::Ok, [false, blocked], |app, _| {
+                app.submit_new_issue();
+            }));
+        col(8.0)
+            .child(self.muted("repository", 11.0))
+            .children((!repos.is_empty()).then(|| wrap_row(6.0).children(picker)))
+            .children(
+                repos
+                    .is_empty()
+                    .then(|| self.empty("no repositories configured on this server")),
+            )
+            .child(self.field("ni-title", &form.title, "issue title…", InputTarget::NewIssueTitle))
+            .child(self.field("ni-labels", &form.labels, labels_hint, InputTarget::NewIssueLabels))
+            .child(self.field("ni-body", &form.body, "issue description…", InputTarget::NewIssueBody))
+            .child(actions)
+    }
+
+    pub(super) fn backlog_sheet(self, state: &BacklogSheetState) -> Div {
+        let picker = self.s.known_repos().iter().map(|repo| {
+            let name = repo.name.clone();
+            self.chip(
+                format!("bl-repo-{name}"),
+                name.clone(),
+                state.repo == name,
+                move |app, _| {
+                    app.select_backlog_repo(&name);
+                },
+            )
+        });
+        let hint = "search unqueued backlog issues…";
+        let spike = self.chip("bl-spike", "Spike · 30 min", state.spike, |app, _| {
+            if let Some(ActiveSheet::Backlog(backlog)) = &mut app.ui.sheet {
+                backlog.spike ^= true;
+            }
+        });
+        let stack = col(8.0)
+            .child(wrap_row(6.0).children(picker))
+            .child(self.field("bl-search", &state.search, hint, InputTarget::BacklogSearch))
+            .child(row(8.).child(spike));
+        if state.loading {
+            return stack.child(self.empty("Loading backlog…"));
+        }
+        if let Some(err) = &state.error {
+            return stack.child(self.failed(err, 12.0));
+        }
+        let issues = filter_backlog_issues(&state.issues, &self.snap().queue, &state.repo, &state.search);
+        if issues.is_empty() {
+            return stack.child(self.empty("no unqueued open issues in this repo"));
+        }
+        stack.children(issues.into_iter().map(|issue| self.backlog_row(state, issue)))
+    }
+
+    fn backlog_row(self, state: &BacklogSheetState, issue: &HostIssue) -> Stateful<Div> {
+        let (repo, enqueue_repo, num, spike) = (state.repo.clone(), state.repo.clone(), issue.number, state.spike);
+        let (enqueuing, queued) = (state.enqueuing.contains(&num), state.queued_now.contains(&num));
+        let label = match (enqueuing, queued, spike) {
+            (true, ..) => "queuing…",
+            (_, true, _) => "Queued",
+            (_, _, true) => "Queue spike",
+            _ => "Queue",
+        };
+        let state = [false, enqueuing || queued];
+        let enqueue = self.toggle(format!("bl-enq-{num}"), label, Tone::Ok, state, move |app, cx| {
+            cx.stop_propagation();
+            if app.ui.begin_backlog_enqueue(&enqueue_repo, num) {
+                let actor = app.ui.effective_actor().to_owned();
+                let req = QueueAddRequest::backlog(enqueue_repo.clone(), num, actor, spike);
+                app.backend.enqueue(req, None);
+            }
+        });
+        let target = issue.clone();
+        self.inbox_row(format!("bl-{repo}-{num}"), &queue_key(&repo, num), &issue.title)
+            .on_click(self.on(move |app, _| {
+                let sheet_id = app.ui.open_host_issue_sheet(&repo, &target);
+                app.backend.load_issue_events(sheet_id, repo.clone(), num);
+            }))
+            .child(enqueue)
+    }
 }

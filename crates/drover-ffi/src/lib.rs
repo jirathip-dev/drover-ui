@@ -1,12 +1,18 @@
 uniffi::setup_scaffolding!();
 
+#[macro_use]
+pub mod models;
+pub mod bundles;
 pub mod client;
 pub mod error;
+pub mod events;
 pub mod links;
-pub mod models;
 pub mod presentation;
+pub mod push;
+pub mod repos;
 pub mod sse;
 pub mod stream;
+pub mod toast;
 
 mod runtime;
 
@@ -38,7 +44,7 @@ pub fn event_in_group(kind: &str, data_json: &str, group: &str) -> bool {
 #[uniffi::export]
 #[must_use]
 pub fn event_tone(kind: &str) -> models::FfiTone {
-    drover_client::presentation::board::event_tone(kind).into()
+    drover_presentation::board::event_tone(kind).into()
 }
 
 #[cfg(test)]
@@ -59,7 +65,7 @@ mod tests {
     fn event_tone_matches_the_shared_board_palette() {
         assert_eq!(
             event_tone("merged"),
-            drover_client::presentation::board::event_tone("merged").into()
+            drover_presentation::board::event_tone("merged").into()
         );
         assert_ne!(event_tone("merged"), event_tone("conflict"));
     }

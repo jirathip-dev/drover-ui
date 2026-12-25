@@ -1,122 +1,96 @@
-use drover_client::{
-    icons::Icon,
-    presentation::fleet::{self, LaneRow},
-};
-
 use drover_client::LaneInfo;
+use drover_client::icons::Icon;
+use drover_presentation::fleet::{self, LaneRow};
 use gpui::prelude::*;
-use gpui::{Context, Div, px};
+use gpui::{Div, Stateful, px};
 
 use crate::model::fmt::board::LaneGroup;
-use crate::model::fmt::{Tone, fmt_age, now_unix_secs};
-use crate::model::theme::Palette;
+use crate::model::fmt::{Tone, fmt_age};
 
-use super::DroverApp;
-use super::style::{
-    bars, col, empty_line, glyph, headline, hsla, list_row, muted, pill, row, section_heading, tone_hsla, toned,
-    wrap_row,
-};
+use super::style::{Ui, col, row, wrap_row};
 
 fn matches(lane: &LaneInfo, item: &LaneRow, needle: &str) -> bool {
-    needle.is_empty()
-        || [&lane.name, &item.title, &item.state, &item.reference]
-            .into_iter()
-            .map(String::as_str)
-            .chain(item.details.iter().map(|f| f.label.as_str()))
-            .chain(lane.branch.as_deref())
-            .chain(item.reason.as_deref())
-            .any(|s| s.to_lowercase().contains(needle))
+    [&lane.name, &item.title, &item.state, &item.reference]
+        .into_iter()
+        .chain(item.details.iter().map(|f| &f.label))
+        .chain(&lane.branch)
+        .chain(&item.reason)
+        .any(|s| s.to_lowercase().contains(needle))
 }
 
-pub(crate) fn render_lanes_tab(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let snap = &app.ui.board.snapshot;
-    let query = app.ui.search.trim().to_lowercase();
-    let fresh = app.fresh();
-    let lanes = snap
-        .lanes
-        .iter()
-        .filter(|l| app.ui.repo_filter.is_empty() || l.repo.as_deref() == Some(&app.ui.repo_filter))
-        .map(|l| (l, fleet::lane_row(snap, l, fresh)))
-        .filter(|(l, r)| matches(l, r, &query))
-        .collect::<Vec<_>>();
-    let mut body = col(fleet::INLINE_SPACE);
-    body = body.child(
-        row(8.)
+impl Ui<'_> {
+    pub(super) fn lanes_tab(self) -> Div {
+        let (snap, view) = (self.snap(), self.s.repo_view());
+        let query = self.s.search.trim().to_lowercase();
+        let lanes = snap
+            .lanes
+            .iter()
+            .filter(|l| view.shows(l.repo.as_deref().unwrap_or_default()))
+            .map(|l| (l, fleet::lane_row(snap, l, self.app.fresh())))
+            .filter(|(l, r)| matches(l, r, &query))
+            .collect::<Vec<_>>();
+        let filters = row(8.)
             .w_full()
-            .child(super::queue::repo_filters(app, palette, cx))
-            .child(super::queue::render_search(app, "Filter lanes, models or repositories…", palette, cx).flex_1()),
-    );
-    if lanes.is_empty() {
-        body = body.child(empty_line("No matching lanes", palette));
+            .child(self.repo_filters())
+            .child(self.search("Filter lanes, models or repositories…").flex_1());
+        let groups = [LaneGroup::Needs, LaneGroup::Working, LaneGroup::Gate, LaneGroup::Recent];
+        col(fleet::INLINE_SPACE)
+            .child(filters)
+            .children(self.hidden_repos())
+            .children((lanes.is_empty() && !view.none_active()).then(|| self.empty("No matching lanes")))
+            .children(groups.into_iter().filter_map(|group| {
+                let rows = lanes.iter().filter(|(_, item)| item.group == group);
+                let count = rows.clone().count();
+                (count > 0).then(|| {
+                    col(0.0)
+                        .child(self.heading(format!("{} · {count}", group.label()), group.tone()))
+                        .children(rows.map(|(lane, item)| self.lane_row(lane, item)))
+                })
+            }))
     }
-    for group in [LaneGroup::Needs, LaneGroup::Working, LaneGroup::Gate, LaneGroup::Recent] {
-        let count = lanes.iter().filter(|(_, r)| r.group == group).count();
-        if count == 0 {
-            continue;
-        }
-        let mut list = col(0.0).child(section_heading(
-            format!("{} · {count}", group.label()),
-            group.tone(),
-            palette,
-        ));
-        for (lane, item) in lanes.iter().filter(|(_, r)| r.group == group) {
-            let name = lane.name.clone();
-            list = list.child(
-                list_row(format!("lane-{name}"), palette)
-                    .child(lane_summary(lane, item, false, palette, cx))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_lane_tail(name.clone(), cx))),
-            );
-        }
-        body = body.child(list);
-    }
-    body
-}
 
-pub(super) fn lane_summary(lane: &LaneInfo, item: &LaneRow, expanded: bool, palette: &Palette, cx: &gpui::App) -> Div {
-    let tint = tone_hsla(palette, if item.moving { item.phase.tone } else { item.tone });
-    let age = lane.since.map_or_default(|since| fmt_age(since, now_unix_secs()));
-    let title = row(8.0)
-        .w_full()
-        .child(bars(
-            &format!("{}-{expanded}", lane.name),
-            tint,
-            item.moving,
-            item.phase,
-            cx,
-        ))
-        .child(headline(&item.reference, &item.title, expanded, palette))
-        .when(expanded || !item.moving, |r| r.child(pill(item.state.clone(), tint)))
-        .when(!age.is_empty(), |r| r.child(muted(age, 12.0, palette)));
-    let fields = item
-        .details
-        .iter()
-        .filter(|f| expanded || !f.detail_only)
-        .fold(wrap_row(10.0), |fields, f| {
-            fields.child(
-                row(4.0)
-                    .when_some(f.icon, |r, icon| r.child(glyph(icon, tone_hsla(palette, f.tone), 14.0)))
-                    .child(toned(f.label.clone(), 12.0, f.tone, palette)),
-            )
-        });
-    let mut summary = col(5.0).w_full().child(title).child(fields.pl(px(20.0)));
-    if expanded {
-        let ids = wrap_row(8.0)
-            .child(glyph(Icon::Branch, hsla(palette.mute), 14.0))
-            .when_some(lane.branch.clone(), |r, b| r.child(muted(b, 12.0, palette)))
-            .child(muted(lane.name.clone(), 12.0, palette));
-        summary = summary.child(ids.font_family("Menlo").pl(px(20.0)));
+    fn lane_row(self, lane: &LaneInfo, item: &LaneRow) -> Stateful<Div> {
+        let name = lane.name.clone();
+        self.list_row(format!("lane-{name}"))
+            .child(self.lane_summary(lane, item, false))
+            .on_click(self.on(move |app, cx| app.open_lane_tail(&name, cx)))
     }
-    if let Some(why) = &item.reason {
-        summary = summary.child(
+
+    pub(super) fn lane_summary(self, lane: &LaneInfo, item: &LaneRow, expanded: bool) -> Div {
+        let tone = if item.moving { item.phase.tone } else { item.tone };
+        let age = lane.since.map_or_default(|since| fmt_age(since, self.now));
+        let bars = self.bars(&format!("{}-{expanded}", lane.name), tone, item.moving, item.phase);
+        let title = row(8.0)
+            .w_full()
+            .child(bars)
+            .child(self.headline(&item.reference, &item.title, expanded))
+            .children((expanded || !item.moving).then(|| self.pill(item.state.clone(), tone)))
+            .children((!age.is_empty()).then(|| self.muted(age, 12.0)));
+        let details = item.details.iter().filter(|f| expanded || !f.detail_only);
+        let fields = wrap_row(10.0).pl(px(20.0)).children(details.map(|f| {
+            if let Some(spoken) = f.spoken.clone() {
+                let id = format!("machine-{}-{expanded}", lane.name);
+                return self.badge(id, f.icon, f.label.clone(), spoken).into_any_element();
+            }
+            row(4.0)
+                .children(f.icon.map(|icon| self.icon(icon, f.tone, 14.0)))
+                .child(self.toned(f.label.clone(), 12.0, f.tone))
+                .into_any_element()
+        }));
+        let ids = expanded.then(|| {
+            wrap_row(8.0)
+                .pl(px(20.0))
+                .child(self.icon(Icon::Branch, Tone::Muted, 14.0))
+                .children(lane.branch.clone().map(|branch| self.mono(branch)))
+                .child(self.mono(lane.name.clone()))
+        });
+        let reason = item.reason.clone().map(|why| {
+            let why = self.toned(why, 12.0, Tone::Warn).min_w(px(0.));
             row(5.0)
                 .pl(px(20.0))
-                .child(glyph(Icon::Alert, hsla(palette.warn), 14.0))
-                .child(
-                    toned(why.clone(), 12.0, Tone::Warn, palette)
-                        .min_w(px(0.))
-                        .when(!expanded, gpui::Styled::truncate),
-                ),
-        );
+                .child(self.icon(Icon::Alert, Tone::Warn, 14.0))
+                .child(why.when(!expanded, gpui::Styled::truncate))
+        });
+        col(5.0).child(title).child(fields).children(ids).children(reason)
     }
-    summary
 }

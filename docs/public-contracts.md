@@ -28,7 +28,7 @@ or the bearer token (including authenticated <-> unauthenticated transitions) pr
 
 Replaces the bearer token used on subsequent HTTP and SSE requests.
 
-When the token changes, invalidates in-flight board refreshes and notifies active `crate::watch_board`
+When the token changes, invalidates in-flight board refreshes and notifies active `crate::BoardStore::watch`
 streams so connections authenticated under the previous token stop immediately.
 
 **`fetch_board_snapshot`**
@@ -41,6 +41,43 @@ refresh. `404`/`405`/`501` degrades softly to `None` with no error, while transi
 preserves any previously loaded `setup`/`jobs` while still updating status, queue, lanes, asks,
 and events.
 
+## [`crates/drover-client/src/http_native.rs`](../crates/drover-client/src/http_native.rs)
+
+A `GET` whose connection drops before or during the reply is sent once more on a new connection. Timeouts, refused
+connections and every other method are not retried.
+
+## [`crates/drover-client/src/push.rs`](../crates/drover-client/src/push.rs)
+
+**`push_status`**
+
+Push reads as on only when the owner wants it, iOS allows it, Apple issued a token, and the server answered
+`registered: true` with `enabled: true`. A server without the endpoint, one with iOS push turned off, or a failed
+request each give their own note.
+
+**`DeepLink`**
+
+`drover://asks/<id>`, `drover://status` and `drover://lanes` are the only links the app opens. An ask id must be a
+plain path segment.
+
+**`PushAlert`**
+
+Only `kind`, `ask_id` and `url` are read from a notification, and only the link survives parsing. A payload whose
+link and `ask_id` name different asks is refused. `shown_in_app` is set only for a question that links to
+its ask, because the ask id proves the open board raises the same one. A rate-limit alert names no account, so the app
+cannot match it to a board alert and always shows it, even if the board then alerts too.
+
+## [`crates/drover-client/src/glance.rs`](../crates/drover-client/src/glance.rs)
+
+**`FleetSnapshot`**
+
+The file widgets read from the App Group. It holds numbers, fixed labels and `drover://` links; repo names, issue
+titles and questions never enter it. Writes replace the file atomically and are serialized within the process.
+
+- A cached board never replaces a newer file. An unchanged board rewrites the file at most once a minute.
+- `disk_free_gb` is `0` when unknown. Drover's REST API has no free-disk field, so the value comes from a recent
+  `disk-warning` event or a Live Activity push, and expires after an hour.
+- `alerts` counts recovering and rate-limited repos, or the count a push delivered in the last 15 minutes if higher.
+
 ## [`crates/drover-client/src/error.rs`](../crates/drover-client/src/error.rs)
 
 - `ClientError::Http` — The Drover server answered with a non-2xx HTTP status.
@@ -51,9 +88,11 @@ and events.
 
 - `ClientError::Network` — The request failed at the transport layer (DNS, refused, timeout, TLS).
 
-- `ClientError::Network::message` — Human-readable transport error description.
+- `ClientError::Network::message` — Human-readable transport error description. A reply cut off mid-body also names
+  its root cause.
 
-- `ClientError::Network::offline` — `true` when the OS reported no local network connectivity.
+- `ClientError::Network::offline` — `true` when the OS reported no local network connectivity. The error then displays
+  as "Offline — unable to reach server" and `message` keeps the detail.
 
 - `ClientError::Decode` — A `2xx` response body failed JSON decoding or exceeded the safety cap.
 
@@ -71,11 +110,23 @@ and events.
 
 - `ClientError::Cache::message` — Cache failure description.
 
-## [`crates/drover-client/src/models.rs`](../crates/drover-client/src/models.rs)
+## [`crates/drover-protocol/src/models.rs`](../crates/drover-protocol/src/models.rs)
 
 - `IssueStage::Unknown` — Forward-compatible fallback for stages introduced by newer Drover servers.
 
-## [`crates/drover-client/src/presentation.rs`](../crates/drover-client/src/presentation.rs)
+- `Place::Unknown` — Forward-compatible fallback for a machine that is neither `host` nor `cloud`. Its name shows
+  without an icon.
+
+- `StatusSnapshot::queue_items` keeps only issues with a running check, a `batch` or a `checks_alone` reason. The full
+  queue comes from `GET /api/v1/queue`.
+
+- `Batch::state` — `waiting`, `checking` or `landing`. Any other value shows as the server wrote it.
+
+- `ChecksAlone::code` — `conflict`, `law`, `ci_edit`, `ratchet`, `failed_check` or `error`. Any other value shows as
+  text. `failed_check` covers a failed own check and a PR that broke a bundle. `reason` is the full sentence for issue
+  detail.
+
+## [`crates/drover-presentation/src/lib.rs`](../crates/drover-presentation/src/lib.rs)
 
 **`approval_choice`**
 
@@ -88,7 +139,62 @@ fallback label (`Approve and continue`, `Park issue`). `Revise` returns `None` f
 Approval asks need non-empty revision feedback and format it through `approval_choice`. Other asks send
 the trimmed reply, or nothing when it is blank.
 
-## [`crates/drover-client/src/presentation/fleet.rs`](../crates/drover-client/src/presentation/fleet.rs)
+## [`crates/drover-presentation/src/rails.rs`](../crates/drover-presentation/src/rails.rs)
+
+**`arrange`**
+
+Every client groups the queue with it. Rows arrive with work in progress first. A bundle keeps all its visible rows
+together where the first one would be, even when they come from both sections. It sits inside an epic only when every
+row it shows belongs to that epic, so folding an epic never hides another epic's work.
+
+## [`crates/drover-presentation/src/toast.rs`](../crates/drover-presentation/src/toast.rs)
+
+**`ToastSlot`**
+
+Every client shows one toast. Warnings and errors stay 7 seconds, everything else 4. A timer carries the id of the
+toast it was started for, so it can never dismiss a newer one, even with the same text.
+
+**`ToastCause`**
+
+`BoardRead` marks a failed refresh, stream, setup scan or older-events page. The next board that is live, fresh and
+error-free clears it. `Notice` covers everything else, including a failed action: a recovered connection does not
+carry the action out, so its message stays for its full time.
+
+## [`crates/drover-presentation/src/events.rs`](../crates/drover-presentation/src/events.rs)
+
+**`EventLoad`**
+
+One load of older events, without the network calls, so every client pages the same way. The Apple app drives it through
+`EventLoader`.
+
+- All, Merges and raw kinds are exact: the server filters them, so one page is one load. Other groups and any search text
+  can gain kinds later, so they read unfiltered pages of 100 up to 500 events and keep the matches.
+- The server cannot leave repos out. While Active repos hides a paused one, every group reads pages that way, hidden rows
+  do not count towards the screenful, and a repo joining or leaving the hidden ones starts a new `EventScope`.
+- A load ends at about a screenful of matches (`More`), at an empty page (`History`) or after `PAGES_PER_LOAD` pages
+  (`PageLimit`). `PageLimit` means older events may still match.
+- `cursor()` is the oldest event read, matching or not. It belongs to that `EventScope` only. Moving the whole log's
+  cursor from a filtered load would leave holes in All.
+- A server that ignores `before_seq` gets one page of 500 without it, and that ends the load.
+
+**`EventsEnd::loads_by_itself`**
+
+Only `More` loads without a tap. The page limit, an error and the end of history wait for the reader.
+
+## [`crates/drover-presentation/src/machines.rs`](../crates/drover-presentation/src/machines.rs)
+
+**`Badge`**
+
+A machine or repository host. The icon of a machine follows `place`, never the name, and no code names a cloud provider.
+A machine shows only while its lane or check runs. A server that omits `runs_on`, `check` or `check_slots` hides the
+label or count, and no client guesses a name.
+
+**`queue_machine`**
+
+A running check wins over the issue's lane. Both are read from the queue and lane lists first, then from the status
+feed, because Drover adds `check` and `runs_on` to `GET /api/v1/status`.
+
+## [`crates/drover-presentation/src/fleet.rs`](../crates/drover-presentation/src/fleet.rs)
 
 **`Dependencies`**
 
@@ -101,17 +207,17 @@ Edges are scoped by repository: the same issue number in two repos never shares 
 
 ## Shared board presentation
 
-- [Queue and lane state](../crates/drover-client/src/presentation/work.rs) supplies phase icons,
+- [Queue and lane state](../crates/drover-presentation/src/work.rs) supplies phase icons,
   colours, motion and the highest-priority reason. Gate elapsed time requires a matching start
   for the current head. Clients also suppress animation on stale data and for Reduce Motion.
-- [Rails](../crates/drover-client/src/presentation/rails.rs) consumes the ordered visible keys
+- [Rails](../crates/drover-presentation/src/rails.rs) consumes the ordered visible keys
   and active edges. Hidden endpoints have no connection. Non-issue rows reserve their place
   for lines that cross sections. The Apple bridge exposes the same layout through `queueRails`.
-- [Markdown](../crates/drover-client/src/presentation/transcript/markdown.rs) produces typed
+- [Markdown](../crates/drover-presentation/src/transcript/markdown.rs) produces typed
   blocks and styled text for the renderers. HTML is inert, images stay links, and only safe
   web destinations are actionable. Literal output, patch and JSON views preserve source text.
 
-## [`crates/drover-client/src/sse.rs`](../crates/drover-client/src/sse.rs)
+## [`crates/drover-protocol/src/sse.rs`](../crates/drover-protocol/src/sse.rs)
 
 - `SseEvent::Update` — Drover's standard `event: update` notification (`data: init` or `data: tick`).
 
@@ -127,7 +233,7 @@ Edges are scoped by repository: the same issue number in two repos never shares 
 
 - `SseEvent::Other::id` — Optional `id:` carried by the stream.
 
-## [`crates/drover-client/src/state.rs`](../crates/drover-client/src/state.rs)
+## [`crates/drover-protocol/src/state.rs`](../crates/drover-protocol/src/state.rs)
 
 - `ReducerAction::CacheLoaded` — Hydrates initial state from the offline snapshot cache. Marks `BoardState::stale` true.
 
@@ -166,7 +272,7 @@ Passing `max_ceiling == 0` disables ceiling clamping during pagination.
 
 **`StreamCallbacks`**
 
-Sink receiving lifecycle callbacks from `watch_board`, `watch_board_with`, or `refresh_into_state`.
+Sink receiving lifecycle callbacks from `BoardStore::watch`, `BoardStore::refresh`, or `BoardStore::update`.
 
 `on_state` and `on_connection` are invoked after releasing the shared `BoardState` mutex, serialized
 by a per-state reduction sequence so concurrent refreshes and mutations always deliver snapshots in
@@ -180,24 +286,20 @@ exact reduction order while callbacks remain free to read `BoardState` or hop th
 
 - `StreamCallbacks::on_end` — Called once if the stream terminates permanently (`401`, `403`, `404`, `BadUrl`, `Local`).
 
-**`watch_board`**
+**`BoardStore::watch`**
 
 Drives `/api/v1/stream` with reconnects, feeding `BoardState`, refreshing snapshots on `update` and reconnect,
-and updating an optional `SnapshotCache`.
+and updating the store's optional `SnapshotCache`. `WatchOptions` are resolved again on each live refresh.
 
 Stops immediately without emitting further callbacks or mutating state if `DroverClient::set_bearer_token`
 rotates credentials while the stream is active.
 
-**`watch_board_with`**
-
-Drives `/api/v1/stream` with reconnects using dynamically resolved `WatchOptions` on each live refresh.
-
 If `options()` changes (for example `done_hours` or `events_limit`) while a snapshot HTTP request is in flight,
 the stale snapshot is discarded so older options cannot overwrite a newer user selection.
 
-**`refresh_into_state`**
+**`BoardStore::refresh`**
 
-Refreshes the full board snapshot from HTTP, reduces it into `state`, persists to `cache`, and notifies listeners.
+Refreshes the full board snapshot from HTTP, reduces it into the store's state, persists to its cache, and notifies listeners.
 
 Shares `DroverClient::next_refresh_seq` with manual refreshes so delayed responses never overwrite newer data.
 
@@ -223,6 +325,9 @@ reduced state or cache. Sequence checks, state reduction, and cache persistence 
 - `FfiError::Local` — Local request/runtime failure that will not succeed on retry.
 
 - `FfiError::Cache` — Offline snapshot cache read/write failure.
+
+- `ffi_error_text` — The `ClientError` display text. DroverUI uses it as `FfiError.errorDescription`, so
+  `localizedDescription` is safe to show.
 
 ## [`crates/drover-ffi/src/models.rs`](../crates/drover-ffi/src/models.rs)
 
@@ -287,6 +392,16 @@ reduced state or cache. Sequence checks, state reduction, and cache persistence 
 - `FfiBoardSnapshot` — Complete board snapshot held inside `FfiBoardState`.
 
 - `FfiBoardState` — Complete reduced board state pushed to Swift `@Observable` stores.
+
+## [`crates/drover-ffi/src/push.rs`](../crates/drover-ffi/src/push.rs)
+
+- `register_apns` and `register_apns_activity` take the raw token bytes Apple issued. The device id is the caller's.
+
+- `unregister_apns_activity` with no activity forgets every activity token of the device.
+
+- `publish_fleet` writes the reduced board for widgets. `changed` says whether widgets should reload.
+
+- `fleet_glance` reads that file without a client, so a widget extension needs no server address or credentials.
 
 ## [`crates/drover-ffi/src/stream.rs`](../crates/drover-ffi/src/stream.rs)
 

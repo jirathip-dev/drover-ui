@@ -2,6 +2,7 @@
 // Use scripts/browser.mjs to exercise the installed WASM, including forms and confirmations.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {readFileSync as read,readdirSync} from 'node:fs';
 import {design,modes} from './design.mjs';
 import {board,boardResponse,output,patch} from './mock-board.mjs';
@@ -54,6 +55,7 @@ test('synthetic renderer inputs cover every tab and bounded history',()=>{
   assert(previous.every(e=>e.seq<1100));
   assert.equal(boardResponse(state,'/lanes/test/tail').tail,output);
   assert.equal(boardResponse(state,'/repos/atlas/prs/1/diff').diff,patch);
+  assert.equal(boardResponse({board,patch:'large'},'/repos/atlas/prs/1/diff').diff,'large');
   assert.deepEqual(board.queue[1].blocked_by,[1,50]);
   assert.equal(board.recent_done[0].issue,50);
 });
@@ -70,9 +72,35 @@ test("adapters reject appearance and behavioral drift",()=>{
     ["Views/QueueLinks.swift","queueRails(","legacyPairs(",/queueRails/],
     ["Views/JobsSheet.swift",".boardSheet(item: $model.selectedJob, model: model)",".sheet(item: $model.selectedJob)",/must use boardSheet/],
     ["Views/BoardSheet.swift","content().modifier(SheetNotice(model: model))","content()",/Swift sheets must show notices/],
-    ["ui/sheets.rs","ToastPlace::Sheet, palette","ToastPlace::Board, palette",/GPUI sheets must show notices/],
-    ["web/queue.rs","work::queue_status(","local_queue(",/work::queue_status/],
+    ["ui/sheets.rs","self.toast(ToastPlace::Sheet)","self.toast(ToastPlace::Board)",/GPUI sheets must show notices/],
+    ["Model/BoardModel.swift","toastClearsOnRecovery(","localRule(",/Swift toasts must use toastClearsOnRecovery/],
+    ["Model/BoardModel.swift","toastTimeoutMs(","localTimeout(",/Swift toasts must use toastTimeoutMs/],
+    ["Views/Components.swift","dismissTarget: CGFloat = 44","dismissTarget: CGFloat = 20",/Swift toast dismiss target/],
+    ["Model/BoardModel.swift","guard view.shows(repo: lane.repo)","guard lane.isLive",/shared repo filter/],
+    ["Views/LanesView.swift","HiddenRepos(model: model)","EmptyView()",/how many repos are hidden/],
+    ["src/web/mod.rs","repo_view(s).notice()","local_notice(s)",/repo filter must use repo_view/],
+    ["ui/mod.rs",".expire(id)",".dismiss()",/toasts must use \.expire/],
+    ["src/web/mod.rs",".recover(",".local(",/toasts must use \.recover/],
+    ["dist/board.css",".toast>button{pointer-events:auto;",".toast>button{",/must receive clicks/],
+    ["web/queue.rs","bundles::row_status(","local_queue(",/bundles::row_status/],
     ["src/web/sheets/issue.rs","work::checks(","other_checks(",/work::checks/],
+    ["web/queue.rs","work.machine.map(badge)","()",/must show machines and hosts/],
+    ["ui/queue.rs","status.machine.map(","None::<Badge>.map(",/must show machines and hosts/],
+    ["Views/LimitsSheet.swift","presentation?.slots","presentation?.pulls",/must show machines and hosts/],
+    ["Views/Presentation.swift","Text(verbatim: spoken)","Text(verbatim: label)",/must show machines and hosts/],
+    ["src/web/mod.rs","aria-label=on.spoken>",">",/must show machines and hosts/],
+    ["ui/style.rs",".aria_label(on.spoken)","",/must show machines and hosts/],
+    ["Views/LanesView.swift","field.spoken != nil ||","",/must show machines and hosts/],
+    ["ui/lanes.rs","use ",'const HOST: &str = "Mini";\nuse ',/machine and host text from the shared client/],
+    ["web/queue.rs","aria-label=move||heading().spoken","",/must show bundles/],
+    ["ui/queue.rs",".aria_label(heading.spoken)","",/must show bundles/],
+    ["ui/queue.rs","why.note","String::new()",/must show bundles/],
+    ["src/bundles.rs","rails::arrange(","local_order(",/must show bundles/],
+    ["Views/QueueLinks.swift","queueLines(","localLines(",/must show bundles/],
+    ["Views/QueueLinks.swift","Text(verbatim: heading.spoken)","Text(verbatim: heading.label)",/must show bundles/],
+    ["Views/QueueView.swift","ui?.aloneNote","ui?.waitReason",/must show bundles/],
+    ["web/queue.rs","use ",'const NAME: &str = "Bundle of";\nuse ',/bundle text from the shared client/],
+    ["ui/queue.rs","use ",'const NAME: &str = "in a batch";\nuse ',/bundle text from the shared client/],
     ["ui/shell.rs","use ",'.child("drover")\nuse ',/repeats the launcher/]
   ];
   for(const [suffix,from,to,message] of cases){
@@ -81,4 +109,148 @@ test("adapters reject appearance and behavioral drift",()=>{
       return name.endsWith(suffix)? original.replace(from,to):original;
     }),message,suffix);
   }
+});
+
+import {spawnSync} from 'node:child_process';
+import {mkdtempSync,mkdirSync,rmSync,writeFileSync as write} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+const scratch=t=>{
+  const dir=mkdtempSync(join(tmpdir(),'drover-release-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  return dir;
+};
+const run=(cmd,args,options={})=>spawnSync(cmd,args,{encoding:'utf8',...options});
+const releaseTree=(dir,version,changelog)=>{
+  write(join(dir,'Cargo.toml'),'[workspace.package]\nversion = "'+version+'"\n\n[workspace.dependencies]\nversion = "9.9.9"\n');
+  write(join(dir,'CHANGELOG.md'),changelog);
+};
+test('a milestone needs its own changelog section and crate version',t=>{
+  const dir=scratch(t),notes=join(dir,'notes.md');
+  const log='# Changelog\n\n## [Unreleased]\n\n- Next\n\n## [0.2.0] - 2027-01-02\n\n### Added\n\n- Two\n\n## [0.2.0-rc.1]\n\n- Candidate\n\n## [0.1.0]\n\n[0.1.0]: https://example.com\n';
+  const check=(tag,version)=>{
+    releaseTree(dir,version,log);
+    return run('bash',['scripts/check-milestone.sh','--tag',tag,'--source-dir',dir,'--notes-out',notes]);
+  };
+  const ok=check('v0.2.0','0.2.0');
+  assert.equal(ok.status,0,ok.stderr);
+  assert.equal(read(notes,'utf8'),'### Added\n\n- Two\n');
+  for(const [tag,version,message] of [
+    ['v0.2.0','0.1.0',/does not match the crate version 0\.1\.0/],
+    ['v0.3.0','0.3.0',/no notes under "## \[0\.3\.0\]"/],
+    ['v0.1.0','0.1.0',/no notes under/],
+    ['v0.2','0.2',/must be vX\.Y\.Z/]
+  ]){
+    const refused=check(tag,version);
+    assert.equal(refused.status,1,tag);
+    assert.match(refused.stderr,message);
+  }
+});
+test('the highest milestone holds Latest over builds',t=>{
+  const dir=scratch(t);
+  write(join(dir,'gh'),'#!/bin/sh\n[ -z "$FAIL" ] || exit 1\nprintf "%s" "$RELEASES"\n',{mode:0o755});
+  const latest=(tag,releases,FAIL='')=>run('bash',['scripts/release-latest.sh','--repo','example/repo','--tag',tag],
+    {env:{...process.env,PATH:dir+':'+process.env.PATH,RELEASES:releases.join('\n'),FAIL}});
+  for(const [tag,releases,expected] of [
+    ['build-abc1234',[],'true'],
+    ['build-abc1234',['build-1111111'],'true'],
+    ['build-abc1234',['build-1111111','v0.1.0'],'false'],
+    ['v0.1.0',['build-1111111'],'true'],
+    ['v0.10.0',['v0.9.0','v0.2.1'],'true'],
+    ['v0.9.1',['v0.10.0','v0.9.0'],'false'],
+    ['v0.10.0',['v0.10.0','v0.9.0'],'true']
+  ]) assert.equal(latest(tag,releases).stdout.trim(),expected,tag+' beside '+releases);
+  assert.notEqual(latest('v0.1.0',[],'1').status,0,'a failed release listing must stop the release');
+});
+test('release metadata refuses a milestone tag that is not on main',t=>{
+  const dir=scratch(t),origin=join(dir,'origin'),clone=join(dir,'clone'),output=join(dir,'output');
+  const workflow=read('.github/workflows/release.yml','utf8');
+  const [,body]=workflow.match(/id: meta\n[\s\S]*?run: \|\n((?: {10}.*\n|\n)+)/);
+  const script=body.replace(/^ {10}/gm,'');
+  const git=(cwd,...args)=>{
+    const out=run('git',['-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgsign=false',...args],{cwd});
+    assert.equal(out.status,0,out.stderr);
+  };
+  mkdirSync(origin);
+  git(origin,'init','-q','-b','main');
+  releaseTree(origin,'0.2.0','');
+  git(origin,'add','.');git(origin,'commit','-qm','one');git(origin,'tag','v0.2.0');
+  git(origin,'commit','-qm','two','--allow-empty');
+  git(origin,'checkout','-qb','side');git(origin,'commit','-qm','side','--allow-empty');git(origin,'tag','v0.3.0');
+  git(dir,'clone','-q',origin,clone);
+  const meta=tag=>{
+    git(clone,'checkout','-q',tag);
+    write(output,'');
+    return run('bash',['-c',script],{cwd:clone,env:{...process.env,GITHUB_OUTPUT:output,EVENT_NAME:'push',REF_TYPE:'tag',REF_NAME:tag,INPUT_REF:''}});
+  };
+  const accepted=meta('v0.2.0');
+  assert.equal(accepted.status,0,accepted.stderr);
+  assert.match(read(output,'utf8'),/^tag=v0\.2\.0\nversion=0\.2\.0\nprerelease=false\n[\s\S]*^trusted_release=true$/m);
+  const refused=meta('v0.3.0');
+  assert.equal(refused.status,1);
+  assert.match(refused.stderr,/must be an ancestor of origin\/main/);
+  assert.equal(read(output,'utf8'),'');
+});
+test('release jobs keep milestones off the skipped publish chain',()=>{
+  const workflow=read('.github/workflows/release.yml','utf8');
+  for(const job of ['macos','homebrew-tap','macos-unsigned-build','macos-unsigned-publish']){
+    assert.match(workflow,new RegExp('\\n  '+job+':\\n    needs: .*\\n    if: \\$\\{\\{ !cancelled\\(\\) && needs\\.'),job);
+  }
+});
+test('every macOS packaging job selects Xcode first',()=>{
+  const jobs=read('.github/workflows/release.yml','utf8').split(/\n(?=  [\w-]+:\n)/).filter(job=>job.includes('bash scripts/package-macos-app.sh'));
+  assert.equal(jobs.length,2);
+  for(const job of jobs) assert.match(job,/- name: Select Xcode\n[\s\S]*DEVELOPER_DIR=[\s\S]*bash scripts\/package-macos-app\.sh/);
+});
+test('Drover.app ships a light and dark icon',{skip:process.platform==='darwin'?false:'needs macOS'},t=>{
+  const dir=scratch(t),binary=join(dir,'drover-desktop'),out=join(dir,'out');
+  write(binary,'#!/bin/sh\n',{mode:0o755});
+  const env=Object.fromEntries(Object.entries(process.env).filter(([name])=>!/^(MACOS_CERT|ASC)_/.test(name)));
+  const packed=run('bash',['scripts/package-macos-app.sh','--binary',binary,'--tag','build-test','--version','0.1.0','--out-dir',out],{env});
+  assert.equal(packed.status,0,packed.stderr);
+  assert.equal(run('tar',['-xzf',join(out,'Drover-build-test-aarch64.app.tar.gz'),'-C',dir]).status,0);
+  const contents=join(dir,'Drover.app','Contents');
+  const plist=JSON.parse(run('plutil',['-convert','json','-o','-',join(contents,'Info.plist')]).stdout);
+  assert.equal(plist.CFBundleIconFile,'Drover');
+  assert.equal(plist.CFBundleIconName,'AppIcon');
+  assert.equal(read(join(contents,'Resources','Drover.icns')).subarray(0,4).toString(),'icns');
+  const catalog=run('xcrun',['assetutil','--info',join(contents,'Resources','Assets.car')]).stdout;
+  for(const appearance of ['NSAppearanceNameAqua','NSAppearanceNameDarkAqua']) assert.match(catalog,new RegExp('"'+appearance+'"'));
+});
+const gnuTar=/GNU tar/.test(run('tar',['--version']).stdout);
+test('the web archive is complete and the same bytes for one commit',{skip:gnuTar?false:'needs GNU tar'},t=>{
+  const dir=scratch(t);
+  const pack=name=>{
+    const out=join(dir,name);
+    const packed=run('bash',['scripts/package-web-dist.sh','--source-dir','.','--out-dir',out]);
+    assert.equal(packed.status,0,packed.stderr);
+    assert.match(run('tar',['-tzf',join(out,'drover-ui-dist.tar.gz')]).stdout,/^dist\/index\.html$/m);
+    return read(join(out,'SHA256SUMS.web'),'utf8');
+  };
+  assert.equal(pack('first'),pack('second'));
+});
+test('a failed TestFlight run names a signing cause only when Apple reported one',()=>{
+  const source=read('scripts/testflight.sh','utf8').match(/^explain\(\) \{\n[\s\S]*?^\}$/m)[0];
+  const explain=log=>execFileSync('bash',['-c',
+    `set -euo pipefail; bundle=com.example.app; LOG=$(mktemp); trap 'rm -f "$LOG"' EXIT; cat > "$LOG"; ${source}; explain 2>&1`],
+    {input:log,encoding:'utf8'});
+  const signed=[
+    'Entitlements:',
+    '    "aps-environment" = production;',
+    '    "com.apple.security.application-groups" = ( "group.com.example.app" );',
+    'ProcessProductPackaging Drover.entitlements',
+    'note: No signing certificate check needed',
+  ].join('\n');
+  assert.equal(explain(signed+'\nerror: exportArchive: Upload failed'),'');
+  assert.equal(explain(signed+"\nBoard.swift:4:2: error: cannot find 'appGroup' in scope"),'');
+  for(const cause of [
+    "No profiles for 'com.example.app.widgets' were found",
+    'Provisioning profile "Drover" doesn\'t support the group.com.example.app App Group.',
+    'Provisioning profile "Drover" doesn\'t include the aps-environment entitlement.',
+    '"Drover" requires a provisioning profile with the App Groups and Push Notifications features.',
+  ]) assert.match(explain(signed+'\nDrover.xcodeproj: error: '+cause),/Create the App Group group\.com\.example\.app/);
+  const key=explain(signed+'\nerror: exportArchive: Cloud signing permission error');
+  assert.match(key,/Admin role/);
+  assert.doesNotMatch(key,/App Group/);
 });

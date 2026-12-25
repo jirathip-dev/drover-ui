@@ -1,10 +1,8 @@
-use drover_client::{
-    BoardSnapshot,
-    presentation::{
-        Tone,
-        board::{self, EventFilter},
-        fleet, transcript,
-    },
+use drover_client::{BoardSnapshot, icons::Icon};
+use drover_presentation::{
+    Tone,
+    board::{self, EventFilter},
+    fleet, transcript,
 };
 use std::error::Error;
 
@@ -78,6 +76,86 @@ fn cross_client_lane_states() -> Result<(), Box<dyn Error>> {
     assert_eq!(summary, ["fix", "PR #14"]);
     assert!(s.lanes.iter().skip(1).all(|l| !fleet::lane_row(&s, l, true).moving));
     assert!(s.lanes.iter().all(|l| !fleet::lane_row(&s, l, false).moving));
+    Ok(())
+}
+#[test]
+fn cross_client_machines_slots_and_hosts() -> Result<(), Box<dyn Error>> {
+    use drover_presentation::{machines, work};
+    let s = board()?;
+    let lanes: Vec<_> = s
+        .lanes
+        .iter()
+        .map(|l| machines::lane_machine(&s, l).map(|m| (m.label, m.icon)))
+        .collect();
+    let mini = Some(("Mini".to_owned(), Some(Icon::Host)));
+    let cloud = Some(("Nimbus North".to_owned(), Some(Icon::Cloud)));
+    assert_eq!(lanes, [mini.clone(), cloud.clone(), None, None]);
+    let queue: Vec<_> = s
+        .queue
+        .iter()
+        .map(|q| {
+            work::queue_status(&s, q, false, true)
+                .machine
+                .map(|m| (m.label, m.icon))
+        })
+        .collect();
+    assert_eq!(queue, [mini, None, None, None, cloud, None]);
+    let status = s.status.as_ref().ok_or("no status")?;
+    let slots: Vec<_> = machines::slot_counts(status).into_iter().map(|c| c.label).collect();
+    assert_eq!(
+        slots,
+        [
+            "heavy 1/4",
+            "checks Mini 2/3",
+            "checks Nimbus North 1/3",
+            "checks Rack 9 2/2"
+        ]
+    );
+    let hosts: Vec<_> = status
+        .repos
+        .iter()
+        .map(|r| machines::repo_host(&r.provider).map(|h| (h.label, h.icon)))
+        .collect();
+    assert_eq!(
+        hosts,
+        [
+            Some(("Anvil".to_owned(), Some(Icon::Anvil))),
+            Some(("GitHub".to_owned(), Some(Icon::Github))),
+            None,
+            Some(("new-forge".to_owned(), None)),
+        ]
+    );
+    Ok(())
+}
+#[test]
+fn cross_client_bundles_and_pull_requests_left_out() -> Result<(), Box<dyn Error>> {
+    use drover_presentation::{
+        bundles,
+        rails::{self, QueueLine},
+        repos::RepoView,
+    };
+    let s: BoardSnapshot = serde_json::from_str(include_str!("../../../design/bundles.json"))?;
+    let lines = rails::lines(&s, &RepoView::default(), "", false, false, |_| false);
+    let mut headings = Vec::new();
+    let mut bundled = Vec::new();
+    for line in &lines {
+        match line {
+            QueueLine::Bundle { bundle, shown, .. } => headings.push(bundle.heading(*shown, s.fetched_at).label),
+            QueueLine::Issue(item, nest) if nest.bundle => bundled.push(item.entry.issue),
+            _ => {}
+        }
+    }
+    assert_eq!(headings, ["Bundle of 3 · checking on Nimbus North · 12m"]);
+    assert_eq!(bundled, [5, 10, 11]);
+    let notes: Vec<_> = s
+        .queue
+        .iter()
+        .filter_map(|q| Some((q.issue, bundles::alone(&s, q)?.note)))
+        .collect();
+    assert_eq!(notes, [(9, "Checks alone: conflicts with staging".to_owned())]);
+    let older = board()?;
+    assert_eq!(bundles::bundles(&older), []);
+    assert!(older.queue.iter().all(|q| bundles::alone(&older, q).is_none()));
     Ok(())
 }
 #[test]
@@ -183,11 +261,13 @@ fn spike_requires_explicit_opt_in() {
 
 #[test]
 fn rail_follows_visible_rows_across_headers_and_ignores_hidden_and_completed_issues() -> Result<(), Box<dyn Error>> {
-    use drover_client::presentation::rails::{self, QueueLine};
+    use drover_presentation::rails::{self, QueueLine};
+    use drover_presentation::repos::RepoFilter;
     let s = board()?;
     let edges = fleet::edges(&s, "");
+    let atlas = RepoFilter::One("atlas".into()).view(&s);
     let render = |only, fold| {
-        let list = rails::lines(&s, "atlas", "", only, true, |_| fold);
+        let list = rails::lines(&s, &atlas, "", only, true, |_| fold);
         let keys = list.iter().map(QueueLine::key).collect::<Vec<_>>();
         let plan = rails::layout(&keys, &edges, Some("atlas#1"), false);
         keys.into_iter().zip(plan).collect::<Vec<_>>()
@@ -217,7 +297,7 @@ fn rail_follows_visible_rows_across_headers_and_ignores_hidden_and_completed_iss
 
 #[test]
 fn branching_reverse_and_parallel_chains_reuse_tracks_without_crossing_repositories() {
-    use drover_client::presentation::rails::{self, Stroke};
+    use drover_presentation::rails::{self, Stroke};
     let keys = ["a#1", "b#1", "a#2", "b#2", "a#3", "a#4", "a#4"].map(String::from);
     let edge = |repo: &str, prerequisite, dependent| fleet::Edge {
         repo: repo.into(),
@@ -259,7 +339,7 @@ fn branching_reverse_and_parallel_chains_reuse_tracks_without_crossing_repositor
 
 #[test]
 fn dense_rails_keep_independent_branches_apart_and_promote_a_selected_edge() -> Result<(), Box<dyn Error>> {
-    use drover_client::presentation::rails::{self, Stroke};
+    use drover_presentation::rails::{self, Stroke};
     let keys = (1..=60).map(|n| format!("a#{n}")).collect::<Vec<_>>();
     let edges = (1..=30)
         .map(|n| fleet::Edge {
@@ -293,7 +373,7 @@ fn dense_rails_keep_independent_branches_apart_and_promote_a_selected_edge() -> 
 
 #[test]
 fn only_fresh_confirmed_work_moves_and_elapsed_time_follows_the_head() -> Result<(), Box<dyn Error>> {
-    use drover_client::presentation::work::{self, Rhythm};
+    use drover_presentation::work::{self, Rhythm};
     let mut s = board()?;
     let fix = board::pick_queue_entry(&s.queue, "atlas", 1).ok_or("missing fix")?;
     let active = work::queue_status(&s, fix, false, true);

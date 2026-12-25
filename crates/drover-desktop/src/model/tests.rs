@@ -16,6 +16,9 @@ use drover_client::{
     FleetIssue, HostIssue, HostPr, IssueCreateRequest, IssueStage, JobInfo, JobMetric, LaneInfo, QueueEntry,
     RecentDoneItem, ReducerAction, RepoSetupSnapshot, RepoStatus, SetupGap, SetupSnapshot, UsageWindow,
 };
+use drover_presentation::rails::{self, QueueLine};
+use drover_presentation::repos::{RepoFilter, RepoView};
+use drover_presentation::{events::EventScope, fleet, transcript};
 use futures_util::stream;
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -32,13 +35,12 @@ use crate::model::config::{
 };
 use crate::model::controller::{
     ASK_SNOOZE_SECS, ActiveSheet, BacklogSheetState, EventSheetState, InputTarget, IssueDiff, JOB_RUN_HOLD_TIMEOUT,
-    LightboxState, NewIssueState, QueueFilter, ToastPlace, UiState,
+    LightboxState, LoadedDiff, Mutation, NewIssueState, QueueFilter, ToastPlace, UiState,
 };
 use crate::model::fmt::board::{
-    DiffLineKind, EventFilter, IssueSheetActions, LaneGroup, QueueSegment, StepState, TranscriptLine,
-    classify_diff_lines, classify_lane, diff_stats, event_lane_name, event_matches_filter, event_pr_number, event_sha,
-    event_summary, filter_backlog_issues, group_lanes, group_queue_segments, issue_sheet_actions, issue_verdicts,
-    lane_telemetry_tags, parse_lane_transcript, partition_queue_sections, pick_queue_entry, queue_map_by_key,
+    DiffLineKind, EventFilter, IssueSheetActions, LaneGroup, StepState, classify_diff_lines, classify_lane,
+    event_lane_name, event_matches_filter, event_pr_number, event_sha, event_summary, filter_backlog_issues,
+    group_lanes, issue_sheet_actions, issue_verdicts, partition_queue_sections, pick_queue_entry, queue_map_by_key,
     queue_ranks, recent_done_items, workflow_steps,
 };
 use crate::model::fmt::ops::{
@@ -80,6 +82,9 @@ fn sample_queue_entry(now: i64) -> QueueEntry {
         waiting: None,
         last_verdict: Some("approve".to_owned()),
         workflow: drover_client::WorkflowState::default(),
+        check: None,
+        batch: None,
+        checks_alone: None,
         updated_at: now,
     }
 }
@@ -321,9 +326,13 @@ fn board_lanes_and_workflow_helpers() {
     assert_eq!(classify_lane(&lane, Some(&q), false), LaneGroup::Gate);
     let grouped = group_lanes(std::slice::from_ref(&lane), std::slice::from_ref(&q), &[]);
     assert_eq!(grouped.gate.len(), 1);
-    let tags = lane_telemetry_tags(&lane, Some(&q), now);
-    assert!(tags.iter().any(|t| t == "45 tok/s"));
-    assert!(tags.iter().any(|t| t == "PR #99"));
+    let snapshot = BoardSnapshot {
+        queue: vec![q.clone()],
+        ..BoardSnapshot::default()
+    };
+    let tags = fleet::lane_row(&snapshot, &lane, true).details;
+    assert!(tags.iter().any(|t| t.label == "45 tok/s"));
+    assert!(tags.iter().any(|t| t.label == "PR #99"));
 
     let steps = workflow_steps(&q);
     assert_eq!(steps[4].id, "review");
@@ -346,7 +355,7 @@ fn done_and_backlog_helpers() {
         }],
         None,
         &[],
-        "",
+        &RepoView::default(),
         "wave",
         24,
         now,
@@ -399,18 +408,15 @@ fn events_diff_and_transcript_helpers() {
     let diff = "diff --git a/a.rs b/a.rs\n@@ -1 +1 @@\n-old\n+new\n ctx\n";
     let classified = classify_diff_lines(diff);
     assert_eq!(classified[3], (DiffLineKind::Add, "+new"));
-    let ds = diff_stats(diff);
+    let ds = transcript::patch(diff).summary.total;
     assert_eq!((ds.files, ds.additions, ds.deletions), (1, 1, 1));
 
-    let inline = parse_lane_transcript("```foo``` is a flag\n[tool] ls (completed)");
-    assert!(matches!(
-        inline.as_slice(),
-        [TranscriptLine::Text(_), TranscriptLine::Tool { .. }]
-    ));
-    let transcript = parse_lane_transcript("# Plan\n[tool] cargo test (completed)\n```\nlet x = 1;\n```\nok");
-    assert!(matches!(transcript[0], TranscriptLine::Heading(_)));
-    assert!(matches!(transcript[1], TranscriptLine::Tool { .. }));
-    assert!(matches!(transcript[2], TranscriptLine::Code(_)));
+    let kinds = |tail| transcript::parse(tail, true).iter().map(|b| b.kind).collect::<Vec<_>>();
+    assert_eq!(kinds("```foo``` is a flag\n[tool] ls (completed)"), ["text", "tool"]);
+    assert_eq!(
+        kinds("# Plan\n[tool] cargo test (completed)\n```\nlet x = 1;\n```\nok"),
+        ["heading", "tool", "code", "text"]
+    );
 }
 
 #[test]
@@ -575,7 +581,7 @@ fn mock_ops_routes() -> Router {
 
 static MOCK_SERVER_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
-struct TestRuntime {
+pub(super) struct TestRuntime {
     rt: tokio::runtime::Runtime,
     _slot: tokio::sync::SemaphorePermit<'static>,
 }
@@ -588,7 +594,7 @@ impl std::ops::Deref for TestRuntime {
     }
 }
 
-fn test_rt() -> TestRuntime {
+pub(super) fn test_rt() -> TestRuntime {
     let waiter = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("slot waiter");
@@ -637,7 +643,11 @@ async fn verify_command_responses(rx: &mut UnboundedReceiver<SessionEvent>) {
                 }) => seen[2] = pr.number == 99,
                 Some(BackendEvent::EventDiffLoaded { result: Ok(d), .. }) => seen[3] = d.contains("+hello"),
                 Some(BackendEvent::AskImageLoaded { result: Ok(b), .. }) => seen[4] = b.starts_with(b"\x89PNG"),
-                Some(BackendEvent::FleetOpFinished { tone: Tone::Ok, .. }) => seen[5] = true,
+                Some(BackendEvent::MutationFinished {
+                    mutation: Mutation::FleetOp(_),
+                    tone: Tone::Ok,
+                    ..
+                }) => seen[5] = true,
                 Some(BackendEvent::JobRunFinished { tone: Tone::Ok, .. }) => seen[6] = true,
                 Some(_) => {}
                 None => break,
@@ -689,7 +699,7 @@ fn desktop_backend_roundtrips_snapshot_and_commands_against_mock_server() {
 #[test]
 fn events_exhausted_clears_on_repo_filter_change_and_reconnect() {
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
-    ui.set_repo_filter("quiet-repo");
+    ui.select_repo("quiet-repo");
     assert!(ui.begin_load_older_events(100));
     ui.handle_older_events_loaded(Some("quiet-repo"), 50, true, false, Ok(Vec::new()));
     assert!(!ui.events_exhausted);
@@ -702,12 +712,12 @@ fn events_exhausted_clears_on_repo_filter_change_and_reconnect() {
     ui.clear_repo_filter();
     assert!(!ui.events_exhausted);
 
-    ui.set_repo_filter("repo-a");
+    ui.select_repo("repo-a");
     assert!(ui.begin_load_older_events(80));
     ui.handle_older_events_loaded(Some("repo-a"), 80, true, false, Ok(Vec::new()));
     assert!(ui.events_exhausted);
 
-    ui.set_repo_filter("repo-b");
+    ui.select_repo("repo-b");
     assert!(!ui.events_exhausted);
     assert!(ui.begin_load_older_events(60));
     ui.handle_older_events_loaded(Some("repo-a"), 60, true, false, Ok(Vec::new()));
@@ -742,19 +752,19 @@ fn ask_draft_survives_failed_answer_and_clears_on_success() {
         Some("keep spacing tight")
     );
     assert!(ui.ask_feedback_open.contains("ask-1"));
-    assert_eq!(ui.toast.as_ref().map(|t| t.tone), Some(Tone::Bad));
+    assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Bad));
 
     assert!(ui.begin_ask_answer("ask-1"));
     assert!(ui.finish_ask_answer("ask-1", Ok(())));
     assert!(!ui.ask_drafts.contains_key("ask-1"));
     assert!(!ui.ask_feedback_open.contains("ask-1"));
-    assert_eq!(ui.toast.as_ref().map(|t| t.tone), Some(Tone::Ok));
+    assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Ok));
 }
 
 #[test]
 fn a_failed_answer_shows_inside_the_open_requests_sheet() {
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
-    let shown = |ui: &UiState, place| ui.toast_at(place).map(|t| (t.message.clone(), t.tone));
+    let shown = |ui: &UiState, place| ui.toast_at(place).map(|t| (t.text.clone(), t.tone));
     ui.open_sheet(ActiveSheet::Requests);
     assert!(ui.begin_ask_answer("ask-1"));
     assert!(!ui.finish_ask_answer("ask-1", Err("answer failed: timeout".to_owned())));
@@ -851,7 +861,7 @@ fn with_empty_meta_routes(app: Router, keepalive_stream: bool) -> Router {
     }
 }
 
-async fn wait_for_session_board<F>(
+pub(super) async fn wait_for_session_board<F>(
     rx: &mut UnboundedReceiver<SessionEvent>,
     ui: &UiState,
     mut pred: F,
@@ -1227,7 +1237,7 @@ fn pr_diff_classifier_is_hunk_aware_for_plusplus_and_minusminus() {
     assert_eq!(rows[10], (DiffLineKind::Add, "+++"));
     assert_eq!(rows[11], (DiffLineKind::Context, " SELECT 1;"));
 
-    let stats = diff_stats(diff);
+    let stats = transcript::patch(diff).summary.total;
     assert_eq!((stats.files, stats.additions, stats.deletions), (1, 3, 3));
 }
 
@@ -1237,7 +1247,7 @@ fn active_input_clears_when_switching_or_closing_sheets_and_tabs() {
 
     ui.open_issue_sheet_for("drover-ui", 50);
     ui.active_input = Some(InputTarget::IssueBlockers);
-    ui.set_repo_filter("drover-ui");
+    ui.select_repo("drover-ui");
     ui.close_sheet();
     assert_eq!(ui.active_input, None);
 
@@ -1322,7 +1332,11 @@ async fn start_2000_events_server() -> String {
     serve_router(app).await
 }
 
-async fn wait_for_older_events_page(rx: &mut UnboundedReceiver<SessionEvent>, ui: &mut UiState, label: &str) {
+pub(super) async fn wait_for_older_events_page(
+    rx: &mut UnboundedReceiver<SessionEvent>,
+    ui: &mut UiState,
+    label: &str,
+) {
     tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
             if !ui.accepts_session(msg.session_id) {
@@ -1364,7 +1378,7 @@ fn load_older_events_works_at_2000_event_cap_and_exhausts_when_empty() {
 
         assert!(ui.begin_load_older_events(101));
         backend.load_older_events(
-            None,
+            EventScope::default(),
             101,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -1377,7 +1391,7 @@ fn load_older_events_works_at_2000_event_cap_and_exhausts_when_empty() {
 
         assert!(ui.begin_load_older_events(51));
         backend.load_older_events(
-            None,
+            EventScope::default(),
             51,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -1388,7 +1402,7 @@ fn load_older_events_works_at_2000_event_cap_and_exhausts_when_empty() {
     });
 }
 
-fn connect_test_backend(base_url: &str) -> (DesktopBackend, UnboundedReceiver<SessionEvent>, UiState) {
+pub(super) fn connect_test_backend(base_url: &str) -> (DesktopBackend, UnboundedReceiver<SessionEvent>, UiState) {
     let backend = DesktopBackend::connect(ClientConfig::new(base_url), None, 24).expect("connect");
     let rx = backend.take_event_receiver().expect("rx");
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
@@ -1505,7 +1519,11 @@ async fn wait_for_park_and_post_park_snapshot(
                     }
                     ui.apply_board_update(*st);
                 }
-                BackendEvent::IssueActionFinished { tone: Tone::Ok, .. } => saw_feedback = true,
+                BackendEvent::MutationFinished {
+                    mutation: Mutation::Issue(..),
+                    tone: Tone::Ok,
+                    ..
+                } => saw_feedback = true,
                 _ => {}
             }
         }
@@ -1677,7 +1695,7 @@ fn new_issue_submit_blocks_duplicates_while_in_flight_and_retries_after_error() 
         let (done_sheet, first_res) = recv_issue_create(&mut rx, "first IssueCreateFinished").await;
         assert!(!ui.finish_new_issue_submit(done_sheet, first_res));
         assert_eq!(post_count.load(Ordering::SeqCst), 1);
-        assert_eq!(ui.toast.as_ref().map(|t| t.tone), Some(Tone::Bad));
+        assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Bad));
         match &ui.sheet {
             Some(ActiveSheet::NewIssue(form)) => {
                 assert!(!form.submitting);
@@ -1692,7 +1710,7 @@ fn new_issue_submit_blocks_duplicates_while_in_flight_and_retries_after_error() 
         assert!(ui.finish_new_issue_submit(done_sheet2, second_res));
         assert_eq!(post_count.load(Ordering::SeqCst), 2);
         assert!(ui.sheet.is_none());
-        assert_eq!(ui.toast.as_ref().map(|t| t.tone), Some(Tone::Ok));
+        assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Ok));
     });
 }
 
@@ -1819,12 +1837,12 @@ fn repo_filtered_load_older_does_not_leave_holes_in_all_repos_logbook() {
         .await;
         ui.apply_board_update(initial);
 
-        ui.set_repo_filter("repo-a");
+        ui.select_repo("repo-a");
         let cursor = ui.oldest_events_seq().expect("cursor");
         assert_eq!(cursor, 97);
         assert!(ui.begin_load_older_events(cursor));
         backend.load_older_events(
-            Some("repo-a".to_owned()),
+            repo_scope("repo-a"),
             cursor,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -1832,7 +1850,7 @@ fn repo_filtered_load_older_does_not_leave_holes_in_all_repos_logbook() {
         );
         wait_for_older_events_page(&mut rx, &mut ui, "repo-a older events").await;
 
-        let filtered_seqs: Vec<i64> = ui.events_for_active_repo().iter().map(|e| e.seq).collect();
+        let filtered_seqs: Vec<i64> = ui.events_in_view().iter().map(|e| e.seq).collect();
         assert_eq!(filtered_seqs, vec![100, 98, 96, 94, 92]);
         let shared_seqs: Vec<i64> = ui.board.snapshot.events.iter().map(|e| e.seq).collect();
         assert_eq!(shared_seqs, vec![100, 99, 98, 97]);
@@ -1841,7 +1859,7 @@ fn repo_filtered_load_older_does_not_leave_holes_in_all_repos_logbook() {
         assert_eq!(ui.oldest_events_seq(), Some(97));
         assert!(ui.begin_load_older_events(97));
         backend.load_older_events(
-            None,
+            EventScope::default(),
             97,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -1849,7 +1867,7 @@ fn repo_filtered_load_older_does_not_leave_holes_in_all_repos_logbook() {
         );
         wait_for_older_events_page(&mut rx, &mut ui, "all-repos older events").await;
 
-        let all_seqs: Vec<i64> = ui.events_for_active_repo().iter().map(|e| e.seq).collect();
+        let all_seqs: Vec<i64> = ui.events_in_view().iter().map(|e| e.seq).collect();
         assert_eq!(all_seqs, vec![100, 99, 98, 97, 96, 95, 94, 93, 92]);
     });
 }
@@ -2013,7 +2031,7 @@ fn backlog_enqueue_failure_rolls_back_row_for_retry_and_run_job_error_includes_r
         backend.queue_add("drover-ui".to_owned(), 55, "desktop".to_owned(), None);
         let first = recv_queue_add(&mut rx, "first QueueAddFinished").await;
         assert!(!ui.finish_queue_add(&first.0, first.1, first.2, first.3));
-        assert_eq!(ui.toast.as_ref().map(|t| t.tone), Some(Tone::Bad));
+        assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Bad));
         let Some(ActiveSheet::Backlog(bl)) = &ui.sheet else {
             panic!("expected Backlog sheet to stay open");
         };
@@ -2078,6 +2096,11 @@ fn ask_reply_input_remains_valid_and_prunes_on_overlay() {
     assert_eq!(ui.active_input, None);
 }
 
+fn repo_scope(repo: &str) -> EventScope {
+    let view = RepoFilter::One(repo.to_owned()).view(&BoardSnapshot::default());
+    EventScope::new(view, "all", "")
+}
+
 fn make_seq_event(seq: i64, repo: &str) -> EventRecord {
     EventRecord {
         seq,
@@ -2103,7 +2126,7 @@ fn rolling_2000_event_window_preserves_older_events_and_inflight_pagination() {
     };
 
     ui.apply_board_update(make_window(101, 2100));
-    ui.set_repo_filter("drover-ui");
+    ui.select_repo("drover-ui");
     assert_eq!(ui.oldest_events_seq(), Some(101));
 
     assert!(ui.begin_load_older_events(101));
@@ -2219,7 +2242,7 @@ fn multi_file_plain_diff_u_classifies_second_file_headers_as_meta() {
             (DiffLineKind::Add, "+added"),
         ]
     );
-    let stats = diff_stats(diff);
+    let stats = transcript::patch(diff).summary.total;
     assert_eq!((stats.files, stats.additions, stats.deletions), (2, 2, 1));
 }
 
@@ -2263,7 +2286,7 @@ fn repo_filtered_last_page_merges_events_before_marking_exhausted() {
     let mut board = BoardState::default();
     board.snapshot.events = vec![make_seq_event(100, "repo-a"), make_seq_event(99, "repo-b")];
     ui.apply_board_update(board);
-    ui.set_repo_filter("repo-a");
+    ui.select_repo("repo-a");
 
     assert!(ui.begin_load_older_events(99));
     ui.handle_older_events_loaded(
@@ -2277,7 +2300,7 @@ fn repo_filtered_last_page_merges_events_before_marking_exhausted() {
             make_seq_event(88, "repo-a"),
         ]),
     );
-    let seqs: Vec<i64> = ui.events_for_active_repo().iter().map(|ev| ev.seq).collect();
+    let seqs: Vec<i64> = ui.events_in_view().iter().map(|ev| ev.seq).collect();
     assert_eq!(seqs, vec![100, 90, 88]);
     assert!(ui.events_exhausted);
     assert!(!ui.events_cap_reached);
@@ -2291,7 +2314,7 @@ fn older_events_limit_is_configurable_and_distinguishes_cap_from_exhaustion() {
         ..Prefs::default()
     };
     let mut ui = UiState::new(prefs, LaunchOverrides::default(), None);
-    ui.set_repo_filter("repo-a");
+    ui.select_repo("repo-a");
     assert!(ui.begin_load_older_events(100));
     let page: Vec<EventRecord> = (91..=95).rev().map(|s| make_seq_event(s, "repo-a")).collect();
     ui.handle_older_events_loaded(Some("repo-a"), 100, false, false, Ok(page));
@@ -2458,7 +2481,12 @@ fn queue_and_lane_mutations_guard_against_double_clicks_and_release_on_finish() 
     assert!(ui.begin_issue_action("drover-ui", 50));
     assert!(ui.is_issue_action_busy("drover-ui", 50));
     assert!(!ui.begin_issue_action("drover-ui", 50));
-    ui.finish_issue_action("drover-ui", 50, "park failed", Tone::Bad, None);
+    ui.finish_mutation(
+        &Mutation::Issue("drover-ui".to_owned(), 50),
+        "park failed".to_owned(),
+        Tone::Bad,
+        None,
+    );
     assert!(!ui.is_issue_action_busy("drover-ui", 50));
     assert!(ui.begin_issue_action("drover-ui", 50));
 
@@ -2466,7 +2494,12 @@ fn queue_and_lane_mutations_guard_against_double_clicks_and_release_on_finish() 
     assert!(ui.begin_lane_action("drv-ui-50"));
     assert!(ui.is_lane_action_busy("drv-ui-50"));
     assert!(!ui.begin_lane_action("drv-ui-50"));
-    ui.finish_lane_action("drv-ui-50", "stopped lane drv-ui-50", Tone::Ok, None);
+    ui.finish_mutation(
+        &Mutation::Lane("drv-ui-50".to_owned()),
+        "stopped lane drv-ui-50".to_owned(),
+        Tone::Ok,
+        None,
+    );
     assert!(!ui.is_lane_action_busy("drv-ui-50"));
     assert!(ui.begin_lane_action("drv-ui-50"));
 
@@ -2656,7 +2689,7 @@ fn refresh_setup_preserves_in_flight_board_refresh_while_keeping_fresh_gaps() {
         assert!(wait_for_setup_refreshed(&mut rx, &mut ui).await);
         assert_eq!(first_setup_gap_id(&ui.board), Some("fresh-gap"));
         assert_eq!(
-            ui.toast.as_ref().map(|t| t.message.as_str()),
+            ui.toast.current().map(|t| t.text.as_str()),
             Some("setup gaps refreshed")
         );
 
@@ -2722,7 +2755,7 @@ fn slow_refresh_setup_cannot_overwrite_newer_board_refresh_setup() {
             filter: SetupFilter::All,
             busy: true,
         });
-        ui.toast = None;
+        ui.toast.dismiss();
 
         backend.refresh_setup(Some(sheet_id));
         tokio::time::timeout(Duration::from_secs(15), slow_entered.notified())
@@ -2747,7 +2780,7 @@ fn slow_refresh_setup_cannot_overwrite_newer_board_refresh_setup() {
         );
         assert_eq!(first_setup_gap_id(&ui.board), Some("newer-board-gap"));
         assert!(
-            ui.toast.is_none(),
+            ui.toast.current().is_none(),
             "discarded stale refresh_setup must not display 'setup gaps refreshed' toast"
         );
         assert!(matches!(ui.sheet, Some(ActiveSheet::Setup { busy: false, .. })));
@@ -3135,12 +3168,11 @@ async fn wait_for_job_run_finished(
                 job,
                 message,
                 tone,
-                keep_running,
                 hold_id,
             } = msg.event
             {
-                ui.finish_job_run(&repo, &job, message, tone, keep_running, hold_id);
-                return (tone, keep_running, hold_id);
+                ui.finish_job_run(&repo, &job, message, tone, hold_id);
+                return (tone, hold_id.is_some(), hold_id);
             }
         }
         panic!("channel closed before JobRunFinished");
@@ -3409,7 +3441,7 @@ fn job_run_hold_expiry_ignores_stale_hold_ids_and_respects_deadline() {
     ui.apply_board_update(board);
 
     assert!(ui.begin_job_run("drover-ui", "perf"));
-    ui.finish_job_run("drover-ui", "perf", "started", Tone::Ok, true, Some(7));
+    ui.finish_job_run("drover-ui", "perf", "started".to_owned(), Tone::Ok, Some(7));
     assert!(ui.is_job_running("drover-ui", "perf"));
 
     assert!(!ui.expire_job_run_hold("drover-ui", "perf", 6));
@@ -3430,6 +3462,26 @@ fn job_run_hold_expiry_ignores_stale_hold_ids_and_respects_deadline() {
     assert!(ui.begin_job_run("drover-ui", "perf"));
     assert!(!ui.expire_job_run_hold("drover-ui", "perf", 7));
     assert!(ui.is_job_running("drover-ui", "perf"));
+}
+
+async fn wait_for_fleet_op(rx: &mut UnboundedReceiver<SessionEvent>, target: &str) -> (String, Tone) {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while let Some(msg) = rx.recv().await {
+            if let BackendEvent::MutationFinished {
+                mutation: Mutation::FleetOp(op_id),
+                message,
+                tone,
+                ..
+            } = msg.event
+                && op_id == target
+            {
+                return (message, tone);
+            }
+        }
+        panic!("channel closed before {target} finished");
+    })
+    .await
+    .expect("fleet op finished")
 }
 
 #[test]
@@ -3455,20 +3507,9 @@ fn unknown_fleet_op_is_rejected_without_triggering_run_due() {
 
     rt.block_on(async {
         backend.run_fleet_op("unknown-op".to_owned(), "unknown".to_owned(), None);
-        tokio::time::timeout(Duration::from_secs(15), async {
-            while let Some(msg) = rx.recv().await {
-                if let BackendEvent::FleetOpFinished { op_id, message, tone } = msg.event
-                    && op_id == "unknown-op"
-                {
-                    assert_eq!(tone, Tone::Bad);
-                    assert!(message.contains("unknown fleet op"));
-                    return;
-                }
-            }
-            panic!("channel closed before unknown FleetOpFinished");
-        })
-        .await
-        .expect("unknown FleetOpFinished");
+        let (message, tone) = wait_for_fleet_op(&mut rx, "unknown-op").await;
+        assert_eq!(tone, Tone::Bad);
+        assert!(message.contains("unknown fleet op"));
         assert_eq!(
             jobs_run_hits.load(Ordering::SeqCst),
             0,
@@ -3476,19 +3517,8 @@ fn unknown_fleet_op_is_rejected_without_triggering_run_due() {
         );
 
         backend.run_fleet_op("run-due".to_owned(), "run due".to_owned(), None);
-        tokio::time::timeout(Duration::from_secs(15), async {
-            while let Some(msg) = rx.recv().await {
-                if let BackendEvent::FleetOpFinished { op_id, tone, .. } = msg.event
-                    && op_id == "run-due"
-                {
-                    assert_eq!(tone, Tone::Ok);
-                    return;
-                }
-            }
-            panic!("channel closed before run-due FleetOpFinished");
-        })
-        .await
-        .expect("run-due FleetOpFinished");
+        let (_, tone) = wait_for_fleet_op(&mut rx, "run-due").await;
+        assert_eq!(tone, Tone::Ok);
         assert_eq!(jobs_run_hits.load(Ordering::SeqCst), 1);
     });
 }
@@ -3523,10 +3553,16 @@ fn drive_guard_blocks_repeat_clicks_until_drive_finished_or_reconnect() {
         backend.drive(None);
         tokio::time::timeout(Duration::from_secs(15), async {
             while let Some(msg) = rx.recv().await {
-                if let BackendEvent::DriveFinished { message, tone } = msg.event {
+                if let BackendEvent::MutationFinished {
+                    mutation: Mutation::Drive,
+                    message,
+                    tone,
+                    ..
+                } = msg.event
+                {
                     assert_eq!(tone, Tone::Ok);
                     assert!(message.contains("1 actions"));
-                    ui.finish_drive(message, tone);
+                    ui.finish_mutation(&Mutation::Drive, message, tone, None);
                     return;
                 }
             }
@@ -4192,22 +4228,50 @@ fn make_queue_entry(repo: &str, issue: u64, position: i64, stage: IssueStage, ti
         waiting: None,
         last_verdict: None,
         workflow: drover_client::WorkflowState::default(),
+        check: None,
+        batch: None,
+        checks_alone: None,
         updated_at: 100,
     }
 }
 
-type SegmentSummary<'a> = (&'a str, Vec<(u64, Option<usize>)>);
+type RankedGroup = (String, Vec<(u64, Option<usize>)>);
 
-fn summarize_segments<'a>(segments: &'a [QueueSegment<'a>]) -> Vec<SegmentSummary<'a>> {
-    segments
-        .iter()
-        .map(|seg| match seg {
-            QueueSegment::Single(item) => ("single", vec![(item.entry.issue, item.rank)]),
-            QueueSegment::Epic { slug, items } => {
-                (slug.as_str(), items.iter().map(|i| (i.entry.issue, i.rank)).collect())
+fn grouped_ranks(snapshot: &BoardSnapshot, epics: bool) -> Vec<RankedGroup> {
+    let mut groups = Vec::new();
+    for line in rails::lines(snapshot, &RepoView::default(), "", true, epics, |_| false) {
+        match line {
+            QueueLine::Epic { slug, .. } => groups.push((slug, Vec::new())),
+            QueueLine::Issue(item, nest) => {
+                if !nest.epic {
+                    groups.push(("single".to_owned(), Vec::new()));
+                }
+                groups.last_mut().unwrap().1.push((item.entry.issue, item.rank));
             }
-        })
-        .collect()
+            QueueLine::Section(..) | QueueLine::Bundle { .. } => {}
+        }
+    }
+    groups
+}
+
+fn epic_snapshot(queue: &[QueueEntry]) -> BoardSnapshot {
+    let issue = |(number, label): (u64, &str)| -> FleetIssue {
+        serde_json::from_value(serde_json::json!({
+            "repo": "r", "number": number, "title": "", "labels": [label]
+        }))
+        .unwrap()
+    };
+    let labels = [
+        (11, "EPIC:zebra"),
+        (13, "epic:alpha"),
+        (14, "epic:zebra"),
+        (15, "epic:alpha"),
+    ];
+    BoardSnapshot {
+        queue: queue.to_vec(),
+        issues: labels.map(issue).to_vec(),
+        ..BoardSnapshot::default()
+    }
 }
 
 #[test]
@@ -4238,35 +4302,26 @@ fn queue_grouping_preserves_first_occurrence_priority_and_ranks() {
     assert_eq!(ranks.get("r#10"), Some(&1));
     assert_eq!(ranks.get("r#15"), Some(&6));
 
-    let (active, queued) = partition_queue_sections(&queue, &labels_by_key, "", "");
+    let (active, queued) = partition_queue_sections(&queue, &labels_by_key, &RepoView::default(), "");
     assert_eq!(active.len(), 1);
     assert_eq!((active[0].entry.issue, active[0].rank), (9, None));
 
-    let segments = group_queue_segments(&queued, &labels_by_key, true);
+    assert_eq!(queued.len(), 6);
+    let snapshot = epic_snapshot(&queue);
+    let single = |issue, rank| ("single".to_owned(), vec![(issue, Some(rank))]);
     assert_eq!(
-        summarize_segments(&segments),
+        grouped_ranks(&snapshot, true),
         vec![
-            ("single", vec![(10, Some(1))]),
-            ("zebra", vec![(11, Some(2)), (14, Some(5))]),
-            ("single", vec![(12, Some(3))]),
-            ("alpha", vec![(13, Some(4)), (15, Some(6))]),
+            single(10, 1),
+            ("zebra".to_owned(), vec![(11, Some(2)), (14, Some(5))]),
+            single(12, 3),
+            ("alpha".to_owned(), vec![(13, Some(4)), (15, Some(6))]),
         ]
     );
+    let flat = (10..=15).zip(1..).map(|(issue, rank)| single(issue, rank));
+    assert_eq!(grouped_ranks(&snapshot, false), flat.collect::<Vec<_>>());
 
-    let flat = group_queue_segments(&queued, &labels_by_key, false);
-    assert_eq!(
-        summarize_segments(&flat),
-        vec![
-            ("single", vec![(10, Some(1))]),
-            ("single", vec![(11, Some(2))]),
-            ("single", vec![(12, Some(3))]),
-            ("single", vec![(13, Some(4))]),
-            ("single", vec![(14, Some(5))]),
-            ("single", vec![(15, Some(6))]),
-        ]
-    );
-
-    let (_, filtered) = partition_queue_sections(&queue, &labels_by_key, "", "alpha");
+    let (_, filtered) = partition_queue_sections(&queue, &labels_by_key, &RepoView::default(), "alpha");
     assert_eq!(
         filtered.iter().map(|i| (i.entry.issue, i.rank)).collect::<Vec<_>>(),
         vec![(13, Some(4)), (15, Some(6))]
@@ -4408,13 +4463,15 @@ fn with_quiet_stream(app: Router) -> Router {
     )
 }
 
-fn empty_quiet_board_router() -> Router {
+pub(super) fn empty_quiet_board_router() -> Router {
+    quiet_board_router(&json!([]))
+}
+
+pub(super) fn quiet_board_router(repos: &serde_json::Value) -> Router {
+    let status = json!({"now": 1_700_000_000, "repos": repos});
     with_quiet_stream(
         Router::new()
-            .route(
-                "/api/v1/status",
-                get(|| async { axum::Json(json!({"now": 1_700_000_000, "repos": []})) }),
-            )
+            .route("/api/v1/status", get(|| async { axum::Json(status) }))
             .route("/api/v1/queue", get(|| async { axum::Json(json!([])) }))
             .route("/api/v1/lanes", get(|| async { axum::Json(json!([])) }))
             .route("/api/v1/asks", get(|| async { axum::Json(json!([])) }))
@@ -4422,7 +4479,7 @@ fn empty_quiet_board_router() -> Router {
     )
 }
 
-async fn spawn_test_router(app: Router) -> String {
+pub(super) async fn spawn_test_router(app: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
@@ -4446,16 +4503,15 @@ async fn wait_for_issue_action(
 ) -> Tone {
     tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(msg) = rx.recv().await {
-            if let BackendEvent::IssueActionFinished {
-                repo,
-                issue,
+            if let BackendEvent::MutationFinished {
+                mutation: mutation @ Mutation::Issue(_, issue),
                 message,
                 tone,
                 close_sheet,
             } = msg.event
                 && issue == target_issue
             {
-                ui.finish_issue_action(&repo, issue, message, tone, close_sheet);
+                ui.finish_mutation(&mutation, message, tone, close_sheet);
                 return tone;
             }
         }
@@ -4633,7 +4689,7 @@ fn stale_older_events_page_is_dropped_after_sequence_gap_refresh() {
 
         assert!(ui.begin_load_older_events(96));
         backend.load_older_events(
-            None,
+            EventScope::default(),
             96,
             ui.prefs.max_paginated_events,
             gen_before_gap,
@@ -4663,7 +4719,7 @@ fn stale_older_events_page_is_dropped_after_sequence_gap_refresh() {
 
         assert!(ui.begin_load_older_events(496));
         backend.load_older_events(
-            None,
+            EventScope::default(),
             496,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -4750,7 +4806,7 @@ fn load_older_events_falls_back_when_older_server_ignores_before_seq() {
 
         assert!(ui.begin_load_older_events(251));
         backend.load_older_events(
-            None,
+            EventScope::default(),
             251,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -4769,7 +4825,7 @@ fn load_older_events_falls_back_when_older_server_ignores_before_seq() {
 
         assert!(ui.begin_load_older_events(101));
         backend.load_older_events(
-            None,
+            EventScope::default(),
             101,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -4790,20 +4846,20 @@ fn repo_filtered_load_older_events_falls_back_on_older_server_and_caps_at_500() 
     let (backend, mut rx, mut ui, seen_queries) = setup_older_server_ignoring_before_seq(&rt, 1_200);
 
     rt.block_on(async {
-        ui.set_repo_filter("repo-a");
-        assert_eq!(ui.events_for_active_repo().len(), 75);
+        ui.select_repo("repo-a");
+        assert_eq!(ui.events_in_view().len(), 75);
 
         let cursor = ui.oldest_events_seq().expect("cursor");
         assert!(ui.begin_load_older_events(cursor));
         backend.load_older_events(
-            Some("repo-a".to_owned()),
+            repo_scope("repo-a"),
             cursor,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
             ui.events_fallback_limit,
         );
         wait_for_older_events_page(&mut rx, &mut ui, "repo-a fallback page 1").await;
-        assert_eq!(ui.events_for_active_repo().len(), 300);
+        assert_eq!(ui.events_in_view().len(), 300);
         assert!(!ui.events_exhausted);
         assert_eq!(ui.events_fallback_limit, 300);
 
@@ -4811,14 +4867,14 @@ fn repo_filtered_load_older_events_falls_back_on_older_server_and_caps_at_500() 
             let next_cursor = ui.oldest_events_seq().expect("cursor");
             assert!(ui.begin_load_older_events(next_cursor));
             backend.load_older_events(
-                Some("repo-a".to_owned()),
+                repo_scope("repo-a"),
                 next_cursor,
                 ui.prefs.max_paginated_events,
                 ui.board.events_history_gen,
                 ui.events_fallback_limit,
             );
             wait_for_older_events_page(&mut rx, &mut ui, "repo-a fallback widen").await;
-            assert_eq!(ui.events_for_active_repo().len(), expected_len);
+            assert_eq!(ui.events_in_view().len(), expected_len);
             assert_eq!(ui.events_exhausted, expected_exhausted);
         }
         assert_eq!(
@@ -4846,7 +4902,7 @@ fn older_server_fallback_pagination_survives_repo_filter_round_trip() {
     rt.block_on(async {
         assert!(ui.begin_load_older_events(251));
         backend.load_older_events(
-            None,
+            EventScope::default(),
             251,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -4857,7 +4913,7 @@ fn older_server_fallback_pagination_survives_repo_filter_round_trip() {
         assert_eq!(ui.events_fallback_limit, 300);
         assert!(!ui.events_exhausted);
 
-        ui.set_repo_filter("repo-a");
+        ui.select_repo("repo-a");
         assert_eq!(ui.events_fallback_limit, 0);
         ui.clear_repo_filter();
         assert_eq!(ui.events_fallback_limit, 300);
@@ -4866,7 +4922,7 @@ fn older_server_fallback_pagination_survives_repo_filter_round_trip() {
 
         assert!(ui.begin_load_older_events(101));
         backend.load_older_events(
-            None,
+            EventScope::default(),
             101,
             ui.prefs.max_paginated_events,
             ui.board.events_history_gen,
@@ -4878,8 +4934,8 @@ fn older_server_fallback_pagination_survives_repo_filter_round_trip() {
         assert!(ui.events_exhausted);
         assert_eq!(*seen_queries.lock().unwrap(), vec![(None, Some(450), None)]);
 
-        ui.set_repo_filter("repo-a");
-        assert_eq!(ui.events_for_active_repo().len(), 200);
+        ui.select_repo("repo-a");
+        assert_eq!(ui.events_in_view().len(), 200);
         assert_eq!(ui.events_fallback_limit, 200);
         assert_eq!(ui.effective_events_fallback_limit(), 200);
 
@@ -4937,7 +4993,7 @@ fn new_issue_form_mut(ui: &mut UiState) -> &mut NewIssueState {
 fn reconnect_clears_server_filters_and_selections() {
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
     ui.apply_board_update(board_with_repos(&["alpha", "shared"]));
-    ui.set_repo_filter("alpha");
+    ui.select_repo("alpha");
     ui.queue_filter = QueueFilter::Queued;
     ui.search = "old-search".to_owned();
     ui.event_filter = EventFilter::Merges;
@@ -4950,7 +5006,7 @@ fn reconnect_clears_server_filters_and_selections() {
     assert!(ui.can_submit_new_issue(new_issue_form(&ui)));
 
     ui.apply_settings_reconnect("http://127.0.0.1:7781".to_owned(), String::new(), None, 2);
-    assert_eq!(ui.repo_filter, "");
+    assert_eq!(ui.repo_filter, RepoFilter::Active);
     assert_eq!(ui.queue_filter, QueueFilter::All);
     assert_eq!(ui.search, "");
     assert_eq!(ui.event_filter, EventFilter::All);
@@ -4962,7 +5018,7 @@ fn reconnect_clears_server_filters_and_selections() {
 fn new_issue_validates_repo_across_reconnect() {
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
     ui.apply_board_update(board_with_repos(&["alpha", "shared"]));
-    ui.set_repo_filter("alpha");
+    ui.select_repo("alpha");
     ui.apply_settings_reconnect("http://127.0.0.1:7781".to_owned(), String::new(), None, 2);
 
     ui.open_new_issue_sheet();
@@ -4973,7 +5029,7 @@ fn new_issue_validates_repo_across_reconnect() {
     }
     assert!(!ui.can_submit_new_issue(new_issue_form(&ui)));
     assert!(ui.begin_new_issue_submit().is_none());
-    assert_eq!(ui.toast.as_ref().map(|t| t.tone), Some(Tone::Warn));
+    assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Warn));
 
     ui.apply_board_update(board_with_repos(&["beta"]));
     assert_eq!(new_issue_form(&ui).repo, "beta");
@@ -4981,11 +5037,11 @@ fn new_issue_validates_repo_across_reconnect() {
 
     new_issue_form_mut(&mut ui).repo = "alpha".to_owned();
     assert!(!ui.can_submit_new_issue(new_issue_form(&ui)));
-    ui.toast = None;
+    ui.toast.dismiss();
     assert!(ui.begin_new_issue_submit().is_none());
-    assert_eq!(ui.toast.as_ref().map(|t| t.tone), Some(Tone::Warn));
+    assert_eq!(ui.toast.current().map(|t| t.tone), Some(Tone::Warn));
 
-    ui.set_repo_filter("alpha");
+    ui.select_repo("alpha");
     assert_eq!(ui.default_repo().as_deref(), Some("beta"));
 
     {
@@ -5121,7 +5177,7 @@ fn overlapping_sequence_reset_invalidates_outstanding_pagination_and_drops_obsol
     };
 
     ui.apply_board_update(make_board(1, 100, 0));
-    ui.set_repo_filter("drover-ui");
+    ui.select_repo("drover-ui");
     ui.repo_older_events.push(make_seq_event(0, "drover-ui"));
     assert!(ui.begin_load_older_events(1));
     assert_eq!(ui.events_loading_before, Some(1));
@@ -5134,14 +5190,17 @@ fn overlapping_sequence_reset_invalidates_outstanding_pagination_and_drops_obsol
     assert_eq!(seqs, (1..=10).rev().collect::<Vec<_>>());
 
     ui.apply_older_events_response(crate::model::controller::OlderEventsResponse {
-        repo: Some("drover-ui".to_owned()),
+        scope: repo_scope("drover-ui"),
         before_seq: 1,
         history_gen: 0,
         stale: false,
         exhausted: false,
         cap_reached: false,
         next_fallback_limit: None,
-        result: Ok(vec![make_seq_event(0, "drover-ui")]),
+        cursor: None,
+        reached: None,
+        page: vec![make_seq_event(0, "drover-ui")],
+        failed: None,
     });
     assert_eq!(ui.repo_older_events, Vec::new());
 
@@ -5360,7 +5419,7 @@ fn lane_sheet_asks_for_renewed_confirmation_after_a_state_change() {
         lt.kill_confirm = true;
     }
     assert!(ui.review_lane_tail_change());
-    assert!(ui.toast.as_ref().is_some_and(|t| t.message.contains("blocked")));
+    assert!(ui.toast.current().is_some_and(|t| t.text.contains("blocked")));
     assert!(matches!(&ui.sheet, Some(ActiveSheet::LaneTail(lt)) if !lt.kill_confirm
         && lt.run.controllable_as_seen(&ui.board.snapshot.lanes)));
     assert!(!ui.review_lane_tail_change());
@@ -5482,7 +5541,7 @@ fn verify_reopened_event_and_issue(ui: &mut UiState) {
         &ui.sheet,
         Some(ActiveSheet::Event(ev))
             if ev.pr.as_ref().map(|p| p.title.as_str()) == Some("fresh PR")
-                && ev.diff.as_deref() == Some("+fresh diff")
+                && ev.diff.as_ref().map(|d| d.raw.as_str()) == Some("+fresh diff")
     ));
 
     let gen1 = ui.open_issue_sheet_for("drover-ui", 50);
@@ -5770,7 +5829,7 @@ async fn verify_reversed_event_pr_and_diff(
         &ui.sheet,
         Some(ActiveSheet::Event(ev))
             if ev.pr.as_ref().map(|p| p.title.as_str()) == Some("fresh-pr")
-                && ev.diff.as_deref() == Some("+fresh-diff")
+                && ev.diff.as_ref().map(|d| d.raw.as_str()) == Some("+fresh-diff")
     ));
 }
 
@@ -6016,7 +6075,7 @@ fn filtering_the_queue_from_a_nested_issue_closes_every_sheet() {
     ui.show_repo_queue("atlas");
     assert!(ui.sheet.is_none() && ui.sheet_parents.is_empty());
     assert!(!ui.is_sheet_open(issue));
-    assert_eq!(ui.repo_filter, "atlas");
+    assert_eq!(ui.selected_repo(), Some("atlas"));
     assert_eq!(ui.prefs.tab, Tab::Queue);
     assert_eq!(ui.queue_filter, QueueFilter::All);
 }
@@ -6036,17 +6095,17 @@ fn filtering_the_queue_stops_at_a_covered_sheet_with_unsaved_edits() {
     ui.show_repo_queue("atlas");
     assert!(ui.confirm_discard && ui.sheet_parents.is_empty());
     assert!(matches!(&ui.sheet, Some(ActiveSheet::Settings(s)) if s.clear_token));
-    assert_eq!(ui.repo_filter, "");
+    assert_eq!(ui.repo_filter, RepoFilter::Active);
     ui.close_sheet();
     ui.show_repo_queue("atlas");
     assert!(ui.sheet.is_none());
-    assert_eq!(ui.repo_filter, "atlas");
+    assert_eq!(ui.selected_repo(), Some("atlas"));
 }
 
 #[test]
 fn sheet_dismissal_keeps_filter_and_closes_only_the_top_layer() {
     let mut ui = UiState::default();
-    ui.set_repo_filter("atlas");
+    ui.select_repo("atlas");
     ui.search = "cache".into();
     ui.open_sheet(ActiveSheet::Jobs);
     ui.sheet_search = "triage".into();
@@ -6059,7 +6118,7 @@ fn sheet_dismissal_keeps_filter_and_closes_only_the_top_layer() {
     assert_eq!(ui.sheet_search, "triage");
     ui.dismiss();
     assert!(ui.sheet.is_none());
-    assert_eq!((ui.repo_filter.as_str(), ui.search.as_str()), ("atlas", "cache"));
+    assert_eq!((ui.selected_repo(), ui.search.as_str()), (Some("atlas"), "cache"));
 }
 
 #[test]
@@ -6140,9 +6199,38 @@ fn issue_under_requests_receives_history_and_diff() {
         &ui.sheet,
         Some(ActiveSheet::Issue(s)) if s.extra_events.len() == 1
             && s.extra_events_error.as_deref() == Some("partial history")
-            && matches!(&s.diff, Some(IssueDiff { response: Some(Ok(diff)), .. }) if diff == "+late")
+            && matches!(&s.diff, Some(IssueDiff { response: Some(Ok(diff)), .. }) if diff.raw == "+late")
     ));
     assert_ne!(ui.open_sheet(ActiveSheet::Requests), child);
+}
+
+#[test]
+fn a_large_diff_shows_full_totals_a_notice_and_a_link() {
+    let mut ui = UiState::default();
+    ui.prefs.server_url = "http://mini.example.com:7780".to_owned();
+    ui.board.snapshot.status =
+        serde_json::from_value(json!({"now": 1, "repos": [{"name": "drover-ui", "provider": "anvil"}]})).ok();
+    assert!(ui.board.snapshot.status.is_some());
+    let id = open_test_event_sheet(&mut ui, 42);
+    let file = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,1 +1,98 @@\n--- old\n".to_owned() + &"+++ new\n".repeat(98);
+    let raw = file.repeat(100);
+    assert!(ui.handle_event_diff_loaded(id, 42, Ok(raw.clone())));
+    let Some(ActiveSheet::Event(sheet)) = &ui.sheet else {
+        panic!("event sheet is missing");
+    };
+    let diff = sheet.diff.as_ref().unwrap();
+    assert_eq!(diff.raw, raw);
+    assert_eq!(diff.patch.summary.totals(), "100 files · +9800 −100");
+    assert_eq!(
+        diff.patch.summary.notice().as_deref(),
+        Some("Showing 8 of 100 files, 800 of 10300 lines")
+    );
+    assert_eq!(diff.patch.block.lines.len(), 800);
+    assert_eq!(
+        ui.full_diff_url("drover-ui", 99).as_deref(),
+        Some("https://mini.example.com:3443/drover-ui/pulls/99/files")
+    );
+    assert_eq!(LoadedDiff::from(file).patch.summary.notice(), None);
 }
 
 #[test]
@@ -6159,7 +6247,7 @@ fn nested_event_receives_responses_before_and_after_back() {
         &ui.sheet,
         Some(ActiveSheet::Event(ev)) if !ev.pr_loading && !ev.diff_loading
             && ev.pr.as_ref().is_some_and(|pr| pr.title == "late PR")
-            && ev.diff.as_deref() == Some("+late")
+            && ev.diff.as_ref().map(|d| d.raw.as_str()) == Some("+late")
     ));
     ui.dismiss();
     assert!(!ui.handle_event_pr_loaded(id, 42, Ok(None)));

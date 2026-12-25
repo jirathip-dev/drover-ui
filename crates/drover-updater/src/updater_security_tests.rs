@@ -6,9 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use drover_sha256::sha256_hex;
 
-use super::updater::{
-    APP_BUNDLE_NAME, APP_EXECUTABLE_NAME, InstallPaths, PendingAppSwap, SwapState, SwapTransactionRecord, UpdateLock,
-    acknowledge_pending_update, generate_ack_token, probe_effective_uid, recover_interrupted_swaps,
+use super::updater::{APP_BUNDLE_NAME, APP_EXECUTABLE_NAME};
+use super::updater_swap::{
+    InstallPaths, PendingAppSwap, SwapState, SwapTransactionRecord, UpdateLock, acknowledge_pending_update,
+    generate_ack_token, probe_effective_uid, recover_interrupted_swaps,
 };
 
 static SEC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -62,28 +63,65 @@ fn run_git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-fn run_git_fast_import(dir: &Path, stream: &str) {
-    use std::io::Write as _;
-    use std::process::Stdio;
-    let mut child = git_cmd(dir)
-        .args(["fast-import", "--quiet"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn git fast-import");
-    child
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(stream.as_bytes())
-        .expect("write fast-import stream");
-    let out = child.wait_with_output().expect("wait git fast-import");
-    assert!(
-        out.status.success(),
-        "git fast-import failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+fn init_bare_repo(dir: &Path) {
+    for sub in ["objects", "refs/heads", "refs/tags"] {
+        fs::create_dir_all(dir.join(sub)).expect("bare repo dirs");
+    }
+    fs::write(dir.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+    fs::write(
+        dir.join("config"),
+        "[core]\n\trepositoryformatversion = 0\n\tbare = true\n",
+    )
+    .expect("config");
+}
+
+struct FastImport {
+    child: std::process::Child,
+    input: std::process::ChildStdin,
+    marks: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl FastImport {
+    fn start(dir: &Path) -> Self {
+        use std::process::Stdio;
+        let mut child = git_cmd(dir)
+            .args(["fast-import", "--quiet"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn git fast-import");
+        let input = child.stdin.take().expect("stdin");
+        let marks = std::io::BufReader::new(child.stdout.take().expect("stdout"));
+        Self { child, input, marks }
+    }
+
+    fn send(&mut self, stream: &str) {
+        use std::io::Write as _;
+        self.input
+            .write_all(stream.as_bytes())
+            .expect("write fast-import stream");
+    }
+
+    fn sha(&mut self, mark: &str) -> String {
+        use std::io::BufRead as _;
+        self.send(&format!("get-mark {mark}\n"));
+        let mut line = String::new();
+        self.marks.read_line(&mut line).expect("read mark");
+        let sha = line.trim().to_owned();
+        assert_eq!(sha.len(), 40, "fast-import returned no commit for {mark}: {line:?}");
+        sha
+    }
+
+    fn finish(self) {
+        drop(self.input);
+        let out = self.child.wait_with_output().expect("wait git fast-import");
+        assert!(
+            out.status.success(),
+            "git fast-import failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 fn copy_dir_all(src: &Path, dst: &Path) {
@@ -265,14 +303,11 @@ fn recovery_skips_while_locked_and_rolls_back_unacked_crash() {
     let ack_token = generate_ack_token(tx_id);
     let staged = paths.expected_staged_app(tx_id);
     let backup = paths.expected_backup_path(tx_id);
-    let failed = paths.expected_stage_dir(tx_id).join("Drover.app.failed");
     let tx_file = paths.expected_tx_file(tx_id);
     write_fake_bundle(&staged, "new-v2");
 
-    let _swap = PendingAppSwap::begin_with(&paths, tx_id, 4242, &ack_token, uid, &failed, "v0.2.0", |a, b| {
-        fs::rename(a, b)
-    })
-    .expect("begin swap");
+    let _swap =
+        PendingAppSwap::begin(&paths, uid, tx_id, &ack_token, "v0.2.0", &|a, b| fs::rename(a, b)).expect("begin swap");
 
     assert_eq!(recover_interrupted_swaps(&live).expect("locked recovery"), 0);
     assert!(backup.is_dir(), "active backup must remain intact while locked");
@@ -303,13 +338,10 @@ fn recovery_commits_and_cleans_backup_when_ack_exists_after_crash() {
     let ack_token = generate_ack_token(tx_id);
     let staged = paths.expected_staged_app(tx_id);
     let backup = paths.expected_backup_path(tx_id);
-    let failed = paths.expected_stage_dir(tx_id).join("Drover.app.failed");
     let tx_file = paths.expected_tx_file(tx_id);
     write_fake_bundle(&staged, "new-v3");
-    let _swap = PendingAppSwap::begin_with(&paths, tx_id, 4242, &ack_token, uid, &failed, "v0.3.0", |a, b| {
-        fs::rename(a, b)
-    })
-    .expect("begin swap");
+    let _swap =
+        PendingAppSwap::begin(&paths, uid, tx_id, &ack_token, "v0.3.0", &|a, b| fs::rename(a, b)).expect("begin swap");
 
     assert!(acknowledge_pending_update(&live, tx_id, &ack_token).expect("write ack"));
     assert_eq!(
@@ -338,8 +370,7 @@ fn shared_origin_and_clone() -> &'static SharedOriginTemplate {
         let dir = fresh_sec_dir("shared-origin");
         let origin = dir.join("origin.git");
         let work = dir.join("work");
-        fs::create_dir_all(&origin).expect("origin");
-        run_git(&origin, &["init", "--bare", "--initial-branch=main"]);
+        init_bare_repo(&origin);
         let cargo_toml = "[workspace.package]\nversion = \"0.1.0\"\n";
         let pwn = "untrusted";
         let stream = format!(
@@ -348,11 +379,10 @@ fn shared_origin_and_clone() -> &'static SharedOriginTemplate {
             cargo_toml.len(),
             pwn.len()
         );
-        run_git_fast_import(&origin, &stream);
-        let revs = run_git(&origin, &["rev-parse", "refs/heads/main", "refs/heads/evil"]);
-        let mut lines = revs.lines();
-        let main_sha = lines.next().expect("main sha").to_owned();
-        let evil_sha = lines.next().expect("evil sha").to_owned();
+        let mut import = FastImport::start(&origin);
+        import.send(&stream);
+        let (main_sha, evil_sha) = (import.sha(":1"), import.sha(":2"));
+        import.finish();
         run_git(
             &dir,
             &[
@@ -570,8 +600,7 @@ fn read_tap_cask(tap_bare: &Path) -> String {
 }
 
 fn seed_tap_repo(tap_bare: &Path, cask_body: Option<&str>) {
-    fs::create_dir_all(tap_bare).expect("tap bare");
-    run_git(tap_bare, &["init", "--bare", "--initial-branch=main"]);
+    init_bare_repo(tap_bare);
     let stream = match cask_body {
         Some(body) => format!(
             "commit refs/heads/main\ncommitter Test <test@example.invalid> 1700000000 +0000\ndata 8\ninit tap\nM 100644 inline README.md\ndata 4\ntap\nM 100644 inline Casks/drover.rb\ndata {}\n{body}\n\n",
@@ -579,7 +608,9 @@ fn seed_tap_repo(tap_bare: &Path, cask_body: Option<&str>) {
         ),
         None => "commit refs/heads/main\ncommitter Test <test@example.invalid> 1700000000 +0000\ndata 8\ninit tap\nM 100644 inline README.md\ndata 4\ntap\n\n".to_owned(),
     };
-    run_git_fast_import(tap_bare, &stream);
+    let mut import = FastImport::start(tap_bare);
+    import.send(&stream);
+    import.finish();
 }
 
 fn cask_fixture_body(version: &str, sha: &str, is_semver: bool) -> String {
@@ -604,35 +635,23 @@ fn init_homebrew_ordering_fixture(dir: &Path) -> HomebrewOrderingFixture {
     let tap_empty = dir.join("tap-empty.git");
     let tap_commit2 = dir.join("tap-c2.git");
     let tap_semver2 = dir.join("tap-v2.git");
-    fs::create_dir_all(&source).expect("source");
-
-    let (c1, c2, c3) = std::thread::scope(|s| {
-        s.spawn(|| seed_tap_repo(&tap_empty, None));
-        run_git(&source, &["init", "--bare", "--initial-branch=main"]);
-        run_git_fast_import(
-            &source,
-            "commit refs/heads/main\nmark :1\ncommitter Test <test@example.invalid> 1700000001 +0000\ndata 2\nc1\nM 100644 inline a.txt\ndata 1\n1\n\n\
-             reset refs/tags/v0.1.0\nfrom :1\n\n\
-             commit refs/heads/main\nmark :2\ncommitter Test <test@example.invalid> 1700000002 +0000\ndata 2\nc2\nfrom :1\nM 100644 inline a.txt\ndata 1\n2\n\n\
-             reset refs/tags/v0.2.0\nfrom :2\n\n\
-             commit refs/heads/main\nmark :3\ncommitter Test <test@example.invalid> 1700000003 +0000\ndata 2\nc3\nfrom :2\nM 100644 inline a.txt\ndata 1\n3\n\n",
-        );
-        let revs = run_git(
-            &source,
-            &["rev-parse", "refs/tags/v0.1.0", "refs/tags/v0.2.0", "refs/heads/main"],
-        );
-        let mut lines = revs.lines();
-        (
-            lines.next().expect("c1").to_owned(),
-            lines.next().expect("c2").to_owned(),
-            lines.next().expect("c3").to_owned(),
-        )
-    });
+    init_bare_repo(&source);
+    let mut import = FastImport::start(&source);
+    import.send(
+        "commit refs/heads/main\nmark :1\ncommitter Test <test@example.invalid> 1700000001 +0000\ndata 2\nc1\nM 100644 inline a.txt\ndata 1\n1\n\n\
+         reset refs/tags/v0.1.0\nfrom :1\n\n\
+         commit refs/heads/main\nmark :2\ncommitter Test <test@example.invalid> 1700000002 +0000\ndata 2\nc2\nfrom :1\nM 100644 inline a.txt\ndata 1\n2\n\n\
+         reset refs/tags/v0.2.0\nfrom :2\n\n\
+         commit refs/heads/main\nmark :3\ncommitter Test <test@example.invalid> 1700000003 +0000\ndata 2\nc3\nfrom :2\nM 100644 inline a.txt\ndata 1\n3\n\n",
+    );
+    let (c1, c2, c3) = (import.sha(":1"), import.sha(":2"), import.sha(":3"));
 
     let tag_c2 = format!("build-{}", &c2[..7]);
     let c2_body = cask_fixture_body(&tag_c2, &c2, false);
     let v2_body = cask_fixture_body("0.2.0", &c2, true);
     std::thread::scope(|s| {
+        s.spawn(|| import.finish());
+        s.spawn(|| seed_tap_repo(&tap_empty, None));
         s.spawn(|| seed_tap_repo(&tap_commit2, Some(&c2_body)));
         s.spawn(|| seed_tap_repo(&tap_semver2, Some(&v2_body)));
     });

@@ -255,6 +255,15 @@ final class ControlledBoardService: BoardService, @unchecked Sendable {
         func isCancelled() -> Bool { lock.withLock { cancelled } }
     }
 
+    /// Push calls in the order one server saw them, whichever connection sent them.
+    private final class PushLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var calls: [String] = []
+
+        var all: [String] { lock.withLock { calls } }
+        func append(_ call: String) { lock.withLock { calls.append(call) } }
+    }
+
     let baseURLString: String
     private let inner: FixtureBoardService
     private let lock = NSLock()
@@ -291,14 +300,20 @@ final class ControlledBoardService: BoardService, @unchecked Sendable {
     private var runJobOverride: Result<String, FfiError>?
     private var jobRuns: [(repo: String, job: String, force: Bool)] = []
     private var healthOverride: FfiHealth?
+    private let pushLog: PushLog
+    private var pushReply: Result<FfiApnsRegistration, FfiError> = .success(.init(registered: true, enabled: true))
+    private var pushGate: (@Sendable () async -> Void)?
+    private var fleet: FfiFleetGlance?
 
     init(
         url: String = "https://server-a.example",
         state: FfiBoardState = FixtureData.initialState,
         eventArchive: [FfiEventRecord]? = nil,
-        healthOverride: FfiHealth? = nil
+        healthOverride: FfiHealth? = nil,
+        sharingPushLogOf other: ControlledBoardService? = nil
     ) {
         self.baseURLString = url
+        self.pushLog = other?.pushLog ?? PushLog()
         self.inner = FixtureBoardService(state: state)
         self.eventArchive = eventArchive
         self.healthOverride = healthOverride
@@ -337,6 +352,47 @@ final class ControlledBoardService: BoardService, @unchecked Sendable {
             laneKillOverride = laneKill
             repoPauseOverride = repoPause
             runOpOverride = runOp
+        }
+    }
+
+    var pushCalls: [String] { pushLog.all }
+    func setPushReply(_ reply: Result<FfiApnsRegistration, FfiError>) { lock.withLock { pushReply = reply } }
+    func setPushGate(_ gate: (@Sendable () async -> Void)?) { lock.withLock { pushGate = gate } }
+    func setFleet(_ glance: FfiFleetGlance?) { lock.withLock { fleet = glance } }
+
+    private func push(_ call: String) async throws -> FfiApnsRegistration {
+        pushLog.append(call)
+        let (reply, gate) = lock.withLock { (pushReply, pushGate) }
+        await gate?()
+        return try reply.get()
+    }
+
+    func registerApns(token: Data, env: FfiApnsEnv, deviceId: String) async throws -> FfiApnsRegistration {
+        try await push("+alert \(String(decoding: token, as: UTF8.self)) \(env)")
+    }
+
+    func registerApnsActivity(
+        token: Data, env: FfiApnsEnv, deviceId: String, activity: FfiActivityToken
+    ) async throws -> FfiApnsRegistration {
+        try await push("+\(Self.name(activity)) \(String(decoding: token, as: UTF8.self))")
+    }
+
+    func unregisterApns(deviceId: String) async throws -> Bool {
+        try await push("-alert").registered
+    }
+
+    func unregisterApnsActivity(deviceId: String, activity: FfiActivityToken?) async throws -> Bool {
+        try await push("-\(activity.map(Self.name) ?? "all")").registered
+    }
+
+    func publishFleet(path: String?, now: Int64) async throws -> FfiFleetUpdate {
+        FfiFleetUpdate(glance: lock.withLock { fleet }, changed: true)
+    }
+
+    private static func name(_ activity: FfiActivityToken) -> String {
+        switch activity {
+        case .start: "start"
+        case .update(let id, let pinned): "\(id)\(pinned ? " pinned" : "")"
         }
     }
 
@@ -796,6 +852,7 @@ private func makeStateWithEvents(_ events: [FfiEventRecord], revision: UInt64? =
         eventArchive: fullArchive
     )
     let model = makeModel(service: service)
+    model.repoFilter = .all
     await model.start()
     defer { model.stop() }
 
@@ -1152,6 +1209,7 @@ final class TestReconnectClock: @unchecked Sendable {
         maxRetainedEvents: 100,
         maxPagedEvents: 100
     )
+    model.repoFilter = .all
     await model.start()
     defer { model.stop() }
     #expect(model.allEvents.count == 100)
@@ -1179,7 +1237,7 @@ final class TestReconnectClock: @unchecked Sendable {
 
     // With a repo filter returning zero matches in the live window, pagination still fetches older matches
     // and survives subsequent live updates sliding past maxRetainedEvents.
-    model.selectedRepo = "anvil"
+    model.repoFilter = .one("anvil")
     #expect(model.filteredEvents.isEmpty)
     await model.loadOlderEvents()
     #expect(model.filteredEvents.count == 20)
@@ -1290,7 +1348,7 @@ final class TestReconnectClock: @unchecked Sendable {
     defer { model.stop() }
 
     // 1. Fill maxPagedEvents (100) with older history from a sparse repository (`anvil`: seqs 1...100).
-    model.selectedRepo = "anvil"
+    model.repoFilter = .one("anvil")
     await model.loadOlderEvents()
     #expect(model.filteredEvents.map(\.seq) == Array((51...100).reversed()))
     await model.loadOlderEvents()
@@ -1298,7 +1356,7 @@ final class TestReconnectClock: @unchecked Sendable {
 
     // 2. Switch to a repository with newer history (`drover-ui`: seqs 301...500) and paginate.
     // The newly fetched page (451...500) must be retained instead of evicted behind `anvil` (1...100).
-    model.selectedRepo = "drover-ui"
+    model.repoFilter = .one("drover-ui")
     await model.loadOlderEvents()
     #expect(model.filteredEvents.contains(where: { $0.seq == 500 }))
     #expect(model.filteredEvents.contains(where: { $0.seq == 451 }))
@@ -1311,7 +1369,7 @@ final class TestReconnectClock: @unchecked Sendable {
 
     // 3. Switching back to `anvil` (whose paged events were evicted) must reset its cursor so
     // loading older re-fetches `anvil` history instead of reporting "No older events".
-    model.selectedRepo = "anvil"
+    model.repoFilter = .one("anvil")
     #expect(model.filteredEvents.isEmpty)
     await model.loadOlderEvents()
     #expect(model.filteredEvents.map(\.seq) == Array((51...100).reversed()))
@@ -1334,7 +1392,7 @@ final class TestReconnectClock: @unchecked Sendable {
     )
 
     // Apply connection-specific filters and selections on server A.
-    model.selectedRepo = "repo-only-on-server-a"
+    model.repoFilter = .one("repo-only-on-server-a")
     model.selectedEventKind = "custom-kind"
     model.searchText = "needle"
     model.selectedQueueItem = serverA.currentState().snapshot.queue.first
@@ -1347,7 +1405,7 @@ final class TestReconnectClock: @unchecked Sendable {
     try await model.connect(url: "https://server-b.example", token: "tok-b")
     defer { model.stop() }
     #expect(model.serverURL == "https://server-b.example")
-    #expect(model.selectedRepo == nil)
+    #expect(model.repoFilter == .active)
     #expect(model.selectedEventKind == nil)
     #expect(model.searchText.isEmpty)
     #expect(model.selectedQueueItem == nil)
@@ -1357,22 +1415,22 @@ final class TestReconnectClock: @unchecked Sendable {
     #expect(!model.openAsks.isEmpty)
 
     // Switching to demo fixtures must also clear stale filters.
-    model.selectedRepo = "repo-only-on-server-b"
+    model.repoFilter = .one("repo-only-on-server-b")
     model.selectedEventKind = "merged"
     model.searchText = "filter"
     await model.useDemoFixtures()
     #expect(model.isDemoMode)
-    #expect(model.selectedRepo == nil)
+    #expect(model.repoFilter == .active)
     #expect(model.selectedEventKind == nil)
     #expect(model.searchText.isEmpty)
     #expect(!model.filteredQueue.isEmpty)
 
     // Disconnecting must clear connection-specific filters too.
-    model.selectedRepo = "drover-ui"
+    model.repoFilter = .one("drover-ui")
     model.selectedEventKind = "checks"
     model.searchText = "query"
     model.disconnect()
-    #expect(model.selectedRepo == nil)
+    #expect(model.repoFilter == .active)
     #expect(model.selectedEventKind == nil)
     #expect(model.searchText.isEmpty)
     #expect(model.service == nil)
@@ -1402,7 +1460,7 @@ final class TestReconnectClock: @unchecked Sendable {
         }
     )
     model.showServerSetup = true
-    model.selectedRepo = "drover-ui"
+    model.repoFilter = .one("drover-ui")
 
     // HTTP 200 with {"ok": false} must throw and leave existing connection, credentials, and UI untouched.
     await #expect(throws: FfiError.self) {
@@ -1423,7 +1481,7 @@ final class TestReconnectClock: @unchecked Sendable {
     #expect(creds.load() == StoredServer(url: "https://healthy-c.example", token: "tok-c"))
     #expect(!model.showServerSetup)
     #expect(model.toast?.tone == .good)
-    #expect(model.selectedRepo == nil)
+    #expect(model.repoFilter == .active)
 }
 
 @Test @MainActor func liveWindowTrimInvalidatesAffectedPaginationCursorsWithoutSkippingHistory() async throws {
@@ -1446,6 +1504,7 @@ final class TestReconnectClock: @unchecked Sendable {
         maxRetainedEvents: 100,
         maxPagedEvents: 100
     )
+    model.repoFilter = .all
     await model.start()
     defer { model.stop() }
     #expect(model.allEvents.map(\.seq) == Array((121...220).reversed()))
@@ -1456,10 +1515,10 @@ final class TestReconnectClock: @unchecked Sendable {
     #expect(model.allEvents.map(\.seq) == Array((71...220).reversed()))
 
     // Also paginate sparse `anvil` events (5, 10, ..., 50) while live window has only `drover-ui`.
-    model.selectedRepo = "anvil"
+    model.repoFilter = .one("anvil")
     await model.loadOlderEvents()
     #expect(model.filteredEvents.map(\.seq) == stride(from: 50, through: 5, by: -5).map { Int64($0) })
-    model.selectedRepo = nil
+    model.repoFilter = .all
 
     // Live window advances to 171...270 (all `drover-ui`), trimming live events 121...170.
     let advancedWindow = fullArchive.filter { $0.seq >= 171 && $0.seq <= 270 }
@@ -1478,7 +1537,7 @@ final class TestReconnectClock: @unchecked Sendable {
     }
 
     // Unaffected sparse `anvil` cursor (5) stays intact because no `anvil` events were trimmed from 121...170.
-    model.selectedRepo = "anvil"
+    model.repoFilter = .one("anvil")
     await model.loadOlderEvents()
     #expect(service.fetchedBeforeSeqs.last == 5)
 }
@@ -3272,6 +3331,244 @@ private final class PaginationGate: @unchecked Sendable {
         await model.loadOlderEvents()
         #expect(serviceB.fetchedBeforeSeqs == [91, 96])
     }
+}
+
+private struct EventQuery: Equatable, Sendable {
+    let repo: String?
+    let limit: UInt32?
+    let beforeSeq: Int64?
+    let kinds: [String]
+}
+
+/// A log of `total` events with one merge every `mergedEvery`, served the way Drover pages it.
+private final class PagedLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var queries: [EventQuery] = []
+    private var failures = 0
+    private let total: Int64
+    private let mergedEvery: Int64
+
+    init(total: Int64, mergedEvery: Int64) {
+        self.total = total
+        self.mergedEvery = mergedEvery
+    }
+
+    var seen: [EventQuery] { lock.withLock { queries } }
+    func forget() { lock.withLock { queries = [] } }
+    func failNext() { lock.withLock { failures = 1 } }
+
+    func event(_ seq: Int64) -> FfiEventRecord {
+        makeEvent(
+            seq: seq, repo: seq % 4 == 0 ? "atlas" : "beta", kind: seq % mergedEvery == 0 ? "merged" : "update-failed"
+        )
+    }
+
+    func page(_ query: EventQuery) throws -> [FfiEventRecord] {
+        let fails = lock.withLock {
+            queries.append(query)
+            defer { failures = 0 }
+            return failures > 0
+        }
+        if fails { throw FfiError.Http(status: 500, message: "synthetic failure") }
+        var rows: [FfiEventRecord] = []
+        var seq = min(total, (query.beforeSeq ?? .max) - 1)
+        while seq > 0, rows.count < Int(min(query.limit ?? 50, 500)) {
+            let kind = seq % mergedEvery == 0 ? "merged" : "update-failed"
+            let repo = seq % 4 == 0 ? "atlas" : "beta"
+            if query.kinds.isEmpty || query.kinds.contains(kind), query.repo == nil || query.repo == repo {
+                rows.append(event(seq))
+            }
+            seq -= 1
+        }
+        return rows
+    }
+
+    @MainActor func board(live: Int64 = 80) async -> (BoardModel, ControlledBoardService) {
+        let window = ((total - live + 1)...total).reversed().map(event)
+        let service = ControlledBoardService(url: "https://log.example", state: makeStateWithEvents(window))
+        service.setEventsHandler { [self] repo, limit, beforeSeq, kinds in
+            try page(EventQuery(repo: repo, limit: limit, beforeSeq: beforeSeq, kinds: kinds))
+        }
+        let model = makeModel(service: service)
+        model.selectedTab = .events
+        model.repoFilter = .all
+        await model.start()
+        return (model, service)
+    }
+}
+
+/// Loads by itself until the list is full or waits for the reader, as the Events tab does.
+@MainActor private func settle(_ model: BoardModel) async {
+    for _ in 0..<20 {
+        let end = model.eventsEnd
+        let shown = model.filteredEvents.count
+        await model.loadOlderEventsIfNeeded(nearEnd: false)
+        if model.eventsEnd == end, model.filteredEvents.count == shown { return }
+    }
+    Issue.record("the list never stopped loading by itself")
+}
+
+/// Waits for the observed state that `done` reads to make it true.
+@MainActor private func until(_ done: @escaping @MainActor () -> Bool) async {
+    while !done() {
+        await withCheckedContinuation { (changed: CheckedContinuation<Void, Never>) in
+            withObservationTracking {
+                _ = done()
+            } onChange: {
+                changed.resume()
+            }
+        }
+        await Task.yield()
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func pickingMergesAsksForThatKindAndFillsTheListWithoutATap() async {
+    let log = PagedLog(total: 100_000, mergedEvery: 1_200)
+    let (model, _) = await log.board()
+    defer { model.stop() }
+    // The hosted view, not the test, starts the load.
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 390, height: 700), styleMask: .borderless, backing: .buffered, defer: false
+    )
+    window.contentView = NSHostingView(rootView: EventsView(model: model).frame(width: 390, height: 700))
+    window.layoutIfNeeded()
+    model.selectedEventKind = "merges"
+    #expect(model.eventsPending)
+    await until { model.filteredEvents.count >= 50 && !model.isLoadingOlderEvents }
+    #expect(model.filteredEvents.count >= 50)
+    #expect(model.filteredEvents.allSatisfy { $0.kind == "merged" })
+    #expect(log.seen.first?.kinds == ["merged"])
+    #expect(log.seen.allSatisfy { $0.kinds == ["merged"] })
+}
+
+@Test @MainActor func allHasNoMissingEventsAfterLoadingMerges() async {
+    let log = PagedLog(total: 5_000, mergedEvery: 100)
+    let (model, _) = await log.board()
+    defer { model.stop() }
+    let live = model.filteredEvents.map(\.seq)
+    model.selectedEventKind = "merges"
+    await settle(model)
+    #expect(model.filteredEvents.count >= 50)
+
+    model.selectedEventKind = nil
+    #expect(model.filteredEvents.map(\.seq) == live)
+    log.forget()
+    await model.loadOlderEvents()
+    #expect(log.seen == [EventQuery(repo: nil, limit: 50, beforeSeq: live.last, kinds: [])])
+    let seqs = model.filteredEvents.map(\.seq)
+    #expect(seqs == Array(((5_000 - Int64(seqs.count) + 1)...5_000).reversed()))
+    #expect(seqs.count == live.count + 50)
+}
+
+@Test @MainActor func changingTheFilterDuringALoadIgnoresTheOldResult() async {
+    let log = PagedLog(total: 5_000, mergedEvery: 50)
+    let (model, service) = await log.board()
+    defer { model.stop() }
+    let gate = PaginationGate()
+    service.setEventsHandler { repo, limit, beforeSeq, kinds in
+        if kinds.isEmpty { await gate.enterAndWait() }
+        return try log.page(EventQuery(repo: repo, limit: limit, beforeSeq: beforeSeq, kinds: kinds))
+    }
+    model.selectedEventKind = "queue"
+    let old = Task { await model.loadOlderEventsIfNeeded(nearEnd: false) }
+    await gate.waitUntilEntered()
+    #expect(model.isLoadingOlderEvents)
+
+    model.selectedEventKind = "merges"
+    #expect(!model.isLoadingOlderEvents)
+    await model.loadOlderEventsIfNeeded(nearEnd: false)
+    let merges = model.filteredEvents
+    gate.release()
+    await old.value
+    #expect(!model.isLoadingOlderEvents)
+    #expect(model.filteredEvents == merges)
+    #expect(merges.count >= 50 && merges.allSatisfy { $0.kind == "merged" })
+    #expect(log.seen.count { $0.kinds.isEmpty } == 1, "the old load must stop after its running page")
+}
+
+@Test @MainActor func thePageLimitSaysHowFarBackItLookedAndContinues() async throws {
+    let log = PagedLog(total: 20_000, mergedEvery: 100_000)
+    let (model, _) = await log.board()
+    defer { model.stop() }
+    model.selectedEventKind = "asks"
+    await settle(model)
+    #expect(model.filteredEvents.isEmpty)
+    #expect(log.seen.count == 8)
+    guard case .pageLimit(let reached) = model.eventsEnd else {
+        Issue.record("expected the page limit, got \(model.eventsEnd)")
+        return
+    }
+    let note = try #require(eventsNote(end: model.eventsEnd, now: reached + 7_200))
+    #expect(note == "Searched back 2h. Older events may match.")
+    #expect(model.toast?.text.contains("No older events") != true)
+    #expect(eventsCanLoad(end: model.eventsEnd) && !model.eventsPending)
+
+    log.forget()
+    await model.loadOlderEvents()
+    let resumed: Int64 = 20_000 - 80 - 3_200 + 1
+    #expect(log.seen.first?.beforeSeq == resumed)
+}
+
+@Test @MainActor func repoAndSearchApplyToEveryPageAndAFailedLoadWaitsForARetry() async {
+    let log = PagedLog(total: 8_000, mergedEvery: 8)
+    let (model, _) = await log.board()
+    defer { model.stop() }
+    model.repoFilter = .one("atlas")
+    model.selectedEventKind = "merges"
+    model.searchText = "Absent"
+    await settle(model)
+    #expect(log.seen.count > 1)
+    #expect(log.seen.allSatisfy { $0.repo == "atlas" && $0.kinds == ["merged"] })
+    #expect(model.filteredEvents.isEmpty)
+
+    model.searchText = ""
+    log.failNext()
+    await model.loadOlderEventsIfNeeded(nearEnd: false)
+    #expect(model.eventsEnd == .failed)
+    #expect(!model.isLoadingOlderEvents)
+    let calls = log.seen.count
+    await model.loadOlderEventsIfNeeded(nearEnd: true)
+    #expect(log.seen.count == calls, "an error waits for the reader")
+    await model.loadOlderEvents()
+    #expect(model.eventsEnd == .more)
+    #expect(model.filteredEvents.count >= 50)
+}
+
+@Test @MainActor func hiddenReposDoNotCountTowardsAFullList() async throws {
+    let log = PagedLog(total: 5_000, mergedEvery: 100)
+    let (model, service) = await log.board()
+    defer { model.stop() }
+    let live = model.filteredEvents
+    #expect(live.count == 80)
+    model.repoFilter = .active
+
+    var next = service.currentState()
+    next.revision = nextTestStateRevision()
+    var status = try #require(next.snapshot.status)
+    var atlas = try #require(status.repos.first)
+    atlas.name = "atlas"
+    atlas.paused = false
+    var beta = atlas
+    beta.name = "beta"
+    beta.paused = true
+    status.repos = [atlas, beta]
+    next.snapshot.status = status
+    next.snapshot.lanes = []
+    let paused = next
+    service.setRefreshHandler { _, _ in paused }
+    await model.refresh()
+    #expect(model.repoView.notice() != nil)
+    #expect(model.filteredEvents.count == 20)
+    await settle(model)
+    #expect(model.filteredEvents.count >= 50)
+    #expect(model.filteredEvents.allSatisfy { $0.repo == "atlas" })
+    #expect(!log.seen.isEmpty && log.seen.allSatisfy { $0.repo == nil })
+
+    model.repoFilter = .all
+    #expect(model.filteredEvents == live)
+    await model.loadOlderEvents()
+    let seqs = model.filteredEvents.map(\.seq)
+    #expect(seqs == Array(((5_000 - Int64(seqs.count) + 1)...5_000).reversed()))
 }
 
 @Test @MainActor func snoozeIsLocalReversibleAndLeavesGlobalCountIntact() throws {

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ClientError;
+use crate::sha256::sha256_hex;
 use crate::state::BoardSnapshot;
 
 const CACHE_VERSION: u32 = 2;
@@ -24,21 +25,14 @@ impl CacheScope {
     /// Builds a cache scope for `server_url` and optional `bearer_token`.
     #[must_use]
     pub fn new(server_url: &str, bearer_token: Option<&str>) -> Self {
-        let normalized = normalize_url(server_url);
-        let mut material = Vec::new();
-        if let Some(token) = bearer_token {
-            material.extend_from_slice(b"drover-cache-scope:v2:bearer\0");
-            material.extend_from_slice(normalized.as_bytes());
-            material.push(0);
-            material.extend_from_slice(token.as_bytes());
-        } else {
-            material.extend_from_slice(b"drover-cache-scope:v2:none\0");
-            material.extend_from_slice(normalized.as_bytes());
-        }
-        let digest = sha256_hex(&material);
+        let server_url = normalize_url(server_url);
+        let material = match bearer_token {
+            Some(token) => format!("drover-cache-scope:v2:bearer\0{server_url}\0{token}"),
+            None => format!("drover-cache-scope:v2:none\0{server_url}"),
+        };
         Self {
-            server_url: normalized,
-            auth_digest: digest,
+            server_url,
+            auth_digest: sha256_hex(material.as_bytes()),
         }
     }
 
@@ -73,8 +67,8 @@ impl SnapshotCache {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
-            generation: Arc::new(AtomicU64::new(0)),
-            write_lock: Arc::new(Mutex::new(())),
+            generation: Arc::default(),
+            write_lock: Arc::default(),
         }
     }
 
@@ -123,10 +117,6 @@ impl SnapshotCache {
     }
 
     fn write_snapshot_locked(&self, scope: &CacheScope, snapshot: &BoardSnapshot) -> Result<(), ClientError> {
-        let parent = self.path.parent().filter(|p| !p.as_os_str().is_empty());
-        if let Some(dir) = parent {
-            fs::create_dir_all(dir).map_err(|err| cache_io(&err))?;
-        }
         let envelope = CacheEnvelope {
             version: CACHE_VERSION,
             server_url: scope.server_url.clone(),
@@ -137,15 +127,7 @@ impl SnapshotCache {
         let bytes = serde_json::to_vec(&envelope).map_err(|err| ClientError::Cache {
             message: format!("serialize snapshot cache: {err}"),
         })?;
-        let tmp_path = temp_sibling(&self.path);
-        let mut file = fs::File::create(&tmp_path).map_err(|err| cache_io(&err))?;
-        file.write_all(&bytes).map_err(|err| cache_io(&err))?;
-        file.sync_all().map_err(|err| cache_io(&err))?;
-        drop(file);
-        fs::rename(&tmp_path, &self.path).map_err(|err| {
-            fs::remove_file(&tmp_path).ok();
-            cache_io(&err)
-        })
+        replace_file(&self.path, &bytes).map_err(|err| cache_io(&err))
     }
 
     /// Loads the cached snapshot if it exists, matches `CACHE_VERSION`, and belongs to `expected_scope`.
@@ -191,69 +173,35 @@ fn normalize_url(url: &str) -> String {
     url.get(..end).unwrap_or_default().to_owned()
 }
 
-fn temp_sibling(path: &Path) -> PathBuf {
+pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        fs::create_dir_all(dir)?;
+    }
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("snapshot.json");
-    path.with_file_name(format!(".{name}.{pid}.{seq}.tmp"))
+    let temp = path.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    let mut file = fs::File::create(&temp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temp, path).inspect_err(|_| {
+        fs::remove_file(&temp).ok();
+    })
 }
 
-fn cache_io(err: &std::io::Error) -> ClientError {
+pub(crate) fn cache_io(err: &std::io::Error) -> ClientError {
     ClientError::Cache {
         message: err.to_string(),
     }
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0_u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+    a.len() == b.len() && a.iter().zip(b).fold(0, |diff, (x, y)| diff | (x ^ y)) == 0
 }
-
-use crate::sha256::sha256_hex;
 
 #[cfg(kani)]
-mod kani_proofs {
-    use super::*;
-
-    #[kani::proof]
-    #[kani::unwind(10)]
-    fn verify_constant_time_eq_matches_slice_eq() {
-        let a: [u8; 8] = kani::any();
-        let b: [u8; 8] = kani::any();
-        let len_a: usize = kani::any();
-        let len_b: usize = kani::any();
-        kani::assume(len_a <= a.len() && len_b <= b.len());
-
-        let sa = &a[..len_a];
-        let sb = &b[..len_b];
-        assert_eq!(constant_time_eq(sa, sb), sa == sb);
-    }
-
-    #[kani::proof]
-    #[kani::unwind(10)]
-    fn verify_normalize_url_idempotent_and_no_trailing_slash() {
-        let bytes: [u8; 8] = kani::any();
-        let len: usize = kani::any();
-        kani::assume(len <= bytes.len());
-        let raw = &bytes[..len];
-
-        let once = trim_trailing_slashes(raw);
-        let twice = trim_trailing_slashes(once);
-        assert_eq!(once, twice);
-        assert!(once.last() != Some(&b'/'));
-        assert!(once.len() <= raw.len());
-        assert_eq!(&raw[..once.len()], once);
-        for &b in &raw[once.len()..] {
-            assert_eq!(b, b'/');
-        }
-    }
-}
+#[path = "cache_kani.rs"]
+mod kani_proofs;
 
 #[cfg(test)]
 #[path = "cache_tests.rs"]

@@ -112,75 +112,30 @@ impl Sha256Hasher {
             .total_len
             .wrapping_add(u64::try_from(data.len()).unwrap_or(u64::MAX));
         let mut rest = data;
-
-        if self.buf_len > 0 {
-            let need = 64 - self.buf_len;
-            let take = rest.len().min(need);
-            if let (Some(dst), Some(src)) = (self.buf.get_mut(self.buf_len..self.buf_len + take), rest.get(..take)) {
-                dst.copy_from_slice(src);
+        while !rest.is_empty() {
+            let (head, tail) = rest.split_at(rest.len().min(64 - self.buf_len));
+            let filled = self.buf_len + head.len();
+            if let Some(free) = self.buf.get_mut(self.buf_len..filled) {
+                free.copy_from_slice(head);
             }
-            self.buf_len += take;
-            rest = rest.get(take..).unwrap_or(&[]);
-            if self.buf_len == 64 {
-                let block = self.buf;
-                compress(&mut self.state, &block);
-                self.buf_len = 0;
+            self.buf_len = filled % 64;
+            if filled == 64 {
+                compress(&mut self.state, &self.buf);
             }
+            rest = tail;
         }
-
-        let (blocks, rem) = rest.as_chunks::<64>();
-        for block in blocks {
-            compress(&mut self.state, block);
-        }
-
-        if !rem.is_empty() {
-            if let Some(dst) = self.buf.get_mut(..rem.len()) {
-                dst.copy_from_slice(rem);
-            }
-            self.buf_len = rem.len();
-        }
-    }
-
-    /// Finishes the hash and returns the 32-byte digest.
-    #[must_use]
-    pub fn finalize(mut self) -> [u8; 32] {
-        let bit_len = self.total_len.wrapping_mul(8);
-        let mut pad = [0u8; 128];
-        if let Some(first) = pad.first_mut() {
-            *first = 0x80;
-        }
-        let rem = self.buf_len;
-        let pad_len = if rem < 56 { 56 - rem } else { 120 - rem };
-        if let Some(slice) = pad.get(..pad_len) {
-            self.update(slice);
-        }
-        self.update(&bit_len.to_be_bytes());
-
-        let mut out = [0u8; 32];
-        let (out_words, _) = out.as_chunks_mut::<4>();
-        for (word, slot) in self.state.iter().zip(out_words.iter_mut()) {
-            *slot = word.to_be_bytes();
-        }
-        out
     }
 
     /// Finishes the hash and returns the 64-character lowercase hex digest.
     #[must_use]
-    pub fn finalize_hex(self) -> String {
-        const HEX: [char; 16] = [
-            '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
-        ];
-        let digest = self.finalize();
-        let mut hex = String::with_capacity(64);
-        for byte in digest {
-            if let Some(&hi) = HEX.get(usize::from(byte >> 4)) {
-                hex.push(hi);
-            }
-            if let Some(&lo) = HEX.get(usize::from(byte & 0x0f)) {
-                hex.push(lo);
-            }
+    pub fn finalize_hex(mut self) -> String {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.update(&[0x80]);
+        while self.buf_len != 56 {
+            self.update(&[0]);
         }
-        hex
+        self.update(&bit_len.to_be_bytes());
+        self.state.map(|word| format!("{word:08x}")).concat()
     }
 }
 
@@ -202,30 +157,26 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
             .read(&mut buf)
             .map_err(|e| format!("reading {}: {e}", path.display()))?;
         if n == 0 {
-            break;
+            return Ok(hasher.finalize_hex());
         }
-        if let Some(chunk) = buf.get(..n) {
-            hasher.update(chunk);
-        }
+        hasher.update(buf.get(..n).unwrap_or_default());
     }
-    Ok(hasher.finalize_hex())
 }
 
 fn expand_schedule(block: &[u8; 64]) -> [u32; 64] {
     let mut schedule = [0u32; 64];
     let (words, _) = block.as_chunks::<4>();
-    for (dst, bytes) in schedule.iter_mut().take(16).zip(words.iter()) {
+    for (dst, bytes) in schedule.iter_mut().zip(words) {
         *dst = u32::from_be_bytes(*bytes);
     }
     for i in 16..64 {
-        let w15 = schedule.get(i - 15).copied().unwrap_or(0);
-        let w2 = schedule.get(i - 2).copied().unwrap_or(0);
-        let w16 = schedule.get(i - 16).copied().unwrap_or(0);
-        let w7 = schedule.get(i - 7).copied().unwrap_or(0);
+        let word = |back: usize| schedule.get(i - back).copied().unwrap_or(0);
+        let (w15, w2) = (word(15), word(2));
         let s0 = w15.rotate_right(7) ^ w15.rotate_right(18) ^ (w15 >> 3);
         let s1 = w2.rotate_right(17) ^ w2.rotate_right(19) ^ (w2 >> 10);
+        let next = word(16).wrapping_add(s0).wrapping_add(word(7)).wrapping_add(s1);
         if let Some(slot) = schedule.get_mut(i) {
-            *slot = w16.wrapping_add(s0).wrapping_add(w7).wrapping_add(s1);
+            *slot = next;
         }
     }
     schedule
@@ -243,18 +194,10 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
         let maj = (va & vb) ^ (va & vc) ^ (vb & vc);
         let t2 = s0.wrapping_add(maj);
 
-        vh = vg;
-        vg = vf;
-        vf = ve;
-        ve = vd.wrapping_add(t1);
-        vd = vc;
-        vc = vb;
-        vb = va;
-        va = t1.wrapping_add(t2);
+        [va, vb, vc, vd, ve, vf, vg, vh] = [t1.wrapping_add(t2), va, vb, vc, vd.wrapping_add(t1), ve, vf, vg];
     }
 
-    let delta = [va, vb, vc, vd, ve, vf, vg, vh];
-    for (s, dv) in state.iter_mut().zip(delta) {
+    for (s, dv) in state.iter_mut().zip([va, vb, vc, vd, ve, vf, vg, vh]) {
         *s = s.wrapping_add(dv);
     }
 }

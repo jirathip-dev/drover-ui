@@ -41,16 +41,22 @@ installs as a PWA, so it lives on a phone's home screen too.
 
 ## Install
 
-Each green build of `main` is a [GitHub Release](https://github.com/jirathip-dev/drover-ui/releases) named
-`build-<sha7>` with `drover-ui-dist.tar.gz` and `SHA256SUMS` (`staging` builds are prereleases,
-`build-staging-<sha7>`). Download one, check it and point drover at it:
+There are two kinds of [GitHub Release](https://github.com/jirathip-dev/drover-ui/releases), with the same assets:
+
+- **`v0.x.y`** is a milestone. Its notes say what changed and whether an update may break you. The newest one is marked
+  Latest.
+- **`build-<sha7>`** is every green build of `main`, named by its commit. `Drover.app` updates itself from these, even
+  when you installed a milestone. (`staging` builds are prereleases, `build-staging-<sha7>`.)
+
+Pick one, check it and point drover at it:
 
 ```sh
-tag=build-abc1234                                    # the release you want
+tag=build-abc1234                                    # the release you want, or a milestone such as v0.2.0
 base=https://github.com/jirathip-dev/drover-ui/releases/download/$tag
 mkdir -p ~/.local/share/drover-ui && cd ~/.local/share/drover-ui
 curl -fL -O "$base/drover-ui-dist.tar.gz" -O "$base/SHA256SUMS"
-shasum -a 256 -c SHA256SUMS                          # sha256sum -c on Linux
+grep -E '^[0-9a-fA-F]{64} [ *]drover-ui-dist\.tar\.gz$' SHA256SUMS > SHA256SUMS.web \
+  && shasum -a 256 -c SHA256SUMS.web                 # sha256sum -c SHA256SUMS.web on Linux
 tar -xzf drover-ui-dist.tar.gz                       # unpacks as dist/
 drover serve --ui-dir ~/.local/share/drover-ui/dist
 ```

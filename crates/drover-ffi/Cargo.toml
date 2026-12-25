@@ -29,6 +29,7 @@ bindgen = ["uniffi/cli"]
 [dependencies]
 serde_json.workspace = true
 drover-client.workspace = true
+drover-presentation.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time"] }
 uniffi.workspace = true
 

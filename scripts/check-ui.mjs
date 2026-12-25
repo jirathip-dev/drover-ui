@@ -71,7 +71,7 @@ const source = file => fs.readFileSync(path.join(root, file), "utf8");
 const desktop = "crates/drover-desktop/src/";
 const apple = "apple/Sources/DroverUI/";
 const summary = ["Live lanes", "Needs you", "Queued", "Merged · 24h"];
-for (const file of ["crates/drover-client/src/presentation/fleet.rs", desktop + "ui/queue.rs", apple + "Views/Components.swift"]) {
+for (const file of ["crates/drover-presentation/src/fleet.rs", desktop + "ui/queue.rs", apple + "Views/Components.swift"]) {
   const text = source(file);
   for (const label of summary) {
     if (!text.includes(label)) fail(file + " missing Queue metric " + label);
@@ -79,7 +79,7 @@ for (const file of ["crates/drover-client/src/presentation/fleet.rs", desktop + 
 }
 const groups = ["important", "asks", "merges", "checks", "lanes", "queue"];
 const filters = [
-  ["GPUI", source("crates/drover-client/src/presentation/board.rs").match(/impl EventFilter \{[\s\S]+?const ALL[^=]+= \[([^\]]+)\]/)?.[1]],
+  ["GPUI", source("crates/drover-presentation/src/board.rs").match(/impl EventFilter \{[\s\S]+?const ALL[^=]+= \[([^\]]+)\]/)?.[1]],
   ["iOS", source(apple + "Model/BoardModel.swift").match(/var eventKinds: \[String\] \{\s*\[([^\]]+)\]/)?.[1]],
 ];
 for (const [platform, raw] of filters) {

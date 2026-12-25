@@ -2,6 +2,7 @@ name: nightly
 # #60: daily scheduled and manually dispatched run of the gatekeeper nightly gates.
 # #82: Sundays add rust/mutants, so the timeout stays above its cap_secs in .gatekeeper/config.toml.
 # #82: the gate reads the UTC day when the job starts, so the cron stays early: a late start is still the same day.
+# #114: GitHub schedules from the default branch only, so a scheduled run names staging; a manual run tests its own ref.
 on:
   schedule:
     - cron: '30 0 * * *'
@@ -11,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nightly-${{ github.ref }}
+  group: nightly-${{ github.event_name == 'schedule' && 'refs/heads/staging' || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -21,7 +22,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event_name == 'schedule' && 'refs/heads/staging' || '' }}
           fetch-depth: 0
+      - name: tested commit
+        run: |
+          branch=$(git branch --show-current)
+          commit=$(git rev-parse HEAD)
+          echo "Tested \`${branch:-$GITHUB_REF_NAME}\` at \`$commit\`" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@v4
         with:
           node-version: 22

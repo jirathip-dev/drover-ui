@@ -39,7 +39,7 @@ struct JobsSheet: View {
     }
 
     private func scope(_ op: FleetOpKind? = nil) -> String {
-        op == .housekeep ? "All repos" : model.selectedRepo ?? "All repos"
+        op == .housekeep ? repoFilterScope(filter: .all) : model.actionScope
     }
 
     private var operations: some View {

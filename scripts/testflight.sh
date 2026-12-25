@@ -24,9 +24,15 @@ kc=""
 default_kc=""
 prev_kcs=()
 export_stage=""
+bundle=""
 
 explain() {
-  if grep -qiE 'cloud signing permission|no signing certificate|not have permission' "$LOG"; then
+  local errors
+  errors=$(grep -F 'error: ' "$LOG" || true)
+  if grep -qiE 'No profiles for|provisioning profile.*(app groups?|application-groups|aps-environment|push notifications)' <<< "$errors"; then
+    echo "error: Signing could not use the App Group or push entitlement. Create the App Group group.$bundle and assign it to $bundle and $bundle.widgets in Certificates, Identifiers & Profiles." >&2
+  fi
+  if grep -qiE 'cloud signing permission|no signing certificate|not have permission' <<< "$errors"; then
     echo "error: The App Store Connect API key cannot cloud-sign. Give the key the Admin role (App Store Connect -> Users and Access -> Integrations -> Team Keys)." >&2
   fi
 }
@@ -103,6 +109,27 @@ if [ -z "$team" ]; then
   echo "error: could not determine DEVELOPMENT_TEAM (set APPLE_TEAM_ID or ensure bundle id $bundle has a seedId)" >&2
   exit 1
 fi
+
+# The app and its widget extension each need an App ID with the capabilities their entitlements name.
+enable() {
+  local id=$1 rid body capability
+  shift
+  rid=$(api "bundleIds?filter[identifier]=$id&fields[bundleIds]=identifier" | jq -r --arg b "$id" '.data | map(select(.attributes.identifier == $b))[0].id // empty')
+  if [ -z "$rid" ]; then
+    body=$(jq -n --arg b "$id" '{data: {type: "bundleIds", attributes: {identifier: $b, name: ($b | gsub("\\."; " ")), platform: "IOS"}}}')
+    rid=$(api bundleIds -X POST -d "$body" | jq -r '.data.id')
+    echo "registered bundle id $id"
+  fi
+  for capability in "$@"; do
+    if ! api "bundleIds/$rid/bundleIdCapabilities" | jq -e --arg c "$capability" '.data | any(.attributes.capabilityType == $c)' > /dev/null; then
+      body=$(jq -n --arg r "$rid" --arg c "$capability" '{data: {type: "bundleIdCapabilities", attributes: {capabilityType: $c}, relationships: {bundleId: {data: {type: "bundleIds", id: $r}}}}}')
+      api bundleIdCapabilities -X POST -d "$body" > /dev/null
+      echo "enabled $capability on $id"
+    fi
+  done
+}
+enable "$bundle" APP_GROUPS PUSH_NOTIFICATIONS
+enable "$bundle.widgets" APP_GROUPS
 
 app=$(api "apps?filter[bundleId]=$bundle&fields[apps]=bundleId" | jq -r --arg b "$bundle" '.data | map(select(.attributes.bundleId == $b))[0].id // empty')
 if [ -z "$app" ]; then

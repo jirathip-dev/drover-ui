@@ -1,6 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(crate) use drover_client::presentation::*;
+pub(crate) use drover_presentation::*;
 
 #[must_use]
 pub(crate) fn now_unix_secs() -> i64 {

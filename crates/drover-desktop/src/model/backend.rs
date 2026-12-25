@@ -1,20 +1,21 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use drover_client::{
-    BoardState, ClientConfig, ConnectionState, DEFAULT_EVENTS_LIMIT, DroverClient, EventRecord, EventsQuery, HostIssue,
-    HostPr, IssueCreateRequest, OpsRepoRequest, QueueAddRequest, ReducerAction, SetupClock, SetupSnapshot,
-    SnapshotCache, SseEvent, StreamCallbacks, WatchOptions, refresh_into_state_with_clocks, update_state_and_notify,
-    watch_board_with_clocks,
+    BoardState, BoardStore, ClientConfig, ClientError, ConnectionState, DEFAULT_EVENTS_LIMIT, DroverClient,
+    EventRecord, EventsQuery, HostIssue, HostPr, IssueCreateRequest, OpsRepoRequest, QueueAddRequest, ReducerAction,
+    SetupSnapshot, SnapshotCache, SseEvent, StreamCallbacks, WatchOptions,
 };
+use drover_presentation::events::{EventLoad, EventScope, EventsEnd, SEARCH_PAUSE_MS};
+use drover_presentation::run::RunBinding;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::model::config::normalize_done_hours;
-use crate::model::controller::{JOB_RUN_HOLD_TIMEOUT, OlderEventsResponse};
+use crate::model::config::{Tab, normalize_done_hours};
+use crate::model::controller::{JOB_RUN_HOLD_TIMEOUT, Mutation, OlderEventsResponse, UiState};
 use crate::model::fmt::board::is_verdict_event_kind;
 use crate::model::fmt::{Tone, ops_summary};
 use crate::model::updater::{
@@ -28,16 +29,10 @@ const ISSUE_EVENTS_MAX_PAGES: usize = 10;
 
 pub(crate) const FALLBACK_EVENTS_LIMIT_MAX: usize = 500;
 
-const BEFORE_SEQ_UNKNOWN: u8 = 0;
-const BEFORE_SEQ_SUPPORTED: u8 = 1;
-const BEFORE_SEQ_UNSUPPORTED: u8 = 2;
-
-#[must_use]
 pub(crate) fn page_honours_before_seq(page: &[EventRecord], before_seq: i64) -> bool {
     page.iter().all(|ev| ev.seq < before_seq)
 }
 
-#[must_use]
 pub(crate) fn next_fallback_events_limit(current_limit: usize) -> usize {
     current_limit
         .max(DEFAULT_EVENTS_LIMIT)
@@ -113,15 +108,8 @@ pub(crate) enum BackendEvent {
         close_sheet: Option<u64>,
         result: Result<String, String>,
     },
-    IssueActionFinished {
-        repo: String,
-        issue: u64,
-        message: String,
-        tone: Tone,
-        close_sheet: Option<u64>,
-    },
-    LaneActionFinished {
-        name: String,
+    MutationFinished {
+        mutation: Mutation,
         message: String,
         tone: Tone,
         close_sheet: Option<u64>,
@@ -131,17 +119,11 @@ pub(crate) enum BackendEvent {
         applied: bool,
         result: Result<SetupSnapshot, String>,
     },
-    FleetOpFinished {
-        op_id: String,
-        message: String,
-        tone: Tone,
-    },
     JobRunFinished {
         repo: String,
         job: String,
         message: String,
         tone: Tone,
-        keep_running: bool,
         hold_id: Option<u64>,
     },
     JobRunHoldExpired {
@@ -149,26 +131,14 @@ pub(crate) enum BackendEvent {
         job: String,
         hold_id: u64,
     },
-    DriveFinished {
-        message: String,
-        tone: Tone,
-    },
-    MutationFeedback {
-        message: String,
-        tone: Tone,
-        close_sheet: Option<u64>,
-    },
     UpdateStateChanged(UpdateState),
     UpdateReadyToRelaunch,
 }
 
 struct Session {
     id: u64,
-    client: DroverClient,
-    state: Arc<Mutex<BoardState>>,
-    refresh_gen: Arc<AtomicU64>,
-    setup_clock: Arc<SetupClock>,
-    before_seq_support: Arc<AtomicU8>,
+    store: Arc<BoardStore>,
+    ignores_before_seq: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -185,12 +155,7 @@ impl SessionTx {
 
     fn send(&self, event: BackendEvent) {
         if self.is_current() {
-            self.tx
-                .send(SessionEvent {
-                    session_id: self.session_id,
-                    event,
-                })
-                .ok();
+            send_event(&self.tx, self.session_id, event);
         }
     }
 }
@@ -208,19 +173,18 @@ impl StreamCallbacks for ChannelCallbacks {
 
     fn on_event(&self, _event: SseEvent) {}
 
-    fn on_end(&self, _error: Option<drover_client::ClientError>) {}
+    fn on_end(&self, _error: Option<ClientError>) {}
 }
 
 struct SessionCtx {
     session: Arc<Session>,
     tx: SessionTx,
-    cache: Option<SnapshotCache>,
     done_hours: Arc<AtomicU64>,
 }
 
 impl SessionCtx {
     fn client(&self) -> &DroverClient {
-        &self.session.client
+        self.session.store.client()
     }
 
     fn send(&self, event: BackendEvent) {
@@ -235,64 +199,75 @@ impl SessionCtx {
         ChannelCallbacks { tx: self.tx.clone() }
     }
 
+    fn watch_options(&self) -> impl Fn() -> WatchOptions + Send + Sync + use<> {
+        let done_hours = Arc::clone(&self.done_hours);
+        move || WatchOptions {
+            done_hours: done_hours.load(Ordering::SeqCst),
+            events_limit: DEFAULT_EVENTS_LIMIT,
+        }
+    }
+
     async fn refresh(&self) {
-        let cb = self.callbacks();
-        refresh_into_state_with_clocks(
-            self.client(),
-            &self.session.state,
-            self.cache.as_ref(),
-            || WatchOptions {
-                done_hours: self.done_hours.load(Ordering::SeqCst),
-                events_limit: DEFAULT_EVENTS_LIMIT,
-            },
-            &self.session.refresh_gen,
-            &self.session.setup_clock,
-            || self.is_current(),
-            &cb,
-        )
-        .await;
+        let (store, callbacks) = (&self.session.store, self.callbacks());
+        let refreshed = store.refresh(self.watch_options(), || self.is_current(), &callbacks);
+        refreshed.await.ok();
     }
 
     async fn apply(&self, action: ReducerAction) {
-        if !self.is_current() {
-            return;
-        }
-        let cb = self.callbacks();
-        update_state_and_notify(&self.session.state, &cb, |guard| {
-            if !self.is_current() {
-                return (false, ());
+        let (store, callbacks) = (&self.session.store, self.callbacks());
+        let updated = store.update(&callbacks, |guard| {
+            let current = self.is_current();
+            if current {
+                store.supersede_refreshes();
+                let _ = guard.reduce(action);
             }
-            self.session.refresh_gen.fetch_add(1, Ordering::SeqCst);
-            let _ = guard.reduce(action);
-            (true, ())
-        })
-        .await;
+            (current, ())
+        });
+        updated.await;
     }
+
+    async fn report(&self, event: BackendEvent, succeeded: bool) {
+        self.send(event);
+        if succeeded {
+            self.refresh().await;
+        }
+    }
+
+    async fn finish(&self, mutation: Mutation, close_sheet: Option<u64>, outcome: Result<String, String>) {
+        let succeeded = outcome.is_ok();
+        let tone = if succeeded { Tone::Ok } else { Tone::Bad };
+        let (Ok(message) | Err(message)) = outcome;
+        let event = BackendEvent::MutationFinished {
+            mutation,
+            message,
+            tone,
+            close_sheet: close_sheet.filter(|_| succeeded),
+        };
+        self.report(event, succeeded).await;
+    }
+}
+
+fn failure(verb: &str) -> impl Fn(ClientError) -> String {
+    move |err| format!("{verb} failed: {err}")
+}
+
+fn reason(err: impl std::fmt::Display) -> String {
+    err.to_string()
 }
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn build_session(id: u64, client: DroverClient, cache: Option<&SnapshotCache>) -> (Arc<Session>, Option<BoardState>) {
-    let mut state = BoardState::default();
-    let hydrated = if let Some(c) = cache
-        && let Ok(Some(cached)) = c.load(&client.cache_scope())
-    {
-        state.reduce(ReducerAction::CacheLoaded(cached));
-        Some(state.clone())
-    } else {
-        None
-    };
+fn build_session(id: u64, client: DroverClient, cache: Option<&SnapshotCache>) -> (Arc<Session>, BoardState) {
+    let store = BoardStore::open(client, cache.cloned());
+    let board = store.lock().clone();
     let session = Arc::new(Session {
         id,
-        client,
-        state: Arc::new(Mutex::new(state)),
-        refresh_gen: Arc::new(AtomicU64::new(0)),
-        setup_clock: Arc::new(SetupClock::default()),
-        before_seq_support: Arc::new(AtomicU8::new(BEFORE_SEQ_UNKNOWN)),
+        store,
+        ignores_before_seq: AtomicBool::new(false),
     });
-    (session, hydrated)
+    (session, board)
 }
 
 pub(crate) struct DesktopBackend {
@@ -301,8 +276,9 @@ pub(crate) struct DesktopBackend {
     active_session: Arc<AtomicU64>,
     cache: Option<SnapshotCache>,
     done_hours: Arc<AtomicU64>,
-    next_job_run_id: Arc<AtomicU64>,
-    job_run_hold_timeout_ms: Arc<AtomicU64>,
+    next_job_run_id: AtomicU64,
+    job_run_hold_timeout_ms: AtomicU64,
+    older_events_turn: Arc<AtomicU64>,
     update_installing: Arc<AtomicBool>,
     tx: mpsc::UnboundedSender<SessionEvent>,
     rx: Mutex<Option<mpsc::UnboundedReceiver<SessionEvent>>>,
@@ -320,13 +296,9 @@ impl DesktopBackend {
         let (tx, rx) = mpsc::unbounded_channel();
         let cache = cache_path.map(SnapshotCache::new);
         let initial_id = 1;
-        let (session, hydrated) = build_session(initial_id, client, cache.as_ref());
-        if let Some(board) = hydrated {
-            tx.send(SessionEvent {
-                session_id: initial_id,
-                event: BackendEvent::BoardUpdated(Box::new(board)),
-            })
-            .ok();
+        let (session, board) = build_session(initial_id, client, cache.as_ref());
+        if board.stale {
+            send_event(&tx, initial_id, BackendEvent::BoardUpdated(Box::new(board)));
         }
         let hold_ms = u64::try_from(JOB_RUN_HOLD_TIMEOUT.as_millis()).unwrap_or(15_000);
         let backend = Self {
@@ -335,8 +307,9 @@ impl DesktopBackend {
             active_session: Arc::new(AtomicU64::new(initial_id)),
             cache,
             done_hours: Arc::new(AtomicU64::new(normalize_done_hours(done_hours))),
-            next_job_run_id: Arc::new(AtomicU64::new(0)),
-            job_run_hold_timeout_ms: Arc::new(AtomicU64::new(hold_ms)),
+            next_job_run_id: AtomicU64::new(0),
+            job_run_hold_timeout_ms: AtomicU64::new(hold_ms),
+            older_events_turn: Arc::default(),
             update_installing: Arc::new(AtomicBool::new(false)),
             tx,
             rx: Mutex::new(Some(rx)),
@@ -346,7 +319,6 @@ impl DesktopBackend {
         Ok(backend)
     }
 
-    #[must_use]
     pub(crate) fn session_id(&self) -> u64 {
         self.active_session.load(Ordering::SeqCst)
     }
@@ -363,15 +335,9 @@ impl DesktopBackend {
     pub(crate) fn reconnect(&self, config: ClientConfig) -> Result<u64, String> {
         let next_client = DroverClient::new(config).map_err(|e| e.to_string())?;
         let next_id = self.active_session.fetch_add(1, Ordering::SeqCst) + 1;
-        let (next_session, hydrated) = build_session(next_id, next_client, self.cache.as_ref());
-        let initial_snapshot = hydrated.unwrap_or_default();
+        let (next_session, board) = build_session(next_id, next_client, self.cache.as_ref());
         *lock_unpoisoned(&self.session) = next_session;
-        self.tx
-            .send(SessionEvent {
-                session_id: next_id,
-                event: BackendEvent::BoardUpdated(Box::new(initial_snapshot)),
-            })
-            .ok();
+        send_event(&self.tx, next_id, BackendEvent::BoardUpdated(Box::new(board)));
         self.start_sync();
         Ok(next_id)
     }
@@ -383,66 +349,81 @@ impl DesktopBackend {
         });
     }
 
+    pub(crate) fn follow_events(&self, ui: &mut UiState, near_end: bool) -> bool {
+        let changed = ui.sync_events_scope();
+        if changed {
+            self.cancel_older_events();
+        }
+        let wanted = ui.prefs.tab == Tab::Events && ui.wants_older_events(near_end && !changed);
+        (wanted && self.request_older_events(ui)) || changed
+    }
+
+    pub(crate) fn request_older_events(&self, ui: &mut UiState) -> bool {
+        ui.sync_events_scope();
+        let Some(before) = ui.oldest_events_seq().filter(|seq| ui.begin_load_older_events(*seq)) else {
+            return false;
+        };
+        self.load_older_events(
+            ui.event_scope(),
+            before,
+            ui.prefs.max_paginated_events,
+            ui.board.events_history_gen,
+            ui.effective_events_fallback_limit(),
+        );
+        true
+    }
+
     pub(crate) fn load_older_events(
         &self,
-        repo: Option<String>,
+        scope: EventScope,
         before_seq: i64,
         max_paginated_events: usize,
         history_gen: u64,
         fallback_limit: usize,
     ) {
+        let turn = self.cancel_older_events();
+        let turns = Arc::clone(&self.older_events_turn);
         self.spawn_ctx(move |ctx| async move {
-            let fetched = fetch_older_events_page(&ctx.session, repo.as_deref(), before_seq, fallback_limit).await;
-            if !ctx.is_current() {
-                return;
+            let wanted = || ctx.is_current() && turns.load(Ordering::SeqCst) == turn;
+            if scope.is_search() {
+                tokio::time::sleep(Duration::from_millis(SEARCH_PAUSE_MS)).await;
             }
-            let resp = match fetched {
-                Ok(page) => {
-                    apply_fetched_older_events(&ctx, repo, before_seq, max_paginated_events, history_gen, page).await
-                }
-                Err(err) => OlderEventsResponse {
-                    repo,
-                    before_seq,
-                    history_gen,
-                    stale: false,
-                    exhausted: false,
-                    cap_reached: false,
-                    next_fallback_limit: None,
-                    result: Err(err),
-                },
+            let fetched = fetch_older_events(&ctx.session, &scope, before_seq, fallback_limit, &wanted).await;
+            let Some(fetched) = fetched.filter(|_| wanted()) else {
+                return;
             };
-            ctx.send(BackendEvent::OlderEventsLoaded(resp));
+            let resp = apply_fetched_older_events(&ctx, scope, before_seq, history_gen, max_paginated_events, fetched);
+            ctx.send(BackendEvent::OlderEventsLoaded(resp.await));
         });
+    }
+
+    pub(crate) fn cancel_older_events(&self) -> u64 {
+        self.older_events_turn.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
     }
 
     pub(crate) fn answer_ask(&self, ask_id: String, choice: String, actor: String) {
         self.spawn_ctx(move |ctx| async move {
-            match ctx.client().answer_ask(&ask_id, &choice, Some(&actor)).await {
+            let answered = ctx.client().answer_ask(&ask_id, &choice, Some(&actor)).await;
+            let result = match answered {
                 Ok(answered) => {
                     ctx.apply(ReducerAction::AskAnswered(answered)).await;
-                    ctx.send(BackendEvent::AskAnswerFinished { ask_id, result: Ok(()) });
-                    ctx.refresh().await;
+                    Ok(())
                 }
-                Err(err) => ctx.send(BackendEvent::AskAnswerFinished {
-                    ask_id,
-                    result: Err(format!("answer failed: {err}")),
-                }),
-            }
+                Err(err) => Err(failure("answer")(err)),
+            };
+            let ok = result.is_ok();
+            ctx.report(BackendEvent::AskAnswerFinished { ask_id, result }, ok).await;
         });
     }
 
-    pub(crate) fn queue_add(&self, repo: String, issue: u64, actor: String, close_sheet_id: Option<u64>) {
-        self.enqueue(QueueAddRequest::backlog(repo, issue, actor, false), close_sheet_id);
+    pub(crate) fn queue_add(&self, repo: String, issue: u64, actor: String, close_sheet: Option<u64>) {
+        self.enqueue(QueueAddRequest::backlog(repo, issue, actor, false), close_sheet);
     }
 
     pub(crate) fn mark_ready(&self, repo: String, number: u64) {
         self.spawn_ctx(move |ctx| async move {
-            let result = ctx
-                .client()
-                .mark_pr_ready(&repo, number)
-                .await
-                .map(|_| ())
-                .map_err(|e| e.to_string());
+            let result = ctx.client().mark_pr_ready(&repo, number).await;
+            let result = result.map(drop).map_err(reason);
             if result.is_ok() {
                 ctx.refresh().await;
             }
@@ -450,51 +431,34 @@ impl DesktopBackend {
         });
     }
 
-    pub(crate) fn enqueue(&self, req: QueueAddRequest, close_sheet_id: Option<u64>) {
+    pub(crate) fn enqueue(&self, req: QueueAddRequest, close_sheet: Option<u64>) {
         self.spawn_ctx(move |ctx| async move {
-            let (repo, issue) = (req.repo.clone(), req.issue);
-            let res = ctx.client().queue_add(&req).await;
-            let ok = res.is_ok();
-            let result = res
-                .map(|_| format!("queued {repo}#{issue}"))
-                .map_err(|err| format!("enqueue failed: {err}"));
-            ctx.send(BackendEvent::QueueAddFinished {
+            let result = ctx.client().queue_add(&req).await.map_err(failure("enqueue"));
+            let ok = result.is_ok();
+            let (repo, issue) = (req.repo, req.issue);
+            let event = BackendEvent::QueueAddFinished {
+                result: result.map(|_| format!("queued {repo}#{issue}")),
                 repo,
                 issue,
-                close_sheet: close_sheet_id,
-                result,
-            });
-            if ok {
-                ctx.refresh().await;
-            }
+                close_sheet,
+            };
+            ctx.report(event, ok).await;
         });
     }
 
-    pub(crate) fn queue_move_top(&self, repo: String, issue: u64, actor: String, close_sheet_id: Option<u64>) {
-        let ctx = self.session_ctx();
-        let order = lock_unpoisoned(&ctx.session.state).move_to_top_order(&repo, issue);
-        if order.is_empty() {
-            let message = format!("reorder failed: {repo}#{issue} is not actively queued");
-            send_issue_action(&ctx.tx, repo, issue, message, Tone::Bad, None);
-            return;
-        }
-        self.spawn_issue_action(
-            ctx,
-            repo.clone(),
-            issue,
-            close_sheet_id,
-            "reorder",
-            move |c| async move {
-                c.client().queue_reorder(&repo, &order, Some(&actor)).await?;
-                Ok((
-                    Some(ReducerAction::QueueReordered {
-                        repo: repo.clone(),
-                        order,
-                    }),
-                    format!("moved {repo}#{issue} to top"),
-                ))
-            },
-        );
+    pub(crate) fn queue_move_top(&self, repo: String, issue: u64, actor: String, close_sheet: Option<u64>) {
+        let session = self.session_ctx().session;
+        let order = session.store.lock().move_to_top_order(&repo, issue);
+        self.issue_action(repo, issue, close_sheet, move |ctx, repo| async move {
+            if order.is_empty() {
+                return Err(format!("reorder failed: {repo}#{issue} is not actively queued"));
+            }
+            let sent = ctx.client().queue_reorder(&repo, &order, Some(&actor)).await;
+            sent.map_err(failure("reorder"))?;
+            let message = format!("moved {repo}#{issue} to top");
+            ctx.apply(ReducerAction::QueueReordered { repo, order }).await;
+            Ok(message)
+        });
     }
 
     pub(crate) fn queue_set_parked(
@@ -503,20 +467,14 @@ impl DesktopBackend {
         issue: u64,
         parked: bool,
         actor: String,
-        close_sheet_id: Option<u64>,
+        close_sheet: Option<u64>,
     ) {
-        let ctx = self.session_ctx();
-        self.spawn_issue_action(ctx, repo.clone(), issue, close_sheet_id, "park", move |c| async move {
-            c.client().queue_set_parked(&repo, issue, parked, Some(&actor)).await?;
-            let verb = if parked { "parked" } else { "unparked" };
-            Ok((
-                Some(ReducerAction::QueueItemParked {
-                    repo: repo.clone(),
-                    issue,
-                    parked,
-                }),
-                format!("{verb} {repo}#{issue}"),
-            ))
+        self.issue_action(repo, issue, close_sheet, move |ctx, repo| async move {
+            let sent = ctx.client().queue_set_parked(&repo, issue, parked, Some(&actor)).await;
+            sent.map_err(failure("park"))?;
+            let message = format!("{} {repo}#{issue}", if parked { "parked" } else { "unparked" });
+            ctx.apply(ReducerAction::QueueItemParked { repo, issue, parked }).await;
+            Ok(message)
         });
     }
 
@@ -526,173 +484,103 @@ impl DesktopBackend {
         issue: u64,
         blockers: Vec<u64>,
         actor: String,
-        close_sheet_id: Option<u64>,
+        close_sheet: Option<u64>,
     ) {
-        let ctx = self.session_ctx();
-        self.spawn_issue_action(
-            ctx,
-            repo.clone(),
-            issue,
-            close_sheet_id,
-            "set blockers",
-            move |c| async move {
-                c.client()
-                    .queue_set_blockers(&repo, issue, &blockers, Some(&actor))
-                    .await?;
-                Ok((None, format!("updated blockers for {repo}#{issue}")))
-            },
-        );
+        self.issue_action(repo, issue, close_sheet, move |ctx, repo| async move {
+            let sent = ctx
+                .client()
+                .queue_set_blockers(&repo, issue, &blockers, Some(&actor))
+                .await;
+            sent.map_err(failure("set blockers"))?;
+            Ok(format!("updated blockers for {repo}#{issue}"))
+        });
     }
 
-    pub(crate) fn queue_remove(&self, repo: String, issue: u64, close_sheet_id: Option<u64>) {
-        let ctx = self.session_ctx();
-        self.spawn_issue_action(
-            ctx,
-            repo.clone(),
-            issue,
-            close_sheet_id,
-            "remove",
-            move |c| async move {
-                c.client().queue_remove(&repo, issue).await?;
-                Ok((
-                    Some(ReducerAction::QueueItemRemoved {
-                        repo: repo.clone(),
-                        issue,
-                    }),
-                    format!("removed {repo}#{issue} from queue"),
-                ))
-            },
-        );
+    pub(crate) fn queue_remove(&self, repo: String, issue: u64, close_sheet: Option<u64>) {
+        self.issue_action(repo, issue, close_sheet, move |ctx, repo| async move {
+            let sent = ctx.client().queue_remove(&repo, issue).await;
+            sent.map_err(failure("remove"))?;
+            let message = format!("removed {repo}#{issue} from queue");
+            ctx.apply(ReducerAction::QueueItemRemoved { repo, issue }).await;
+            Ok(message)
+        });
     }
 
     pub(crate) fn set_repo_paused(&self, repo: String, paused: bool, actor: String) {
         self.spawn_ctx(move |ctx| async move {
-            match ctx.client().set_repo_paused(&repo, paused, Some(&actor)).await {
+            let outcome = match ctx.client().set_repo_paused(&repo, paused, Some(&actor)).await {
                 Ok(updated) => {
                     ctx.apply(ReducerAction::RepoPauseUpdated(updated)).await;
-                    let verb = if paused { "paused" } else { "resumed" };
-                    ctx.send(BackendEvent::MutationFeedback {
-                        message: format!("{verb} {repo}"),
-                        tone: Tone::Ok,
-                        close_sheet: None,
-                    });
-                    ctx.refresh().await;
+                    Ok(format!("{} {repo}", if paused { "paused" } else { "resumed" }))
                 }
-                Err(err) => ctx.send(BackendEvent::MutationFeedback {
-                    message: format!("pause/resume failed: {err}"),
-                    tone: Tone::Bad,
-                    close_sheet: None,
-                }),
-            }
+                Err(err) => Err(failure("pause/resume")(err)),
+            };
+            ctx.finish(Mutation::RepoPause, None, outcome).await;
         });
     }
 
     pub(crate) fn drive(&self, repo: Option<String>) {
         self.spawn_ctx(move |ctx| async move {
-            match ctx.client().drive(repo.as_deref()).await {
-                Ok(reports) => {
-                    let actions: usize = reports.iter().map(|r| r.actions.len()).sum();
-                    ctx.send(BackendEvent::DriveFinished {
-                        message: format!("drive tick done ({actions} actions)"),
-                        tone: Tone::Ok,
-                    });
-                    ctx.refresh().await;
-                }
-                Err(err) => ctx.send(BackendEvent::DriveFinished {
-                    message: format!("drive failed: {err}"),
-                    tone: Tone::Bad,
-                }),
-            }
+            let reports = ctx.client().drive(repo.as_deref()).await;
+            let outcome = reports.map_err(failure("drive")).map(|reports| {
+                let actions: usize = reports.iter().map(|r| r.actions.len()).sum();
+                format!("drive tick done ({actions} actions)")
+            });
+            ctx.finish(Mutation::Drive, None, outcome).await;
         });
     }
 
-    pub(crate) fn create_issue(&self, repo: String, req: IssueCreateRequest, close_sheet_id: Option<u64>) {
+    pub(crate) fn create_issue(&self, repo: String, req: IssueCreateRequest, sheet_id: Option<u64>) {
         self.spawn_ctx(move |ctx| async move {
-            let res = ctx.client().create_issue(&repo, &req).await;
-            let ok = res.is_ok();
-            let result = res
+            let created = ctx.client().create_issue(&repo, &req).await;
+            let result = created
                 .map(|created| format!("created {repo}#{}", created.number))
-                .map_err(|err| format!("create issue failed: {err}"));
-            ctx.send(BackendEvent::IssueCreateFinished {
-                sheet_id: close_sheet_id,
-                result,
-            });
-            if ok {
-                ctx.refresh().await;
-            }
+                .map_err(failure("create issue"));
+            let ok = result.is_ok();
+            ctx.report(BackendEvent::IssueCreateFinished { sheet_id, result }, ok)
+                .await;
         });
     }
 
     pub(crate) fn load_lane_tail(&self, sheet_id: u64, name: String, lines: usize) {
         self.spawn_ctx(move |ctx| async move {
-            let result = ctx
-                .client()
-                .lane_tail(&name, Some(lines))
-                .await
-                .map(|res| res.tail)
-                .map_err(|e| e.to_string());
+            let tail = ctx.client().lane_tail(&name, Some(lines)).await;
+            let result = tail.map(|res| res.tail).map_err(reason);
             ctx.send(BackendEvent::LaneTailLoaded { sheet_id, name, result });
         });
     }
 
-    pub(crate) fn lane_control(
-        &self,
-        run: drover_client::presentation::run::RunBinding,
-        kill: bool,
-        actor: String,
-        close_sheet_id: Option<u64>,
-    ) {
+    pub(crate) fn lane_control(&self, run: RunBinding, kill: bool, actor: String, close_sheet: Option<u64>) {
         self.spawn_ctx(move |ctx| async move {
-            let name = run.name.clone();
-            let res = ctx.client().lane_control_bound(&run, kill, Some(&actor)).await;
-            match res {
-                Ok(_) => {
-                    let verb = if kill { "killed" } else { "stopped" };
-                    ctx.send(BackendEvent::LaneActionFinished {
-                        message: format!("{verb} lane {name}"),
-                        name,
-                        tone: Tone::Ok,
-                        close_sheet: close_sheet_id,
-                    });
-                    ctx.refresh().await;
-                }
-                Err(err) => ctx.send(BackendEvent::LaneActionFinished {
-                    name,
-                    message: format!("lane control failed: {err}"),
-                    tone: Tone::Bad,
-                    close_sheet: None,
-                }),
-            }
+            let sent = ctx.client().lane_control_bound(&run, kill, Some(&actor)).await;
+            let verb = if kill { "killed" } else { "stopped" };
+            let outcome = sent.map(|_| format!("{verb} lane {}", run.name));
+            let outcome = outcome.map_err(failure("lane control"));
+            ctx.finish(Mutation::Lane(run.name), close_sheet, outcome).await;
         });
     }
 
     pub(crate) fn load_backlog(&self, sheet_id: u64, repo: String) {
         self.spawn_ctx(move |ctx| async move {
-            let result = ctx.client().repo_issues(&repo).await.map_err(|e| e.to_string());
+            let result = ctx.client().repo_issues(&repo).await.map_err(reason);
             ctx.send(BackendEvent::BacklogLoaded { sheet_id, repo, result });
         });
     }
 
-    pub(crate) fn load_event_pr(&self, sheet_id: u64, seq: i64, repo: String, pr_number: u64) {
+    pub(crate) fn load_event_pr(&self, sheet_id: u64, seq: i64, repo: String, number: u64) {
         self.spawn_ctx(move |ctx| async move {
-            let result = ctx
-                .client()
-                .repo_prs(&repo, false)
-                .await
-                .map(|list| list.into_iter().find(|pr| pr.number == pr_number))
-                .map_err(|e| e.to_string());
+            let prs = ctx.client().repo_prs(&repo, false).await;
+            let result = prs
+                .map(|list| list.into_iter().find(|pr| pr.number == number))
+                .map_err(reason);
             ctx.send(BackendEvent::EventPrLoaded { sheet_id, seq, result });
         });
     }
 
     pub(crate) fn load_issue_diff(&self, sheet_id: u64, repo: String, number: u64) {
         self.spawn_ctx(move |ctx| async move {
-            let result = ctx
-                .client()
-                .pr_diff(&repo, number)
-                .await
-                .map(|d| d.diff)
-                .map_err(|e| e.to_string());
+            let result = ctx.client().pr_diff(&repo, number).await;
+            let result = result.map(|d| d.diff).map_err(reason);
             ctx.send(BackendEvent::IssueDiffLoaded {
                 sheet_id,
                 number,
@@ -701,29 +589,17 @@ impl DesktopBackend {
         });
     }
 
-    pub(crate) fn load_event_diff(&self, sheet_id: u64, seq: i64, repo: String, pr_number: u64) {
+    pub(crate) fn load_event_diff(&self, sheet_id: u64, seq: i64, repo: String, number: u64) {
         self.spawn_ctx(move |ctx| async move {
-            let result = ctx
-                .client()
-                .pr_diff(&repo, pr_number)
-                .await
-                .map(|d| d.diff)
-                .map_err(|e| e.to_string());
+            let result = ctx.client().pr_diff(&repo, number).await;
+            let result = result.map(|d| d.diff).map_err(reason);
             ctx.send(BackendEvent::EventDiffLoaded { sheet_id, seq, result });
         });
     }
 
     pub(crate) fn load_issue_events(&self, sheet_id: u64, repo: String, issue: u64) {
         self.spawn_ctx(move |ctx| async move {
-            let (events, error) = fetch_issue_events(
-                ctx.client(),
-                &repo,
-                issue,
-                &ctx.tx,
-                ISSUE_EVENTS_PAGE_LIMIT,
-                ISSUE_EVENTS_MAX_PAGES,
-            )
-            .await;
+            let (events, error) = fetch_issue_events(&ctx, &repo, issue).await;
             ctx.send(BackendEvent::IssueEventsLoaded {
                 sheet_id,
                 repo,
@@ -736,11 +612,7 @@ impl DesktopBackend {
 
     pub(crate) fn load_ask_image(&self, lightbox_id: u64, ask_id: String, image_name: String) {
         self.spawn_ctx(move |ctx| async move {
-            let result = ctx
-                .client()
-                .ask_image(&ask_id, &image_name)
-                .await
-                .map_err(|e| e.to_string());
+            let result = ctx.client().ask_image(&ask_id, &image_name).await.map_err(reason);
             ctx.send(BackendEvent::AskImageLoaded {
                 lightbox_id,
                 ask_id,
@@ -752,115 +624,74 @@ impl DesktopBackend {
 
     pub(crate) fn refresh_setup(&self, sheet_id: Option<u64>) {
         self.spawn_ctx(move |ctx| async move {
-            let setup_seq = ctx.session.setup_clock.begin();
-            match ctx.client().setup(None).await {
-                Ok(snap) => {
-                    if !ctx.is_current() {
-                        return;
+            let (store, callbacks) = (&ctx.session.store, ctx.callbacks());
+            let setup_seq = store.setup_clock.begin();
+            let result = ctx.client().setup(None).await.map_err(reason);
+            let mut applied = false;
+            if let Ok(snap) = &result {
+                let setup = snap.clone();
+                let updated = store.update(&callbacks, |guard| {
+                    let commit = ctx.is_current() && store.setup_clock.try_commit(setup_seq);
+                    if commit {
+                        guard.snapshot.setup = Some(setup);
+                        guard.snapshot.setup_error = None;
                     }
-                    let cb = ctx.callbacks();
-                    let snap_for_state = snap.clone();
-                    let (still_current, applied) = update_state_and_notify(&ctx.session.state, &cb, |guard| {
-                        if !ctx.is_current() {
-                            return (false, (false, false));
-                        }
-                        if ctx.session.setup_clock.try_commit(setup_seq) {
-                            guard.snapshot.setup = Some(snap_for_state);
-                            guard.snapshot.setup_error = None;
-                            (true, (true, true))
-                        } else {
-                            (false, (true, false))
-                        }
-                    })
-                    .await;
-                    if still_current {
-                        ctx.send(BackendEvent::SetupRefreshed {
-                            sheet_id,
-                            applied,
-                            result: Ok(snap),
-                        });
-                    }
-                }
-                Err(err) => ctx.send(BackendEvent::SetupRefreshed {
-                    sheet_id,
-                    applied: false,
-                    result: Err(err.to_string()),
-                }),
+                    (commit, commit)
+                });
+                applied = updated.await;
             }
+            ctx.send(BackendEvent::SetupRefreshed {
+                sheet_id,
+                applied,
+                result,
+            });
         });
     }
 
     pub(crate) fn run_fleet_op(&self, op_id: String, label: String, repo: Option<String>) {
         self.spawn_ctx(move |ctx| async move {
             let req = OpsRepoRequest { repo, force: None };
-            let res = match op_id.as_str() {
+            let report = match op_id.as_str() {
                 "housekeep" => ctx.client().ops_housekeep().await,
                 "mirror" => ctx.client().ops_mirror_sync(&req).await,
                 "watch" => ctx.client().ops_mirror_watch(&req).await,
                 "run-due" => ctx.client().ops_jobs_run(&req).await,
                 unknown => {
-                    ctx.send(BackendEvent::FleetOpFinished {
-                        message: format!("unknown fleet op: {unknown}"),
-                        op_id,
-                        tone: Tone::Bad,
-                    });
-                    return;
+                    let message = format!("unknown fleet op: {unknown}");
+                    return ctx.finish(Mutation::FleetOp(op_id), None, Err(message)).await;
                 }
             };
-            match res {
-                Ok(val) => {
-                    ctx.send(BackendEvent::FleetOpFinished {
-                        op_id,
-                        message: ops_summary(&label, &val),
-                        tone: Tone::Ok,
-                    });
-                    ctx.refresh().await;
-                }
-                Err(err) => ctx.send(BackendEvent::FleetOpFinished {
-                    op_id,
-                    message: format!("{label} failed: {err}"),
-                    tone: Tone::Bad,
-                }),
-            }
+            let outcome = report.map(|val| ops_summary(&label, &val)).map_err(failure(&label));
+            ctx.finish(Mutation::FleetOp(op_id), None, outcome).await;
         });
     }
 
     pub(crate) fn run_job(&self, repo: String, job: String) {
-        let next_job_run_id = Arc::clone(&self.next_job_run_id);
+        let hold = self.next_job_run_id.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         let hold_timeout = Duration::from_millis(self.job_run_hold_timeout_ms.load(Ordering::SeqCst));
         self.spawn_ctx(move |ctx| async move {
-            let (message, tone) = match ctx.client().job_run(&repo, &job, true).await {
-                Ok(_) => (format!("started {repo}/{job}"), Tone::Ok),
-                Err(drover_client::ClientError::Http { status: 409, .. }) => {
-                    (format!("{repo}/{job} is already running"), Tone::Warn)
+            let (message, tone, hold_id) = match ctx.client().job_run(&repo, &job, true).await {
+                Ok(_) => (format!("started {repo}/{job}"), Tone::Ok, Some(hold)),
+                Err(ClientError::Http { status: 409, .. }) => {
+                    (format!("{repo}/{job} is already running"), Tone::Warn, Some(hold))
                 }
-                Err(err) => {
-                    ctx.send(BackendEvent::JobRunFinished {
-                        message: format!("run {repo}/{job} failed: {err}"),
-                        repo,
-                        job,
-                        tone: Tone::Bad,
-                        keep_running: false,
-                        hold_id: None,
-                    });
-                    return;
-                }
+                Err(err) => (format!("run {repo}/{job} failed: {err}"), Tone::Bad, None),
             };
-            let hold_id = next_job_run_id.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
             ctx.send(BackendEvent::JobRunFinished {
                 repo: repo.clone(),
                 job: job.clone(),
                 message,
                 tone,
-                keep_running: true,
-                hold_id: Some(hold_id),
+                hold_id,
             });
-            let tx_timer = ctx.tx.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(hold_timeout).await;
-                tx_timer.send(BackendEvent::JobRunHoldExpired { repo, job, hold_id });
-            });
-            ctx.refresh().await;
+            if let Some(hold_id) = hold_id {
+                let tx = ctx.tx.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(hold_timeout).await;
+                    tx.send(BackendEvent::JobRunHoldExpired { repo, job, hold_id });
+                });
+                ctx.refresh().await;
+            }
         });
     }
 
@@ -869,7 +700,7 @@ impl DesktopBackend {
         self.runtime.spawn(async move {
             let outcome = check_for_update(&UpdaterConfig::production()).await;
             if let Some(state) = map_check_outcome(outcome, silent) {
-                send_app_event(&tx, BackendEvent::UpdateStateChanged(state));
+                send_event(&tx, 0, BackendEvent::UpdateStateChanged(state));
             }
         });
     }
@@ -884,7 +715,7 @@ impl DesktopBackend {
             let res = run_install_and_relaunch(&tx, &update).await;
             flag.store(false, Ordering::SeqCst);
             if let Err(err) = res {
-                send_app_event(&tx, BackendEvent::UpdateStateChanged(UpdateState::Error(err)));
+                send_event(&tx, 0, BackendEvent::UpdateStateChanged(UpdateState::Error(err)));
             }
         });
     }
@@ -899,7 +730,6 @@ impl DesktopBackend {
         SessionCtx {
             session,
             tx,
-            cache: self.cache.clone(),
             done_hours: Arc::clone(&self.done_hours),
         }
     }
@@ -907,46 +737,21 @@ impl DesktopBackend {
     fn spawn_ctx<F, Fut>(&self, f: F)
     where
         F: FnOnce(SessionCtx) -> Fut,
-        Fut: std::future::Future<Output = ()> + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
     {
         self.runtime.spawn(f(self.session_ctx()));
     }
 
-    fn spawn_issue_action<F, Fut>(
-        &self,
-        ctx: SessionCtx,
-        repo: String,
-        issue: u64,
-        close_sheet_id: Option<u64>,
-        err_verb: &'static str,
-        op: F,
-    ) where
-        F: FnOnce(Arc<SessionCtx>) -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = Result<(Option<ReducerAction>, String), drover_client::ClientError>>
-            + Send
-            + 'static,
+    fn issue_action<F, Fut>(&self, repo: String, issue: u64, close_sheet: Option<u64>, send: F)
+    where
+        F: FnOnce(Arc<SessionCtx>, String) -> Fut,
+        Fut: Future<Output = Result<String, String>> + Send + 'static,
     {
-        let ctx = Arc::new(ctx);
+        let ctx = Arc::new(self.session_ctx());
+        let request = send(Arc::clone(&ctx), repo.clone());
         self.runtime.spawn(async move {
-            match op(Arc::clone(&ctx)).await {
-                Ok((action, message)) => {
-                    if let Some(act) = action {
-                        ctx.apply(act).await;
-                    }
-                    send_issue_action(&ctx.tx, repo, issue, message, Tone::Ok, close_sheet_id);
-                    ctx.refresh().await;
-                }
-                Err(err) => {
-                    send_issue_action(
-                        &ctx.tx,
-                        repo,
-                        issue,
-                        format!("{err_verb} failed: {err}"),
-                        Tone::Bad,
-                        None,
-                    );
-                }
-            }
+            let outcome = request.await;
+            ctx.finish(Mutation::Issue(repo, issue), close_sheet, outcome).await;
         });
     }
 
@@ -956,24 +761,10 @@ impl DesktopBackend {
             prev.abort();
         }
         let ctx = self.session_ctx();
-        let cb: Arc<dyn StreamCallbacks> = Arc::new(ctx.callbacks());
         let handle = self.runtime.spawn(async move {
             ctx.refresh().await;
             ctx.send(BackendEvent::RefreshDone);
-            let dh = Arc::clone(&ctx.done_hours);
-            watch_board_with_clocks(
-                ctx.session.client.clone(),
-                Arc::clone(&ctx.session.state),
-                ctx.cache,
-                move || WatchOptions {
-                    done_hours: dh.load(Ordering::SeqCst),
-                    events_limit: DEFAULT_EVENTS_LIMIT,
-                },
-                Arc::clone(&ctx.session.refresh_gen),
-                Arc::clone(&ctx.session.setup_clock),
-                cb,
-            )
-            .await;
+            ctx.session.store.watch(ctx.watch_options(), &ctx.callbacks()).await;
         });
         *handle_guard = Some(handle);
     }
@@ -987,8 +778,8 @@ impl Drop for DesktopBackend {
     }
 }
 
-fn send_app_event(tx: &mpsc::UnboundedSender<SessionEvent>, event: BackendEvent) {
-    tx.send(SessionEvent { session_id: 0, event }).ok();
+fn send_event(tx: &mpsc::UnboundedSender<SessionEvent>, session_id: u64, event: BackendEvent) {
+    tx.send(SessionEvent { session_id, event }).ok();
 }
 
 async fn run_install_and_relaunch(
@@ -999,178 +790,179 @@ async fn run_install_and_relaunch(
         return Err("in-app updates require running Drover.app; install via Homebrew or download the DMG".to_owned());
     };
     let tag = update.tag.clone();
+    let publish = |state| send_event(tx, 0, BackendEvent::UpdateStateChanged(state));
     install_and_relaunch_update(update, &live_app, |stage| {
-        send_app_event(
-            tx,
-            BackendEvent::UpdateStateChanged(UpdateState::Installing {
-                tag: tag.clone(),
-                stage,
-            }),
-        );
+        let tag = tag.clone();
+        publish(UpdateState::Installing { tag, stage });
     })
     .await?;
-    send_app_event(tx, BackendEvent::UpdateStateChanged(UpdateState::Restarting { tag }));
-    send_app_event(tx, BackendEvent::UpdateReadyToRelaunch);
+    publish(UpdateState::Restarting { tag });
+    send_event(tx, 0, BackendEvent::UpdateReadyToRelaunch);
     Ok(())
 }
 
-fn send_issue_action(tx: &SessionTx, repo: String, issue: u64, message: String, tone: Tone, close_sheet: Option<u64>) {
-    tx.send(BackendEvent::IssueActionFinished {
-        repo,
-        issue,
-        message,
-        tone,
-        close_sheet,
-    });
+struct FetchedOlderPage {
+    page: Vec<EventRecord>,
+    exhausted: bool,
+    fallback_limit: Option<usize>,
 }
 
 struct FetchedOlderEvents {
     page: Vec<EventRecord>,
-    used_fallback: bool,
-    fallback_exhausted: bool,
-    next_fallback_limit: Option<usize>,
+    end: EventsEnd,
+    cursor: Option<i64>,
+    fallback_limit: Option<usize>,
+    failed: Option<String>,
+}
+
+fn issue_events_query(repo: &str, before_seq: Option<i64>) -> EventsQuery {
+    EventsQuery {
+        repo: Some(repo.to_owned()),
+        limit: Some(ISSUE_EVENTS_PAGE_LIMIT),
+        before_seq,
+        kinds: Vec::new(),
+    }
+}
+
+async fn fetch_older_events(
+    session: &Session,
+    scope: &EventScope,
+    before_seq: i64,
+    fallback_limit: usize,
+    wanted: &impl Fn() -> bool,
+) -> Option<FetchedOlderEvents> {
+    let mut load = EventLoad::new(scope.clone(), Some(before_seq), DEFAULT_EVENTS_LIMIT);
+    let mut page = Vec::new();
+    while let Some(query) = load.request() {
+        if !wanted() {
+            return None;
+        }
+        let fetched = match fetch_older_events_page(session, query, fallback_limit).await {
+            Ok(fetched) => fetched,
+            Err(err) => {
+                return Some(FetchedOlderEvents {
+                    page,
+                    end: EventsEnd::Failed,
+                    cursor: load.cursor(),
+                    fallback_limit: None,
+                    failed: Some(err),
+                });
+            }
+        };
+        if fetched.fallback_limit.is_some() {
+            page.extend(fetched.page);
+            let end = if fetched.exhausted {
+                EventsEnd::History
+            } else {
+                EventsEnd::More
+            };
+            return Some(FetchedOlderEvents {
+                page,
+                end,
+                cursor: None,
+                fallback_limit: fetched.fallback_limit,
+                failed: None,
+            });
+        }
+        page.extend(load.accept(fetched.page));
+    }
+    Some(FetchedOlderEvents {
+        page,
+        end: load.end().unwrap_or_default(),
+        cursor: load.cursor(),
+        fallback_limit: None,
+        failed: None,
+    })
 }
 
 async fn fetch_older_events_page(
     session: &Session,
-    repo: Option<&str>,
-    before_seq: i64,
+    query: EventsQuery,
     fallback_limit: usize,
-) -> Result<FetchedOlderEvents, String> {
-    if session.before_seq_support.load(Ordering::SeqCst) != BEFORE_SEQ_UNSUPPORTED
-        && let Some(fetched) = probe_before_seq_page(session, repo, before_seq).await?
+) -> Result<FetchedOlderPage, String> {
+    let client = session.store.client();
+    if let Some(before_seq) = query.before_seq
+        && !session.ignores_before_seq.load(Ordering::SeqCst)
     {
-        return Ok(fetched);
-    }
-    fetch_fallback_older_events_page(session, repo, fallback_limit).await
-}
-
-async fn probe_before_seq_page(
-    session: &Session,
-    repo: Option<&str>,
-    before_seq: i64,
-) -> Result<Option<FetchedOlderEvents>, String> {
-    let query = EventsQuery {
-        repo: repo.map(str::to_owned),
-        limit: Some(DEFAULT_EVENTS_LIMIT),
-        before_seq: Some(before_seq),
-        kinds: Vec::new(),
-    };
-    let page = session.client.events(&query).await.map_err(|e| e.to_string())?;
-    if page_honours_before_seq(&page, before_seq) {
-        if !page.is_empty() {
-            session
-                .before_seq_support
-                .compare_exchange(
-                    BEFORE_SEQ_UNKNOWN,
-                    BEFORE_SEQ_SUPPORTED,
-                    Ordering::SeqCst,
-                    Ordering::SeqCst,
-                )
-                .ok();
+        let page = client.events(&query).await.map_err(reason)?;
+        let honoured = page_honours_before_seq(&page, before_seq);
+        session.ignores_before_seq.fetch_or(!honoured, Ordering::SeqCst);
+        if honoured || page.len() < query.limit.unwrap_or_default() {
+            return Ok(FetchedOlderPage {
+                page,
+                exhausted: !honoured,
+                fallback_limit: (!honoured).then_some(DEFAULT_EVENTS_LIMIT),
+            });
         }
-        return Ok(Some(FetchedOlderEvents {
-            page,
-            used_fallback: false,
-            fallback_exhausted: false,
-            next_fallback_limit: None,
-        }));
     }
-    session
-        .before_seq_support
-        .store(BEFORE_SEQ_UNSUPPORTED, Ordering::SeqCst);
-    Ok((page.len() < DEFAULT_EVENTS_LIMIT).then_some(FetchedOlderEvents {
-        page,
-        used_fallback: true,
-        fallback_exhausted: true,
-        next_fallback_limit: Some(DEFAULT_EVENTS_LIMIT),
-    }))
-}
-
-async fn fetch_fallback_older_events_page(
-    session: &Session,
-    repo: Option<&str>,
-    fallback_limit: usize,
-) -> Result<FetchedOlderEvents, String> {
-    if fallback_limit >= FALLBACK_EVENTS_LIMIT_MAX {
-        return Ok(FetchedOlderEvents {
-            page: Vec::new(),
-            used_fallback: true,
-            fallback_exhausted: true,
-            next_fallback_limit: Some(FALLBACK_EVENTS_LIMIT_MAX),
-        });
-    }
-    let next_limit = next_fallback_events_limit(fallback_limit);
-    let fallback_query = EventsQuery {
-        repo: repo.map(str::to_owned),
-        limit: Some(next_limit),
-        before_seq: None,
-        kinds: Vec::new(),
+    let (limit, page) = if fallback_limit >= FALLBACK_EVENTS_LIMIT_MAX {
+        (FALLBACK_EVENTS_LIMIT_MAX, Vec::new())
+    } else {
+        let limit = next_fallback_events_limit(fallback_limit);
+        let query = EventsQuery {
+            limit: Some(limit),
+            before_seq: None,
+            ..query
+        };
+        (limit, client.events(&query).await.map_err(reason)?)
     };
-    let page = session
-        .client
-        .events(&fallback_query)
-        .await
-        .map_err(|e| e.to_string())?;
-    let fallback_exhausted = page.len() < next_limit || next_limit >= FALLBACK_EVENTS_LIMIT_MAX;
-    Ok(FetchedOlderEvents {
+    Ok(FetchedOlderPage {
+        exhausted: page.len() < limit || limit >= FALLBACK_EVENTS_LIMIT_MAX,
         page,
-        used_fallback: true,
-        fallback_exhausted,
-        next_fallback_limit: Some(next_limit),
+        fallback_limit: Some(limit),
     })
 }
 
 async fn apply_fetched_older_events(
     ctx: &SessionCtx,
-    repo: Option<String>,
+    scope: EventScope,
     before_seq: i64,
-    max_paginated_events: usize,
     history_gen: u64,
+    max_paginated_events: usize,
     fetched: FetchedOlderEvents,
 ) -> OlderEventsResponse {
-    let (stale, exhausted, cap_reached) = if repo.is_none() {
-        let cb = ctx.callbacks();
-        update_state_and_notify(&ctx.session.state, &cb, |guard| {
-            if guard.events_history_gen != history_gen {
-                return (false, (true, false, false));
-            }
-            let current_min = guard.snapshot.events.iter().map(|ev| ev.seq).min();
-            let cursor_stale = if fetched.used_fallback {
-                current_min
-                    .zip(fetched.page.iter().map(|ev| ev.seq).max())
-                    .is_some_and(|(min_seq, page_max)| page_max.saturating_add(1) < min_seq)
-            } else {
-                current_min.is_some_and(|min_seq| min_seq > before_seq)
-            };
-            if cursor_stale {
-                return (false, (true, false, false));
+    let ended = fetched.end == EventsEnd::History;
+    let failed_empty = fetched.failed.is_some() && fetched.page.is_empty();
+    let (stale, exhausted, cap_reached) = if failed_empty || !scope.is_everything() {
+        let stale = ctx.session.store.lock().events_history_gen != history_gen;
+        (stale, ended && !stale, false)
+    } else {
+        let callbacks = ctx.callbacks();
+        let page_applied = ctx.session.store.update(&callbacks, |guard| {
+            let oldest = guard.snapshot.events.iter().map(|ev| ev.seq).min();
+            let moved = oldest.is_some_and(|oldest| match fetched.fallback_limit {
+                Some(_) => fetched
+                    .page
+                    .iter()
+                    .map(|ev| ev.seq)
+                    .max()
+                    .is_some_and(|max| max.saturating_add(1) < oldest),
+                None => oldest > before_seq,
+            });
+            if moved || guard.events_history_gen != history_gen {
+                return (false, None);
             }
             let outcome = guard.apply_older_events_page(&fetched.page, max_paginated_events);
-            (
-                outcome.changed,
-                (
-                    false,
-                    outcome.exhausted || fetched.fallback_exhausted,
-                    outcome.cap_reached,
-                ),
-            )
-        })
-        .await
-    } else {
-        let stale = lock_unpoisoned(&ctx.session.state).events_history_gen != history_gen;
-        let exhausted = !stale && (fetched.page.is_empty() || fetched.fallback_exhausted);
-        (stale, exhausted, false)
+            (outcome.changed, Some(outcome))
+        });
+        let outcome = page_applied.await;
+        outcome.map_or((true, false, false), |o| (false, o.exhausted || ended, o.cap_reached))
     };
     OlderEventsResponse {
-        repo,
+        scope,
         before_seq,
         history_gen,
         stale,
         exhausted,
         cap_reached,
-        next_fallback_limit: (!stale).then_some(fetched.next_fallback_limit).flatten(),
-        result: Ok(if stale { Vec::new() } else { fetched.page }),
+        next_fallback_limit: fetched.fallback_limit,
+        cursor: fetched.cursor,
+        reached: match fetched.end {
+            EventsEnd::PageLimit { reached } => Some(reached),
+            _ => None,
+        },
+        page: fetched.page,
+        failed: fetched.failed,
     }
 }
 
@@ -1179,62 +971,33 @@ fn is_issue_history_event(ev: &EventRecord) -> bool {
     kind.starts_with("check") || kind.starts_with("gate") || is_verdict_event_kind(kind)
 }
 
-async fn fetch_issue_events(
-    client: &DroverClient,
-    repo: &str,
-    issue: u64,
-    tx: &SessionTx,
-    page_limit: usize,
-    max_pages: usize,
-) -> (Vec<EventRecord>, Option<String>) {
+async fn fetch_issue_events(ctx: &SessionCtx, repo: &str, issue: u64) -> (Vec<EventRecord>, Option<String>) {
     let mut seen = std::collections::HashSet::new();
     let mut matches = Vec::new();
     let mut before_seq: Option<i64> = None;
-    let mut error = None;
-
-    for _ in 0..max_pages {
-        if !tx.is_current() {
+    for _ in 0..ISSUE_EVENTS_MAX_PAGES {
+        if !ctx.is_current() {
             break;
         }
-        let query = EventsQuery {
-            repo: Some(repo.to_owned()),
-            limit: Some(page_limit),
-            before_seq,
-            kinds: Vec::new(),
-        };
-        let page = match client.events(&query).await {
+        let query = issue_events_query(repo, before_seq);
+        let page = match ctx.client().events(&query).await {
             Ok(page) => page,
-            Err(err) => {
-                error = Some(if matches.is_empty() {
-                    err.to_string()
-                } else {
-                    format!("older history incomplete: {err}")
-                });
-                break;
-            }
+            Err(err) if matches.is_empty() => return (matches, Some(err.to_string())),
+            Err(err) => return (matches, Some(format!("older history incomplete: {err}"))),
         };
-        if let Some(prev) = before_seq
-            && !page_honours_before_seq(&page, prev)
-        {
+        if before_seq.is_some_and(|prev| !page_honours_before_seq(&page, prev)) {
             break;
         }
-        let page_len = page.len();
-        let next_before = page.iter().map(|ev| ev.seq).min();
-        for ev in page {
-            if ev.repo == repo && ev.issue == Some(issue) && is_issue_history_event(&ev) && seen.insert(ev.seq) {
-                matches.push(ev);
-            }
-        }
-        if page_len < page_limit {
+        let full = page.len() >= ISSUE_EVENTS_PAGE_LIMIT;
+        before_seq = page.iter().map(|ev| ev.seq).min();
+        matches.extend(page.into_iter().filter(|ev| {
+            ev.repo == repo && ev.issue == Some(issue) && is_issue_history_event(ev) && seen.insert(ev.seq)
+        }));
+        if !full {
             break;
-        }
-        match (before_seq, next_before) {
-            (_, None) => break,
-            (Some(prev), Some(next)) if next >= prev => break,
-            (_, Some(next)) => before_seq = Some(next),
         }
     }
-    (matches, error)
+    (matches, None)
 }
 
 #[cfg(test)]

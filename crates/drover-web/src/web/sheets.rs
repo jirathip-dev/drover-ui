@@ -1,20 +1,12 @@
 use super::{
-    App, BTreeMap, BoardSnapshot, ForgeItem, Icon, Sheet, alerts, api, confirm, contains, empty, events, fleet, fmt,
-    forge_url, icon, lanes, link, model, ops, queue, rich, save, selected, spawn_local, tone,
+    App, BTreeMap, BoardSnapshot, ForgeItem, Icon, Sheet, alerts, api, asks, badge, captioned, clipboard, confirm,
+    contains, empty, events, fleet, fmt, forge_url, html, icon, lanes, link, machines, model, opens, ops, pressed,
+    queue, rich, rows_or, save, section, spawn_local, toast, tone,
 };
 use drover_client::{HostIssue, IssueCreateRequest, IssueStage, QueueAddRequest, QueueEntry};
+use drover_presentation::repos::RepoFilter;
 use leptos::prelude::*;
 mod issue;
-pub(super) fn back(a: App) {
-    a.options().dirty.set(false);
-    if let Some(previous) = a.stack.try_update(Vec::pop).flatten() {
-        a.session.update(|v| *v = v.wrapping_add(1));
-        a.error.set(String::new());
-        a.sheet.set(Some(previous));
-    } else {
-        a.close();
-    }
-}
 fn body(a: App, route: Sheet) -> (String, AnyView) {
     match route {
         Sheet::Repos => ("Repositories".into(), repositories(a)),
@@ -32,8 +24,8 @@ fn body(a: App, route: Sheet) -> (String, AnyView) {
         Sheet::Backlog => ("Backlog".to_owned(), backlog(a)),
         Sheet::Issue(repo, n) => (fmt::queue_key(&repo, n), issue::detail(a, repo, n)),
         Sheet::Event(seq) => (format!("Event #{seq}"), events::detail(a, seq)),
-        Sheet::Lane(name) => ("Lane".to_owned(), lanes::detail(a, name)),
-        Sheet::Requests => ("Needs you".into(), super::asks::banner(a).into_any()),
+        Sheet::Lane(name) => ("Lane".to_owned(), lanes::detail(a, &name)),
+        Sheet::Requests => ("Needs you".into(), asks::banner(a).into_any()),
         Sheet::Jobs => ("Jobs".into(), ops::page(a).into_any()),
         Sheet::Job(repo, job) => (
             job.clone(),
@@ -43,12 +35,12 @@ fn body(a: App, route: Sheet) -> (String, AnyView) {
 }
 pub(super) fn container(a: App) -> impl IntoView {
     move || {
-        a.sheet.get().map(|route|{
-        let previous=document().active_element().and_then(|el|el.dyn_into::<web_sys::HtmlElement>().ok());
+        a.sheets.with(|open|open.last().cloned()).map(|route|{
+        let previous=html(document().active_element());
         let dialog=NodeRef::<leptos::html::Dialog>::new();
         let is_lane=matches!(route,Sheet::Lane(_));
         let (title,content)=untrack(||body(a,route));
-        let show_back=!a.stack.with_untracked(Vec::is_empty);
+        let show_back=a.sheets.with_untracked(|open|open.len()>1);
         let outside=StoredValue::new(false);
         Effect::new(move |_|if let Some(el)=dialog.get(){drop(el.show_modal());});
         let saved=StoredValue::new_local(previous);
@@ -64,7 +56,7 @@ pub(super) fn container(a: App) -> impl IntoView {
             <h2 id="sheet-title">{title}</h2><button on:click=move|_|a.dismiss()>"Close"</button></div>
             {move||(!a.error.with(String::is_empty)).then(||view!{<div role="alert" class="bad">{a.error.get()}</div>})}
             {content}
-            {move||(!a.notice.with(String::is_empty)).then(||view!{<div role="status" class="toast">{a.notice.get()}</div>})}
+            {toast(a)}
             </div>
         </dialog>}
     })
@@ -73,42 +65,52 @@ pub(super) fn container(a: App) -> impl IntoView {
 fn filter(q: RwSignal<String>, label: &'static str) -> impl IntoView {
     view! {<input type="search" placeholder=label aria-label=label prop:value=move||q.get() on:input=move|e|q.set(event_target_value(&e))/>}
 }
+fn tick(picked: bool) -> Option<AnyView> {
+    picked.then(|| icon(Icon::Check).into_any())
+}
+fn repo_group(a: App, choice: RepoFilter) -> impl IntoView {
+    let label = choice.label().to_owned();
+    let current = choice.clone();
+    let picked = Memo::new(move |_| a.repo.with(|v| *v == current));
+    view! {<button class="link" aria-current=move||picked.get().then_some("true") on:click=move|_|a.select_repo(choice.clone())>
+    {label}{move||tick(picked.get())}</button>}
+}
 fn repositories(a: App) -> AnyView {
     let query = RwSignal::new(String::new());
     view!{{filter(query,"Filter repositories")}
-        <button class="link" on:click=move|_|a.select_repo("")>"All repos"</button>
+        <div class="actions">{repo_group(a,RepoFilter::Active)}{repo_group(a,RepoFilter::All)}</div>
         {move||a.read(|s|{
             let q=query.get();
             let group = |r:&drover_client::RepoStatus| if r.paused {"Paused"} else if fleet::has_work(s,r) {"Active"} else {"Idle"};
             let sections=["Active","Idle","Paused"].into_iter().filter_map(|label| {
                 let rows=s.status.iter().flat_map(|v|&v.repos).filter(|r|group(r)==label&&contains(&r.name,&q)).map(|r|{
-                    let name=r.name.clone();
+                    let choice=RepoFilter::One(r.name.clone());
+                    let picked=a.repo.with(|v|*v==choice);
                     let info=format!("{} queued · {} in flight · {} slots · {} asks · {} unlinked PRs",r.queued,r.in_flight,r.effective_cap,r.open_asks,r.external_prs.len());
-                    view!{<div class="split item"><button class="stretch" on:click=move|_|a.select_repo(&name)>
-                        <b>{icon(Icon::Repo)}{r.name.clone()}</b><small>{info}</small></button>{ops::pause(a,&r.name,r.paused)}</div>}
-                }).collect::<Vec<_>>();
-                (!rows.is_empty()).then(||view!{<section><h3>{label}</h3>{rows}</section>})
-            }).collect::<Vec<_>>();
-            if sections.is_empty(){empty("No matching repositories")}else{sections.into_any()}
+                    view!{<div class="split item"><button class="stretch" aria-current=picked.then_some("true") on:click=move|_|a.select_repo(choice.clone())>
+                        <b>{icon(Icon::Repo)}{r.name.clone()}{tick(picked)}</b>{machines::repo_host(&r.provider).map(badge)}<small>{info}</small></button>{ops::pause(a,&r.name,r.paused)}</div>}.into_any()
+                }).collect();
+                section(view!{<h3>{label}</h3>},rows)
+            }).collect();
+            rows_or(sections,"No matching repositories")
         })}
     }.into_any()
 }
 fn settings(a: App) -> AnyView {
     view!{
         <h3>"Appearance"</h3>
-        <div class="actions">{[("system","System"),("clean-light","Light"),("clean-dark","Dark")].into_iter().map(|(k,label)|view!{
-            <button aria-pressed=move||selected(a.options().appearance.get()==k) on:click=move|_|a.options().appearance.set(k.to_owned())>{label}</button>
-        }).collect_view()}</div>
+        <div class="actions">{[("system","System"),("clean-light","Light"),("clean-dark","Dark")].into_iter().map(|(k,label)|
+            pressed(label,move||a.appearance.get()==k,move||a.appearance.set(k.to_owned()))
+        ).collect_view()}</div>
         <h3>"Alerts"</h3>
         {alerts::control(a)}
-        <label>"Snooze requests for "<select aria-label="Snooze requests" prop:value=move||a.options().snooze_minutes.get().to_string() on:change=move|e|{
+        <label>"Snooze requests for "<select aria-label="Snooze requests" prop:value=move||a.snooze_minutes.get().to_string() on:change=move|e|{
             let minutes=event_target_value(&e).parse::<u32>().unwrap_or(15).clamp(1,1440);
-            a.options().snooze_minutes.set(minutes);save("snooze-mins",&minutes.to_string());
+            a.snooze_minutes.set(minutes);save("snooze-mins",&minutes.to_string());
         }>{[5,15,30,60,120,240,480,1440].map(|n|view!{<option value=n>{n}" minutes"</option>}).collect_view()}</select></label>
-        <button on:click=move|_|{a.options().snoozed.set(BTreeMap::new());save("ask-snooze","{}");}>"Clear snoozes"</button>
+        <button on:click=move|_|asks::snooze(a,BTreeMap::clear)>"Clear snoozes"</button>
         <h3>"Fleet"</h3>
-        <div class="actions"><button on:click=move|_|a.show(Sheet::Limits)>"Limits and quotas"</button>
-        <button on:click=move|_|a.show(Sheet::Setup)>"Setup and readiness"</button></div>
+        <div class="actions">{opens(a,Sheet::Limits,"Limits and quotas")}{opens(a,Sheet::Setup,"Setup and readiness")}</div>
         <h3>"Shortcuts"</h3>
         <p>"1–3 switch tabs · 4 opens Jobs · / searches · Esc closes · ← and → browse attachments"</p>
         <small>"Install Drover from your browser’s app menu or choose Share → Add to Home Screen on iPhone."</small>
@@ -125,14 +127,14 @@ fn choose_repo(a: App, selected: RwSignal<String>) -> AnyView {
     </select></label>}.into_any()
 }
 fn new_issue(a: App) -> AnyView {
-    let repo = RwSignal::new(a.repo.get_untracked());
+    let repo = RwSignal::new(a.selected_repo());
     let title = RwSignal::new(String::new());
     let body = RwSignal::new(String::new());
     let labels = RwSignal::new(String::new());
     let enqueue = RwSignal::new(false);
     Effect::new(move |_| {
-        a.options().dirty.set(
-            repo.get() != a.repo.get_untracked()
+        a.dirty.set(
+            repo.get() != a.selected_repo()
                 || enqueue.get()
                 || [title, body, labels].iter().any(|s| !s.with(String::is_empty)),
         );
@@ -158,7 +160,7 @@ fn enqueue(a: App, repo: String, issue: u64, close: bool, spike: bool) {
 }
 fn backlog(a: App) -> AnyView {
     let spike = RwSignal::new(false);
-    let repo = RwSignal::new(a.repo.get_untracked());
+    let repo = RwSignal::new(a.selected_repo());
     let query = RwSignal::new(String::new());
     let data = RwSignal::new(None::<Result<Vec<HostIssue>, String>>);
     let retry = RwSignal::new(0u32);
@@ -186,14 +188,13 @@ fn backlog(a: App) -> AnyView {
             Some(Err(msg))=>view!{<p role="alert">{msg.clone()}</p><button on:click=move|_|retry.update(|n|*n=n.wrapping_add(1))>"Retry"</button>}.into_any(),
             Some(Ok(items))=>a.read(|s|{
                 let name=repo.get();let hits=model::filter_backlog_issues(items,&s.queue,&name,&query.get());
-                if hits.is_empty(){return empty("No matching unqueued issues")}
-                hits.into_iter().map(|i|{
+                let rows=hits.into_iter().map(|i|{
                     let r=name.clone();let n=i.number;
                     view!{<div class="split"><div class="grow">{queue::issue_button(a,&name,n,&i.title,&i.labels)}</div>
-                    <button disabled=move||a.request.get() on:click=move|_|enqueue(a,r.clone(),n,false,spike.get_untracked())>{move||if spike.get(){"Queue spike"}else{"Queue"}}</button></div>}
-                }).collect_view().into_any()
+                    <button disabled=move||a.request.get() on:click=move|_|enqueue(a,r.clone(),n,false,spike.get_untracked())>{move||if spike.get(){"Queue spike"}else{"Queue"}}</button></div>}.into_any()
+                }).collect();
+                rows_or(rows,"No matching unqueued issues")
             }),
         })}
     }.into_any()
 }
-use wasm_bindgen::JsCast;

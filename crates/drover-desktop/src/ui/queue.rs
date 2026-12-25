@@ -1,729 +1,546 @@
-use drover_client::presentation::rails::{self, QueueLine};
-use drover_client::presentation::work;
+use drover_client::{FleetIssue, QueueEntry, RecentDoneItem, icons::Icon};
+use drover_presentation::bundles::{self, Bundle};
+use drover_presentation::fleet;
+use drover_presentation::rails::{self, QueueLine};
+use drover_presentation::repos::{RepoFilter, RepoView};
+use gpui::prelude::*;
+use gpui::{AnyElement, Div, Stateful, div, px};
 use std::collections::HashSet;
 
-use drover_client::{FleetIssue, QueueEntry, RecentDoneItem, RepoStatus, icons::Icon, presentation::fleet};
-use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, div, px};
-
-use crate::model::controller::{ActiveSheet, QueueFilter};
+use crate::model::controller::{ActiveSheet, InputTarget, QueueFilter};
 use crate::model::fmt::board::{RankedQueueEntry, recent_done_items};
-use crate::model::fmt::ops::{SetupFilter, normalize_setup};
-use crate::model::fmt::{Tone, done_window_label, fmt_age, now_unix_secs, queue_key};
-use crate::model::theme::Palette;
+use crate::model::fmt::{Tone, done_window_label, fmt_age, queue_key};
 
-use super::DroverApp;
-use super::input::{InputTarget, text_field_box};
-use super::style::{
-    between, bold, bracket_btn, btn, chip, col, empty_line, glyph, headline, hsla, list_row, muted, phase_icon, pill,
-    row, section_heading, setup_badge_spec, spark_bars, tone_hsla, toned, wrap_row,
-};
+use super::style::{Layout, Ui, between, chevron, col, hsla, row, setup_badge_spec, wrap_row};
 
-pub(crate) fn render_queue_tab(app: &DroverApp, palette: &Palette, compact: bool, cx: &mut Context<DroverApp>) -> Div {
-    let now = now_unix_secs();
-    let mut body = col(8.0)
-        .child(render_queue_header(app, palette, compact, cx))
-        .child(render_queue_sections(app, now, palette, compact, cx));
-    if app.ui.queue_filter == QueueFilter::All {
-        body = body
-            .child(super::queue_links::pulls(app, palette, cx))
-            .child(render_done_section(app, now, palette, cx))
-            .child(render_open_issues_section(app, palette, cx));
+impl Ui<'_> {
+    pub(super) fn queue_tab(self, compact: bool) -> Div {
+        let body = col(8.0)
+            .child(self.queue_header(compact))
+            .children(self.hidden_repos())
+            .child(self.queue_sections(compact));
+        if self.s.queue_filter != QueueFilter::All {
+            return body;
+        }
+        body.child(self.pulls().unwrap_or_else(div))
+            .child(self.done_section())
+            .child(self.open_issues())
     }
-    body
-}
 
-pub(crate) fn render_setup_badge(
-    id: &'static str,
-    app: &DroverApp,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> Option<gpui::Stateful<Div>> {
-    let setup = normalize_setup(app.ui.board.snapshot.setup.as_ref(), &app.ui.board.snapshot.issues);
-    let (label, tone) = setup_badge_spec(&setup)?;
-    Some(
-        btn(id, label, palette, Some(tone)).on_click(cx.listener(|this, _, _, cx| {
-            this.ui.open_sheet(ActiveSheet::Setup {
-                filter: SetupFilter::All,
-                busy: false,
-            });
-            cx.notify();
-        })),
-    )
-}
+    pub(super) fn setup_badge(self) -> Option<Stateful<Div>> {
+        let (label, tone) = setup_badge_spec(&self.s.setup_gaps())?;
+        Some(self.btn("header-setup", label, tone, |app, _| {
+            app.ui.open_sheet(ActiveSheet::setup());
+        }))
+    }
 
-fn render_queue_header(app: &DroverApp, palette: &Palette, compact: bool, cx: &mut Context<DroverApp>) -> Div {
-    let filtered = app.ui.queue_filter == QueueFilter::Queued || app.ui.prefs.epic_group;
-    let search = render_search(app, "Filter issues, repos or labels", palette, cx)
-        .flex_1()
-        .min_w(px(100.));
-    let mut bar = wrap_row(6.).w_full().child(repo_filters(app, palette, cx));
-    let lower = if compact {
-        Some(search)
-    } else {
-        bar = bar.child(search);
-        None
-    };
-    let toolbar = bar
-        .child(
-            bracket_btn("dependencies", "Graph", palette, app.ui.graph_visible(), None, false)
-                .flex()
-                .gap(px(5.))
-                .items_center()
-                .child(glyph(Icon::Graph, hsla(palette.link), 15.))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.ui.toggle_graph();
-                    cx.notify();
-                })),
-        )
-        .child(
-            bracket_btn(
-                "view-options",
-                if filtered { "View •" } else { "View" },
-                palette,
-                filtered,
-                None,
-                false,
+    fn queue_header(self, compact: bool) -> Div {
+        let filtered = self.s.queue_filter == QueueFilter::Queued || self.s.prefs.epic_group;
+        let search = self.search("Filter issues, repos or labels").fill().min_w(px(100.));
+        let (inline, lower) = if compact {
+            (None, Some(search))
+        } else {
+            (Some(search), None)
+        };
+        let graph = self.chip("dependencies", "Graph", self.s.graph_visible(), |app, _| {
+            app.ui.toggle_graph();
+        });
+        let view_label = if filtered { "View •" } else { "View" };
+        let toolbar = wrap_row(6.)
+            .w_full()
+            .child(self.repo_filters())
+            .children(inline)
+            .child(
+                graph
+                    .flex()
+                    .gap(px(5.))
+                    .items_center()
+                    .child(self.icon(Icon::Graph, Tone::Accent, 15.)),
             )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.ui.open_sheet(ActiveSheet::View);
-                cx.notify();
-            })),
-        )
-        .child(
-            btn("jobs", "Jobs", palette, None).on_click(cx.listener(|this, _, _, cx| {
-                this.ui.open_sheet(ActiveSheet::Jobs);
-                cx.notify();
-            })),
-        )
-        .child(
-            btn("q-new-issue-btn", "+ Issue", palette, Some(Tone::Accent)).on_click(cx.listener(|this, _, _, cx| {
-                this.ui.open_new_issue_sheet();
-                this.ui.active_input = Some(InputTarget::NewIssueTitle);
-                cx.notify();
-            })),
-        );
-    col(6.).child(toolbar).when_some(lower, Div::child)
-}
-
-pub(super) fn render_view_sheet(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let queued = app.ui.queue_filter == QueueFilter::Queued;
-    let options = wrap_row(8.)
-        .child(
-            chip("qf-queued", "Queued only", palette, queued).on_click(cx.listener(move |this, _, _, cx| {
-                this.ui.queue_filter = if queued { QueueFilter::All } else { QueueFilter::Queued };
-                this.ui.focused_node = None;
-                cx.notify();
-            })),
-        )
-        .child(
-            chip("qf-epics", "Group by epic", palette, app.ui.prefs.epic_group).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.ui.prefs.epic_group = !this.ui.prefs.epic_group;
-                    this.ui.focused_node = None;
-                    this.persist_prefs();
-                    cx.notify();
-                },
-            )),
-        );
-    col(12.)
-        .child(options)
-        .child(add_selected_repo_actions(
-            wrap_row(6.),
-            app,
-            app.ui.known_repos(),
-            palette,
-            cx,
-        ))
-        .child(
-            wrap_row(8.)
-                .child(
-                    btn("q-backlog-btn", "Backlog", palette, Some(Tone::Accent))
-                        .on_click(cx.listener(|this, _, _, cx| this.open_backlog_sheet(cx))),
-                )
-                .child(
-                    btn("q-drive", "Drive now", palette, Some(Tone::Ok)).on_click(cx.listener(|this, _, _, cx| {
-                        if this.ui.begin_drive() {
-                            let repo = (!this.ui.repo_filter.is_empty()).then(|| this.ui.repo_filter.clone());
-                            this.backend.drive(repo);
-                            cx.notify();
-                        }
-                    })),
-                ),
-        )
-}
-
-pub(super) fn has_work(app: &DroverApp, r: &RepoStatus) -> bool {
-    drover_client::presentation::fleet::has_work(&app.ui.board.snapshot, r)
-}
-
-fn add_selected_repo_actions(
-    r: Div,
-    app: &DroverApp,
-    repos: &[RepoStatus],
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> Div {
-    if app.ui.repo_filter.is_empty() {
-        return r;
+            .child(self.chip("view-options", view_label, filtered, |app, _| {
+                app.ui.open_sheet(ActiveSheet::View);
+            }))
+            .child(self.btn("jobs", "Jobs", None, |app, _| {
+                app.ui.open_sheet(ActiveSheet::Jobs);
+            }))
+            .child(self.btn("q-new-issue-btn", "+ Issue", Tone::Accent, |app, _| {
+                app.ui.open_new_issue_sheet();
+                app.ui.active_input = Some(InputTarget::NewIssueTitle);
+            }));
+        col(6.).child(toolbar).children(lower)
     }
-    let selected = app.ui.repo_filter.clone();
-    let current = repos.iter().find(|rp| rp.name == selected);
-    let is_paused = current.is_some_and(|rp| rp.paused);
-    let s = &app.ui.board.snapshot;
-    let holds = s
-        .queue
-        .iter()
-        .filter(|q| q.repo == selected && fleet::pr_wait(s, q))
-        .count();
-    let r = r.when_some(current, |r, repo| {
-        r.child(muted(
-            format!(
-                "{} in flight · {} slots · {holds} PR waits",
-                repo.in_flight, repo.effective_cap
-            ),
-            12.,
-            palette,
-        ))
-    });
-    let label = if is_paused { "Resume repo" } else { "Pause repo" };
-    r.child(
-        btn("qrepo-toggle-pause", label, palette, Some(Tone::Warn)).on_click(cx.listener(move |this, _, _, cx| {
-            let actor = this.ui.effective_actor().to_owned();
-            this.backend.set_repo_paused(selected.clone(), !is_paused, actor);
-            cx.notify();
-        })),
-    )
-    .child(
-        btn("qrepo-clear", "Clear filter", palette, Some(Tone::Muted)).on_click(cx.listener(|this, _, _, cx| {
-            this.ui.clear_repo_filter();
-            cx.notify();
-        })),
-    )
-}
 
-pub(super) fn render_stats_grid(app: &DroverApp, now: i64, p: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let s = &app.ui.board.snapshot;
-    let [live, asks, queued, merged] = fleet::summary(s);
-    let tiles = [
-        ("Live lanes", live, Tone::Ok),
-        ("Needs you", asks, Tone::Warn),
-        ("Queued", queued, Tone::Accent),
-        ("Merged · 24h", merged, Tone::Ok),
-    ];
-    let grid = tiles.into_iter().fold(wrap_row(10.).w_full(), |r, (label, n, tone)| {
-        r.child(
+    pub(super) fn view_sheet(self) -> Div {
+        let queued = self.s.queue_filter == QueueFilter::Queued;
+        let options = wrap_row(8.)
+            .child(self.chip("qf-queued", "Queued only", queued, move |app, _| {
+                app.ui.queue_filter = if queued { QueueFilter::All } else { QueueFilter::Queued };
+                app.ui.focused_node = None;
+            }))
+            .child(
+                self.chip("qf-epics", "Group by epic", self.s.prefs.epic_group, |app, _| {
+                    app.ui.prefs.epic_group ^= true;
+                    app.ui.focused_node = None;
+                    app.persist_prefs();
+                }),
+            );
+        let drive = format!("Drive now · {}", self.s.repo_filter.action_scope());
+        let actions = wrap_row(8.)
+            .child(self.btn("q-backlog-btn", "Backlog", Tone::Accent, |app, _| {
+                app.open_backlog_sheet();
+            }))
+            .child(self.btn("q-drive", drive, Tone::Ok, |app, _| {
+                let repo = app.ui.selected_repo().map(str::to_owned);
+                app.drive(repo);
+            }));
+        col(12.).child(options).child(self.selected_repo()).child(actions)
+    }
+
+    fn selected_repo(self) -> Div {
+        let r = wrap_row(6.);
+        let Some(selected) = self.s.selected_repo().map(str::to_owned) else {
+            return r;
+        };
+        let current = self.s.known_repos().iter().find(|repo| repo.name == selected);
+        let paused = current.is_some_and(|repo| repo.paused);
+        let snap = self.snap();
+        let holds = snap
+            .queue
+            .iter()
+            .filter(|q| q.repo == selected && fleet::pr_wait(snap, q))
+            .count();
+        let label = if paused { "Resume repo" } else { "Pause repo" };
+        r.children(current.map(|repo| {
+            let (busy, cap) = (repo.in_flight, repo.effective_cap);
+            self.muted(format!("{busy} in flight · {cap} slots · {holds} PR waits"), 12.)
+        }))
+        .child(self.btn("qrepo-toggle-pause", label, Tone::Warn, move |app, _| {
+            app.set_repo_paused(&selected, !paused);
+        }))
+        .child(self.btn("qrepo-clear", "Clear filter", Tone::Muted, |app, _| {
+            app.ui.clear_repo_filter();
+        }))
+    }
+
+    pub(super) fn stats_grid(self) -> Div {
+        let [live, asks, queued, merged] = fleet::summary(self.snap());
+        let open = self.s.summary_open;
+        let tiles = [
+            ("Live lanes", live, Tone::Ok),
+            ("Needs you", asks, Tone::Warn),
+            ("Queued", queued, Tone::Accent),
+            ("Merged · 24h", merged, Tone::Ok),
+        ];
+        let tiles = tiles.map(|(label, n, tone)| {
+            let count = self.toned(n.to_string(), 19., if n == 0 { Tone::Muted } else { tone });
             col(4.)
                 .flex_1()
                 .min_w(px(103.))
-                .px(px(12.))
-                .py(px(6.))
-                .child(muted(label, 12., p))
-                .child(bold(
-                    n.to_string(),
-                    19.,
-                    tone_hsla(p, if n == 0 { Tone::Muted } else { tone }),
-                )),
-        )
-    });
-    let mut summary = col(6.).w_full().rounded(px(10.)).bg(hsla(p.card)).p(px(6.)).child(
-        grid.child(
-            btn(
-                "stats",
-                if app.ui.summary_open { "Less" } else { "Details" },
-                p,
-                Some(Tone::Accent),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.ui.summary_open = !this.ui.summary_open;
-                cx.notify();
-            })),
-        ),
-    );
-    if app.ui.summary_open {
-        summary = summary.child(more_stats(s, now, p));
+                .pad(12., 6.)
+                .child(self.muted(label, 12.))
+                .child(count.font_weight(gpui::FontWeight::SEMIBOLD))
+        });
+        let details = self.btn(
+            "stats",
+            if open { "Less" } else { "Details" },
+            Tone::Accent,
+            |app, _| {
+                app.ui.summary_open ^= true;
+            },
+        );
+        col(6.)
+            .rounded(px(10.))
+            .bg(hsla(self.p.card))
+            .p(px(6.))
+            .child(wrap_row(10.).w_full().children(tiles).child(details))
+            .children(open.then(|| self.more_stats()))
     }
-    summary
-}
 
-fn more_stats(s: &drover_client::BoardSnapshot, now: i64, p: &Palette) -> Div {
-    let done = recent_done_items(&s.recent_done, s.status.as_ref(), &s.events, "", "", 168, now);
-    let spark = s
-        .stats
-        .as_ref()
-        .map(|v| v.merged_daily.clone())
-        .filter(|items| !items.is_empty())
-        .unwrap_or_else(|| seven_day_spark(&done, now).to_vec());
-    let total = s.stats.as_ref().map_or(done.len(), |v| v.merged_7d);
-    let blocked = fleet::blocked_count(s);
-    wrap_row(14.)
-        .px(px(12.))
-        .py(px(6.))
-        .child(muted(format!("{total} merged · 7d"), 12., p))
-        .child(spark_bars(&spark, p).w(px(94.)))
-        .child(muted(
-            format!("{blocked} blocked · {} open issues", s.issues.len()),
-            12.,
-            p,
-        ))
-        .when_some(s.stats.as_ref(), |r, v| {
-            r.child(muted(
-                format!(
-                    "{} busy · {} approvals · {} owner · {} rate limited · {:.1} rounds per issue · {} in progress",
-                    v.busy, v.approval, v.owner, v.rate_limited, v.rounds_per_issue, v.in_progress
-                ),
-                12.,
-                p,
-            ))
-            .child(muted(
-                format!("{} in flight · {} slots", v.in_flight, v.in_flight_cap),
-                12.,
-                p,
-            ))
+    fn more_stats(self) -> Div {
+        let s = self.snap();
+        let done = recent_done_items(
+            &s.recent_done,
+            s.status.as_ref(),
+            &s.events,
+            &RepoView::default(),
+            "",
+            168,
+            self.now,
+        );
+        let stats = s.stats.as_ref();
+        let spark = stats
+            .map(|v| v.merged_daily.clone())
+            .filter(|items| !items.is_empty())
+            .unwrap_or_else(|| seven_day_spark(&done, self.now).to_vec());
+        let total = stats.map_or(done.len(), |v| v.merged_7d);
+        let blocked = fleet::blocked_count(s);
+        let mut facts = vec![format!("{blocked} blocked · {} open issues", s.issues.len())];
+        if let Some(v) = stats {
+            facts.push(format!(
+                "{} busy · {} approvals · {} owner · {} rate limited · {:.1} rounds per issue · {} in progress",
+                v.busy, v.approval, v.owner, v.rate_limited, v.rounds_per_issue, v.in_progress
+            ));
+            facts.push(format!("{} in flight · {} slots", v.in_flight, v.in_flight_cap));
+        }
+        wrap_row(14.)
+            .pad(12., 6.)
+            .child(self.muted(format!("{total} merged · 7d"), 12.))
+            .child(self.spark_bars(&spark).w(px(94.)))
+            .children(facts.into_iter().map(|fact| self.muted(fact, 12.)))
+    }
+
+    pub(super) fn search(self, placeholder: &'static str) -> Div {
+        let field = self.field("q-search-input", &self.s.search, placeholder, InputTarget::Search);
+        let clear = || self.btn("q-search-clear", "×", Tone::Muted, |app, _| app.ui.search.clear());
+        row(8.0)
+            .w_full()
+            .child(self.icon(Icon::Search, Tone::Muted, 16.0))
+            .child(div().flex_1().child(field))
+            .children((!self.s.search.is_empty()).then(clear))
+    }
+
+    pub(super) fn repo_filters(self) -> Div {
+        let label = format!("{} ▾", self.s.repo_filter.label());
+        let picker = self.btn("show-repos", label, None, |app, _| {
+            app.ui.open_sheet(ActiveSheet::Fleets);
+        });
+        row(4.).child(picker.aria_label("Select repository"))
+    }
+
+    pub(super) fn hidden_repos(self) -> Option<Div> {
+        let notice = self.s.repo_view().notice()?;
+        let line = wrap_row(8.).child(self.muted(notice.text, 12.)).child(self.btn(
+            "show-all-repos",
+            notice.action,
+            Tone::Accent,
+            |app, _| {
+                app.ui.set_repo_filter(RepoFilter::All);
+            },
+        ));
+        Some(line.when(notice.none_active, |line| line.w_full().justify_center().py(px(24.))))
+    }
+
+    fn queue_sections(self, compact: bool) -> Div {
+        let (s, snap, view) = (self.s, self.snap(), self.s.repo_view());
+        let queued = s.queue_filter == QueueFilter::Queued;
+        let lines = rails::lines(snap, &view, &s.search, queued, s.prefs.epic_group, |slug| {
+            s.epic_collapsed.contains(slug)
+        });
+        if lines.is_empty() {
+            return col(0.).children((!view.none_active()).then(|| self.empty("No matching queue items")));
+        }
+        let edges = s
+            .graph_visible()
+            .then(|| fleet::edges(snap, view.repo().unwrap_or_default()));
+        let keys = lines.iter().map(QueueLine::key).collect::<Vec<_>>();
+        let plan = rails::layout(&keys, &edges.unwrap_or_default(), s.focused_node.as_deref(), compact);
+        let rows = lines.into_iter().zip(keys).zip(plan).enumerate();
+        col(0.).children(rows.map(|(idx, ((line, key), rail))| {
+            let content = match line {
+                QueueLine::Section(label, count) => self
+                    .heading(format!("{label} · {count}"), Tone::Muted)
+                    .into_any_element(),
+                QueueLine::Epic { slug, progress, folded } => self.epic_heading(idx, slug, &progress, folded),
+                QueueLine::Bundle {
+                    bundle,
+                    shown,
+                    indented,
+                } => div()
+                    .when(indented, |d| d.pl(px(18.)))
+                    .child(self.bundle_heading(&bundle, shown))
+                    .into_any_element(),
+                QueueLine::Issue(item, nest) if nest.bundle => {
+                    let member = div().ml(px(7.)).pl(px(4.)).border_l_2().border_color(hsla(self.p.edge));
+                    div()
+                        .when(nest.epic, |d| d.pl(px(18.)))
+                        .child(member.child(self.queue_row(&item, false)))
+                        .into_any_element()
+                }
+                QueueLine::Issue(item, nest) => self.queue_row(&item, nest.epic).into_any_element(),
+            };
+            div()
+                .flex()
+                .w_full()
+                .flex_shrink_0()
+                .when(rail.focused, |r| r.bg(self.tint(Tone::Accent).opacity(0.08)))
+                .child(div().fill().child(content))
+                .children((rail.width > 0).then(|| self.rail(rail, key)))
+        }))
+    }
+
+    fn epic_heading(self, idx: usize, slug: String, progress: &str, folded: bool) -> AnyElement {
+        self.toned(format!("{} {slug} · {progress}", chevron(!folded)), 12., Tone::Purple)
+            .id(format!("epic-{idx}-{slug}"))
+            .p(px(6.))
+            .cursor_pointer()
+            .on_click(self.on(move |app, _| {
+                if !app.ui.epic_collapsed.remove(&slug) {
+                    app.ui.epic_collapsed.insert(slug.clone());
+                }
+                app.ui.focused_node = None;
+            }))
+            .into_any_element()
+    }
+
+    fn bundle_heading(self, bundle: &Bundle, shown: u64) -> Stateful<Div> {
+        let heading = bundle.heading(shown, self.now);
+        let moving = bundle.running && self.app.fresh();
+        row(8.)
+            .id(format!("bundle-{}", bundle.key))
+            .role(gpui::Role::Heading)
+            .aria_label(heading.spoken)
+            .pt(px(8.))
+            .pb(px(2.))
+            .child(self.phase_icon(format!("bundle-work-{}", bundle.key), heading.phase, moving))
+            .child(self.pill(heading.label, Tone::Muted).min_w(px(0.)))
+    }
+
+    fn alone_note(self, id: String, text: String) -> Stateful<Div> {
+        self.muted(text.clone(), 12.)
+            .id(id)
+            .role(gpui::Role::Note)
+            .aria_label(text)
+    }
+
+    pub(super) fn sharing(self, q: &QueueEntry) -> Vec<Stateful<Div>> {
+        let snap = self.snap();
+        let others = bundles::companions(snap, q).into_iter().enumerate();
+        let others = others.map(|(idx, name)| {
+            self.fg(name.clone(), 12.)
+                .id(format!("bundle-peer-{idx}"))
+                .role(gpui::Role::ListItem)
+                .aria_label(name)
+                .pl(px(24.))
+        });
+        let heading = bundles::bundle(snap, q).map(|bundle| self.bundle_heading(&bundle, bundle.size));
+        let alone = bundles::alone(snap, q).map(|why| self.alone_note("alone-reason".to_owned(), why.reason));
+        heading.into_iter().chain(others).chain(alone).collect()
+    }
+
+    fn queue_row(self, item: &RankedQueueEntry<'_>, indented: bool) -> Stateful<Div> {
+        let q = item.entry;
+        let (repo, issue) = (q.repo.clone(), q.issue);
+        let reference = queue_key(&repo, issue);
+        let (snap, fresh) = (self.snap(), self.app.fresh());
+        let status = bundles::row_status(snap, q, fleet::active_check(snap, q, fresh), fresh);
+        let title = fleet::issue_title(snap, &repo, issue);
+        let age = status.started.map_or_else(
+            || fmt_age(q.updated_at, self.now),
+            |ts| format!("Running · {}", fmt_age(ts, self.now)),
+        );
+        let signal = self.phase_icon(format!("work-{reference}"), status.phase, status.moving);
+        let info = row(10.)
+            .min_w(px(0.))
+            .overflow_hidden()
+            .children((!status.label.is_empty()).then(|| self.pill(status.label, status.phase.tone).flex_shrink_0()))
+            .children(q.pr_number.map(|n| self.pull_ref(n)))
+            .children(status.machine.map(|on| {
+                self.badge(format!("machine-{reference}"), on.icon, on.label, on.spoken)
+                    .flex_shrink_0()
+            }))
+            .children(
+                status
+                    .reason
+                    .map(|why| self.toned(why, 12., status.reason_tone).min_w(px(0.)).truncate()),
+            );
+        let note = bundles::alone(snap, q).map(|why| self.alone_note(format!("alone-{reference}"), why.note));
+        self.list_row(format!("qrow-{repo}-{issue}"))
+            .when(indented, |r| r.pl(px(18.)))
+            .on_click(self.on(move |app, _| app.open_issue_detail(&repo, issue)))
+            .children(item.rank.map(|n| self.muted(n.to_string(), 12.).flex_shrink_0()))
+            .child(signal)
+            .child(
+                col(3.)
+                    .fill()
+                    .child(self.headline(&reference, &title, false))
+                    .child(info)
+                    .children(note),
+            )
+            .child(self.muted(age, 12.).flex_shrink_0())
+    }
+
+    pub(super) fn conditions(self, q: &QueueEntry) -> impl Iterator<Item = Div> {
+        let dependencies = fleet::dependencies(self.snap(), q);
+        [
+            ("Blocked by", dependencies.pending, Tone::Warn),
+            ("Unverified", dependencies.unknown, Tone::Muted),
+            ("Completed", dependencies.completed, Tone::Ok),
+        ]
+        .into_iter()
+        .filter(|(_, items, _)| !items.is_empty())
+        .map(|(label, items, tone)| (format!("{label} {}", fleet::refs(&items)), tone))
+        .chain(bundles::detail_wait(self.snap(), q).map(|wait| (wait.to_owned(), Tone::Warn)))
+        .map(move |(label, tone)| {
+            let icon = if tone == Tone::Ok { Icon::Check } else { Icon::Alert };
+            row(5.)
+                .child(self.icon(icon, tone, 14.))
+                .child(self.toned(label, 12., tone))
         })
+    }
+
+    fn done_section(self) -> Div {
+        let (snap, prefs) = (self.snap(), &self.s.prefs);
+        let (hours, open) = (prefs.done_hours, prefs.done_expanded);
+        let items = recent_done_items(
+            &snap.recent_done,
+            snap.status.as_ref(),
+            &snap.events,
+            &self.s.repo_view(),
+            &self.s.search,
+            hours,
+            self.now,
+        );
+        let window = done_window_label(hours);
+        let wins = [24_u64, 72, 168].map(|h| {
+            let state = [hours == h, false];
+            self.toggle(
+                format!("done-win-{h}"),
+                done_window_label(h),
+                Tone::Ok,
+                state,
+                move |app, _| {
+                    app.ui.set_done_hours(h);
+                    app.persist_prefs();
+                    app.backend.set_done_hours(h);
+                },
+            )
+        });
+        let title = format!("{} Merged · {window} ({})", chevron(open), items.len());
+        let toggle = self
+            .toned(title, 11.0, Tone::Ok)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .id("done-toggle")
+            .cursor_pointer()
+            .on_click(self.on(|app, _| {
+                app.ui.prefs.done_expanded ^= true;
+                app.persist_prefs();
+            }));
+        let header = between(8.0)
+            .mt(px(12.0))
+            .pb(px(4.0))
+            .rule(self.p.line)
+            .child(toggle)
+            .child(row(4.0).children(wins));
+        let list = col(0.0).child(header);
+        if !open {
+            list
+        } else if items.is_empty() {
+            list.child(self.empty(format!("nothing merged in the last {window}")))
+        } else {
+            list.children(items.iter().map(|item| self.done_row(item)))
+        }
+    }
+
+    fn done_row(self, item: &RecentDoneItem) -> Stateful<Div> {
+        let title = item.title.clone().unwrap_or_else(|| format!("issue #{}", item.issue));
+        let age = fmt_age(item.merged_at, self.now);
+        let sha = item.merge_sha.as_deref().map(|s| s.chars().take(7).collect::<String>());
+        let target = item.clone();
+        let info = row(10.)
+            .child(self.toned("Merged", 12., Tone::Purple))
+            .children(
+                item.pr_number
+                    .map(|n| self.toned(format!("PR #{n}"), 12., Tone::Accent)),
+            )
+            .children(sha.map(|sha| self.muted(sha, 12.)));
+        let summary = col(3.)
+            .fill()
+            .child(self.headline(&queue_key(&item.repo, item.issue), &title, false))
+            .child(info);
+        self.list_row(format!("done-{}-{}", item.repo, item.issue))
+            .on_click(self.on(move |app, _| {
+                let sheet_id = app.ui.open_done_issue_sheet(&target);
+                app.backend
+                    .load_issue_events(sheet_id, target.repo.clone(), target.issue);
+            }))
+            .child(
+                row(8.)
+                    .fill()
+                    .child(self.icon(Icon::Merge, Tone::Purple, 16.))
+                    .child(summary),
+            )
+            .child(self.muted(age, 11.0))
+    }
+
+    fn open_issues(self) -> Div {
+        let snap = self.snap();
+        let queued: HashSet<String> = snap.queue.iter().map(|q| queue_key(&q.repo, q.issue)).collect();
+        let query = self.s.search.trim().to_ascii_lowercase();
+        let view = self.s.repo_view();
+        let shown = |it: &&FleetIssue| {
+            !queued.contains(&queue_key(&it.repo, it.number))
+                && view.shows(&it.repo)
+                && format!("{}#{} {} {}", it.repo, it.number, it.title, it.labels.join(" "))
+                    .to_ascii_lowercase()
+                    .contains(&query)
+        };
+        let filtered: Vec<&FleetIssue> = snap.issues.iter().filter(shown).collect();
+        let open = self.s.open_expanded;
+        let title = format!("{} Open issues · {}", chevron(open), filtered.len());
+        let list = col(0.0).child(
+            self.heading(title, Tone::Muted)
+                .id("open-issues")
+                .cursor_pointer()
+                .on_click(self.on(|app, _| app.ui.open_expanded ^= true)),
+        );
+        if !open {
+            return list;
+        }
+        if filtered.is_empty() {
+            return list.child(self.empty("no unqueued open issues"));
+        }
+        let limit = self.s.issue_limit;
+        let rest = filtered.len().saturating_sub(limit);
+        list.children(filtered.into_iter().take(limit).map(|issue| self.open_issue_row(issue)))
+            .children((rest > 0).then(|| {
+                div().py(px(8.0)).child(self.btn(
+                    "q-more-issues",
+                    format!("show more ({rest} left)"),
+                    None,
+                    |app, _| {
+                        app.ui.issue_limit += 80;
+                    },
+                ))
+            }))
+    }
+
+    fn open_issue_row(self, issue: &FleetIssue) -> Stateful<Div> {
+        let (repo, num, enqueue_repo) = (issue.repo.clone(), issue.number, issue.repo.clone());
+        let busy = self.s.is_issue_enqueuing(&repo, num);
+        let label = if busy { "queuing…" } else { "enqueue" };
+        let enqueue = self.toggle(
+            format!("enq-{repo}-{num}"),
+            label,
+            Tone::Ok,
+            [false, busy],
+            move |app, cx| {
+                cx.stop_propagation();
+                app.enqueue_issue(&enqueue_repo, num, None);
+            },
+        );
+        self.inbox_row(format!("open-{repo}-{num}"), &queue_key(&repo, num), &issue.title)
+            .on_click(self.on(move |app, _| app.open_issue_detail(&repo, num)))
+            .child(enqueue)
+    }
+
+    pub(super) fn inbox_row(self, id: String, reference: &str, title: &str) -> Stateful<Div> {
+        self.list_row(id).child(
+            row(8.0)
+                .fill()
+                .child(self.icon(Icon::Inbox, Tone::Muted, 16.))
+                .child(self.headline(reference, title, false)),
+        )
+    }
 }
 
 fn seven_day_spark(items: &[RecentDoneItem], now: i64) -> [usize; 7] {
     let mut bins = [0_usize; 7];
-    for it in items {
-        if it.merged_at <= 0 {
-            continue;
-        }
-        let age_days = now.saturating_sub(it.merged_at).max(0) / 86_400;
-        if let Ok(d) = usize::try_from(age_days)
-            && d < 7
-            && let Some(slot) = bins.get_mut(6 - d)
-        {
-            *slot += 1;
+    for item in items.iter().filter(|item| item.merged_at > 0) {
+        let age_days = now.saturating_sub(item.merged_at).max(0) / 86_400;
+        let slot = usize::try_from(age_days).ok().and_then(|age| 6_usize.checked_sub(age));
+        if let Some(bin) = slot.and_then(|slot| bins.get_mut(slot)) {
+            *bin += 1;
         }
     }
     bins
-}
-
-pub(super) fn render_search(
-    app: &DroverApp,
-    placeholder: &'static str,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> Div {
-    let focused = app.ui.active_input == Some(InputTarget::Search);
-    row(8.0)
-        .w_full()
-        .child(super::style::glyph(
-            drover_client::icons::Icon::Search,
-            hsla(palette.mute),
-            16.0,
-        ))
-        .child(
-            div().flex_1().child(
-                text_field_box(
-                    "q-search-input",
-                    &app.ui.search,
-                    placeholder,
-                    focused,
-                    false,
-                    false,
-                    palette,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.ui.active_input = Some(InputTarget::Search);
-                    cx.notify();
-                })),
-            ),
-        )
-        .when(!app.ui.search.is_empty(), |r| {
-            r.child(
-                btn("q-search-clear", "×", palette, Some(Tone::Muted)).on_click(cx.listener(|this, _, _, cx| {
-                    this.ui.search.clear();
-                    cx.notify();
-                })),
-            )
-        })
-}
-
-pub(super) fn repo_filters(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let selected = &app.ui.repo_filter;
-    let label = if selected.is_empty() {
-        "All repos ▾".to_owned()
-    } else {
-        format!("{selected} ▾")
-    };
-    row(4.).child(
-        btn("show-repos", label, palette, None)
-            .aria_label("Select repository")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.ui.open_sheet(ActiveSheet::Fleets);
-                cx.notify();
-            })),
-    )
-}
-
-struct QueueRenderCtx<'a> {
-    app: &'a DroverApp,
-    now: i64,
-    palette: &'a Palette,
-}
-
-fn render_queue_sections(
-    app: &DroverApp,
-    now: i64,
-    palette: &Palette,
-    compact: bool,
-    cx: &mut Context<DroverApp>,
-) -> Div {
-    let ui = &app.ui;
-    let snap = &ui.board.snapshot;
-    let lines = rails::lines(
-        snap,
-        &ui.repo_filter,
-        &ui.search,
-        ui.queue_filter == QueueFilter::Queued,
-        ui.prefs.epic_group,
-        |slug| ui.epic_collapsed.contains(slug),
-    );
-    if lines.is_empty() {
-        return col(0.).child(empty_line("No matching queue items", palette));
-    }
-    let edges = if ui.graph_visible() {
-        fleet::edges(snap, &ui.repo_filter)
-    } else {
-        vec![]
-    };
-    let keys = lines.iter().map(QueueLine::key).collect::<Vec<_>>();
-    let plan = rails::layout(&keys, &edges, ui.focused_node.as_deref(), compact);
-    let ctx = QueueRenderCtx { app, now, palette };
-    let mut list = col(0.);
-    for (idx, ((line, key), rail)) in lines.into_iter().zip(keys).zip(plan).enumerate() {
-        let content = match line {
-            QueueLine::Section(label, count) => {
-                section_heading(format!("{label} · {count}"), Tone::Muted, palette).into_any_element()
-            }
-            QueueLine::Epic { slug, progress, folded } => epic_heading(idx, slug, &progress, folded, palette, cx),
-            QueueLine::Issue(item, indented) => render_queue_row(&ctx, &item, indented, cx).into_any_element(),
-        };
-        let line = div()
-            .flex()
-            .w_full()
-            .flex_shrink_0()
-            .when(rail.focused, |r| r.bg(hsla(palette.link).opacity(0.08)))
-            .child(div().flex_1().min_w(px(0.)).child(content))
-            .when(rail.width > 0, |r| {
-                r.child(super::queue_links::rail(rail, key, palette, cx))
-            });
-        list = list.child(line);
-    }
-    list
-}
-
-fn epic_heading(
-    idx: usize,
-    slug: String,
-    progress: &str,
-    folded: bool,
-    palette: &Palette,
-    cx: &Context<DroverApp>,
-) -> AnyElement {
-    let arrow = if folded { "▸" } else { "▾" };
-    toned(format!("{arrow} {slug} · {progress}"), 12., Tone::Purple, palette)
-        .id(format!("epic-{idx}-{slug}"))
-        .p(px(6.))
-        .cursor_pointer()
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if !this.ui.epic_collapsed.remove(&slug) {
-                this.ui.epic_collapsed.insert(slug.clone());
-            }
-            this.ui.focused_node = None;
-            cx.notify();
-        }))
-        .into_any_element()
-}
-
-fn render_queue_row(
-    ctx: &QueueRenderCtx<'_>,
-    item: &RankedQueueEntry<'_>,
-    indented: bool,
-    cx: &mut Context<DroverApp>,
-) -> gpui::Stateful<Div> {
-    let palette = ctx.palette;
-    let q = item.entry;
-    let (repo, issue) = (q.repo.clone(), q.issue);
-    let reference = queue_key(&repo, issue);
-    let snap = &ctx.app.ui.board.snapshot;
-    let fresh = ctx.app.fresh();
-    let checking = fleet::active_check(snap, q, fresh);
-    let status = work::queue_status(snap, q, checking, fresh);
-    let title = fleet::issue_title(snap, &repo, issue);
-    let age = status.started.map_or_else(
-        || fmt_age(q.updated_at, ctx.now),
-        |ts| format!("Running · {}", fmt_age(ts, ctx.now)),
-    );
-    let signal = phase_icon(format!("work-{reference}"), &status, palette, cx);
-    let info = row(10.)
-        .min_w(px(0.))
-        .overflow_hidden()
-        .child(pill(status.label, tone_hsla(palette, status.phase.tone)).flex_shrink_0())
-        .when_some(q.pr_number, |r, n| {
-            r.child(
-                row(4.)
-                    .flex_shrink_0()
-                    .child(glyph(Icon::Pull, hsla(palette.link), 14.))
-                    .child(toned(format!("PR #{n}"), 12., Tone::Accent, palette)),
-            )
-        })
-        .when_some(status.reason.as_ref(), |r, why| {
-            r.child(
-                toned(why.clone(), 12., status.reason_tone, palette)
-                    .min_w(px(0.))
-                    .truncate(),
-            )
-        });
-    list_row(format!("qrow-{repo}-{issue}"), palette)
-        .when(indented, |r| r.pl(px(18.)))
-        .on_click(cx.listener(move |this, _, _, cx| this.open_issue_detail(&repo, issue, cx)))
-        .when_some(item.rank, |r, n| {
-            r.child(muted(n.to_string(), 12., palette).flex_shrink_0())
-        })
-        .child(signal)
-        .child(
-            col(3.)
-                .flex_1()
-                .min_w(px(0.))
-                .child(headline(&reference, &title, false, palette))
-                .child(info),
-        )
-        .child(muted(age, 12., palette).flex_shrink_0())
-}
-
-pub(super) fn conditions(mut content: Div, app: &DroverApp, q: &QueueEntry, p: &Palette) -> Div {
-    let snap = &app.ui.board.snapshot;
-    let dependencies = fleet::dependencies(snap, q);
-
-    let note = |label: String, tone: Tone| {
-        row(5.)
-            .child(glyph(
-                if tone == Tone::Ok { Icon::Check } else { Icon::Alert },
-                tone_hsla(p, tone),
-                14.,
-            ))
-            .child(toned(label, 12., tone, p))
-    };
-    for (label, items, tone) in [
-        ("Blocked by", &dependencies.pending, Tone::Warn),
-        ("Unverified", &dependencies.unknown, Tone::Muted),
-        ("Completed", &dependencies.completed, Tone::Ok),
-    ] {
-        if !items.is_empty() {
-            content = content.child(note(format!("{label} {}", fleet::refs(items)), tone));
-        }
-    }
-    if let Some(wait) = fleet::wait_reason(q) {
-        content = content.child(note(wait.to_owned(), Tone::Warn));
-    }
-    content
-}
-
-fn render_done_section(app: &DroverApp, now: i64, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let snap = &app.ui.board.snapshot;
-    let hours_cur = app.ui.prefs.done_hours;
-    let items = recent_done_items(
-        &snap.recent_done,
-        snap.status.as_ref(),
-        &snap.events,
-        &app.ui.repo_filter,
-        &app.ui.search,
-        hours_cur,
-        now,
-    );
-    let expanded = app.ui.prefs.done_expanded;
-    let chevron = if expanded { "▾" } else { "▸" };
-    let win_lbl = done_window_label(hours_cur);
-    let wins = [24_u64, 72, 168].into_iter().fold(row(4.0), |r, h| {
-        let lbl = done_window_label(h);
-        r.child(
-            bracket_btn(
-                format!("done-win-{h}"),
-                lbl,
-                palette,
-                hours_cur == h,
-                Some(Tone::Ok),
-                false,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.ui.set_done_hours(h);
-                this.persist_prefs();
-                this.backend.set_done_hours(h);
-                cx.notify();
-            })),
-        )
-    });
-    let title = format!("{chevron} Merged · {win_lbl} ({})", items.len());
-    let hdr = between(8.0)
-        .mt(px(12.0))
-        .pb(px(4.0))
-        .border_b_1()
-        .border_color(hsla(palette.line))
-        .child(
-            bold(title, 11.0, hsla(palette.ok))
-                .id("done-toggle")
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.ui.prefs.done_expanded = !this.ui.prefs.done_expanded;
-                    this.persist_prefs();
-                    cx.notify();
-                })),
-        )
-        .child(wins);
-
-    let list = col(0.0).child(hdr);
-    if !expanded {
-        return list;
-    }
-    if items.is_empty() {
-        return list.child(empty_line(format!("nothing merged in the last {win_lbl}"), palette));
-    }
-    items
-        .iter()
-        .fold(list, |c, item| c.child(render_done_row(item, now, palette, cx)))
-}
-
-fn render_done_row(
-    item: &RecentDoneItem,
-    now: i64,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> gpui::Stateful<Div> {
-    let label = format!("{}#{}", item.repo, item.issue);
-    let title = item.title.clone().unwrap_or_else(|| format!("issue #{}", item.issue));
-    let age = fmt_age(item.merged_at, now);
-    let sha_short = item.merge_sha.as_deref().map(|s| s.chars().take(7).collect::<String>());
-    let click_item = item.clone();
-
-    list_row(format!("done-{}-{}", item.repo, item.issue), palette)
-        .on_click(cx.listener(move |this, _, _, cx| {
-            let sheet_id = this.ui.open_done_issue_sheet(&click_item);
-            this.backend
-                .load_issue_events(sheet_id, click_item.repo.clone(), click_item.issue);
-            cx.notify();
-        }))
-        .child(
-            row(8.)
-                .flex_1()
-                .min_w(px(0.))
-                .child(glyph(Icon::Merge, hsla(palette.purple), 16.))
-                .child(
-                    col(3.)
-                        .flex_1()
-                        .min_w(px(0.))
-                        .child(headline(&label, &title, false, palette))
-                        .child(
-                            row(10.)
-                                .child(toned("Merged", 12., Tone::Purple, palette))
-                                .when_some(item.pr_number, |r, n| {
-                                    r.child(toned(format!("PR #{n}"), 12., Tone::Accent, palette))
-                                })
-                                .when_some(sha_short, |r, s| r.child(muted(s, 12., palette))),
-                        ),
-                ),
-        )
-        .child(row(6.0).when(!age.is_empty(), |r| r.child(muted(age, 11.0, palette))))
-}
-
-fn render_open_issues_section(app: &DroverApp, palette: &Palette, cx: &mut Context<DroverApp>) -> Div {
-    let queued: HashSet<String> = app
-        .ui
-        .board
-        .snapshot
-        .queue
-        .iter()
-        .map(|q| queue_key(&q.repo, q.issue))
-        .collect();
-    let query = app.ui.search.trim().to_ascii_lowercase();
-    let filtered: Vec<&FleetIssue> = app
-        .ui
-        .board
-        .snapshot
-        .issues
-        .iter()
-        .filter(|it| !it.paused && !queued.contains(&queue_key(&it.repo, it.number)))
-        .filter(|it| app.ui.repo_filter.is_empty() || it.repo == app.ui.repo_filter)
-        .filter(|it| {
-            query.is_empty()
-                || format!("{}#{} {} {}", it.repo, it.number, it.title, it.labels.join(" "))
-                    .to_ascii_lowercase()
-                    .contains(&query)
-        })
-        .collect();
-
-    let arrow = if app.ui.open_expanded { "▾" } else { "▸" };
-    let mut list = col(0.0).child(
-        section_heading(
-            format!("{arrow} Open issues · {}", filtered.len()),
-            Tone::Muted,
-            palette,
-        )
-        .id("open-issues")
-        .cursor_pointer()
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.ui.open_expanded = !this.ui.open_expanded;
-            cx.notify();
-        })),
-    );
-    if !app.ui.open_expanded {
-        return list;
-    }
-    if filtered.is_empty() {
-        return list.child(empty_line("no unqueued open issues", palette));
-    }
-    for issue in filtered.iter().take(app.ui.issue_limit) {
-        list = list.child(render_open_issue_row(app, issue, palette, cx));
-    }
-    if filtered.len() > app.ui.issue_limit {
-        let rem = filtered.len() - app.ui.issue_limit;
-        list = list.child(div().py(px(8.0)).child(
-            btn("q-more-issues", format!("show more ({rem} left)"), palette, None).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.ui.issue_limit += 80;
-                    cx.notify();
-                },
-            )),
-        ));
-    }
-    list
-}
-
-fn render_open_issue_row(
-    app: &DroverApp,
-    issue: &FleetIssue,
-    palette: &Palette,
-    cx: &mut Context<DroverApp>,
-) -> gpui::Stateful<Div> {
-    let (repo, num, repo_enq) = (issue.repo.clone(), issue.number, issue.repo.clone());
-    let enqueuing = app.ui.is_issue_enqueuing(&issue.repo, num);
-    list_row(format!("open-{repo}-{num}"), palette)
-        .on_click(cx.listener(move |this, _, _, cx| this.open_issue_detail(&repo, num, cx)))
-        .child(
-            row(8.0)
-                .flex_1()
-                .min_w(px(0.))
-                .child(glyph(Icon::Inbox, hsla(palette.mute), 16.))
-                .child(headline(&queue_key(&issue.repo, num), &issue.title, false, palette)),
-        )
-        .child(
-            bracket_btn(
-                format!("enq-{repo_enq}-{num}"),
-                if enqueuing { "queuing…" } else { "enqueue" },
-                palette,
-                false,
-                Some(Tone::Ok),
-                enqueuing,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                if !enqueuing && this.ui.begin_issue_enqueue(&repo_enq, num) {
-                    let actor = this.ui.effective_actor().to_owned();
-                    this.backend.queue_add(repo_enq.clone(), num, actor, None);
-                    cx.notify();
-                }
-            })),
-        )
 }

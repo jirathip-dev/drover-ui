@@ -22,14 +22,16 @@ impl Method {
     pub(super) const DELETE: Self = Self("DELETE");
 }
 
-fn network(value: &JsValue) -> ClientError {
-    let message = Reflect::get(value, &"message".into())
-        .ok()
-        .and_then(|s| s.as_string())
-        .unwrap_or_else(|| "Drover is unreachable".into());
-    ClientError::Network {
-        message,
-        offline: false,
+impl From<JsValue> for ClientError {
+    fn from(value: JsValue) -> Self {
+        let message = Reflect::get(&value, &"message".into())
+            .ok()
+            .and_then(|s| s.as_string())
+            .unwrap_or_else(|| "Drover is unreachable".into());
+        Self::Network {
+            message,
+            offline: false,
+        }
     }
 }
 
@@ -45,15 +47,13 @@ impl Deadline {
         let window = web_sys::window().ok_or_else(|| ClientError::Local {
             message: "No browser window".into(),
         })?;
-        let abort = AbortController::new().map_err(|e| network(&e))?;
+        let abort = AbortController::new()?;
         let ctl = abort.clone();
         let alarm = Closure::once(move || ctl.abort());
-        let handle = window
-            .set_timeout_with_callback_and_timeout_and_arguments_0(
-                alarm.as_ref().unchecked_ref(),
-                i32::try_from(DEFAULT_TIMEOUT_SECS * 1000).unwrap_or(60000),
-            )
-            .map_err(|e| network(&e))?;
+        let handle = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+            alarm.as_ref().unchecked_ref(),
+            i32::try_from(DEFAULT_TIMEOUT_SECS * 1000).unwrap_or(60000),
+        )?;
         Ok(Self {
             window,
             abort,
@@ -74,21 +74,14 @@ async fn read_body(response: &Response) -> Result<Vec<u8>, ClientError> {
     let Some(stream) = response.body() else {
         return Ok(Vec::new());
     };
-    let reader: ReadableStreamDefaultReader = stream
-        .get_reader()
-        .dyn_into()
-        .map_err(Into::into)
-        .map_err(|e| network(&e))?;
+    let reader: ReadableStreamDefaultReader = stream.get_reader().dyn_into().map_err(JsValue::from)?;
     let mut bytes = Vec::new();
     loop {
-        let result = JsFuture::from(reader.read()).await.map_err(|e| network(&e))?;
-        if Reflect::get(&result, &"done".into())
-            .map_err(|e| network(&e))?
-            .is_truthy()
-        {
+        let result = JsFuture::from(reader.read()).await?;
+        if Reflect::get(&result, &"done".into())?.is_truthy() {
             break;
         }
-        let chunk = Uint8Array::new(&Reflect::get(&result, &"value".into()).map_err(|e| network(&e))?);
+        let chunk = Uint8Array::new(&Reflect::get(&result, &"value".into())?);
         let len = usize::try_from(chunk.length()).unwrap_or(usize::MAX);
         if bytes.len().saturating_add(len) > MAX_BODY {
             return Err(if response.ok() {
@@ -123,7 +116,7 @@ impl DroverClient {
     ) -> Result<Vec<u8>, ClientError> {
         let mut url = format!("{API_PREFIX}{path}");
         if !query.is_empty() {
-            let params = UrlSearchParams::new().map_err(|e| network(&e))?;
+            let params = UrlSearchParams::new()?;
             for (key, value) in query {
                 params.append(key, value);
             }
@@ -138,18 +131,14 @@ impl DroverClient {
         init.set_method(method.0);
         init.set_signal(Some(&deadline.abort.signal()));
         if let Some(payload) = body {
-            let headers = web_sys::Headers::new().map_err(|e| network(&e))?;
-            headers
-                .set("Content-Type", "application/json")
-                .map_err(|e| network(&e))?;
+            let headers = web_sys::Headers::new()?;
+            headers.set("Content-Type", "application/json")?;
             init.set_headers_headers(&headers);
             init.set_body(&Uint8Array::from(payload.as_slice()).into());
         }
         let response: Response = JsFuture::from(deadline.window.fetch_with_str_and_init(&url, &init))
-            .await
-            .map_err(|e| network(&e))?
-            .dyn_into()
-            .map_err(|e| network(&e))?;
+            .await?
+            .dyn_into()?;
         let bytes = read_body(&response).await?;
         if !response.ok() {
             return Err(ClientError::Http {
@@ -179,13 +168,11 @@ impl LiveStream {
         on_error: impl FnMut() + 'static,
         on_update: impl FnMut() + 'static,
     ) -> Result<Self, ClientError> {
-        let source = EventSource::new("/api/v1/stream").map_err(|e| network(&e))?;
+        let source = EventSource::new("/api/v1/stream")?;
         let open = Closure::<dyn FnMut()>::new(on_open);
         let failed = Closure::<dyn FnMut()>::new(on_error);
         let update = Closure::<dyn FnMut()>::new(on_update);
-        source
-            .add_event_listener_with_callback("update", update.as_ref().unchecked_ref())
-            .map_err(|e| network(&e))?;
+        source.add_event_listener_with_callback("update", update.as_ref().unchecked_ref())?;
         source.set_onopen(Some(open.as_ref().unchecked_ref()));
         source.set_onerror(Some(failed.as_ref().unchecked_ref()));
         Ok(Self {

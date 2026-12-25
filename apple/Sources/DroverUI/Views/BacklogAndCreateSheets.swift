@@ -201,7 +201,7 @@ internal struct NewIssueSheet: View {
             .background(Backdrop())
             .disabled(submitting)
             .modifier(SheetEdits(dirty: !title.isEmpty || !bodyText.isEmpty || !labelsText.isEmpty || repo != initialRepo || !enqueue,
-                                 pending: submitting))
+                                 pending: submitting, model: model))
             .navigationTitle("New issue")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)

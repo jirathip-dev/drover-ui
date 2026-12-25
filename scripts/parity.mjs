@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { design } from "./design.mjs";
 
-const rust = "crates/drover-client/src/presentation/fleet.rs";
+const rust = "crates/drover-presentation/src/fleet.rs";
 const desktop = "crates/drover-desktop/src/";
 const apple = "apple/Sources/DroverUI/Views/";
 const web = "crates/drover-web/src/";
@@ -19,7 +19,7 @@ export function checkAdapters(read = source) {
   const clients = new Map([[web,files(web,".rs")],[desktop,files(desktop,".rs")],[ffi,files(ffi,".rs")]]);
   for (const [dir, code] of clients) {
     for (const fn of ["has_work", "summary", "blocked_count", "pr_wait", "pull_rows", "edges", "dependencies",
-                      "wait_reason", "lane_row", "active_check"]) {
+                      "lane_row", "active_check"]) {
       assert(code.includes("fleet::"+fn+"("),dir+" must use fleet::"+fn);
     }
     assert.match(code,/transcript::(parse\(|\{[^}]*\bparse\b)/,dir+" must use the shared transcript parser");
@@ -28,10 +28,49 @@ export function checkAdapters(read = source) {
                        "presentation?.graph", "presentation?.pulls", "presentation?.lanes"]) {
     assert(swift.includes(field), "Swift missing "+field);
   }
+  for (const [dir, uses] of [
+    [web, ["work.machine.map(badge)", "field.spoken", "machines::slot_counts(", "machines::repo_host(", "machines::issue_places(", "aria-label=on.spoken.clone()", "aria-label=on.spoken>"]],
+    [desktop, ["status.machine.map(", "f.spoken", "machines::slot_counts(", "machines::repo_host(", "machines::issue_places(", ".aria_label(spoken)", ".aria_label(on.spoken)"]],
+    [apple, ["status?.machine", "field.spoken", "field.spoken != nil ||", "presentation?.slots", "repoHost(provider: repo.provider)", "info?.status.machine", "accessibilityLabel(Text(verbatim: spoken))"]],
+  ]) {
+    const code = clients.get(dir) ?? swift;
+    for (const use of uses) assert(code.includes(use),dir+" must show machines and hosts with "+use);
+    assert.doesNotMatch(code,/"(?:Mini|Boat)"|"(?:Runs|Hosted) on\b/,dir+" must take machine and host text from the shared client");
+  }
+  for (const [dir, uses] of [
+    [web, ["QueueLine::Bundle", "bundles::row_status(", "bundles::alone(", "bundles::companions(", "bundles::detail_wait(", ".heading(shown", "aria-label=move||heading().spoken", "why.note", "why.reason"]],
+    [desktop, ["QueueLine::Bundle", "bundles::row_status(", "bundles::alone(", "bundles::companions(", "bundles::detail_wait(", ".heading(shown", ".aria_label(heading.spoken)", ".aria_label(text)", "why.note", "why.reason"]],
+    [ffi, ["rails::arrange(", "bundles::row_status(", "bundles::alone(", "bundles::companions(", "bundles::detail_wait(", ".heading(shown"]],
+    [apple, ["queueLines(", "bundleHeading(", "ui?.rowStatus", "ui?.aloneNote", "ui?.aloneReason", "ui?.companions", "Text(verbatim: heading.spoken)", "accessibilityAddTraits(.isHeader)"]],
+  ]) {
+    const code = clients.get(dir) ?? swift;
+    for (const use of uses) assert(code.includes(use),dir+" must show bundles with "+use);
+    if (dir!==ffi) assert.doesNotMatch(code,/"Bundle of|"Checks alone|"[^"\n]*\bbatch(?:es)?\b[^"\n]*"/i,dir+" must take bundle text from the shared client");
+  }
   const sheets=read(apple+"BoardSheet.swift");
   assert.equal(swift.match(/\.sheet\(|(?<![\w.])sheet\((item|isPresented)|\.fullScreenCover\(/g)?.length,2,"Swift sheets must use boardSheet");
   assert.equal(sheets.match(/\.modifier\(SheetNotice\(model: model\)\)/g)?.length,2,"Swift sheets must show notices");
-  assert(clients.get(desktop).includes("ToastPlace::Sheet, palette"),"GPUI sheets must show notices");
+  assert(clients.get(desktop).includes("self.toast(ToastPlace::Sheet)"),"GPUI sheets must show notices");
+  const model=read("apple/Sources/DroverUI/Model/BoardModel.swift");
+  for (const dir of [web, desktop]) {
+    for (const use of ["ToastSlot", ".expire(", ".recover(", "ToastCause::BoardRead"]) {
+      assert(clients.get(dir).includes(use),dir+" toasts must use "+use);
+    }
+  }
+  for (const [dir, uses] of [[web, ["RepoFilter::Active", "RepoFilter::All", "repo_view(s).notice()", ".action_scope()"]],
+                             [desktop, ["RepoFilter::Active", "RepoFilter::All", "repo_view().notice()", ".action_scope()"]],
+                             [ffi, ["RepoView::new(", ".action_scope()"]]]) {
+    for (const use of uses) assert(clients.get(dir).includes(use),dir+" repo filter must use "+use);
+  }
+  assert.equal(model.match(/view\.shows\(repo: /g)?.length,4,"Swift tabs must use the shared repo filter");
+  assert.match(model,/FfiRepoView\(filter: repoFilter,/,"Swift must resolve the shared repo filter");
+  assert.equal(swift.match(/HiddenRepos\(model: model\)/g)?.length,3,"Swift tabs must say how many repos are hidden");
+  for (const use of ["toastTimeoutMs(", "toastClearsOnRecovery(", "cause: .boardRead"]) {
+    assert(model.includes(use),"Swift toasts must use "+use);
+  }
+  assert.match(swift,/dismissTarget: CGFloat = 44\b[\s\S]*?width: Self\.dismissTarget, height: Self\.dismissTarget\)\s*\.contentShape\(Rectangle\(\)\)/,"Swift toast dismiss target");
+  assert.match(css,/\.toast>button\{pointer-events:auto;/,"Web toast button must receive clicks");
+  assert.match(css,/@media\(max-width:780px\)\{[^@]*\.toast>button\{min-width:44px;min-height:44px\}/,"Web toast dismiss target");
   const constants=read(rust);
   const {space,activity}=design;
   for(const [name, property, expected] of [
@@ -42,7 +81,7 @@ export function checkAdapters(read = source) {
     assert.equal(Number(constants.match(literal(name))?.[1]),expected,"Rust "+name);
     assert.equal(Number(swift.match(literal(property))?.[1]),expected,"Swift "+property);
     if (name==="BAR_CYCLE_MS") {
-      assert(read("crates/drover-client/src/presentation/work.rs").includes("fleet::BAR_CYCLE_MS"),"Shared wave cycle");
+      assert(read("crates/drover-presentation/src/work.rs").includes("fleet::BAR_CYCLE_MS"),"Shared wave cycle");
       assert(clients.get(desktop).includes("from_millis(phase.cycle_ms)"),"Unused GPUI wave cycle");
     } else assert(clients.get(desktop).includes("fleet::"+name), "Unused GPUI "+name);
     assert(swift.includes("Metrics."+property), "Unused Swift "+property);
@@ -62,7 +101,7 @@ export function checkAdapters(read = source) {
     }
   }
   for (const name of [desktop+"ui/queue.rs", web+"web/queue.rs"]) {
-    assert(read(name).includes("work::queue_status("),name+" must use work::queue_status");
+    assert(read(name).includes("bundles::row_status("),name+" must use bundles::row_status");
   }
   assert.match(swift,/queueRails\(/);
   assert.match(swift,/\.phase\.tone/);
