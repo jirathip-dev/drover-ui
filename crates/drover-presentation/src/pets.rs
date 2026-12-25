@@ -1,4 +1,4 @@
-use drover_protocol::{BoardSnapshot, LaneInfo};
+use drover_protocol::{BoardSnapshot, LaneInfo, Pet};
 
 use super::filled;
 
@@ -131,11 +131,17 @@ pub fn agent(lane: &LaneInfo) -> Option<&str> {
     filled(lane.acp.as_deref().map(str::trim)).or_else(|| filled(account().map(str::trim)))
 }
 
+/// The name Drover keeps an agent's pet under.
+#[must_use]
+pub fn agent_key(agent: &str) -> String {
+    let lower = agent.trim().to_ascii_lowercase();
+    lower.strip_suffix("-acp").unwrap_or(&lower).to_owned()
+}
+
 /// The pet of an agent. The server's own choice wins; an older server gets the pets of this app.
 #[must_use]
 pub fn picture(s: &BoardSnapshot, agent: Option<&str>) -> Picture {
-    let agent = agent.map_or_default(|name| name.trim().to_ascii_lowercase());
-    let agent = agent.strip_suffix("-acp").unwrap_or(&agent);
+    let agent = agent.map_or_default(agent_key);
     let own = |id: &str| Picture {
         id: stand_in(id).to_owned(),
         sheet: None,
@@ -143,18 +149,22 @@ pub fn picture(s: &BoardSnapshot, agent: Option<&str>) -> Picture {
     let Some(list) = &s.pets else {
         return own(if agent == "antigravity" { "drop" } else { "horse" });
     };
-    let chosen = list.agents.get(agent).unwrap_or(&list.default);
+    let chosen = list.agents.get(&agent).unwrap_or(&list.default);
     let kept = |id: &String| {
-        let mut pets = list.pets.iter();
-        pets.find(|pet| pet.id == *id && pet.sheet.starts_with("/api/v1/pets/"))
+        let mut pets = list.pets.iter().filter(|pet| pet.id == *id).map(served);
+        pets.find(|picture| picture.sheet.is_some())
     };
-    kept(chosen).or_else(|| kept(&list.default)).map_or_else(
-        || own(chosen),
-        |pet| Picture {
-            id: pet.id.clone(),
-            sheet: Some(pet.sheet.clone()),
-        },
-    )
+    let shown = kept(chosen).or_else(|| kept(&list.default));
+    shown.unwrap_or_else(|| own(chosen))
+}
+
+/// The picture of a pet in the server's list. It only ever loads from that server.
+#[must_use]
+pub fn served(pet: &Pet) -> Picture {
+    Picture {
+        id: pet.id.clone(),
+        sheet: Some(pet.sheet.clone()).filter(|sheet| sheet.starts_with("/api/v1/pets/")),
+    }
 }
 
 /// How a picture sits on the page: all pets stand equally tall with their feet on the ground.

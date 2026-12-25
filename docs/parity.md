@@ -46,6 +46,10 @@ token use. The captures need visual review for layout, clipping, text, and tap t
   200 rows scrolls smoothly because each picture is decoded once.
 - Check each widget size and the Live Activity in Light, Dark and tinted, with something that needs you, with nothing,
   and with data from hours ago. Pets are still, the amber number matches Fleet, and old data shows its age.
+- Check Settings > Pets on every client: choose a pet for each agent, add one by link and by file, refuse both, and remove
+  one that an agent uses. A file is shown before anything is sent. A link that is not kept is removed again, also when the
+  screen closes without an answer. Check Drover's reason for a refused link and file, a connection lost while adding, and
+  that the part is hidden on a server without `pets`. Use only the four pets of this repository in fixtures and captures.
 - Check totals under Live, rolling merge windows, searchable active, idle and paused repos, global asks
   outside the current filter, PR holds, graph focus and epic grouping separately. Historical
   prerequisites must not be shown as active blockers. Check both untracked and draft PRs.

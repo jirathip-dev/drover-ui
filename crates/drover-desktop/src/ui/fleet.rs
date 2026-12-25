@@ -24,17 +24,10 @@ const GROUND: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 104
 pub(super) struct Clock(Option<u64>);
 
 impl Clock {
-    fn pose(self, act: Act, moves: bool, offset: u64) -> pets::Pose {
+    pub(super) fn pose(self, act: Act, moves: bool, offset: u64) -> pets::Pose {
         let now = self.0.filter(|_| moves);
         pets::pose(act, now.is_some(), now.map_or(0, |ms| ms + offset))
     }
-}
-
-fn ticking(id: String) -> AnyElement {
-    let tick = Animation::new(Duration::from_secs(1)).repeat_synced().with_max_fps(20.);
-    div()
-        .with_animation(SharedString::from(id), tick, |tick, _| tick)
-        .into_any_element()
 }
 
 fn cloud(art: &'static str, color: Hsla, (width, height): (f32, f32), (middle, center): (f32, f32)) -> gpui::Svg {
@@ -57,6 +50,13 @@ impl DroverApp {
 }
 
 impl Ui<'_> {
+    pub(super) fn beat(self, id: impl Into<SharedString>, moves: bool) -> Option<AnyElement> {
+        self.clock.0.filter(|_| moves)?;
+        let tick = Animation::new(Duration::from_secs(1)).repeat_synced().with_max_fps(20.);
+        let beat = div().with_animation(id.into(), tick, |tick, _| tick);
+        Some(beat.into_any_element())
+    }
+
     fn pet(self, pet: LanePet, (width, height): (f32, f32), size: f32) -> Stateful<Div> {
         let (middle, ground) = (width / 2., size * 0.25);
         let alarm = self.tint(Tone::Need);
@@ -145,7 +145,7 @@ impl Ui<'_> {
             .role(gpui::Role::Image)
             .aria_label(name.clone())
             .tooltip(move |_, cx| cx.new(|_| Tip(name.clone())).into())
-            .children((pet.moving && self.clock.0.is_some()).then(|| ticking(format!("pet-clock-{id}"))))
+            .children(self.beat(format!("pet-clock-{id}"), pet.moving))
             .into_any_element()
     }
 
@@ -186,7 +186,7 @@ impl Ui<'_> {
     pub(super) fn fleet_tab(self, mut screen: Overview, window: &Window) -> Div {
         let link = Link::new(self.app.fresh(), self.s.board.connection);
         let headline = screen.headline(link, self.now);
-        let beat = self.clock.0.is_some() && !(screen.lanes.is_empty() && screen.items.is_empty());
+        let beat = !(screen.lanes.is_empty() && screen.items.is_empty());
         let herd = match screen.quiet.take() {
             Some(quiet) => self.empty(quiet),
             None => self.herd(&mut screen, f32::from(window.viewport_size().width) - 32.),
@@ -204,6 +204,6 @@ impl Ui<'_> {
             .child(herd)
             .child(verdict)
             .children(self.soft(items.into_iter().map(|item| self.need_row(item))))
-            .children(beat.then(|| ticking("pet-clock".to_owned())))
+            .children(self.beat("pet-clock", beat))
     }
 }

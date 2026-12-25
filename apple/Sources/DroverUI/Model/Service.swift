@@ -58,6 +58,10 @@ public protocol BoardService: AnyObject, Sendable {
     func laneTail(name: String, lines: UInt32?) async throws -> FfiLaneTail
     func askImage(id: String, name: String) async throws -> Data
     func petSheet(sheet: String) async throws -> Data
+    func choosePet(agent: String, pet: String) async throws
+    func addPetLink(link: String) async throws -> FfiShelfPet
+    func addPetFile(id: String?, zip: Data) async throws -> FfiShelfPet
+    func removePet(id: String) async throws
     func events(repo: String?, limit: UInt32?, beforeSeq: Int64?, kinds: [String]) async throws -> [FfiEventRecord]
     func repoPrs(repo: String, open: Bool) async throws -> [FfiHostPr]
     func prDiff(repo: String, number: UInt64) async throws -> String
@@ -93,6 +97,10 @@ public protocol BoardService: AnyObject, Sendable {
 
 public extension BoardService {
     func petSheet(sheet: String) async throws -> Data { throw FfiError.Http(status: 404, message: "") }
+    func choosePet(agent: String, pet: String) async throws { throw FfiError.Http(status: 404, message: "") }
+    func addPetLink(link: String) async throws -> FfiShelfPet { throw FfiError.Http(status: 404, message: "") }
+    func addPetFile(id: String?, zip: Data) async throws -> FfiShelfPet { throw FfiError.Http(status: 404, message: "") }
+    func removePet(id: String) async throws { throw FfiError.Http(status: 404, message: "") }
     func markPrReady(repo: String, number: UInt64) async throws {
         throw CocoaError(.featureUnsupported)
     }

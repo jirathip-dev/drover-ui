@@ -4,15 +4,24 @@ use std::sync::Arc;
 use drover_presentation::pets::{self, CELL_HEIGHT, CELL_WIDTH, COLUMNS, Picture, Pose, Stance};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Context, Corners, Image, ImageFormat, Pixels, RenderImage, Window, canvas, point, px, size,
+    AnyElement, App, Bounds, Context, Corners, Image, ImageFormat, PathPromptOptions, Pixels, RenderImage, Window,
+    canvas, point, px, size,
 };
 
 use super::DroverApp;
 use super::sheets::image_format;
 use super::style::Ui;
+use crate::model::controller::ActiveSheet;
+use crate::model::pets::{LOCAL, ReadPet};
 
 const EDGE: f32 = 1.2;
 const EDGE_ALPHA: u8 = 5;
+const STILL_KEY: &str = "still:";
+const STILL: Pose = Pose {
+    column: 0,
+    row: 8,
+    hop: 0.0,
+};
 
 #[derive(Clone)]
 struct Sheet {
@@ -27,6 +36,16 @@ enum Art {
     Ready(Sheet),
 }
 
+impl Art {
+    fn drop_images(self, cx: &mut App) {
+        if let Self::Ready(sheet) = self {
+            for image in sheet.edge.into_iter().chain([sheet.image]) {
+                cx.drop_image(image, None);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Gallery(BTreeMap<String, Art>);
 
@@ -39,45 +58,53 @@ pub(super) fn points(value: u32) -> f32 {
     f32::from(u16::try_from(value).unwrap_or(u16::MAX))
 }
 
-fn cell(sheet: &RenderImage) -> Option<Vec<u8>> {
+fn cell(sheet: &RenderImage, column: u32, row: u32) -> Option<Vec<u8>> {
     let line = usize::try_from(CELL_WIDTH * COLUMNS * 4).ok()?;
-    let from = usize::try_from(Stance::COLUMN * CELL_WIDTH * 4).ok()?;
+    let from = usize::try_from(column * CELL_WIDTH * 4).ok()?;
     let to = from + usize::try_from(CELL_WIDTH * 4).ok()?;
-    let top = usize::try_from(Stance::ROW * CELL_HEIGHT).ok()?;
+    let top = usize::try_from(row * CELL_HEIGHT).ok()?;
     let lines = sheet.as_bytes(0)?.chunks(line).skip(top);
     let cut = lines.take(usize::try_from(CELL_HEIGHT).ok()?);
     Some(cut.filter_map(|line| line.get(from..to)).flatten().copied().collect())
 }
 
-fn light_edge(sheet: &RenderImage) -> Option<Image> {
-    let area = sheet.size(0);
-    let pixels = sheet.as_bytes(0)?;
+fn bitmap(pixels: &[u8], (width, height): (u32, u32), ink: impl Fn([u8; 4]) -> [u8; 4]) -> Option<Image> {
     let mut bitmap = b"BM".to_vec();
     let mut put = |values: &[u32]| bitmap.extend(values.iter().flat_map(|value| value.to_le_bytes()));
     put(&[u32::try_from(pixels.len()).ok()?.checked_add(70)?, 0, 70]);
-    put(&[
-        56,
-        area.width.into(),
-        u32::from(area.height).wrapping_neg(),
-        0x0020_0001,
-    ]);
+    put(&[56, width, height.wrapping_neg(), 0x0020_0001]);
     put(&[3, 0, 0, 0, 0, 0]);
     put(&[0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000]);
-    for &[_, _, _, alpha] in pixels.as_chunks::<4>().0 {
-        bitmap.extend([0xff, 0xff, 0xff, alpha / EDGE_ALPHA]);
+    for pixel in pixels.as_chunks::<4>().0 {
+        bitmap.extend(ink(*pixel));
     }
     Some(Image::from_bytes(ImageFormat::Bmp, bitmap))
 }
 
-fn decode(bytes: Vec<u8>, renderer: &gpui::SvgRenderer) -> Option<Sheet> {
+fn light([_, _, _, alpha]: [u8; 4]) -> [u8; 4] {
+    [0xff, 0xff, 0xff, alpha / EDGE_ALPHA]
+}
+
+fn decode(bytes: Vec<u8>, still: bool, renderer: &gpui::SvgRenderer) -> Option<Sheet> {
     let format = image_format(&bytes, "");
     let image = Image::from_bytes(format, bytes).to_image_data(renderer.clone()).ok()?;
     let area = image.size(0);
     pets::sheet_rows(area.width.into(), area.height.into())?;
-    let stance = Stance::read(&cell(&image)?, true);
-    let edge = stance.dark.then(|| light_edge(&image)).flatten();
+    let stance = Stance::read(&cell(&image, Stance::COLUMN, Stance::ROW)?, true);
+    let ready = |image: Option<Image>| image?.to_image_data(renderer.clone()).ok();
+    let image = if still {
+        let one = cell(&image, STILL.column, STILL.row)?;
+        ready(bitmap(&one, (CELL_WIDTH, CELL_HEIGHT), |pixel| pixel))?
+    } else {
+        image
+    };
+    let area = image.size(0);
+    let edge = |pixels| bitmap(pixels, (area.width.into(), area.height.into()), light);
     Some(Sheet {
-        edge: edge.and_then(|edge| edge.to_image_data(renderer.clone()).ok()),
+        edge: image
+            .as_bytes(0)
+            .filter(|_| stance.dark)
+            .and_then(|pixels| ready(edge(pixels))),
         image,
         stance,
     })
@@ -88,16 +115,21 @@ impl Gallery {
         self.0.retain(|_, art| !matches!(art, Art::Missing));
     }
 
-    fn wanted(&self, picture: &Picture) -> Picture {
-        let missing = matches!(self.0.get(&key(picture)), Some(Art::Missing));
+    fn art(&self, picture: &Picture, still: bool) -> Option<&Art> {
+        let source = key(picture);
+        self.0.get(&if still { format!("{STILL_KEY}{source}") } else { source })
+    }
+
+    fn wanted(&self, picture: &Picture, still: bool) -> Picture {
+        let missing = matches!(self.art(picture, still), Some(Art::Missing));
         Picture {
             id: picture.id.clone(),
             sheet: picture.sheet.clone().filter(|_| !missing),
         }
     }
 
-    fn sheet(&self, picture: &Picture) -> Option<&Sheet> {
-        match self.0.get(&key(&self.wanted(picture))) {
+    fn sheet(&self, picture: &Picture, still: bool) -> Option<&Sheet> {
+        match self.art(&self.wanted(picture, still), still) {
             Some(Art::Ready(sheet)) => Some(sheet),
             _ => None,
         }
@@ -107,30 +139,113 @@ impl Gallery {
 impl DroverApp {
     pub(super) fn gather_pets(&mut self, pictures: &[Picture], cx: &Context<Self>) {
         for picture in pictures {
-            let picture = self.pets.wanted(picture);
-            let key = key(&picture);
-            if self.pets.0.contains_key(&key) {
+            self.gather(picture, false, cx);
+        }
+    }
+
+    pub(super) fn gather_sheet_pets(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.ui.unwanted_pet.take() {
+            self.backend.remove_pet(id);
+        }
+        let (mut moving, mut still) = (Vec::new(), Vec::new());
+        match &self.ui.sheet {
+            Some(ActiveSheet::Pets(_)) => {
+                let Some(settings) = self.ui.pet_settings() else { return };
+                moving.extend(settings.agents.into_iter().map(|card| card.picture));
+                still.extend(settings.shelf.into_iter().map(|pet| pet.picture));
+            }
+            Some(ActiveSheet::AddPet(form)) => moving.extend(form.shown.iter().map(|shown| shown.picture.clone())),
+            _ => {}
+        }
+        let kept =
+            |key: &String| !key.starts_with(LOCAL) || moving.iter().any(|picture| picture.sheet.as_ref() == Some(key));
+        for (_, art) in self.pets.0.extract_if(.., |key, _| !kept(key)) {
+            art.drop_images(cx);
+        }
+        for picture in &moving {
+            self.gather(picture, false, cx);
+        }
+        for picture in &still {
+            self.gather(picture, true, cx);
+        }
+    }
+
+    fn gather(&mut self, picture: &Picture, still: bool, cx: &Context<Self>) {
+        let picture = self.pets.wanted(picture, still);
+        let source = key(&picture);
+        let twins = [source.clone(), format!("{STILL_KEY}{source}")];
+        let place = if still { &twins[1] } else { &twins[0] };
+        if self.pets.0.contains_key(place) || source.starts_with(LOCAL) {
+            return;
+        }
+        let asked = twins
+            .iter()
+            .any(|twin| matches!(self.pets.0.get(twin), Some(Art::Loading)));
+        self.pets.0.insert(place.clone(), Art::Loading);
+        match picture.sheet {
+            Some(sheet) if !asked => self.backend.load_pet_sheet(sheet),
+            Some(_) => {}
+            None => self.decode_pet(place.clone(), pets::built_in(&picture.id).to_vec(), still, cx),
+        }
+    }
+
+    pub(super) fn receive_pet(&mut self, key: String, bytes: Option<&[u8]>, cx: &Context<Self>) {
+        for (key, still) in [(format!("{STILL_KEY}{key}"), true), (key, false)] {
+            if !matches!(self.pets.0.get(&key), Some(Art::Loading)) {
                 continue;
             }
-            self.pets.0.insert(key.clone(), Art::Loading);
-            match picture.sheet {
-                Some(sheet) => self.backend.load_pet_sheet(sheet),
-                None => self.receive_pet(key, Some(pets::built_in(&picture.id).to_vec()), cx),
+            match bytes {
+                Some(bytes) => self.decode_pet(key, bytes.to_vec(), still, cx),
+                None => drop(self.pets.0.insert(key, Art::Missing)),
             }
         }
     }
 
-    pub(super) fn receive_pet(&mut self, key: String, bytes: Option<Vec<u8>>, cx: &Context<Self>) {
-        let Some(bytes) = bytes else {
-            self.pets.0.insert(key, Art::Missing);
+    pub(super) fn receive_pet_file(&mut self, sheet_id: u64, result: Result<ReadPet, String>, cx: &Context<Self>) {
+        let picture = result.as_ref().ok().and_then(|read| read.pet.as_ref());
+        let art = picture.map(|pet| (format!("{LOCAL}{}", pet.id), pet.picture.clone()));
+        if let Some(source) = self.ui.show_pet_file(sheet_id, result) {
+            self.backend.add_pet(sheet_id, source);
+        } else if let Some((key, bytes)) = art {
+            self.pets.0.insert(key.clone(), Art::Loading);
+            self.decode_pet(key, bytes, false, cx);
+        }
+    }
+
+    pub(super) fn submit_pet_link(&mut self) {
+        if let Some((sheet_id, source)) = self.ui.begin_pet_link() {
+            self.backend.add_pet(sheet_id, source);
+        }
+    }
+
+    pub(super) fn pick_pet_file(&self, cx: &Context<Self>) {
+        let Some(sheet_id) = self.ui.current_sheet_id() else {
             return;
         };
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |weak, cx| {
+            let paths = picked.await.ok().and_then(Result::ok).flatten().unwrap_or_default();
+            if let Some(path) = paths.into_iter().next() {
+                drop(weak.update(cx, |app, _| app.backend.read_pet_file(sheet_id, path)));
+            }
+        })
+        .detach();
+    }
+
+    fn decode_pet(&self, key: String, bytes: Vec<u8>, still: bool, cx: &Context<Self>) {
         let (renderer, session) = (cx.svg_renderer(), self.ui.session_id);
-        let sheet = cx.background_executor().spawn(async move { decode(bytes, &renderer) });
+        let sheet = cx
+            .background_executor()
+            .spawn(async move { decode(bytes, still, &renderer) });
         cx.spawn(async move |weak, cx| {
             let art = sheet.await.map_or(Art::Missing, Art::Ready);
             drop(weak.update(cx, |app, cx| {
-                if app.ui.accepts_session(session) {
+                if app.ui.accepts_session(session) && app.pets.0.contains_key(&key) {
                     app.pets.0.insert(key, art);
                     cx.notify();
                 }
@@ -141,11 +256,7 @@ impl DroverApp {
 
     pub(super) fn forget_pets(&mut self, cx: &mut Context<Self>) {
         for art in std::mem::take(&mut self.pets).0.into_values() {
-            if let Art::Ready(sheet) = art {
-                for image in sheet.edge.into_iter().chain([sheet.image]) {
-                    cx.drop_image(image, None);
-                }
-            }
+            art.drop_images(cx);
         }
     }
 }
@@ -153,7 +264,7 @@ impl DroverApp {
 fn paint(sheet: &Sheet, edge: bool, pose: Pose, bounds: Bounds<Pixels>, window: &mut Window) {
     let whole = |bounds: Bounds<Pixels>| {
         let (columns, rows) = (
-            points(COLUMNS),
+            points(u32::from(sheet.image.size(0).width) / CELL_WIDTH),
             points(u32::from(sheet.image.size(0).height) / CELL_HEIGHT),
         );
         let area = size(bounds.size.width * columns, bounds.size.height * rows);
@@ -182,14 +293,17 @@ fn paint(sheet: &Sheet, edge: bool, pose: Pose, bounds: Bounds<Pixels>, window: 
 }
 
 impl Ui<'_> {
-    pub(super) fn portrait(
-        self,
-        picture: &Picture,
-        pose: Pose,
-        height: f32,
-        (middle, ground): (f32, f32),
-    ) -> Option<AnyElement> {
-        let sheet = self.app.pets.sheet(picture)?.clone();
+    pub(super) fn portrait(self, picture: &Picture, pose: Pose, height: f32, at: (f32, f32)) -> Option<AnyElement> {
+        let sheet = self.app.pets.sheet(picture, false)?.clone();
+        Some(self.stand(sheet, pose, height, at))
+    }
+
+    pub(super) fn still_portrait(self, picture: &Picture, height: f32, at: (f32, f32)) -> Option<AnyElement> {
+        let sheet = self.app.pets.sheet(picture, true)?.clone();
+        Some(self.stand(sheet, Pose { row: 0, ..STILL }, height, at))
+    }
+
+    fn stand(self, sheet: Sheet, pose: Pose, height: f32, (middle, ground): (f32, f32)) -> AnyElement {
         let place = sheet.stance.place(height);
         let edge = self.p.dark;
         let draw = move |bounds, (), window: &mut Window, _: &mut App| paint(&sheet, edge, pose, bounds, window);
@@ -199,6 +313,6 @@ impl Ui<'_> {
             .bottom(px(ground - place.below + pose.hop * height))
             .w(px(place.width))
             .h(px(place.height));
-        Some(portrait.into_any_element())
+        portrait.into_any_element()
     }
 }

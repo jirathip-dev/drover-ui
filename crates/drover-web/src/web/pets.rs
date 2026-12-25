@@ -27,6 +27,12 @@ impl Default for Gallery {
     }
 }
 
+impl Gallery {
+    pub(super) fn forget(&self, source: &str) {
+        self.0.update(|art| drop(art.remove(source)));
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Motion {
     running: Memo<bool>,

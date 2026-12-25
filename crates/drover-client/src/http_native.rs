@@ -5,7 +5,7 @@ use std::time::Duration;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use tokio::sync::watch;
 
-use super::{API_PREFIX, ClosedEpics, DEFAULT_RETRY_MS, DEFAULT_TIMEOUT_SECS, MAX_BODY, MIN_RETRY_MS};
+use super::{API_PREFIX, ClosedEpics, DEFAULT_RETRY_MS, DEFAULT_TIMEOUT_SECS, MAX_BODY, MIN_RETRY_MS, Payload};
 use super::{ClientError, extract_error_message};
 use crate::cache::CacheScope;
 
@@ -164,23 +164,27 @@ impl DroverClient {
         }
     }
 
-    pub(super) async fn send_bytes(
+    pub(super) async fn send_payload(
         &self,
         method: Method,
         path: &str,
         query: &[(&str, &str)],
-        body: Option<Vec<u8>>,
+        body: Option<Payload>,
     ) -> Result<Vec<u8>, ClientError> {
-        let mut req = self.request(method, path).timeout(self.timeout);
+        let patience = body.as_ref().and_then(|payload| payload.secs).map(Duration::from_secs);
+        let timeout = patience.map_or(self.timeout, |wanted| wanted.max(self.timeout));
+        let mut req = self.request(method, path).timeout(timeout);
         if let Some(payload) = body {
-            req = req.header(CONTENT_TYPE, "application/json").body(payload);
+            req = req.header(CONTENT_TYPE, payload.kind).body(payload.bytes);
         }
         let mut req = req.build()?;
         for (key, value) in query {
             req.url_mut().query_pairs_mut().append_pair(key, value);
         }
         let spare = (*req.method() == Method::GET).then(|| req.try_clone()).flatten();
-        match (exchange(&self.http, req, self.max_body).await, spare) {
+        let patient = patience.map(|_| http_builder(timeout).build()).transpose()?;
+        let http = patient.as_ref().unwrap_or(&self.http);
+        match (exchange(http, req, self.max_body).await, spare) {
             (Err(err), Some(again)) if connection_dropped(&err) => {
                 let unpooled = http_builder(self.timeout).pool_max_idle_per_host(0).build()?;
                 exchange(&unpooled, again, self.max_body).await?

@@ -13,6 +13,7 @@ internal struct SettingsSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     pushAlertsCard
+                    if model.petSettings != nil { petsCard }
                     limitsAndSetupCard
                     connectionCard
                     appearanceCard
@@ -109,6 +110,26 @@ internal struct SettingsSheet: View {
         ))
         .ui(13, .regular, look)
         .tint(look.palette.lead)
+    }
+
+    private var petsCard: some View {
+        NavigationLink {
+            PetsView(model: model)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "pawprint").foregroundStyle(look.palette.link)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: BoardModel.petWords.title).ui(14, .semibold, look).foregroundStyle(look.palette.foreground)
+                    Text(verbatim: BoardModel.petWords.agentsTitle).ui(12, .regular, look).foregroundStyle(look.palette.mute)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).foregroundStyle(look.palette.mute)
+            }
+            .padding(14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .panelCard(look, radius: 14)
     }
 
     private var limitsAndSetupCard: some View {

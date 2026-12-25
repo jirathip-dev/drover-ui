@@ -46,6 +46,13 @@ and events. `/needs-you` and `/pets` follow the same rule.
 Reads a pet picture from the path that the server gave in `GET /api/v1/pets`. Only `/api/v1/pets/<id>/sheet`, with an
 optional query, is fetched, so a server cannot send the client to another address. A picture over 16 MiB is refused.
 
+**`add_pet`**
+
+Drover adds a pet with the same call that fetches or checks it, and has no call to look at one first. So a link is in
+Drover before the app can show it, and a client that does not keep it must call `remove_pet`. When the connection is lost,
+Drover may still have added the pet, and the error says so. For a file whose id is known and was not in `known`, the pet
+list is read once more, and a pet with that id counts as added.
+
 ## [`crates/drover-client/src/http_native.rs`](../crates/drover-client/src/http_native.rs)
 
 A `GET` whose connection drops before or during the reply is sent once more on a new connection. Timeouts, refused
@@ -237,6 +244,16 @@ gets a light edge on a dark page.
 The pet at the left of a Queue or Lanes row. It comes from the agent of the lane, so an agent that nobody chose a pet
 for gets the default one, and a row without an agent gets none. Clients keep the space of a missing pet, so that titles
 line up. Row 0 is a lane that rests and row 5 is one that failed.
+
+## [`crates/drover-presentation/src/pet_file.rs`](../crates/drover-presentation/src/pet_file.rs)
+
+Reads the zip that Drover takes: `pet.json` and one PNG or WebP picture, up to 16 MiB. It only shows the pet. `None` is not
+a refusal: the client sends the file, and Drover gives its own reason.
+
+## [`crates/drover-presentation/src/pet_settings.rs`](../crates/drover-presentation/src/pet_settings.rs)
+
+`PetSettings` lists Claude, Codex and Antigravity, then any other agent Drover names. Pets that come with Drover are first
+and cannot be removed. `removal` gives the question to ask, and names the agents that go back to their default pet.
 
 ## [`crates/drover-presentation/src/fleet.rs`](../crates/drover-presentation/src/fleet.rs)
 

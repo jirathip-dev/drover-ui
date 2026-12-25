@@ -1,10 +1,12 @@
 mod inspect;
 mod issue;
+mod pets;
 
 use std::sync::Arc;
 
 use drover_client::RepoStatus;
 use drover_client::icons::Icon;
+use drover_presentation::pet_settings as words;
 use drover_presentation::repos::RepoFilter;
 use drover_presentation::{fleet, look, machines};
 use gpui::prelude::*;
@@ -13,6 +15,7 @@ use gpui::{AnyElement, Div, Image, ImageFormat, Stateful, div, img, px};
 use crate::model::controller::{ActiveSheet, InputTarget, LightboxState, SettingsSheetState, ToastPlace};
 use crate::model::fmt::ops::{NormalizedGap, NormalizedSetup, SetupFilter};
 use crate::model::fmt::{Tone, fmt_age};
+use crate::model::pets::PetsSheetState;
 use crate::model::theme::SchemeId;
 use crate::model::updater::{AvailableUpdate, BuildInfo, UpdateState};
 
@@ -89,6 +92,8 @@ impl Ui<'_> {
                 (Icon::Jobs, format!("Job · {repo}/{job}"), self.job_sheet(repo, job))
             }
             ActiveSheet::Settings(st) => (Icon::Settings, "Settings".into(), self.settings_sheet(st)),
+            ActiveSheet::Pets(st) => (Icon::Settings, words::TITLE.into(), self.pets_sheet(st)),
+            ActiveSheet::AddPet(st) => (Icon::Settings, words::ADD.into(), self.add_pet_sheet(st)),
         }
     }
 
@@ -350,7 +355,18 @@ impl Ui<'_> {
 
     fn settings_links(self) -> Div {
         let gaps = format!("setup · {} gaps →", self.s.setup_gaps().total);
+        let pets = self.snap().pets.is_some().then(|| {
+            self.btn(
+                "set-open-pets",
+                format!("{} →", words::TITLE),
+                Tone::Accent,
+                |app, _| {
+                    app.ui.open_sheet(ActiveSheet::Pets(PetsSheetState::default()));
+                },
+            )
+        });
         wrap_row(8.0)
+            .children(pets)
             .child(self.btn("set-open-limits", "Limits & usage →", Tone::Accent, |app, _| {
                 app.ui.open_sheet(ActiveSheet::limits());
             }))

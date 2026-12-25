@@ -451,7 +451,8 @@ impl DroverApp {
                     self.pets.retry_missing();
                 }
             }
-            BackendEvent::PetSheetLoaded { sheet, result } => self.receive_pet(sheet, result.ok(), cx),
+            BackendEvent::PetSheetLoaded { sheet, result } => self.receive_pet(sheet, result.ok().as_deref(), cx),
+            BackendEvent::PetFileRead { sheet_id, result } => self.receive_pet_file(sheet_id, result, cx),
             event => self.ui.apply_backend_event(event),
         }
         cx.notify();
@@ -499,6 +500,7 @@ impl DroverApp {
             InputTarget::AskReply(ask_id) => self.submit_ask_reply(ask_id),
             InputTarget::IssueBlockers => self.submit_blockers(),
             InputTarget::NewIssueTitle | InputTarget::NewIssueLabels => self.submit_new_issue(),
+            InputTarget::PetLink => self.submit_pet_link(),
             InputTarget::SettingsUrl | InputTarget::SettingsToken | InputTarget::SettingsActor => {
                 self.submit_settings(cx);
             }
@@ -547,6 +549,7 @@ impl Render for DroverApp {
             _ => Vec::new(),
         };
         self.gather_pets(&pictures, cx);
+        self.gather_sheet_pets(cx);
         let clock = self.pet_clock(window, cx);
         let ui = Ui {
             app: self,

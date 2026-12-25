@@ -4,6 +4,7 @@ mod bug_classes;
 mod client_faults;
 mod mock;
 mod parity;
+mod pets;
 mod push;
 #[path = "../../drover-protocol/src/sim.rs"]
 #[allow(dead_code, reason = "shared harness: each test target uses a subset")]

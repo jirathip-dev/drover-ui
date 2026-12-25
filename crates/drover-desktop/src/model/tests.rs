@@ -531,7 +531,7 @@ fn controller_state_and_lightbox_navigation() {
     assert_eq!(lb.current_image(), Some("one.png"));
 }
 
-fn mock_board_routes() -> Router {
+pub(super) fn mock_board_routes() -> Router {
     Router::new()
         .route(
             "/api/v1/status",
@@ -565,7 +565,7 @@ fn mock_board_routes() -> Router {
         .route("/api/v1/asks/{id}/images/{name}", get(|| async { ([("content-type", "image/png")], b"\x89PNG\r\n\x1a\n".to_vec()) }))
 }
 
-fn mock_ops_routes() -> Router {
+pub(super) fn mock_ops_routes() -> Router {
     Router::new()
         .route("/api/v1/events", get(|| async { axum::Json(json!([{"seq": 10, "ts": 1_700_000_000, "repo": "drover-ui", "issue": 50, "kind": "pr-opened", "data": {"pr_number": 99}}])) }))
         .route("/api/v1/stream", get(|| async { ([("content-type", "text/event-stream")], ": keepalive\n\n").into_response() }))

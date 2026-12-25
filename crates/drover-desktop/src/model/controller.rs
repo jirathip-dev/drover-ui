@@ -24,6 +24,7 @@ use crate::model::fmt::ops::{
     saved_job_status,
 };
 use crate::model::fmt::{Tone, now_unix_secs, parse_blockers, parse_labels, queue_key, resolve_ask_text_reply};
+use crate::model::pets::{AddPetState, PetsSheetState};
 use crate::model::theme::Palette;
 use crate::model::updater::UpdateState;
 
@@ -41,6 +42,7 @@ pub(crate) enum InputTarget {
     NewIssueTitle,
     NewIssueLabels,
     NewIssueBody,
+    PetLink,
     SettingsUrl,
     SettingsToken,
     SettingsActor,
@@ -59,6 +61,7 @@ pub(crate) enum Mutation {
     FleetOp(String),
     Issue(String, u64),
     Lane(String),
+    Pets,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -214,6 +217,8 @@ pub(crate) enum ActiveSheet {
     LaneTail(LaneTailState),
     JobDetail { repo: String, job: String },
     Settings(SettingsSheetState),
+    Pets(PetsSheetState),
+    AddPet(AddPetState),
 }
 
 impl ActiveSheet {
@@ -325,6 +330,9 @@ pub(crate) struct UiState {
     pub queue_actions_busy: HashSet<String>,
     pub lane_actions_busy: HashSet<String>,
     pub drive_busy: bool,
+    pub pets_busy: bool,
+    /// A pet that Drover fetched for a look and that nobody kept.
+    pub unwanted_pet: Option<String>,
     pub loading: bool,
     pub events_loading_before: Option<i64>,
     pub events_exhausted: bool,
@@ -425,6 +433,7 @@ impl UiState {
                 tone,
                 hold_id,
             } => self.finish_job_run(&repo, &job, message, tone, hold_id),
+            Event::PetAdded { sheet_id, result } => self.finish_pet_added(sheet_id, result),
             Event::JobRunHoldExpired { repo, job, hold_id } => drop(self.expire_job_run_hold(&repo, &job, hold_id)),
             loaded => drop(self.apply_loaded(loaded)),
         }
@@ -513,6 +522,7 @@ impl UiState {
                 InputTarget::NewIssueTitle | InputTarget::NewIssueLabels | InputTarget::NewIssueBody,
                 Some(ActiveSheet::NewIssue(form)),
             ) => form.submitting,
+            (InputTarget::PetLink, _) => self.pets_busy,
             _ => false,
         }
     }
@@ -530,6 +540,7 @@ impl UiState {
             (InputTarget::NewIssueTitle, Some(ActiveSheet::NewIssue(s))) => Some(&mut s.title),
             (InputTarget::NewIssueLabels, Some(ActiveSheet::NewIssue(s))) => Some(&mut s.labels),
             (InputTarget::NewIssueBody, Some(ActiveSheet::NewIssue(s))) => Some(&mut s.body),
+            (InputTarget::PetLink, Some(ActiveSheet::AddPet(s))) => Some(&mut s.link),
             (InputTarget::SettingsUrl, Some(ActiveSheet::Settings(s))) => Some(&mut s.url),
             (InputTarget::SettingsToken, Some(ActiveSheet::Settings(s))) => Some(&mut s.token),
             (InputTarget::SettingsActor, Some(ActiveSheet::Settings(s))) => Some(&mut s.actor),
@@ -624,6 +635,9 @@ impl UiState {
             },
             InputTarget::NewIssueTitle | InputTarget::NewIssueLabels | InputTarget::NewIssueBody => {
                 matches!(&self.sheet, Some(ActiveSheet::NewIssue(form)) if !form.submitting)
+            }
+            InputTarget::PetLink => {
+                matches!(&self.sheet, Some(ActiveSheet::AddPet(form)) if form.shown.is_none() && !self.pets_busy)
             }
             InputTarget::SettingsUrl | InputTarget::SettingsToken | InputTarget::SettingsActor => {
                 matches!(self.sheet, Some(ActiveSheet::Settings(_)))
@@ -998,6 +1012,7 @@ impl UiState {
             Mutation::FleetOp(id) => drop(self.ops_busy.remove(id)),
             Mutation::Issue(repo, issue) => drop(self.queue_actions_busy.remove(&queue_key(repo, *issue))),
             Mutation::Lane(name) => drop(self.lane_actions_busy.remove(name)),
+            Mutation::Pets => self.pets_busy = false,
         }
         self.apply_mutation_feedback(message, tone, close);
     }
@@ -1420,7 +1435,7 @@ impl UiState {
         id
     }
 
-    fn matching_sheet_mut(&mut self, sheet_id: u64) -> Option<&mut ActiveSheet> {
+    pub(super) fn matching_sheet_mut(&mut self, sheet_id: u64) -> Option<&mut ActiveSheet> {
         self.open_sheets_mut()
             .find_map(|(id, sheet)| (id == sheet_id).then_some(sheet))
     }
@@ -1579,6 +1594,7 @@ impl UiState {
     }
 
     pub(crate) fn open_sheet(&mut self, sheet: ActiveSheet) -> u64 {
+        self.leave_pet();
         let previous_id = self.sheet_id;
         self.last_sheet_id = self.last_sheet_id.wrapping_add(1).max(1);
         self.sheet_id = self.last_sheet_id;
@@ -1589,13 +1605,14 @@ impl UiState {
         }
         if let Some(previous) = self.sheet.take() {
             use ActiveSheet::{
-                Backlog, Event, Issue, JobDetail, Jobs, LaneTail, Limits, Requests, Settings, Setup, View,
+                AddPet, Backlog, Event, Issue, JobDetail, Jobs, LaneTail, Limits, Pets, Requests, Settings, Setup, View,
             };
             if matches!(
                 (&previous, &sheet),
                 (Jobs, JobDetail { .. } | Issue(_))
                     | (View, Backlog(_))
-                    | (Settings(_), Limits { .. } | Setup { .. })
+                    | (Settings(_), Limits { .. } | Setup { .. } | Pets(_))
+                    | (Pets(_), AddPet(_))
                     | (JobDetail { .. }, Event(_) | LaneTail(_) | Issue(_))
                     | (Backlog(_) | Setup { .. } | LaneTail(_), Issue(_))
                     | (Issue(_), LaneTail(_) | Requests)
@@ -1615,6 +1632,7 @@ impl UiState {
     }
 
     pub(crate) fn close_sheet(&mut self) {
+        self.leave_pet();
         self.sheet = None;
         if let Some((id, sheet)) = self.sheet_parents.pop() {
             self.sheet_id = id;
@@ -1656,6 +1674,7 @@ impl UiState {
                     || self.job_run_pending.values().any(|pending| pending.in_flight)
             }
             Some(ActiveSheet::LaneTail(lane)) => self.is_lane_action_busy(&lane.name),
+            Some(ActiveSheet::Pets(_) | ActiveSheet::AddPet(_)) => self.pets_busy,
             _ => false,
         }
     }
@@ -1680,12 +1699,18 @@ impl UiState {
                     || !s.token.is_empty()
             }
             ActiveSheet::Issue(s) => s.blockers_input != s.original_blockers,
+            ActiveSheet::AddPet(s) => s.shown.is_some() || !s.link.trim().is_empty(),
             _ => false,
         }
     }
 
     pub(crate) fn dismiss(&mut self) {
         if self.lightbox.take().is_some() || self.confirm_op.take().is_some() {
+            return;
+        }
+        if let Some(ActiveSheet::Pets(sheet)) = &mut self.sheet
+            && sheet.asked.take().is_some()
+        {
             return;
         }
         if self.confirm_discard {

@@ -111,6 +111,38 @@ fn optimistic_queue_and_ask_mutations_update_state() {
 }
 
 #[test]
+fn pet_changes_show_at_once_and_an_old_server_stays_without_pets() {
+    let pet = |id: &str, name: &str| Pet {
+        id: id.into(),
+        name: name.into(),
+        ..Pet::default()
+    };
+    let mut state = BoardState::default();
+    assert!(!state.reduce(ReducerAction::PetAdded(pet("fox", "Fox"))).changed);
+    assert_eq!(state.snapshot.pets, None);
+    state.snapshot.pets_error = Some("busy".into());
+    let list = PetList {
+        pets: vec![pet("horse", "Horse")],
+        agents: [("codex".into(), "horse".into())].into(),
+        default: "horse".into(),
+    };
+    assert!(state.reduce(ReducerAction::PetsChanged(list.clone())).changed);
+    assert!(!state.reduce(ReducerAction::PetsChanged(list)).changed);
+    assert_eq!(state.snapshot.pets_error, None);
+    assert!(state.reduce(ReducerAction::PetAdded(pet("fox", "Fox"))).changed);
+    assert!(!state.reduce(ReducerAction::PetAdded(pet("fox", "Fox"))).changed);
+    assert!(state.reduce(ReducerAction::PetAdded(pet("fox", "Red Fox"))).changed);
+    let names: Vec<_> = state
+        .snapshot
+        .pets
+        .iter()
+        .flat_map(|list| &list.pets)
+        .map(|pet| pet.name.as_str())
+        .collect();
+    assert_eq!(names, ["Horse", "Red Fox"]);
+}
+
+#[test]
 fn fold_live_events_replaces_history_on_sequence_gap() {
     let old = vec![sample_event(3), sample_event(2)];
     let gapped = vec![sample_event(10), sample_event(9)];

@@ -85,6 +85,17 @@ export function checkAdapters(read = source) {
   }
   assert.doesNotMatch(faces,/\bdisk/i,"widgets must not show disk");
   assert.doesNotMatch(faces,/TimelineView|petSheet\(/,"widgets must show still pictures only");
+  for (const [names, uses] of [
+    [[web+"web/pets_page.rs"], ["PetSettings::new", ".removal(", ".agent(", ".text()", "pet_file::read(", "words::MADE_BY_OTHERS"]],
+    [[desktop+"model/pets.rs", desktop+"ui/sheets/pets.rs"], ["PetSettings::new", ".removal(", ".agent(", ".text()", "pet_file::read(", "words::MADE_BY_OTHERS"]],
+    [[ffi+"presentation.rs", ffi+"pet_settings.rs"], ["PetSettings::new", ".removal(", ".agent(", ".text()", "pet_file::read(", "words::MADE_BY_OTHERS"]],
+    [[apple+"PetsView.swift", apple+"SettingsSheet.swift", "apple/Sources/DroverUI/Model/PetChoice.swift"],
+      ["presentation?.pets", "model.petSettings != nil", "petRemoval(", "petAgent(", "petOfferText(", "readPetFile(", "words.madeByOthers"]],
+  ]) {
+    const code=names.map(name=>read(name)).join("\n");
+    for (const use of uses) assert(code.includes(use),names[0]+" must share the Pets part of Settings with "+use);
+    assert.doesNotMatch(code,/"(?:Clawd|Codex|Dewey|Added pets|Pick an agent|Keep it|Add this pet)/,names[0]+" must take pet words from the shared client");
+  }
   const sheets=read(apple+"BoardSheet.swift");
   assert.equal(swift.match(/\.sheet\(|(?<![\w.])sheet\((item|isPresented)|\.fullScreenCover\(/g)?.length,2,"Swift sheets must use boardSheet");
   assert.equal(sheets.match(/\.modifier\(SheetNotice\(model: model\)\)/g)?.length,2,"Swift sheets must show notices");

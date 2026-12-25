@@ -240,6 +240,9 @@ public final class BoardModel {
     private var inFlightOlderEvents: InFlightOlderEventsRequest?
     private var snoozedUntil: [String: Date] = [:]
     private var askImageCache: [String: Data] = [:]
+    /// The pet on show in Add a pet, before anybody agreed to it.
+    var shownPet: ShownPet?
+    var petError: String?
     /// Pet pictures by their key. `nil` inside means that the picture cannot be read.
     private(set) var petArt: [String: PetArt?] = [:]
     /// Pictures on their way, so that screens and widgets that need the same one read and cut it once.
@@ -639,12 +642,12 @@ public final class BoardModel {
 
     // MARK: - Lifecycle & Live SSE Stream
 
-    private func isCurrentConnection(_ captured: any BoardService, generation gen: UInt64) -> Bool {
+    func isCurrentConnection(_ captured: any BoardService, generation gen: UInt64) -> Bool {
         generation == gen && service === captured
     }
 
     @discardableResult
-    private func applyBoardState(_ next: FfiBoardState) -> Bool {
+    func applyBoardState(_ next: FfiBoardState) -> Bool {
         guard next.revision >= appliedStateRevision else { return false }
         appliedStateRevision = next.revision
         if next.snapshot.fetchedAt != snapshot.fetchedAt, !next.stale, next.snapshot.fetchedAt > 0 {
@@ -1251,6 +1254,8 @@ public final class BoardModel {
         showSetup = false
         focusedAskID = nil
         waitingLink = nil
+        shownPet = nil
+        petError = nil
         hasUnsavedEdits = false
     }
 
@@ -1413,6 +1418,8 @@ public final class BoardModel {
         guard generation == gen else { return }
         petArt[picture.key] = .some(art)
     }
+
+    func keepArt(_ art: PetArt?, for picture: FfiPicture) { petArt[picture.key] = .some(art) }
 
     private func retryPets() {
         petArt = petArt.filter { $0.value != nil }
@@ -1822,7 +1829,7 @@ public final class BoardModel {
         dismissToast()
     }
 
-    private func performBusy(_ id: String, generation gen: UInt64, work: () async throws -> Void) async {
+    func performBusy(_ id: String, generation gen: UInt64, work: () async throws -> Void) async {
         guard busyIDs.insert(id).inserted else { return }
         defer { if generation == gen { busyIDs.remove(id) } }
         do {

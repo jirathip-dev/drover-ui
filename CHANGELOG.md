@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Choose a pet for each agent in Settings > Pets, on Web, desktop and Apple. Drover saves it, so every device follows.
+  Add a pet from a link or a zip file, see it before you keep it, and remove an added pet after a question that names
+  the agents that use it. A pet that Drover refuses shows Drover's own reason. Drover must fetch a link before the app
+  can show it, so the pet is in Drover until you say no. The part is hidden when Drover has no pets call (#150).
 - Show the agent's pet at the left of each Queue and Lanes row on Web, desktop and Apple. An unknown agent gets the
   default pet. A row with no agent yet shows none, and its title still lines up. The iPhone widgets and the Live
   Activity show still pets with the icon of their stage, one amber number for what needs you and the age of the data.

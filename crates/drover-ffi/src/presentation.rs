@@ -18,6 +18,8 @@ pub struct FfiPresentation {
     pub bundles: Vec<crate::bundles::FfiBundle>,
     #[uniffi(default = None)]
     pub overview: Option<crate::overview::FfiOverview>,
+    #[uniffi(default = None)]
+    pub pets: Option<crate::pet_settings::FfiPetSettings>,
 }
 /// Epic header count: members merged out of every known member, open or closed.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -217,6 +219,7 @@ impl From<&BoardSnapshot> for FfiPresentation {
                 .collect(),
             bundles: bundles::bundles(s),
             overview: Some(drover_presentation::overview::Overview::new(s)),
+            pets: drover_presentation::pet_settings::PetSettings::new(s),
             epics: {
                 let progress = board::epic_progress(&s.issues, &s.closed_epic_issues, &s.queue);
                 let mut epics = progress

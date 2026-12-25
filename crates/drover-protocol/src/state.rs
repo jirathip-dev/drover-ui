@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{
     AskRecord, DEFAULT_DONE_HOURS, DashboardStats, EventRecord, FleetIssue, IssueStage, JobInfo, LaneInfo, NeedsYou,
-    PetList, QueueEntry, RecentDoneItem, RepoStatus, SetupSnapshot, StatusSnapshot,
+    Pet, PetList, QueueEntry, RecentDoneItem, RepoStatus, SetupSnapshot, StatusSnapshot,
 };
 use crate::sse::SseEvent;
 
@@ -145,6 +145,8 @@ pub enum ReducerAction {
     QueueItemRemoved { repo: String, issue: u64 },
     QueueItemParked { repo: String, issue: u64, parked: bool },
     QueueReordered { repo: String, order: Vec<u64> },
+    PetsChanged(PetList),
+    PetAdded(Pet),
     ErrorOccurred(String),
     ErrorCleared,
 }
@@ -271,6 +273,8 @@ impl BoardState {
             ReducerAction::QueueItemRemoved { repo, issue } => self.apply_queue_removed(&repo, issue),
             ReducerAction::QueueItemParked { repo, issue, parked } => self.apply_queue_parked(&repo, issue, parked),
             ReducerAction::QueueReordered { repo, order } => self.apply_queue_reordered(&repo, &order),
+            ReducerAction::PetsChanged(pets) => self.apply_pets(pets),
+            ReducerAction::PetAdded(pet) => self.apply_pet_added(pet),
             ReducerAction::ErrorOccurred(message) => {
                 let changed = self.last_error.as_deref() != Some(message.as_str());
                 self.last_error = Some(message);
@@ -357,6 +361,25 @@ impl BoardState {
         self.stale = false;
         self.refresh_needed = false;
         self.last_error = None;
+        StateChange::only_changed(true)
+    }
+
+    fn apply_pets(&mut self, pets: PetList) -> StateChange {
+        let changed = self.snapshot.pets.as_ref() != Some(&pets);
+        self.snapshot.pets = Some(pets);
+        self.snapshot.pets_error = None;
+        StateChange::only_changed(changed)
+    }
+
+    fn apply_pet_added(&mut self, pet: Pet) -> StateChange {
+        let Some(list) = &mut self.snapshot.pets else {
+            return StateChange::default();
+        };
+        if list.pets.contains(&pet) {
+            return StateChange::default();
+        }
+        list.pets.retain(|known| known.id != pet.id);
+        list.pets.push(pet);
         StateChange::only_changed(true)
     }
 

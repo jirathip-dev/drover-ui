@@ -7,7 +7,7 @@ use crate::error::ClientError;
 use crate::models::{
     AskRecord, DashboardStats, DriveReport, EventRecord, EventsQuery, FleetIssue, HealthResponse, HostIssue, HostPr,
     IssueCreateRequest, JobInfo, JobsWire, LaneActionResult, LaneInfo, LaneTail, NeedsYou, OkResult, OpsRepoRequest,
-    PetList, PrDiff, QueueAddRequest, QueueEntry, QueueParkResult, QueueRemoveResult, QueueResponse, QueueWire,
+    Pet, PetList, PrDiff, QueueAddRequest, QueueEntry, QueueParkResult, QueueRemoveResult, QueueResponse, QueueWire,
     RepoStatus, SetupSnapshot, StatusSnapshot, is_plain_file_name,
 };
 use crate::push::{ActivityToken, ApnsEnv, ApnsRegistration};
@@ -45,6 +45,36 @@ const MAX_PET_SHEET: usize = 16 << 20;
 const MAX_ERROR_TEXT: usize = 512;
 
 const CLOSED_EPICS_SECS: i64 = 60;
+
+const ADD_PET_SECS: u64 = 180;
+
+const JSON: &str = "application/json";
+
+const ADD_UNKNOWN: &str =
+    "The connection was lost. Drover may still have added the pet, so look at the list before you try again.";
+
+/// Where a new pet comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PetSource {
+    Link(String),
+    File { id: Option<String>, zip: Vec<u8> },
+}
+
+struct Payload {
+    kind: &'static str,
+    bytes: Vec<u8>,
+    secs: Option<u64>,
+}
+
+impl Payload {
+    const fn json(bytes: Vec<u8>) -> Self {
+        Self {
+            kind: JSON,
+            bytes,
+            secs: None,
+        }
+    }
+}
 
 type ClosedEpics = Arc<Mutex<Option<(i64, Vec<FleetIssue>)>>>;
 
@@ -251,6 +281,51 @@ impl DroverClient {
         let (path, query) = pet_sheet_path(sheet).ok_or_else(|| ClientError::BadUrl { url: sheet.to_owned() })?;
         let roomy = self.clone().with_max_body(MAX_PET_SHEET);
         roomy.send_bytes(Method::GET, path, &query, None).await
+    }
+
+    /// `PUT /api/v1/pets/agents/{agent}`, returning the new list.
+    pub async fn choose_pet(&self, agent: &str, pet: &str) -> Result<PetList, ClientError> {
+        let path = segment_path("/pets/agents", agent, "")?;
+        let body = serde_json::to_vec(&json!({ "pet": pet }))?;
+        self.send_json(Method::PUT, &path, &[], Some(body)).await
+    }
+
+    /// `POST /api/v1/pets`. After a lost connection it looks for a pet that `known` does not have yet.
+    pub async fn add_pet(&self, source: PetSource, known: &[Pet]) -> Result<Pet, ClientError> {
+        let (id, kind, bytes) = match source {
+            PetSource::Link(link) => (None, JSON, serde_json::to_vec(&json!({ "url": link.trim() }))?),
+            PetSource::File { id, zip } => (id, "application/zip", zip),
+        };
+        let payload = Payload {
+            kind,
+            bytes,
+            secs: Some(ADD_PET_SECS),
+        };
+        match self.send_payload(Method::POST, "/pets", &[], Some(payload)).await {
+            Ok(reply) => Ok(serde_json::from_slice(&reply)?),
+            Err(ClientError::Network { .. }) => {
+                let fresh = id.filter(|id| known.iter().all(|pet| pet.id != *id));
+                let added = match fresh {
+                    Some(id) => self
+                        .pets()
+                        .await
+                        .ok()
+                        .and_then(|list| list.pets.into_iter().find(|pet| pet.id == id)),
+                    None => None,
+                };
+                added.ok_or_else(|| ClientError::Network {
+                    message: ADD_UNKNOWN.into(),
+                    offline: false,
+                })
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// `DELETE /api/v1/pets/{id}`, returning the new list. Its agents go back to their default pet.
+    pub async fn remove_pet(&self, id: &str) -> Result<PetList, ClientError> {
+        let path = segment_path("/pets", id, "")?;
+        self.send_json(Method::DELETE, &path, &[], None).await
     }
 
     /// `POST /api/v1/jobs/{repo}/{job}/run`.
@@ -466,6 +541,16 @@ impl DroverClient {
     /// `POST /api/v1/ops/jobs-run`.
     pub async fn ops_jobs_run(&self, request: &OpsRepoRequest) -> Result<Value, ClientError> {
         self.post_json("/ops/jobs-run", request).await
+    }
+
+    async fn send_bytes(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, ClientError> {
+        self.send_payload(method, path, query, body.map(Payload::json)).await
     }
 
     async fn send_json<T: DeserializeOwned>(

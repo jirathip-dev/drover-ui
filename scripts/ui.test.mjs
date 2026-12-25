@@ -190,6 +190,11 @@ test("adapters reject appearance and behavioral drift",()=>{
     ["Surfaces/FleetViews.swift","pet.icon.symbol","local.symbol",/widgets must show the shared pets/],
     ["DroverWidgets.swift","What needs you, and the lanes at work.","What needs you and free disk.",/must not show disk/],
     ["Views/FleetView.swift","import SwiftUI",'import SwiftUI\nlet good = "All good"',/Fleet text from the shared client/],
+    ["web/pets_page.rs","pet_file::read(","local_read(",/must share the Pets part/],
+    ["ui/sheets/pets.rs",".text()",".words()",/must share the Pets part/],
+    ["Views/SettingsSheet.swift","model.petSettings != nil","true",/must share the Pets part/],
+    ["Views/PetsView.swift","petRemoval(","localRemoval(",/must share the Pets part/],
+    ["Views/PetsView.swift","import SwiftUI",'import SwiftUI\nlet name = "Clawd"',/pet words from the shared client/],
     ["Views/QueueLinks.swift","ForEach(card.rows) { row($0, last: $0.id ==","ForEach(card.rows.indices, id: \\.self) { row(card.rows[$0], last: $0 ==",/keep the ID of their issue/],
     ["Views/QueueLinks.swift","ForEach(QueueCard.group(rows, rails))","ForEach(Array(QueueCard.group(rows, rails).enumerated()), id: \\.offset)",/keep the ID of their issue/]
   ];

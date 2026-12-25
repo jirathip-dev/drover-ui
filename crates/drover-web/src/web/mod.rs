@@ -24,6 +24,7 @@ mod fleet_page;
 mod lanes;
 mod ops;
 mod pets;
+mod pets_page;
 mod queue;
 mod rich;
 mod sheets;
@@ -35,6 +36,8 @@ enum Sheet {
     Limits,
     Setup,
     Settings,
+    Pets,
+    AddPet,
     NewIssue,
     Backlog,
     Issue(String, u64),
@@ -53,6 +56,7 @@ struct AppState {
     gallery: RwSignal<Option<(Vec<String>, usize)>>,
     older: RwSignal<events::OlderEvents>,
     pets: pets::Gallery,
+    shown: RwSignal<Option<pets_page::Shown>>,
     jobs: RwSignal<HashSet<String>>,
     submitting: RwSignal<usize>,
     dirty: RwSignal<bool>,
@@ -321,16 +325,17 @@ impl AppState {
             self.back();
         }
     }
-    fn turn(&self, change: impl FnOnce(&mut Vec<Sheet>)) {
+    fn turn(&'static self, change: impl FnOnce(&mut Vec<Sheet>)) {
+        pets_page::leave(self);
         self.dirty.set(false);
         self.session.update(|v| *v = v.wrapping_add(1));
         self.error.set(String::new());
         self.sheets.update(change);
     }
-    fn back(&self) {
+    fn back(&'static self) {
         self.turn(|open| drop(open.pop()));
     }
-    fn close(&self) {
+    fn close(&'static self) {
         self.turn(Vec::clear);
     }
     fn open_jobs(&'static self) {
@@ -370,28 +375,32 @@ impl AppState {
     where
         F: Future<Output = Result<T, ClientError>> + 'static,
     {
+        let token = self.session.get_untracked();
+        let reply = async move { future.await.inspect_err(|e| self.message(&e.to_string(), Tone::Bad)) };
+        self.run(reply, move |_| {
+            if close && self.session.get_untracked() == token {
+                self.back();
+            }
+            self.message(caption, Tone::Ok);
+            self.refresh();
+        });
+    }
+    fn run<F, T>(&'static self, future: F, done: impl FnOnce(T) + 'static)
+    where
+        F: Future<Output = Result<T, ClientError>> + 'static,
+    {
         if self.request.get_untracked() {
             self.message("Another action is still running", Tone::Muted);
             return;
         }
         self.error.set(String::new());
         self.request.set(true);
-        let token = self.session.get_untracked();
         spawn_local(async move {
             let result = future.await;
             self.request.set(false);
             match result {
-                Ok(_) => {
-                    if close && self.session.get_untracked() == token {
-                        self.back();
-                    }
-                    self.message(caption, Tone::Ok);
-                    self.refresh();
-                }
-                Err(e) => {
-                    self.error.set(e.to_string());
-                    self.message(&e.to_string(), Tone::Bad);
-                }
+                Ok(reply) => done(reply),
+                Err(e) => self.error.set(e.to_string()),
             }
         });
     }

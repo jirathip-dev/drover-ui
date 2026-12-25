@@ -454,7 +454,7 @@ impl DroverFfiClient {
         self.mutate(request, |_| None, convert).await
     }
 
-    async fn mutate<T, R, Fut>(
+    pub(crate) async fn mutate<T, R, Fut>(
         &self,
         request: impl FnOnce(DroverClient) -> Fut + Send + 'static,
         action: impl FnOnce(&T) -> Option<ReducerAction> + Send + 'static,

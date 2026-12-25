@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use drover_client::{
     BoardState, BoardStore, ClientConfig, ClientError, ConnectionState, DEFAULT_EVENTS_LIMIT, DroverClient,
-    EventRecord, EventsQuery, HostIssue, HostPr, IssueCreateRequest, OpsRepoRequest, QueueAddRequest, ReducerAction,
-    SetupSnapshot, SnapshotCache, SseEvent, StreamCallbacks, WatchOptions,
+    EventRecord, EventsQuery, HostIssue, HostPr, IssueCreateRequest, OpsRepoRequest, Pet, QueueAddRequest,
+    ReducerAction, SetupSnapshot, SnapshotCache, SseEvent, StreamCallbacks, WatchOptions,
 };
 use drover_presentation::events::{EventLoad, EventScope, EventsEnd, SEARCH_PAUSE_MS};
 use drover_presentation::run::RunBinding;
@@ -18,6 +18,7 @@ use crate::model::config::{Tab, normalize_done_hours};
 use crate::model::controller::{JOB_RUN_HOLD_TIMEOUT, Mutation, OlderEventsResponse, UiState};
 use crate::model::fmt::board::is_verdict_event_kind;
 use crate::model::fmt::{Tone, ops_summary};
+use crate::model::pets::ReadPet;
 use crate::model::updater::{
     AvailableUpdate, UpdateState, UpdaterConfig, check_for_update, install_and_relaunch_update, map_check_outcome,
     running_app_bundle_path,
@@ -97,6 +98,14 @@ pub(crate) enum BackendEvent {
     PetSheetLoaded {
         sheet: String,
         result: Result<Vec<u8>, String>,
+    },
+    PetFileRead {
+        sheet_id: u64,
+        result: Result<ReadPet, String>,
+    },
+    PetAdded {
+        sheet_id: u64,
+        result: Result<Pet, String>,
     },
     AskAnswerFinished {
         ask_id: String,
@@ -180,18 +189,23 @@ impl StreamCallbacks for ChannelCallbacks {
     fn on_end(&self, _error: Option<ClientError>) {}
 }
 
-struct SessionCtx {
+pub(super) struct SessionCtx {
     session: Arc<Session>,
     tx: SessionTx,
     done_hours: Arc<AtomicU64>,
 }
 
 impl SessionCtx {
-    fn client(&self) -> &DroverClient {
+    pub(super) fn known_pets(&self) -> Vec<Pet> {
+        let state = self.session.store.lock();
+        state.snapshot.pets.as_ref().map_or_default(|list| list.pets.clone())
+    }
+
+    pub(super) fn client(&self) -> &DroverClient {
         self.session.store.client()
     }
 
-    fn send(&self, event: BackendEvent) {
+    pub(super) fn send(&self, event: BackendEvent) {
         self.tx.send(event);
     }
 
@@ -217,7 +231,7 @@ impl SessionCtx {
         refreshed.await.ok();
     }
 
-    async fn apply(&self, action: ReducerAction) {
+    pub(super) async fn apply(&self, action: ReducerAction) {
         let (store, callbacks) = (&self.session.store, self.callbacks());
         let updated = store.update(&callbacks, |guard| {
             let current = self.is_current();
@@ -230,14 +244,14 @@ impl SessionCtx {
         updated.await;
     }
 
-    async fn report(&self, event: BackendEvent, succeeded: bool) {
+    pub(super) async fn report(&self, event: BackendEvent, succeeded: bool) {
         self.send(event);
         if succeeded {
             self.refresh().await;
         }
     }
 
-    async fn finish(&self, mutation: Mutation, close_sheet: Option<u64>, outcome: Result<String, String>) {
+    pub(super) async fn finish(&self, mutation: Mutation, close_sheet: Option<u64>, outcome: Result<String, String>) {
         let succeeded = outcome.is_ok();
         let tone = if succeeded { Tone::Ok } else { Tone::Bad };
         let (Ok(message) | Err(message)) = outcome;
@@ -255,7 +269,7 @@ fn failure(verb: &str) -> impl Fn(ClientError) -> String {
     move |err| format!("{verb} failed: {err}")
 }
 
-fn reason(err: impl std::fmt::Display) -> String {
+pub(super) fn reason(err: impl std::fmt::Display) -> String {
     err.to_string()
 }
 
@@ -745,7 +759,7 @@ impl DesktopBackend {
         }
     }
 
-    fn spawn_ctx<F, Fut>(&self, f: F)
+    pub(super) fn spawn_ctx<F, Fut>(&self, f: F)
     where
         F: FnOnce(SessionCtx) -> Fut,
         Fut: Future<Output = ()> + Send + 'static,

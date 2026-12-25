@@ -6,7 +6,7 @@ use web_sys::{
     Response, UrlSearchParams, Window,
 };
 
-use super::{API_PREFIX, ClientError, DEFAULT_TIMEOUT_SECS, MAX_BODY, extract_error_message};
+use super::{API_PREFIX, ClientError, DEFAULT_TIMEOUT_SECS, MAX_BODY, Payload, extract_error_message};
 
 /// Browser requests always go to the current Drover origin.
 #[derive(Debug, Default, Clone)]
@@ -19,6 +19,7 @@ pub(super) struct Method(&'static str);
 impl Method {
     pub(super) const GET: Self = Self("GET");
     pub(super) const POST: Self = Self("POST");
+    pub(super) const PUT: Self = Self("PUT");
     pub(super) const DELETE: Self = Self("DELETE");
 }
 
@@ -43,7 +44,7 @@ struct Deadline {
 }
 
 impl Deadline {
-    fn start() -> Result<Self, ClientError> {
+    fn start(secs: u64) -> Result<Self, ClientError> {
         let window = web_sys::window().ok_or_else(|| ClientError::Local {
             message: "No browser window".into(),
         })?;
@@ -52,7 +53,7 @@ impl Deadline {
         let alarm = Closure::once(move || ctl.abort());
         let handle = window.set_timeout_with_callback_and_timeout_and_arguments_0(
             alarm.as_ref().unchecked_ref(),
-            i32::try_from(DEFAULT_TIMEOUT_SECS * 1000).unwrap_or(60000),
+            i32::try_from(secs * 1000).unwrap_or(60000),
         )?;
         Ok(Self {
             window,
@@ -107,12 +108,12 @@ impl DroverClient {
         self.build.borrow().clone()
     }
 
-    pub(super) async fn send_bytes(
+    pub(super) async fn send_payload(
         &self,
         method: Method,
         path: &str,
         query: &[(&str, &str)],
-        body: Option<Vec<u8>>,
+        body: Option<Payload>,
     ) -> Result<Vec<u8>, ClientError> {
         let mut url = format!("{API_PREFIX}{path}");
         if !query.is_empty() {
@@ -123,7 +124,11 @@ impl DroverClient {
             url.push('?');
             url.push_str(&String::from(params.to_string()));
         }
-        let deadline = Deadline::start()?;
+        let deadline = Deadline::start(
+            body.as_ref()
+                .and_then(|payload| payload.secs)
+                .unwrap_or(DEFAULT_TIMEOUT_SECS),
+        )?;
         let init = RequestInit::new();
         init.set_mode(RequestMode::SameOrigin);
         init.set_redirect(RequestRedirect::Error);
@@ -132,9 +137,9 @@ impl DroverClient {
         init.set_signal(Some(&deadline.abort.signal()));
         if let Some(payload) = body {
             let headers = web_sys::Headers::new()?;
-            headers.set("Content-Type", "application/json")?;
+            headers.set("Content-Type", payload.kind)?;
             init.set_headers_headers(&headers);
-            init.set_body(&Uint8Array::from(payload.as_slice()).into());
+            init.set_body(&Uint8Array::from(payload.bytes.as_slice()).into());
         }
         let response: Response = JsFuture::from(deadline.window.fetch_with_str_and_init(&url, &init))
             .await?
