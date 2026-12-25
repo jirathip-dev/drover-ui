@@ -1,4 +1,6 @@
-use drover_protocol::BoardSnapshot;
+use drover_protocol::{BoardSnapshot, LaneInfo};
+
+use super::filled;
 
 pub const CELL_WIDTH: u32 = 192;
 pub const CELL_HEIGHT: u32 = 208;
@@ -6,6 +8,9 @@ pub const COLUMNS: u32 = 8;
 
 /// Pets that ship with every app, for a server without pets and for a picture that cannot be read.
 pub const BUILT_IN: [&str; 4] = ["horse", "sheepdog", "drop", "bunny"];
+
+/// Height of a pet at the left of a list row.
+pub const ROW_PET: f32 = 30.0;
 
 const HOP_MS: u64 = 500;
 const HOP_EVERY_MS: u64 = 4000;
@@ -15,26 +20,32 @@ const DARK_LUMINANCE: f64 = 72.0;
 /// What a pet is doing. It picks the row of the pet's picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {
+    Idle,
+    Failed,
+    Waiting,
     Working,
     Reviewing,
-    Waiting,
 }
 
 impl Act {
     #[must_use]
     pub const fn row(self) -> u32 {
         match self {
+            Self::Idle => 0,
+            Self::Failed => 5,
             Self::Waiting => 6,
             Self::Working => 7,
             Self::Reviewing => 8,
         }
     }
 
-    const fn frames(self) -> [u64; 6] {
+    const fn frames(self) -> &'static [u64] {
         match self {
-            Self::Working => [120, 120, 120, 120, 120, 220],
-            Self::Waiting => [150, 150, 150, 150, 150, 260],
-            Self::Reviewing => [150, 150, 150, 150, 150, 280],
+            Self::Idle => &[280, 110, 110, 140, 140, 320],
+            Self::Failed => &[140, 140, 140, 140, 140, 140, 140, 240],
+            Self::Waiting => &[150, 150, 150, 150, 150, 260],
+            Self::Working => &[120, 120, 120, 120, 120, 220],
+            Self::Reviewing => &[150, 150, 150, 150, 150, 280],
         }
     }
 
@@ -42,7 +53,7 @@ impl Act {
         let frames = self.frames();
         let mut left = ms % frames.iter().sum::<u64>();
         let mut column = 0;
-        for frame in frames {
+        for &frame in frames {
             if left < frame {
                 break;
             }
@@ -111,6 +122,13 @@ pub fn built_in(id: &str) -> &'static [u8] {
         "bunny" => include_bytes!("../../../dist/pet-bunny.png"),
         _ => include_bytes!("../../../dist/pet-horse.png"),
     }
+}
+
+/// The agent of a lane, from the lane itself or from an account such as `codex/work`.
+#[must_use]
+pub fn agent(lane: &LaneInfo) -> Option<&str> {
+    let account = || Some(lane.account.as_deref()?.split_once('/')?.0);
+    filled(lane.acp.as_deref().map(str::trim)).or_else(|| filled(account().map(str::trim)))
 }
 
 /// The pet of an agent. The server's own choice wins; an older server gets the pets of this app.

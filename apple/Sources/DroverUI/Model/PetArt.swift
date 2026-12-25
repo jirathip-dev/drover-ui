@@ -2,6 +2,7 @@ import CoreGraphics
 import DroverFFI
 import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 
 /// One pet picture, cut into the cells this app shows. The shared core picks the cell and the size.
 public struct PetArt: @unchecked Sendable {
@@ -9,7 +10,7 @@ public struct PetArt: @unchecked Sendable {
     private let cells: [UInt32: [CGImage]]
 
     /// `nil` when the bytes are not a pet picture.
-    init?(data: Data) {
+    init?(data: Data, acts: [FfiAct] = [.idle, .failed, .waiting, .working, .reviewing]) {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let sheet = CGImageSourceCreateImageAtIndex(source, 0, nil),
               let rows = petSheetRows(width: UInt32(sheet.width), height: UInt32(sheet.height))
@@ -18,7 +19,7 @@ public struct PetArt: @unchecked Sendable {
         let columns = sheet.width / Int(size.width)
         var cells: [UInt32: [CGImage]] = [:]
         var stance: FfiStance?
-        for act in [FfiAct.working, .reviewing, .waiting] {
+        for act in Set(acts).union([.working]) {
             let row = petPose(act: act, moving: false, ms: 0).row
             for column in 0..<columns {
                 let corner = CGPoint(x: CGFloat(column) * size.width, y: CGFloat(row) * size.height)
@@ -47,6 +48,30 @@ public struct PetArt: @unchecked Sendable {
         let row = cells[pose.row] ?? []
         return row.indices.contains(Int(pose.column)) ? row[Int(pose.column)] : nil
     }
+
+    /// The first picture of `row` standing in a row slot, drawn once here so that a widget reads only a small file.
+    func still(row: UInt32) -> Data? {
+        let scale: CGFloat = 4
+        let size = CGSize(width: PetSlot.size.width * scale, height: PetSlot.size.height * scale)
+        guard let cell = cells[row]?.first, let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        let place = petPlace(stance: stance, size: Float(PetSlot.pet * scale))
+        let (width, height) = (CGFloat(place.width), CGFloat(place.height))
+        if stance.dark {
+            context.setShadow(offset: .zero, blur: 1.5 * scale, color: CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.7))
+        }
+        context.interpolationQuality = .high
+        context.draw(cell, in: CGRect(x: (size.width - width) / 2, y: PetSlot.ground * scale - CGFloat(place.below),
+                                      width: width, height: height))
+        let file = NSMutableData()
+        guard let image = context.makeImage(),
+              let target = CGImageDestinationCreateWithData(file, UTType.png.identifier as CFString, 1, nil)
+        else { return nil }
+        CGImageDestinationAddImage(target, image, nil)
+        return CGImageDestinationFinalize(target) ? file as Data : nil
+    }
 }
 
 extension FfiPicture {
@@ -66,6 +91,14 @@ extension BoardModel {
         case .some(.none): petArt[picture.own.key] ?? nil
         case .none: nil
         }
+    }
+
+    /// The still picture a widget keeps, and whether it is the lane's own picture or the one that stands in for it.
+    func still(_ picture: FfiPicture, row: UInt32) async -> FleetStill? {
+        await loadPets([picture])
+        guard let png = art(for: picture)?.still(row: row) else { return nil }
+        let real = (petArt[picture.key] ?? nil) != nil
+        return FleetStill(picture: real ? picture : picture.own, png: png)
     }
 
     func open(_ target: FfiOpens) -> URL? {

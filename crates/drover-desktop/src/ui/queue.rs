@@ -2,7 +2,7 @@ use drover_client::{FleetIssue, QueueEntry, RecentDoneItem, icons::Icon};
 use drover_presentation::bundles::{self, Bundle};
 use drover_presentation::rails::{self, QueueLine, RailRow};
 use drover_presentation::repos::{RepoFilter, RepoView};
-use drover_presentation::{fleet, look, signal};
+use drover_presentation::{fleet, look, row_pets, signal};
 use gpui::prelude::*;
 use gpui::{AnyElement, Div, Stateful, div, px};
 use std::collections::HashSet;
@@ -345,6 +345,7 @@ impl Ui<'_> {
             .started
             .map_or_else(|| fmt_age(q.updated_at, self.now), |ts| fmt_age(ts, self.now));
         let mark = status.signal();
+        let pet = row_pets::queue(snap, q, &status);
         let moving = status.moving.then_some(status.phase);
         let info = row(10.)
             .min_w(px(0.))
@@ -365,7 +366,12 @@ impl Ui<'_> {
             .when(indented, |r| r.pl(px(18.)))
             .when(last, |r| r.border_color(gpui::transparent_black()))
             .on_click(self.on(move |app, _| app.open_issue_detail(&repo, issue)))
-            .children(item.rank.map(|n| self.muted(n.to_string(), 12.).flex_shrink_0()))
+            .child(
+                self.muted(item.rank.map_or_default(|n| n.to_string()), 12.)
+                    .min_w(px(23.))
+                    .flex_shrink_0(),
+            )
+            .child(self.row_pet(&format!("queue-{reference}"), pet.as_ref()))
             .child(
                 col(3.)
                     .fill()

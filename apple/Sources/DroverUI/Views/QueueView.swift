@@ -29,6 +29,7 @@ internal struct QueueView: View {
         .modifier(RowSwipePage())
         .background(Backdrop())
         .refreshable { await model.refresh() }
+        .pets(model.queuePictures, from: model)
     }
 
     @ScaledMetric(relativeTo: .subheadline) private var singleRowWidth: CGFloat = 650
@@ -290,6 +291,8 @@ struct QueueReasons: View {
 struct QueueRowCard: View {
     @Environment(\.look) private var look
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @ScaledMetric(relativeTo: .caption) private var rankWidth: CGFloat = 23
     let entry: FfiQueueEntry
     let model: BoardModel
     var last = false
@@ -309,6 +312,10 @@ struct QueueRowCard: View {
         }
     }
 
+    private func rank(_ ui: FfiQueueRow?) -> String {
+        (model.selectedRepo == nil ? ui?.rank : ui?.repoRank).map { "\($0)" } ?? ""
+    }
+
     private func age(_ ui: FfiQueueRow?) -> String {
         if ui?.checksRunning == true, let since = ui?.rowStatus.started, model.fresh(at: .now) {
             return Formatting.relativeAge(from: since, now: model.referenceNow)
@@ -323,23 +330,26 @@ struct QueueRowCard: View {
         let title = entry.title ?? model.snapshot.issues.first { $0.repo == entry.repo && $0.number == entry.issue }?.title ?? ""
         let actions = model.actions(for: entry)
         return Button { model.selectedQueueItem = entry } label: {
-            HStack(alignment: .top, spacing: Metrics.inline) {
-                if let rank = model.selectedRepo == nil ? ui?.rank : ui?.repoRank {
-                    Text("\(rank)").font(.caption.monospacedDigit()).foregroundStyle(look.palette.mute)
-                        .padding(.top, 3).fixedSize()
+            HStack(spacing: Metrics.inline) {
+                if sizeClass != .compact {
+                    Text(rank(ui)).font(.caption.monospacedDigit()).foregroundStyle(look.palette.mute)
+                        .fixedSize().frame(minWidth: rankWidth, alignment: .leading)
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    RowTitle(title: title, reference: entry.id)
-                    if typeSize.isAccessibilitySize {
-                        FieldLine { facts(status, signal: signal) }.font(.footnote)
-                    } else {
-                        HStack(spacing: 7) { facts(status, signal: signal) }.font(.footnote).lineLimit(1)
+                RowPet(model: model, pet: model.pet(for: entry))
+                HStack(alignment: .top, spacing: Metrics.inline) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        RowTitle(title: title, reference: entry.id)
+                        if typeSize.isAccessibilitySize {
+                            FieldLine { facts(status, signal: signal) }.font(.footnote)
+                        } else {
+                            HStack(spacing: 7) { facts(status, signal: signal) }.font(.footnote).lineLimit(1)
+                        }
+                        if let note = ui?.aloneNote {
+                            Text(verbatim: note).font(.footnote).foregroundStyle(look.palette.mute)
+                        }
                     }
-                    if let note = ui?.aloneNote {
-                        Text(verbatim: note).font(.footnote).foregroundStyle(look.palette.mute)
-                    }
+                    StateEnd(model: model, signal: signal, phase: status?.moving == true ? status?.phase : nil, age: age(ui))
                 }
-                StateEnd(model: model, signal: signal, phase: status?.moving == true ? status?.phase : nil, age: age(ui))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .multilineTextAlignment(.leading)

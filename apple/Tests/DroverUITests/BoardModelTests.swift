@@ -305,6 +305,7 @@ final class ControlledBoardService: BoardService, @unchecked Sendable {
     private var pushReply: Result<FfiApnsRegistration, FfiError> = .success(.init(registered: true, enabled: true))
     private var pushGate: (@Sendable () async -> Void)?
     private var fleet: FfiFleetGlance?
+    private var sheetReads: [String] = []
 
     init(
         url: String = "https://server-a.example",
@@ -596,7 +597,9 @@ final class ControlledBoardService: BoardService, @unchecked Sendable {
         get { lock.withLock { sheets } }
         set { lock.withLock { sheets = newValue } }
     }
+    var petReads: [String] { lock.withLock { sheetReads } }
     func petSheet(sheet: String) async throws -> Data {
+        lock.withLock { sheetReads.append(sheet) }
         guard let data = petSheets[sheet] else { throw FfiError.Http(status: 404, message: "no such pet") }
         return data
     }

@@ -4,9 +4,12 @@ use super::{
     state_word, tone,
 };
 use drover_client::LaneInfo;
+use drover_presentation::row_pets;
 use drover_presentation::run::{RunBinding, TailFollow};
 use fmt::board::LaneGroup;
 use leptos::prelude::*;
+
+use super::pets::{Motion, motion, row_pet};
 fn metadata(row: &fleet::LaneRow, url: &str, expanded: bool) -> AnyView {
     let parts = row
         .details
@@ -24,31 +27,34 @@ fn metadata(row: &fleet::LaneRow, url: &str, expanded: bool) -> AnyView {
                     spoken: spoken.clone(),
                 });
             }
+            let mark = glyph.filter(|_| expanded || !field.agent);
             let secondary = glyph.is_none() && field.tone == fmt::Tone::Muted;
             let item = if pr && !url.is_empty() {
                 link(label, url)
             } else {
                 label.clone().into_any()
             };
-            view! {<span class=tone(field.tone) class:secondary=secondary>{glyph.map(icon)}{item}</span>}.into_any()
+            view! {<span class=tone(field.tone) class:secondary=secondary>{mark.map(icon)}{item}</span>}.into_any()
         })
         .collect_view();
     let word = if expanded { None } else { state_word(&row.signal) };
     view! {<div class="meta">{word}{parts}</div>}.into_any()
 }
-fn row(a: App, s: &BoardSnapshot, l: &LaneInfo, r: fleet::LaneRow) -> AnyView {
+fn row(a: App, s: &BoardSnapshot, l: &LaneInfo, r: fleet::LaneRow, motion: Motion) -> AnyView {
     let name = l.name.clone();
+    let pet = row_pets::lane(s, l, &r);
     let meta = metadata(&r, "", false);
     let age = l.since.map_or_else(String::new, |t| fmt::fmt_age(t, s.fetched_at));
     view!{
         <button class="item lane" on:click=move|_|a.show(Sheet::Lane(name.clone()))>
+            {row_pet(a,motion,pet)}
             <div class="grow"><div class="headline" title=r.title.clone()><strong>{r.reference}</strong>" "{r.title.clone()}</div>{meta}
                 {r.reason.map(|text|view!{<div class=format!("reason {}",tone(r.tone))>{text}</div>})}</div>
             {state_end(r.signal,r.moving.then_some(r.phase),age)}
         </button>
     }.into_any()
 }
-fn content(a: App, s: &BoardSnapshot) -> AnyView {
+fn content(a: App, s: &BoardSnapshot, motion: Motion) -> AnyView {
     let view = a.repo_view(s);
     let search = a.query.get();
     let sorted = model::group_lanes(&s.lanes, &s.queue, &s.asks);
@@ -68,7 +74,7 @@ fn content(a: App, s: &BoardSnapshot) -> AnyView {
                 let r = fleet::lane_row(s, l, fresh);
                 let named = [&l.name, &r.title, &r.reference, &l.state];
                 let hit = |text: &String| contains(text, &search);
-                (named.into_iter().any(hit) || r.details.iter().any(|v| hit(&v.label))).then(|| row(a, s, l, r))
+                (named.into_iter().any(hit) || r.details.iter().any(|v| hit(&v.label))).then(|| row(a, s, l, r, motion))
             })
             .collect::<Vec<_>>();
         section(view! {<h2>{group.label()}" · "{rows.len()}</h2>}, rows)
@@ -80,7 +86,8 @@ fn content(a: App, s: &BoardSnapshot) -> AnyView {
     rows_or(views, "No matching lanes")
 }
 pub(super) fn page(a: App) -> impl IntoView {
-    move || a.read(|s| content(a, s))
+    let motion = motion(a);
+    move || a.read(|s| content(a, s, motion))
 }
 #[derive(Clone, Copy, Default)]
 struct Tail {

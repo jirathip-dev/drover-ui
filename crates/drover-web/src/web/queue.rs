@@ -6,8 +6,10 @@ use super::{
 use drover_client::{FleetIssue, LaneInfo, QueueAddRequest, QueueEntry};
 use drover_presentation::bundles::{self, Bundle};
 use drover_presentation::rails::{self, QueueLine, RailRow, Stroke};
-use drover_presentation::signal;
+use drover_presentation::{row_pets, signal};
 use leptos::prelude::*;
+
+use super::pets::{Motion, motion, row_pet};
 
 pub(super) fn summary(a: App) -> impl IntoView {
     let expanded = pref("show-stats", false);
@@ -74,6 +76,7 @@ pub(super) fn page(a: App) -> impl IntoView {
     let limit = RwSignal::new(80usize);
     let focus = RwSignal::new(None::<String>);
     let compact = compact_width();
+    let motion = motion(a);
     let folded = RwSignal::new(serde_json::from_str::<BTreeSet<String>>(&load("epics-collapsed")).unwrap_or_default());
     Effect::new(move |_| {
         a.repo.track();
@@ -105,7 +108,7 @@ pub(super) fn page(a: App) -> impl IntoView {
             <button class="primary" aria-label="New issue" title="New issue" on:click=move|_|a.show(Sheet::NewIssue)>"+"<span class="wide">"Issue"</span></button>
         </div>
         {super::hidden_repos(a)}
-        {move||a.read(|s|queue_list(a,s,folded,RailView{enabled:graph().get(),compact:compact.get(),focus}))}
+        {move||a.read(|s|queue_list(a,s,folded,RailView{enabled:graph().get(),compact:compact.get(),focus,motion}))}
         {move||(!mode.get()).then(||a.read(|s|external(a,s,outside)))}
         <section hidden=move||mode.get()>
         <div class="between"><button aria-expanded=move||selected(done.get()) on:click=move|_|done.update(|v|*v= !*v)>{move||if done.get(){"▾ Merged"}else{"▸ Merged"}}</button>
@@ -150,6 +153,7 @@ struct RailView {
     enabled: bool,
     compact: bool,
     focus: RwSignal<Option<String>>,
+    motion: Motion,
 }
 
 fn rail(row: RailRow, key: String, focus: RwSignal<Option<String>>) -> AnyView {
@@ -167,6 +171,18 @@ fn rail(row: RailRow, key: String, focus: RwSignal<Option<String>>) -> AnyView {
         {node.then(||view!{<button class="rail-node" class:blocked=row.blocked aria-label=label aria-pressed=selected(row.focused)
             on:click=move|_|focus.set((!row.focused).then(||key.clone()))/>})}
     </div>}.into_any()
+}
+
+fn epic_heading(slug: String, progress: &str, hidden: bool, folded: RwSignal<BTreeSet<String>>) -> AnyView {
+    let name = format!("{} {slug} · {progress}", if hidden { "▸" } else { "▾" });
+    let toggle = move |_| {
+        folded.update(|keys| {
+            if !keys.remove(&slug) {
+                keys.insert(slug.clone());
+            }
+        });
+    };
+    view! {<button class="epic" aria-expanded=selected(!hidden) on:click=toggle>{name}</button>}.into_any()
 }
 
 fn queue_list(a: App, s: &BoardSnapshot, folded: RwSignal<BTreeSet<String>>, graph: RailView) -> AnyView {
@@ -190,7 +206,8 @@ fn queue_list(a: App, s: &BoardSnapshot, folded: RwSignal<BTreeSet<String>>, gra
         let content = match line {
             QueueLine::Section(label, count) => view! {<h2>{label}" · "{count}</h2>}.into_any(),
             QueueLine::Issue(item, nest) => {
-                view! {<div class:indent=nest.epic class:bundled=nest.bundle>{entry(a,s,&item)}</div>}.into_any()
+                view! {<div class:indent=nest.epic class:bundled=nest.bundle>{entry(a,s,&item,graph.motion)}</div>}
+                    .into_any()
             }
             QueueLine::Bundle {
                 bundle,
@@ -201,17 +218,7 @@ fn queue_list(a: App, s: &BoardSnapshot, folded: RwSignal<BTreeSet<String>>, gra
                 slug,
                 progress,
                 folded: hidden,
-            } => {
-                let name = format!("{} {slug} · {progress}", if hidden { "▸" } else { "▾" });
-                let toggle = move |_| {
-                    folded.update(|keys| {
-                        if !keys.remove(&slug) {
-                            keys.insert(slug.clone());
-                        }
-                    });
-                };
-                view! {<button class="epic" aria-expanded=selected(!hidden) on:click=toggle>{name}</button>}.into_any()
-            }
+            } => epic_heading(slug, &progress, hidden, folded),
         };
         let focused = row.focused;
         view! {<div class="queue-line" class:focused=focused>
@@ -274,7 +281,7 @@ pub(super) fn reason(a: App, s: &BoardSnapshot, q: &QueueEntry) -> AnyView {
         {ask.map(|x|view!{<div class="attention"><button class="need" on:click=move|_|a.show(Sheet::Requests)>"Needs you →"</button>{rich::text(a,&x.question,false)}</div>})}
     }.into_any()
 }
-fn entry(a: App, s: &BoardSnapshot, item: &model::RankedQueueEntry<'_>) -> AnyView {
+fn entry(a: App, s: &BoardSnapshot, item: &model::RankedQueueEntry<'_>, motion: Motion) -> AnyView {
     let q = item.entry;
     let repo = q.repo.clone();
     let number = q.issue;
@@ -287,8 +294,10 @@ fn entry(a: App, s: &BoardSnapshot, item: &model::RankedQueueEntry<'_>) -> AnyVi
         |started| fmt::fmt_age(started, a.clock.get_untracked()),
     );
     let mark = work.signal();
+    let pet = row_pets::queue(s, q, &work);
     view!{<button class="item compact-row" title=title.clone() on:click=move|_|a.show(Sheet::Issue(repo.clone(),number))>
-        {item.rank.map(|n|view!{<small class="rank">{n}</small>})}
+        <small class="rank">{item.rank}</small>
+        {row_pet(a,motion,pet)}
         <div class="grow"><div class="headline"><strong>{reference.clone()}</strong>{(title!=reference).then(||format!("  {title}"))}</div>
             <div class="meta">{state_word(&mark)}
                 {q.pr_number.map(pull_tag)}

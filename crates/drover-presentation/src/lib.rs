@@ -12,6 +12,7 @@ pub mod overview;
 pub mod pets;
 pub mod rails;
 pub mod repos;
+pub mod row_pets;
 pub mod signal;
 pub use drover_protocol::{epic_of, run};
 pub mod toast;

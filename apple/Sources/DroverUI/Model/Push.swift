@@ -271,9 +271,9 @@ public final class PushCoordinator {
         }
     }
 
-    /// Redraws activities the server cannot update while the app has a live board.
-    public func fleetChanged(_ counters: FfiFleetCounters) {
-        guard counters != latest || !current else { return }
+    /// Redraws activities the server cannot update while the app has a live board. `redraw` says that the pets or their age changed.
+    public func fleetChanged(_ counters: FfiFleetCounters, redraw: Bool = false) {
+        guard counters != latest || !current || redraw else { return }
         latest = counters
         current = true
         for id in host?.running ?? [] where served[id] == false { draw(counters, on: id) }

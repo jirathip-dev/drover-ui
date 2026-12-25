@@ -10,14 +10,12 @@
             public var openAsks: UInt64
             public var activeLanes: UInt64
             public var checking: UInt64
-            public var diskFreeGb: UInt64
             public var alerts: UInt64
 
             enum CodingKeys: String, CodingKey {
                 case openAsks = "open_asks"
                 case activeLanes = "active_lanes"
                 case checking
-                case diskFreeGb = "disk_free_gb"
                 case alerts
             }
 
@@ -25,14 +23,12 @@
                 openAsks = counters.openAsks
                 activeLanes = counters.activeLanes
                 checking = counters.checking
-                diskFreeGb = counters.diskFreeGb
                 alerts = counters.alerts
             }
 
             public var counters: FfiFleetCounters {
                 FfiFleetCounters(
-                    openAsks: openAsks, activeLanes: activeLanes, checking: checking,
-                    diskFreeGb: diskFreeGb, alerts: alerts
+                    openAsks: openAsks, activeLanes: activeLanes, checking: checking, alerts: alerts
                 )
             }
         }

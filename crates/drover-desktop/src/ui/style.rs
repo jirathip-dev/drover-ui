@@ -15,6 +15,7 @@ use gpui::{Animation, AnimationExt, AnyElement, Context, Div, FontWeight, Hsla, 
 use gpui::{BoxShadow, div, linear_color_stop, linear_gradient, point, px, relative, rgba};
 
 use super::DroverApp;
+use super::fleet::Clock;
 use crate::model::controller::{InputTarget, UiState};
 use crate::model::fmt::ops::NormalizedSetup;
 use crate::model::fmt::{Tone, account_left_pct, parse_host_health, provider_lead_account, provider_short, quota_tone};
@@ -27,6 +28,7 @@ pub(crate) struct Ui<'a> {
     pub p: &'a Palette,
     pub cx: &'a Context<'a, DroverApp>,
     pub now: i64,
+    pub clock: Clock,
 }
 
 pub(crate) const CARD_PAD: f32 = 14.;
@@ -593,7 +595,7 @@ pub(crate) fn setup_badge_spec(setup: &NormalizedSetup) -> Option<(String, Tone)
     Some((format!("setup · {} {noun}", setup.total), tone))
 }
 
-struct Tip(SharedString);
+pub(super) struct Tip(pub(super) SharedString);
 
 impl gpui::Render for Tip {
     fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {

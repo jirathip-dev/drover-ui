@@ -242,6 +242,8 @@ public final class BoardModel {
     private var askImageCache: [String: Data] = [:]
     /// Pet pictures by their key. `nil` inside means that the picture cannot be read.
     private(set) var petArt: [String: PetArt?] = [:]
+    /// Pictures on their way, so that screens and widgets that need the same one read and cut it once.
+    @ObservationIgnored private var petLoads: [String: Task<Void, Never>] = [:]
     /// Changes when a missing picture is worth another try.
     private(set) var petRound = 0
     private let maxRetainedEvents: Int
@@ -1170,6 +1172,7 @@ public final class BoardModel {
         resetEventHistory()
         askImageCache = [:]
         petArt = [:]
+        petLoads = [:]
         resetConnectionScopedUIState()
         showSettings = false
         showServerSetup = true
@@ -1223,6 +1226,7 @@ public final class BoardModel {
         resetEventHistory()
         askImageCache = [:]
         petArt = [:]
+        petLoads = [:]
         resetConnectionScopedUIState()
         next.setMaxRetainedEvents(UInt32(min(self.maxRetainedEvents, Int(UInt32.max))))
         applyBoardState(next.currentState())
@@ -1265,9 +1269,9 @@ public final class BoardModel {
 
     private func shareFleet() {
         guard let service, !isDemoMode else { return }
-        share.publish(from: service) { [weak self] counters in
+        share.publish(from: service, still: { [weak self] in await self?.still($0, row: $1) }) { [weak self] counters, redraw in
             guard let self, !boardState.stale else { return }
-            push.fleetChanged(counters)
+            push.fleetChanged(counters, redraw: redraw)
         }
     }
 
@@ -1303,6 +1307,7 @@ public final class BoardModel {
         switch link {
         case .status: showLimits = true
         case .lanes: selectedTab = .lanes
+        case .fleet: selectedTab = .fleet
         case .ask(let id):
             focusedAskID = id
             snoozedUntil[id] = nil
@@ -1389,6 +1394,14 @@ public final class BoardModel {
     }
 
     private func loadPet(_ picture: FfiPicture) async {
+        let gen = generation
+        let load = petLoads[picture.key] ?? Task { await readPet(picture) }
+        petLoads[picture.key] = load
+        await load.value
+        if generation == gen { petLoads[picture.key] = nil }
+    }
+
+    private func readPet(_ picture: FfiPicture) async {
         let (captured, gen) = (service, generation)
         var data: Data?
         if let sheet = picture.sheet {
@@ -1396,8 +1409,8 @@ public final class BoardModel {
         } else {
             data = builtInPet(id: picture.id)
         }
-        let art = await Task.detached { data.flatMap(PetArt.init(data:)) }.value
-        guard generation == gen, !Task.isCancelled else { return }
+        let art = await Task.detached { data.flatMap { PetArt(data: $0) } }.value
+        guard generation == gen else { return }
         petArt[picture.key] = .some(art)
     }
 

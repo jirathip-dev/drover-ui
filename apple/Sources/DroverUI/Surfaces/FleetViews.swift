@@ -1,6 +1,24 @@
-// Widget and Live Activity faces over the rows Rust prepared: counters only, readable on a locked screen.
+// Widget and Live Activity faces over what Rust prepared: still pets, stage icons and one amber number.
 import DroverFFI
 import SwiftUI
+import WidgetKit
+
+extension FfiFleetGlance {
+    /// Numbers and pets for a widget preview, before the app has shared a board.
+    public static func sample(now: Date = .now) -> FfiFleetGlance {
+        let counters = FfiFleetCounters(openAsks: 1, activeLanes: 3, checking: 1, alerts: 0)
+        var glance = fleetWatchGlance(path: nil, counters: counters, now: Int64(now.timeIntervalSince1970))
+        let stages: [(String, FfiAct, FfiIcon, FfiTone)] = [
+            ("sheepdog", .waiting, .alert, .need), ("horse", .working, .code, .blue), ("drop", .reviewing, .review, .purple),
+        ]
+        glance.lanes = stages.map { id, act, icon, tone in
+            FfiFleetPet(picture: FfiPicture(id: id, sheet: nil), row: petPose(act: act, moving: false, ms: 0).row,
+                        icon: icon, tone: tone, label: "")
+        }
+        glance.more = 0
+        return glance
+    }
+}
 
 extension View {
     /// The board's Light or Dark colours, following the system the way widgets must.
@@ -30,24 +48,117 @@ private struct FleetAge: View {
     }
 }
 
-private struct FleetRowLine: View {
-    @Environment(\.look) private var look
-    let row: FfiFleetRow
+/// The still pictures the app keeps for widgets. A preview has no shared file and draws the pets of the app itself.
+private struct FleetPicture: View {
+    let pet: FfiFleetPet
+    let path: String?
+    let height: CGFloat
 
     var body: some View {
-        HStack(spacing: Metrics.inline) {
-            Text(row.label)
-                .foregroundStyle(look.palette.mute)
-            Spacer(minLength: 0)
-            Text(row.value)
-                .fontWeight(.semibold)
-                .monospacedDigit()
-                .foregroundStyle(fleetRowTone(row: row)?.color(look.palette) ?? look.palette.foreground)
+        Color.clear.frame(width: height * PetSlot.size.width / PetSlot.size.height, height: height).overlay {
+            if let image {
+                Image(decorative: image, scale: 1).resizable().interpolation(.high)
+                    .widgetAccentedRenderingMode(.fullColor)
+            }
         }
-        .font(.caption)
-        .lineLimit(1)
-        .minimumScaleFactor(0.8)
-        .accessibilityElement(children: .combine)
+        .accessibilityHidden(true)
+    }
+
+    private var image: CGImage? {
+        guard let png, let source = CGImageSourceCreateWithData(png as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    private var png: Data? {
+        guard let path else {
+            let acts = [FfiAct.waiting, .working, .reviewing].filter { petPose(act: $0, moving: false, ms: 0).row == pet.row }
+            return PetArt(data: builtInPet(id: pet.picture.id), acts: acts)?.still(row: pet.row)
+        }
+        return fleetPicture(path: path, picture: pet.picture, row: pet.row)
+            ?? fleetPicture(path: path, picture: pet.picture.own, row: pet.row)
+    }
+}
+
+/// Still pets, each over the icon of its stage, then how many lanes are not shown.
+private struct FleetPets: View {
+    @Environment(\.look) private var look
+    let glance: FfiFleetGlance
+    let path: String?
+    let limit: Int
+    var height = PetSlot.size.height
+    var wide = false
+
+    var body: some View {
+        let shown = Array(glance.lanes.prefix(limit).enumerated())
+        let more = glance.more + UInt64(glance.lanes.count - shown.count)
+        if !shown.isEmpty {
+            HStack(spacing: 0) {
+                ForEach(shown, id: \.offset) { _, pet in
+                    VStack(spacing: 2) {
+                        FleetPicture(pet: pet, path: path, height: height)
+                        Image(systemName: pet.icon.symbol)
+                            .font(.system(size: height / 3, weight: .medium))
+                            .foregroundStyle(pet.tone.color(look.palette))
+                            .frame(height: height / 2.6)
+                    }
+                    .frame(maxWidth: wide ? .infinity : nil)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: pet.label))
+                }
+                if more > 0 {
+                    Text(verbatim: "+\(more)").font(.caption.weight(.medium)).monospacedDigit()
+                        .foregroundStyle(look.palette.mute).fixedSize()
+                        .padding(.leading, 2)
+                        .frame(maxWidth: wide ? .infinity : nil)
+                        .accessibilityLabel("\(more) more lanes")
+                }
+            }
+        }
+    }
+}
+
+/// The amber number when something needs the owner, else one calm line.
+private struct FleetVerdict: View {
+    @Environment(\.look) private var look
+    let glance: FfiFleetGlance
+    var font = Font.title2
+
+    var body: some View {
+        if glance.needs > 0 {
+            HStack(spacing: Metrics.inline) {
+                FleetNeeds(needs: glance.needs, label: glance.headline).font(font.weight(.semibold))
+                if let warnings = glance.warnings {
+                    Text(verbatim: warnings).font(.caption).foregroundStyle(look.palette.red)
+                }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+        } else {
+            Text(verbatim: glance.headline)
+                .font(.headline)
+                .foregroundStyle(glance.counters.alerts > 0 ? look.palette.red : look.palette.foreground)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+                .widgetAccentable()
+        }
+    }
+}
+
+/// How many things need the owner. Amber says nothing else.
+public struct FleetNeeds: View {
+    @Environment(\.look) private var look
+    let needs: UInt64
+    let label: String
+
+    public var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: FfiIcon.alert.symbol)
+            Text(verbatim: "\(needs)").monospacedDigit()
+        }
+        .foregroundStyle(look.palette.need)
+        .widgetAccentable()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: label))
     }
 }
 
@@ -63,55 +174,41 @@ private struct FleetEmpty: View {
     }
 }
 
-/// Home Screen widget; the medium size links every row.
+/// Home Screen widget. `path` is the shared file whose pictures it shows, or `nil` in a preview.
 public struct FleetHome: View {
-    @Environment(\.look) private var look
     let glance: FfiFleetGlance?
+    let path: String?
     let wide: Bool
 
-    public init(glance: FfiFleetGlance?, wide: Bool) {
+    public init(glance: FfiFleetGlance?, path: String?, wide: Bool) {
         self.glance = glance
+        self.path = path
         self.wide = wide
     }
 
     public var body: some View {
         if let glance {
-            if wide {
-                HStack(spacing: Metrics.sheet) {
-                    VStack(alignment: .leading) {
-                        headline(glance)
-                        Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 4) {
+                if wide {
+                    HStack(alignment: .firstTextBaseline) {
+                        FleetVerdict(glance: glance)
+                        Spacer(minLength: Metrics.inline)
                         FleetAge(glance: glance)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    VStack(spacing: Metrics.inline) {
-                        ForEach(glance.rows, id: \.label) { row in
-                            if let url = URL(string: row.url) {
-                                Link(destination: url) { FleetRowLine(row: row) }
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
+                } else {
+                    FleetVerdict(glance: glance)
                 }
-            } else {
-                VStack(alignment: .leading, spacing: 4) {
-                    headline(glance)
+                Spacer(minLength: 0)
+                FleetPets(glance: glance, path: path, limit: wide ? 6 : 3, height: wide ? 44 : 32, wide: wide)
+                if !wide {
                     Spacer(minLength: 0)
-                    ForEach(glance.rows.dropFirst(), id: \.label) { FleetRowLine(row: $0) }
                     FleetAge(glance: glance)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         } else {
             FleetEmpty()
         }
-    }
-
-    private func headline(_ glance: FfiFleetGlance) -> some View {
-        Text(glance.headline)
-            .font(.headline)
-            .foregroundStyle(fleetTone(counters: glance.counters)?.color(look.palette) ?? look.palette.foreground)
-            .lineLimit(2)
-            .minimumScaleFactor(0.8)
     }
 }
 
@@ -120,45 +217,55 @@ public enum FleetAccessoryShape: Sendable {
     case inline, circular, rectangular
 }
 
-/// Lock Screen accessory; stale numbers are marked, not hidden.
+/// Lock Screen accessory. Old numbers stay, with their age.
 public struct FleetAccessory: View {
     let glance: FfiFleetGlance?
+    let path: String?
     let shape: FleetAccessoryShape
 
-    public init(glance: FfiFleetGlance?, shape: FleetAccessoryShape) {
+    public init(glance: FfiFleetGlance?, path: String?, shape: FleetAccessoryShape) {
         self.glance = glance
+        self.path = path
         self.shape = shape
     }
 
     public var body: some View {
         switch shape {
         case .inline:
-            Text(text)
+            Text(verbatim: text)
         case .circular:
             VStack(spacing: 0) {
-                Image(systemName: glance?.stale == false ? "exclamationmark.bubble" : "clock.badge.questionmark")
-                    .font(.caption)
-                Text(glance.map { "\($0.counters.openAsks)" } ?? "—")
-                    .font(.title2.weight(.semibold))
-                    .monospacedDigit()
+                if let glance { circle(glance) } else { Image(systemName: "clock.badge.questionmark").font(.title3) }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(text)
+            .accessibilityLabel(Text(verbatim: text))
         case .rectangular:
             VStack(alignment: .leading, spacing: 1) {
-                Text(text).font(.headline)
-                ForEach((glance?.rows ?? []).filter { !$0.urgent && $0.label != "Needs you" }.prefix(2), id: \.label) {
-                    Text("\($0.label) \($0.value)").font(.caption).monospacedDigit()
-                }
+                Text(verbatim: text).font(.headline).widgetAccentable()
+                if let glance { FleetPets(glance: glance, path: path, limit: 4, height: 26) }
             }
             .lineLimit(1)
+            .minimumScaleFactor(0.8)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder private func circle(_ glance: FfiFleetGlance) -> some View {
+        if glance.stale {
+            Text(verbatim: glance.age).font(.caption2).monospacedDigit()
+        } else if let pet = glance.lanes.first {
+            FleetPicture(pet: pet, path: path, height: 28)
+        }
+        if glance.needs > 0 {
+            FleetNeeds(needs: glance.needs, label: glance.headline).font(.caption.weight(.semibold))
+        } else {
+            Image(systemName: (glance.lanes.first?.icon ?? .tick).symbol).font(.caption.weight(.semibold))
         }
     }
 
     private var text: String {
         guard let glance else { return "Not connected" }
-        return glance.stale ? "\(glance.headline) (old)" : glance.headline
+        return glance.stale ? "\(glance.headline) · \(glance.age) ago" : glance.headline
     }
 }
 
@@ -166,36 +273,56 @@ public struct FleetAccessory: View {
 public struct FleetWatchCard: View {
     @Environment(\.look) private var look
     let glance: FfiFleetGlance
+    let path: String?
     let old: Bool
 
-    public init(counters: FfiFleetCounters, old: Bool) {
-        glance = fleetCountersGlance(counters: counters, now: 0)
+    public init(glance: FfiFleetGlance, path: String?, old: Bool) {
+        self.glance = glance
+        self.path = path
         self.old = old
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: Metrics.row) {
-            HStack {
-                Text(glance.headline).font(.headline)
-                Spacer()
+            HStack(alignment: .firstTextBaseline) {
+                FleetVerdict(glance: glance)
+                Spacer(minLength: Metrics.inline)
                 if old { Text("Not updating").font(.caption).foregroundStyle(look.palette.red) }
+                if glance.keepsBoard { FleetAge(glance: glance) }
             }
-            HStack(alignment: .top, spacing: Metrics.inline) {
-                ForEach(glance.rows, id: \.label) { row in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(row.value)
-                            .font(.title3.weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(fleetRowTone(row: row)?.color(look.palette) ?? look.palette.foreground)
-                        Text(row.label).font(.caption2).foregroundStyle(look.palette.mute)
-                    }
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityElement(children: .combine)
-                }
-            }
+            FleetPets(glance: glance, path: path, limit: 6, wide: true)
         }
         .foregroundStyle(look.palette.foreground)
+    }
+}
+
+/// The closed island: one pet on the left, and on the right the amber number or the stage of that pet.
+public struct FleetIsland: View {
+    public enum Side: Sendable { case leading, trailing, alone }
+
+    @Environment(\.look) private var look
+    let glance: FfiFleetGlance
+    let path: String?
+    let side: Side
+
+    public init(glance: FfiFleetGlance, path: String?, side: Side) {
+        self.glance = glance
+        self.path = path
+        self.side = side
+    }
+
+    public var body: some View {
+        let pet = glance.lanes.first
+        if side != .leading, glance.needs > 0 {
+            Text(verbatim: "\(glance.needs)").fontWeight(.semibold).monospacedDigit().foregroundStyle(look.palette.need)
+                .accessibilityLabel(Text(verbatim: glance.headline))
+        } else if side != .trailing, let pet {
+            FleetPicture(pet: pet, path: path, height: 24)
+        } else {
+            let icon = side == .leading ? FfiIcon.fleet : pet?.icon ?? .tick
+            Image(systemName: icon.symbol)
+                .foregroundStyle(side == .leading ? look.palette.foreground : (pet?.tone ?? .muted).color(look.palette))
+                .accessibilityLabel(Text(verbatim: glance.headline))
+        }
     }
 }

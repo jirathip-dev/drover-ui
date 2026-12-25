@@ -678,7 +678,59 @@ const fleetView=async()=>{
     assert.deepEqual(s.errors,[]);await view.close();
   }));
 };
+const petRows=async()=>{
+  await Promise.all(['light','dark'].map(async scheme=>{
+    const view=await browser.newPage({viewport:{width,height:mobile?844:900},isMobile:mobile,hasTouch:mobile,colorScheme:scheme,deviceScaleFactor:2});
+    view.setDefaultTimeout(8000);
+    await view.addInitScript(()=>{
+      const draw=CanvasRenderingContext2D.prototype.drawImage;window.decoded=[];
+      CanvasRenderingContext2D.prototype.drawImage=function(image,...rest){if(image instanceof HTMLImageElement)window.decoded.push(new URL(image.src).pathname);return draw.call(this,image,...rest);};
+    });
+    const s=await mock(view),b=s.board,rows=view.locator('main .item'),lane=b.lanes[0],entry=b.queue[0];
+    const agents=['claude-acp','antigravity-acp','codex-acp','somebody-new'],roles=['fix','impl','review','checks'],stages=['fix','impl','review','checking'];
+    const live=async()=>{const done=view.waitForResponse(r=>r.url().includes('/api/v1/jobs'));await view.evaluate(()=>window.mockStream.dispatchEvent(new Event('update')));await done;await view.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));};
+    const fill=n=>{
+      b.asks=[];b.issues=[];b.recent_done=[];
+      b.lanes=Array.from({length:n},(_,i)=>({...lane,name:'drv-atlas-'+(200+i),repo:'atlas',issue:200+i,role:roles[i%4],acp:agents[i%4],account:null,state:'working',exit:null}));
+      b.queue=Array.from({length:n+1},(_,i)=>({...entry,repo:'atlas',issue:200+i,position:i+1,title:'Row '+i,stage:i<n?stages[i%4]:'queued',lane:i<n?'drv-atlas-'+(200+i):null,blocked_by:[],waiting:null,pr_number:null}));
+    };
+    const slots=()=>rows.evaluateAll(all=>all.map(row=>{
+      const slot=row.querySelector('.row-pet'),art=slot.querySelector('.portrait'),box=slot.getBoundingClientRect(),cell=art?.getBoundingClientRect();
+      const inside=!cell||cell.width>10&&cell.left>=0&&cell.right<=row.querySelector('.headline').getBoundingClientRect().left+4;
+      return {title:Math.round(row.querySelector('.headline').getBoundingClientRect().left),size:[box.width,box.height],agent:slot.getAttribute('aria-label'),inside,
+        drawn:!!art&&art.width===192&&art.getContext('2d').getImageData(0,0,192,208).data.some(v=>v)};
+    }));
+    const drawn=n=>view.waitForFunction(n=>{const all=[...document.querySelectorAll('.row-pet .portrait')];return all.length===n&&all.every(el=>el.width===192&&el.getContext('2d').getImageData(0,0,192,208).data.some(v=>v));},n);
+    fill(4);
+    for(const [name,pets] of [['queue',4],['lanes',4]]){
+      await view.goto('about:blank');await view.goto(domain+'/#'+name);await wait(rows);await drawn(pets);
+      const seen=await slots();
+      assert.equal(new Set(seen.map(row=>row.title)).size,1,name+' titles must line up '+JSON.stringify(seen));
+      assert(seen.every(row=>row.inside&&row.size[0]===38&&row.size[1]===36),name+' pets must stay in their space '+JSON.stringify(seen));
+      assert.deepEqual(seen.map(row=>row.agent).filter(Boolean).sort(),['Antigravity','Claude','Codex','Somebody new']);
+      assert.equal(seen.filter(row=>!row.drawn).length,seen.length-pets);
+      if(name==='queue')assert.equal(seen.length,5,'a row with no agent keeps its place');
+      if(process.env.CAPTURES)await view.screenshot({path:process.env.CAPTURES+'/'+mode+width+'-pets-'+name+'-'+scheme+'.png'});
+      const extra=await view.evaluate(()=>document.documentElement.scrollWidth-innerWidth);assert(extra<=0,name+' scrolls sideways by '+extra);
+    }
+    fill(200);await view.goto('about:blank');await view.goto(domain+'/#queue');await wait(rows);await drawn(200);await live();
+    const frames=await view.evaluate(async()=>{
+      const gaps=[];let last=performance.now();
+      for(let n=0;n<90;n++){await new Promise(ok=>requestAnimationFrame(ok));const now=performance.now();gaps.push(now-last);last=now;scrollBy(0,60);}
+      return gaps.sort((a,b)=>a-b);
+    });
+    const decoded=await view.evaluate(()=>window.decoded);
+    assert.deepEqual([...decoded].sort(),[...new Set(decoded)].sort(),'each picture must be decoded once for 200 rows');
+    assert.deepEqual(decoded.map(path=>path.replace(/\D*pet-|\.png/g,'')).sort(),['drop','horse']);
+    console.log(scheme+': 200 rows, '+decoded.length+' pictures decoded, frame '+frames[45].toFixed(1)+' ms (median), '+frames[85].toFixed(1)+' ms (95%)');
+    b.lanes=[];for(const waiting of b.queue)Object.assign(waiting,{stage:'queued',lane:null});
+    await live();if(!mobile)await wait(rows.locator('.rank').getByText('201',{exact:true}));
+    const lefts=await rows.evaluateAll(all=>[...new Set(all.map(row=>Math.round(row.querySelector('.headline').getBoundingClientRect().left)))]);
+    assert.equal(lefts.length,1,'titles must line up from rank 1 to 201, not at '+lefts);
+    assert.deepEqual(s.errors,[]);await view.close();
+  }));
+};
 const only=process.argv[4];
-try{if(!only)await actions();if(!only||only==='repos')await repoFilter();if(!only||only==='toasts')await toasts();if(!only||only==='look')await softLook();if(!only||only==='fleet')await fleetView();console.log('ok',mode,width);}
+try{if(!only)await actions();if(!only||only==='repos')await repoFilter();if(!only||only==='toasts')await toasts();if(!only||only==='look')await softLook();if(!only||only==='fleet')await fleetView();if(!only||only==='pets')await petRows();console.log('ok',mode,width);}
 catch(err){console.log(String(err.stack||err).slice(0,1400),state.errors.slice(0,2),state.requests.slice(-11),(await page.locator('body').innerText()).slice(0,560));process.exitCode=1;}
 finally{await browser.close();}

@@ -62,16 +62,29 @@ export function checkAdapters(read = source) {
     assert(shared.includes(use),ffi+" must share the Fleet screen with "+use);
   }
   for (const [name, uses] of [
-    [web+"web/fleet_page.rs", ["Overview::new", ".headline(link", "pets::pose(", "pets::sheet_rows(", "Stance::read(", "pets::stand_in(", ".hidden()", "prefers-reduced-motion"]],
+    [web+"web/fleet_page.rs", ["Overview::new", ".headline(link", "portrait(", "motion("]],
+    [web+"web/pets.rs", ["pets::pose(", "pets::sheet_rows(", "Stance::read(", "pets::stand_in(", ".hidden()", "prefers-reduced-motion"]],
     [desktop+"ui/fleet.rs", [".headline(link", "pets::pose(", "is_window_active()", "reduce_motion()", "link == Link::Live"]],
     [desktop+"ui/pets.rs", ["pets::sheet_rows(", "Stance::read(", "pets::built_in("]],
-    [apple+"FleetView.swift", ["model.overview", "overviewHeadline(", "petPose(", "petPlace(", "phase == .active", "!reduce", "fresh &&"]],
+    [apple+"FleetView.swift", ["model.overview", "overviewHeadline(", "Portrait(", "phase == .active", "!reduce", "fresh &&"]],
+    [apple+"Pets.swift", ["petPose(", "petPlace(", "phase == .active", "!reduce", "model.fresh(at:"]],
     ["apple/Sources/DroverUI/Model/PetArt.swift", ["presentation?.overview", "petSheetRows(", "petStance("]],
   ]) {
     const code=read(name);
     for (const use of uses) assert(code.includes(use),name+" must show the shared Fleet screen with "+use);
     assert.doesNotMatch(code,/"(?:All good|Needs a look|Out of date|Offline|No lanes working)/,name+" must take Fleet text from the shared client");
   }
+  for (const [name, use] of [
+    [web+"web/queue.rs", "row_pets::queue("], [web+"web/lanes.rs", "row_pets::lane("],
+    [desktop+"ui/queue.rs", "row_pets::queue("], [desktop+"ui/lanes.rs", "row_pets::lane("],
+    [apple+"QueueView.swift", "RowPet(model: model, pet: model.pet(for: entry))"], [apple+"LanesView.swift", "RowPet(model: model, pet: model.pet(for: lane))"],
+  ]) assert(read(name).includes(use),name+" rows must show the shared pet with "+use);
+  const faces=read("apple/Sources/DroverUI/Surfaces/FleetViews.swift")+read("apple/App/DroverWidgets/DroverWidgets.swift");
+  for (const use of ["fleetPicture(", "fleetWatchGlance(", "glance.needs", "glance.stale", "pet.icon.symbol", ".widgetAccentedRenderingMode(.fullColor)"]) {
+    assert(faces.includes(use),"widgets must show the shared pets with "+use);
+  }
+  assert.doesNotMatch(faces,/\bdisk/i,"widgets must not show disk");
+  assert.doesNotMatch(faces,/TimelineView|petSheet\(/,"widgets must show still pictures only");
   const sheets=read(apple+"BoardSheet.swift");
   assert.equal(swift.match(/\.sheet\(|(?<![\w.])sheet\((item|isPresented)|\.fullScreenCover\(/g)?.length,2,"Swift sheets must use boardSheet");
   assert.equal(sheets.match(/\.modifier\(SheetNotice\(model: model\)\)/g)?.length,2,"Swift sheets must show notices");

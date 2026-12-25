@@ -6,7 +6,7 @@ use axum::http::{Method, StatusCode};
 use axum::{Json, Router};
 use drover_ffi::push::{
     FfiActivityToken, FfiApnsEnv, FfiApnsRegistration, FfiDeepLink, FfiFleetCounters, apns_env, clear_fleet_snapshot,
-    fleet_counters_glance, fleet_glance, fleet_needs_owner, parse_deep_link, parse_push_alert, push_status,
+    fleet_glance, fleet_needs_owner, fleet_watch_glance, parse_deep_link, parse_push_alert, push_status,
     record_fleet_push,
 };
 use drover_ffi::{DroverFfiClient, FfiError, FfiServerConfig};
@@ -79,7 +79,6 @@ async fn widgets_read_back_what_the_app_shared() {
     let counters = FfiFleetCounters {
         open_asks: 1,
         active_lanes: 2,
-        disk_free_gb: 80,
         ..FfiFleetCounters::default()
     };
     assert_eq!(record_fleet_push(&path, counters, 100), Ok(true));
@@ -89,8 +88,9 @@ async fn widgets_read_back_what_the_app_shared() {
         (counters, 100, false)
     );
     assert!(fleet_glance(&path, 100_000).unwrap().stale);
-    let drawn = fleet_counters_glance(counters, 100);
-    assert_eq!((&drawn.headline, &drawn.rows), (&shared.headline, &shared.rows));
+    assert_eq!((shared.needs, shared.more, shared.age.as_str()), (1, 2, "1m"));
+    let drawn = fleet_watch_glance(None, counters, 100);
+    assert_eq!((&drawn.headline, drawn.needs), (&shared.headline, shared.needs));
     assert_eq!((drawn.updated_at, drawn.stale, drawn.counters), (100, false, counters));
     let kept = client.publish_fleet(Some(path.clone()), 200).await.unwrap();
     assert_eq!((kept.glance, kept.changed), (Some(shared), false));

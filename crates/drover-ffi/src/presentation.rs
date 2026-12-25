@@ -1,7 +1,7 @@
 use crate::FfiError;
 use crate::models::{FfiAskRecord, FfiIcon, FfiTone, to_u64};
 use drover_client::{BoardSnapshot, LaneInfo, QueueEntry};
-use drover_presentation::{board, bundles, fleet, machines, transcript, work};
+use drover_presentation::{board, bundles, fleet, machines, row_pets, transcript, work};
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiPresentation {
@@ -79,6 +79,8 @@ pub struct FfiQueueRow {
     pub alone_note: Option<String>,
     #[uniffi(default = None)]
     pub alone_reason: Option<String>,
+    #[uniffi(default = None)]
+    pub pet: Option<crate::overview::FfiRowPet>,
 }
 ffi_record! {
     FfiWorkflowStep from |v: board::WorkflowStep| {
@@ -93,6 +95,7 @@ ffi_record! {
         icon: Option<FfiIcon> => opt,
         detail_only: bool,
         spoken: Option<String>,
+        agent: bool,
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -108,6 +111,7 @@ pub struct FfiLaneRow {
     pub moving: bool,
     pub reason: Option<String>,
     pub details: Vec<FfiLaneField>,
+    pub pet: Option<crate::overview::FfiRowPet>,
     pub pr: Option<u64>,
     pub pr_url: Option<String>,
 }
@@ -118,6 +122,7 @@ fn lane(s: &BoardSnapshot, l: &LaneInfo) -> FfiLaneRow {
     let queued = target.and_then(|(repo, issue)| board::pick_queue_entry(&s.queue, repo, issue));
     let (pr, pr_url) = fleet::lane_pr(l, queued).unzip();
     FfiLaneRow {
+        pet: row_pets::lane(s, l, &row),
         phase: row.phase.into(),
         signal: row.signal.into(),
         name: l.name.clone(),
@@ -142,7 +147,9 @@ fn queue_entry(s: &BoardSnapshot, q: &QueueEntry) -> FfiQueueRow {
         .map_or(&[][..], |i| i.labels.as_slice());
     let checks_running = fleet::active_check(s, q, true);
     let (alone_note, alone_reason) = bundles::alone(s, q).map(|why| (why.note, why.reason)).unzip();
+    let row_status = bundles::row_status(s, q, checks_running, true);
     FfiQueueRow {
+        pet: row_pets::queue(s, q, &row_status),
         repo: q.repo.clone(),
         issue: q.issue,
         in_progress: board::is_queue_entry_in_progress(q),
@@ -164,7 +171,7 @@ fn queue_entry(s: &BoardSnapshot, q: &QueueEntry) -> FfiQueueRow {
             .collect(),
         steps: board::workflow_steps(q).into_iter().map(Into::into).collect(),
         search: board::queue_search_text(q, labels),
-        row_status: bundles::row_status(s, q, checks_running, true).into(),
+        row_status: row_status.into(),
         bundle: bundles::bundle(s, q).map(|found| found.key),
         companions: bundles::companions(s, q),
         alone_note,

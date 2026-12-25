@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 #[must_use]
 pub const fn named(key: Icon) -> &'static str {
     match key {
@@ -51,7 +53,8 @@ pub const fn named(key: Icon) -> &'static str {
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Icon {
     Pull,
     Branch,

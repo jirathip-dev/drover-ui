@@ -31,12 +31,13 @@ explicit, and old requests cannot silently replace the active sheet.
 | `scripts/build-apple-ffi.sh` | Builds `DroverFFIRust.xcframework` and generates `drover_ffi.swift` bindings via `uniffi-bindgen`. |
 | `apple/DroverFFI` | Swift 6 package wrapping `DroverFFIRust.xcframework` and `drover_ffi.swift` with Swift Testing smoke tests. |
 | `apple/Sources/DroverUI` | Thin `@Observable` SwiftUI (Liquid Glass) iPhone, iPad, and macOS views over `DroverFFI` covering the board tabs and sheets (Queue + `done 24h`, Events + inline PR diffs, Lanes + live logs, Queue’s Jobs sheet with scheduled/ratchet job rows, metrics, run times, individual job execution, and Setup gaps, instant Ask cards, Limits & usage `5h`/`7d` meters, System, Light and Dark, Keychain credentials, and `UserNotifications`). |
-| `apple/App/DroverWidgets` | iOS widget extension: Home and Lock Screen widgets and the fleet Live Activity. It draws the App Group snapshot Rust wrote, or the counters a push delivered, and never contacts the server. |
+| `apple/App/DroverWidgets` | iOS widget extension: Home and Lock Screen widgets and the fleet Live Activity. It draws the App Group snapshot Rust wrote and the still pets the app saved beside it, with the counters a push delivered, and never contacts the server. |
 | `apple/App/Drover.xcodeproj` | Universal iPhone, iPad, and macOS app target, the iOS widget extension, plus `scripts/testflight.sh` and `.github/workflows/testflight.yml`. |
 
 On iOS, `PushDelegate` hands Apple's tokens to `PushCoordinator`, which registers them through Rust after pairing,
 on each reconnect and when a token changes. Drover sends the pushes. While the app is closed, a Live Activity keeps
-updating but Home and Lock Screen widgets keep their last numbers, marked as old after 30 minutes.
+updating its numbers, but its pets and the Home and Lock Screen widgets stay as the app last saved them. They always show
+their age, in red after 30 minutes.
 
 With push on, Drover alerts for asks that arrive while the app is off screen. The board records those quietly when it
 returns, and announces new asks itself again once it has loaded.

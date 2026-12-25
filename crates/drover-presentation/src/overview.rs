@@ -1,3 +1,4 @@
+use drover_protocol::icons::Icon;
 use drover_protocol::{BoardSnapshot, ConnectionState, LaneInfo, NeedItem, NeedKind};
 
 use super::fleet::{self, LaneRow};
@@ -142,7 +143,7 @@ fn needs(s: &BoardSnapshot, live: &[&LaneInfo]) -> Vec<NeedItem> {
                 pr: lane.pr_number,
                 title: "Waits for your approval".into(),
                 since: lane.since.unwrap_or_default(),
-                agent: lane.acp.clone(),
+                agent: pets::agent(lane).map(str::to_owned),
             });
         }
     }
@@ -155,7 +156,7 @@ fn need_row(s: &BoardSnapshot, live: &[&LaneInfo], item: NeedItem) -> NeedRow {
     let agent = item
         .agent
         .as_deref()
-        .or_else(|| lane.and_then(|lane| lane.acp.as_deref()));
+        .or_else(|| lane.and_then(|lane| pets::agent(lane)));
     NeedRow {
         reference: match issue {
             Some(issue) => queue_key(&item.repo, issue),
@@ -219,13 +220,24 @@ fn lane_pet(s: &BoardSnapshot, lane: &LaneInfo, needs: bool, place: (usize, usiz
     LanePet {
         lane: lane.name.clone(),
         spoken: spoken(&row, act),
-        picture: pets::picture(s, lane.acp.as_deref()),
+        picture: pets::picture(s, pets::agent(lane)),
         act,
         needs,
         moving: needs || row.moving,
         offset_ms: to_u64(column) * 1300 + to_u64(below) * 2100,
         lift: LIFTS.get((column + below) % LIFTS.len()).copied().unwrap_or_default(),
     }
+}
+
+/// The stage of a lane for a widget, also while the lane needs the owner.
+#[must_use]
+pub fn stage_icon(s: &BoardSnapshot, lane: &str) -> Option<Icon> {
+    let lane = s.lanes.iter().find(|live| live.name == lane)?;
+    let row = fleet::lane_row(s, lane, true);
+    Some(match row.signal.icon {
+        Icon::Alert => row.phase.icon,
+        icon => icon,
+    })
 }
 
 const fn grid(cells: usize) -> (usize, [u32; 3]) {
@@ -278,6 +290,12 @@ fn unread(s: &BoardSnapshot) -> Vec<String> {
 }
 
 impl Overview {
+    /// Every picture the screen shows, with repeats.
+    pub fn pictures(&self) -> impl Iterator<Item = &Picture> {
+        let lanes = self.lanes.iter().map(|pet| &pet.picture);
+        lanes.chain(self.items.iter().map(|item| &item.picture))
+    }
+
     #[must_use]
     pub fn new(s: &BoardSnapshot) -> Self {
         let live: Vec<_> = s.lanes.iter().filter(|lane| lane.is_live()).collect();

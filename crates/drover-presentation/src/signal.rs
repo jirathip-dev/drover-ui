@@ -75,6 +75,23 @@ pub fn stage(name: &str) -> Signal {
     Signal::new(icon, label, worded)
 }
 
+/// The mark of a lane on a widget. It names the kind of work and never a job, a repo or an issue.
+#[must_use]
+pub fn widget(icon: Icon) -> Signal {
+    match icon {
+        Icon::Alert => stage("waiting-ask"),
+        Icon::Code => stage("impl"),
+        Icon::Fix => stage("fix"),
+        Icon::Setup => stage("checking"),
+        Icon::Review => stage("review"),
+        Icon::Merge => stage("ready-to-merge"),
+        Icon::Jobs => stage("job"),
+        Icon::Pause => Signal::quiet(icon, "Paused"),
+        Icon::Cross | Icon::Fail => Signal::quiet(icon, "Failed"),
+        _ => Signal::quiet(icon, "Working"),
+    }
+}
+
 pub(super) fn job(name: &str) -> Signal {
     Signal::worded(Icon::Jobs, &humanize(name))
 }

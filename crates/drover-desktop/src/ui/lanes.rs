@@ -1,6 +1,7 @@
 use drover_client::LaneInfo;
 use drover_client::icons::Icon;
 use drover_presentation::fleet::{self, LaneRow};
+use drover_presentation::row_pets;
 use gpui::prelude::*;
 use gpui::{Div, Stateful, px};
 
@@ -53,12 +54,14 @@ impl Ui<'_> {
         let name = lane.name.clone();
         let age = lane.since.map_or_default(|since| fmt_age(since, self.now));
         let moving = item.moving.then_some(item.phase);
+        let pet = row_pets::lane(self.snap(), lane, item);
         let summary = col(3.0)
             .fill()
             .child(self.headline(&item.reference, &item.title, false))
             .child(self.lane_fields(lane, item, false))
             .children(self.lane_reason(item, false));
         self.list_row(format!("lane-{name}"))
+            .child(self.row_pet(&format!("lane-{name}"), pet.as_ref()))
             .child(summary)
             .child(self.state_end(&format!("lane-{name}"), &item.signal, moving, age))
             .on_click(self.on(move |app, cx| app.open_lane_tail(&name, cx)))
@@ -73,7 +76,11 @@ impl Ui<'_> {
                 return self.badge(id, f.icon, f.label.clone(), spoken).into_any_element();
             }
             row(4.0)
-                .children(f.icon.map(|icon| self.icon(icon, f.tone, 14.0)))
+                .children(
+                    f.icon
+                        .filter(|_| expanded || !f.agent)
+                        .map(|icon| self.icon(icon, f.tone, 14.0)),
+                )
                 .child(self.toned(f.label.clone(), 12.0, f.tone))
                 .into_any_element()
         }))

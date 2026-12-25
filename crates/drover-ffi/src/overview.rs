@@ -1,6 +1,8 @@
 use drover_client::{BoardSnapshot, ConnectionState, StatusSnapshot};
+use drover_presentation::fleet;
 use drover_presentation::overview::{Headline, LanePet, Link, NeedRow, Opens, Overview};
 use drover_presentation::pets::{self, Act, Picture, Placed, Pose, Stance};
+use drover_presentation::row_pets::{self, RowPet};
 
 use crate::links::lane_infos;
 use crate::models::{FfiAskRecord, FfiConnectionState, FfiLaneInfo};
@@ -10,9 +12,11 @@ pub type FfiAct = Act;
 
 #[uniffi::remote(Enum)]
 pub enum FfiAct {
+    Idle,
+    Failed,
+    Waiting,
     Working,
     Reviewing,
-    Waiting,
 }
 
 /// Which pet to show; see [`Picture`].
@@ -22,6 +26,27 @@ pub type FfiPicture = Picture;
 pub struct FfiPicture {
     pub id: String,
     pub sheet: Option<String>,
+}
+
+/// The pet at the left of a Queue or Lanes row; see [`RowPet`].
+pub type FfiRowPet = RowPet;
+
+#[uniffi::remote(Record)]
+pub struct FfiRowPet {
+    pub picture: FfiPicture,
+    pub agent: String,
+    pub act: FfiAct,
+    pub moving: bool,
+}
+
+/// The row pet of a lane on a sample board, which has no presentation of its own.
+#[uniffi::export]
+#[must_use]
+pub fn row_pet_sample(lane: FfiLaneInfo) -> Option<FfiRowPet> {
+    let board = BoardSnapshot::default();
+    lane_infos(vec![lane])
+        .iter()
+        .find_map(|lane| row_pets::lane(&board, lane, &fleet::lane_row(&board, lane, true)))
 }
 
 /// One working lane as a pet; see [`LanePet`].

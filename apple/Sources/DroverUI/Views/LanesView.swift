@@ -29,6 +29,7 @@ struct LanesView: View {
         .modifier(RowSwipePage())
         .background(Backdrop())
         .refreshable { await model.refresh() }
+        .pets(model.lanePictures, from: model)
     }
 
     @ViewBuilder private var laneSections: some View {
@@ -119,7 +120,7 @@ struct LaneHeading: View {
                     PlaceBadge(icon: field.icon, label: field.label, spoken: spoken)
                 } else {
                     HStack(spacing: 3) {
-                        if let icon = field.icon {
+                        if let icon = field.icon, expanded || !field.agent {
                             Image(systemName: icon.symbol).accessibilityHidden(true)
                         }
                         Text(verbatim: field.label).monospacedDigit()
@@ -145,6 +146,14 @@ struct LaneHeading: View {
     }
 
     var body: some View {
+        HStack(spacing: Metrics.inline) {
+            if !expanded { RowPet(model: model, pet: model.pet(for: lane)) }
+            content
+        }
+        .multilineTextAlignment(.leading)
+    }
+
+    private var content: some View {
         HStack(alignment: .top, spacing: Metrics.inline) {
             if expanded {
                 WorkSignal(model: model, moving: row?.moving == true, style: row?.phase)
@@ -175,6 +184,5 @@ struct LaneHeading: View {
                 StateEnd(model: model, signal: signal, phase: row?.moving == true ? row?.phase : nil, age: age)
             }
         }
-        .multilineTextAlignment(.leading)
     }
 }

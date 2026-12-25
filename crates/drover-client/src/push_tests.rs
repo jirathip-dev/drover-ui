@@ -152,3 +152,10 @@ fn notifications_yield_only_a_link_and_whether_the_board_covers_them() {
         assert_eq!(parse(refused), None, "{refused}");
     }
 }
+
+#[test]
+fn every_link_reads_back_from_its_own_url() {
+    for link in [ask("q1"), DeepLink::Status, DeepLink::Lanes, DeepLink::Fleet] {
+        assert_eq!(DeepLink::parse(&link.url()), Some(link));
+    }
+}

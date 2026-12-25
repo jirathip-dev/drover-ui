@@ -27,14 +27,14 @@ private func queueRow(_ entry: FfiQueueEntry, _ machine: FfiBadge?) -> FfiQueueR
 }
 
 private func laneRow(_ lane: FfiLaneInfo, _ machine: FfiBadge?) -> FfiLaneRow {
-    let role = FfiLaneField(label: "impl", tone: .ok, icon: nil, detailOnly: false, spoken: nil)
+    let role = FfiLaneField(label: "impl", tone: .ok, icon: nil, detailOnly: false, spoken: nil, agent: false)
     let on = machine.map {
-        FfiLaneField(label: $0.label, tone: .muted, icon: $0.icon, detailOnly: false, spoken: $0.spoken)
+        FfiLaneField(label: $0.label, tone: .muted, icon: $0.icon, detailOnly: false, spoken: $0.spoken, agent: false)
     }
     return FfiLaneRow(
         phase: phase, signal: building, name: lane.name, title: "A long lane title that has to be cut on a phone",
         reference: "drover-ui#51", state: "running", tone: .ok, section: "working", moving: false, reason: nil,
-        details: [role] + [on].compactMap(\.self), pr: lane.prNumber, prUrl: nil
+        details: [role] + [on].compactMap(\.self), pet: nil, pr: lane.prNumber, prUrl: nil
     )
 }
 

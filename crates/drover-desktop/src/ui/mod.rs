@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use drover_client::{ClientConfig, EventRecord};
-use drover_presentation::{look::TabBar, overview::Overview};
+use drover_presentation::{look::TabBar, overview::Overview, pets::Picture, row_pets};
 use gpui::prelude::*;
 use gpui::{
     App, Application, Bounds, Context, FocusHandle, KeyDownEvent, ScrollHandle, Task, TitlebarOptions, Window,
@@ -541,15 +541,20 @@ impl Render for DroverApp {
         let palette = self.window_palette(window);
         let tab = self.ui.prefs.tab;
         let screen = (tab == Tab::Fleet).then(|| Overview::new(&self.ui.board.snapshot));
-        if let Some(screen) = &screen {
-            self.gather_pets(screen, cx);
-        }
+        let pictures: Vec<Picture> = match (&screen, tab) {
+            (Some(screen), _) => screen.pictures().cloned().collect(),
+            (None, Tab::Queue | Tab::Lanes) => row_pets::pictures(&self.ui.board.snapshot),
+            _ => Vec::new(),
+        };
+        self.gather_pets(&pictures, cx);
+        let clock = self.pet_clock(window, cx);
         let ui = Ui {
             app: self,
             s: &self.ui,
             p: &palette,
             cx,
             now: now_unix_secs(),
+            clock,
         };
         let main_body = match tab {
             Tab::Fleet => ui.fleet_tab(screen.unwrap_or_default(), window),

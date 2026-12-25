@@ -2,29 +2,39 @@ use std::time::Duration;
 
 use drover_client::icons::Icon;
 use drover_presentation::overview::{LanePet, Link, NeedRow, Opens, Overview};
-use drover_presentation::pets::{self, Act};
+use drover_presentation::pets::{self, Act, Picture, Pose, ROW_PET};
+use drover_presentation::row_pets::RowPet;
 use gpui::prelude::*;
-use gpui::{Animation, AnimationExt, Div, FontWeight, Hsla, SharedString, Stateful, Window, black, div, px};
+use gpui::{
+    Animation, AnimationExt, AnyElement, App, Div, FontWeight, Hsla, SharedString, Stateful, Window, black, div, px,
+};
 
+use super::DroverApp;
 use super::pets::points;
-use super::style::{Ui, col, hsla, row, txt, wrap_row};
+use super::style::{Tip, Ui, col, hsla, row, txt, wrap_row};
 use crate::model::config::Tab;
 use crate::model::controller::ActiveSheet;
 use crate::model::fmt::{Tone, fmt_age};
 
 const HERD: f32 = 400.;
-const ROW_PET: f32 = 30.;
 const GLOW: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><radialGradient id="g"><stop/><stop offset="1" stop-opacity="0"/></radialGradient><rect width="64" height="64" fill="url(#g)"/></svg>"#;
 const GROUND: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 104 28"><radialGradient id="g"><stop/><stop offset="1" stop-opacity="0"/></radialGradient><rect width="104" height="28" fill="url(#g)"/></svg>"#;
 
 #[derive(Clone, Copy)]
-struct Clock(Option<u64>);
+pub(super) struct Clock(Option<u64>);
 
 impl Clock {
     fn pose(self, act: Act, moves: bool, offset: u64) -> pets::Pose {
         let now = self.0.filter(|_| moves);
         pets::pose(act, now.is_some(), now.map_or(0, |ms| ms + offset))
     }
+}
+
+fn ticking(id: String) -> AnyElement {
+    let tick = Animation::new(Duration::from_secs(1)).repeat_synced().with_max_fps(20.);
+    div()
+        .with_animation(SharedString::from(id), tick, |tick, _| tick)
+        .into_any_element()
 }
 
 fn cloud(art: &'static str, color: Hsla, (width, height): (f32, f32), (middle, center): (f32, f32)) -> gpui::Svg {
@@ -38,8 +48,16 @@ fn cloud(art: &'static str, color: Hsla, (width, height): (f32, f32), (middle, c
         .text_color(color)
 }
 
+impl DroverApp {
+    pub(super) fn pet_clock(&self, window: &Window, cx: &App) -> Clock {
+        let link = Link::new(self.fresh(), self.ui.board.connection);
+        let moving = link == Link::Live && window.is_window_active() && !cx.reduce_motion();
+        Clock(moving.then(|| u64::try_from(self.started.elapsed().as_millis()).unwrap_or_default()))
+    }
+}
+
 impl Ui<'_> {
-    fn pet(self, pet: LanePet, (width, height): (f32, f32), size: f32, clock: Clock) -> Stateful<Div> {
+    fn pet(self, pet: LanePet, (width, height): (f32, f32), size: f32) -> Stateful<Div> {
         let (middle, ground) = (width / 2., size * 0.25);
         let alarm = self.tint(Tone::Need);
         let shade = black().opacity(if self.p.dark { 0.5 } else { 0.16 });
@@ -52,7 +70,7 @@ impl Ui<'_> {
                 .font_family(".AppleSystemUIFontRounded")
                 .font_weight(FontWeight::EXTRA_BOLD)
         };
-        let (pose, lane) = (clock.pose(pet.act, pet.moving, pet.offset_ms), pet.lane);
+        let (pose, lane) = (self.clock.pose(pet.act, pet.moving, pet.offset_ms), pet.lane);
         div()
             .id(format!("pet-{lane}"))
             .role(gpui::Role::Button)
@@ -82,7 +100,7 @@ impl Ui<'_> {
             .on_click(self.on(move |app, cx| app.open_lane_tail(&lane, cx)))
     }
 
-    fn herd(self, screen: &mut Overview, room: f32, clock: Clock) -> Div {
+    fn herd(self, screen: &mut Overview, room: f32) -> Div {
         let across = room.min(HERD);
         let cell = (
             (across / points(screen.columns.max(1))).floor(),
@@ -107,18 +125,33 @@ impl Ui<'_> {
         wrap_row(0.)
             .w(px(across))
             .justify_center()
-            .children(pets.map(|pet| self.pet(pet, cell, size, clock)))
+            .children(pets.map(|pet| self.pet(pet, cell, size)))
             .children(rest)
     }
 
-    fn need_row(self, item: NeedRow, clock: Clock) -> Stateful<Div> {
-        let pose = clock.pose(Act::Waiting, true, 0);
-        let pet = div()
-            .relative()
-            .flex_shrink_0()
-            .w(px(38.))
-            .h(px(36.))
-            .children(self.portrait(&item.picture, pose, ROW_PET, (19., 3.)));
+    fn row_slot(self, pet: Option<(&Picture, Pose)>) -> Div {
+        let art = pet.and_then(|(picture, pose)| self.portrait(picture, pose, ROW_PET, (19., 3.)));
+        div().relative().flex_shrink_0().w(px(38.)).h(px(36.)).children(art)
+    }
+
+    pub(super) fn row_pet(self, id: &str, pet: Option<&RowPet>) -> AnyElement {
+        let Some(pet) = pet else {
+            return self.row_slot(None).into_any_element();
+        };
+        let pose = self.clock.pose(pet.act, pet.moving, 0);
+        let name = SharedString::from(pet.agent.clone());
+        self.row_slot(Some((&pet.picture, pose)))
+            .id(format!("pet-{id}"))
+            .role(gpui::Role::Image)
+            .aria_label(name.clone())
+            .tooltip(move |_, cx| cx.new(|_| Tip(name.clone())).into())
+            .children((pet.moving && self.clock.0.is_some()).then(|| ticking(format!("pet-clock-{id}"))))
+            .into_any_element()
+    }
+
+    fn need_row(self, item: NeedRow) -> Stateful<Div> {
+        let pose = self.clock.pose(Act::Waiting, true, 0);
+        let pet = self.row_slot(Some((&item.picture, pose)));
         let state = row(10.)
             .child(self.pill(item.state, Tone::Need))
             .children(item.pr.map(|number| self.pull_ref(number)));
@@ -152,13 +185,11 @@ impl Ui<'_> {
 
     pub(super) fn fleet_tab(self, mut screen: Overview, window: &Window) -> Div {
         let link = Link::new(self.app.fresh(), self.s.board.connection);
-        let moving = link == Link::Live && window.is_window_active() && !self.cx.reduce_motion();
-        let clock = Clock(moving.then(|| u64::try_from(self.app.started.elapsed().as_millis()).unwrap_or_default()));
         let headline = screen.headline(link, self.now);
-        let beat = moving && !(screen.lanes.is_empty() && screen.items.is_empty());
+        let beat = self.clock.0.is_some() && !(screen.lanes.is_empty() && screen.items.is_empty());
         let herd = match screen.quiet.take() {
             Some(quiet) => self.empty(quiet),
-            None => self.herd(&mut screen, f32::from(window.viewport_size().width) - 32., clock),
+            None => self.herd(&mut screen, f32::from(window.viewport_size().width) - 32.),
         };
         let verdict = col(4.)
             .items_center()
@@ -167,16 +198,12 @@ impl Ui<'_> {
             .child(txt(headline.title, 26., hsla(self.p.fg)).font_weight(FontWeight(680.)))
             .children((!headline.detail.is_empty()).then(|| self.muted(headline.detail, 14.)));
         let items = std::mem::take(&mut screen.items);
-        let ticking = beat.then(|| {
-            let tick = Animation::new(Duration::from_secs(1)).repeat_synced().with_max_fps(20.);
-            div().with_animation("pet-clock", tick, |tick, _| tick)
-        });
         col(0.)
             .items_center()
             .pt(px(26.))
             .child(herd)
             .child(verdict)
-            .children(self.soft(items.into_iter().map(|item| self.need_row(item, clock))))
-            .children(ticking)
+            .children(self.soft(items.into_iter().map(|item| self.need_row(item))))
+            .children(beat.then(|| ticking("pet-clock".to_owned())))
     }
 }

@@ -42,6 +42,10 @@ token use. The captures need visual review for layout, clipping, text, and tap t
   state on every client. Check that pets keep still with Reduce Motion, on a hidden tab, in the background and on old
   data, and that old data never says "All good". Repeat with a server without `needs-you` and `pets`, and with a pet
   picture that is missing. Dark pets need their light edge in Dark.
+- Check Queue and Lanes rows with an agent, with an agent nobody knows and with none yet. Titles line up, and a list of
+  200 rows scrolls smoothly because each picture is decoded once.
+- Check each widget size and the Live Activity in Light, Dark and tinted, with something that needs you, with nothing,
+  and with data from hours ago. Pets are still, the amber number matches Fleet, and old data shows its age.
 - Check totals under Live, rolling merge windows, searchable active, idle and paused repos, global asks
   outside the current filter, PR holds, graph focus and epic grouping separately. Historical
   prerequisites must not be shown as active blockers. Check both untracked and draft PRs.

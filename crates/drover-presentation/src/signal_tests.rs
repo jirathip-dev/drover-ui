@@ -391,3 +391,24 @@ fn stage_colors_follow_their_icons() {
         assert_eq!(board::stage_tone(stage), super::stage(stage.as_str()).tone, "{stage:?}");
     }
 }
+
+#[test]
+fn a_widget_names_the_kind_of_work_only() {
+    let said = |icon| (widget(icon).icon, widget(icon).tone, widget(icon).label);
+    for (icon, tone, label) in [
+        (Icon::Alert, Tone::Need, "Needs you"),
+        (Icon::Code, Tone::Blue, "Building"),
+        (Icon::Fix, Tone::Pink, "Fixing"),
+        (Icon::Setup, Tone::Cyan, "Checking"),
+        (Icon::Review, Tone::Purple, "In review"),
+        (Icon::Merge, Tone::Ok, "Ready to merge"),
+        (Icon::Jobs, Tone::Accent, "Job"),
+        (Icon::Pause, Tone::Muted, "Paused"),
+        (Icon::Cross, Tone::Bad, "Failed"),
+        (Icon::Fail, Tone::Bad, "Failed"),
+        (Icon::Branch, Tone::Accent, "Working"),
+        (Icon::Dot, Tone::Muted, "Working"),
+    ] {
+        assert_eq!(said(icon), (icon, tone, label.to_owned()));
+    }
+}

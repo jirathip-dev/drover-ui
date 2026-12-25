@@ -23,6 +23,7 @@ mod events;
 mod fleet_page;
 mod lanes;
 mod ops;
+mod pets;
 mod queue;
 mod rich;
 mod sheets;
@@ -51,7 +52,7 @@ struct AppState {
     appearance: RwSignal<String>,
     gallery: RwSignal<Option<(Vec<String>, usize)>>,
     older: RwSignal<events::OlderEvents>,
-    pets: fleet_page::Gallery,
+    pets: pets::Gallery,
     jobs: RwSignal<HashSet<String>>,
     submitting: RwSignal<usize>,
     dirty: RwSignal<bool>,

@@ -1,5 +1,6 @@
 use super::board::{self, LaneGroup, classify_lane, is_active, pick_queue_entry};
 use super::machines::{self, Badge};
+use super::pets;
 use super::repos::RepoView;
 use super::signal::{self, Signal, humanize};
 use super::work::{self, Phase};
@@ -217,6 +218,8 @@ pub struct LaneField {
     pub detail_only: bool,
     /// What a screen reader says instead of the icon and label. Only the machine field sets it.
     pub spoken: Option<String>,
+    /// The pet at the left of the row already shows this agent, so the row leaves out the icon.
+    pub agent: bool,
 }
 impl LaneField {
     fn new(label: String, tone: Tone, icon: Option<Icon>) -> Self {
@@ -226,6 +229,7 @@ impl LaneField {
             icon,
             detail_only: false,
             spoken: None,
+            agent: false,
         }
     }
 
@@ -397,7 +401,10 @@ fn lane_details(
             spoken: Some(on.spoken),
             ..LaneField::new(on.label, Tone::Muted, on.icon)
         }),
-        (!identity.is_empty()).then(|| LaneField::new(identity, Tone::Muted, Some(glyph))),
+        (!identity.is_empty()).then(|| LaneField {
+            agent: pets::agent(lane).is_some(),
+            ..LaneField::new(identity, Tone::Muted, Some(glyph))
+        }),
         lane.model.clone().map(LaneField::muted),
         filled(lane.effort.as_deref()).map(|effort| LaneField::muted(effort.to_owned())),
         lane.tok_s

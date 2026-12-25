@@ -20,7 +20,7 @@ pub use client::{DroverClient, LiveStream};
 pub use drover_protocol::*;
 pub use error::ClientError;
 #[cfg(not(target_arch = "wasm32"))]
-pub use glance::{FleetCounters, FleetRow, FleetSnapshot, FleetUpdate};
+pub use glance::{FleetCounters, FleetCrew, FleetPet, FleetSnapshot, FleetUpdate};
 pub use push::{
     ActivityToken, ApnsEnv, ApnsRegistration, DeepLink, PushAlert, PushStatus, apns_token_hex, push_status,
 };

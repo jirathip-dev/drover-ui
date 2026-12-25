@@ -4,7 +4,6 @@ import SwiftUI
 /// The first screen: a pet for each working lane, then whether anything needs the owner.
 struct FleetView: View {
     private static let widest: CGFloat = 400
-    private static let rowPet: CGFloat = 30
     @Environment(\.look) private var look
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.scenePhase) private var phase
@@ -48,12 +47,7 @@ struct FleetView: View {
         .modifier(RowSwipePage())
         .background(Backdrop())
         .refreshable { await model.refresh() }
-        .task(id: PetNeeds(pictures: pictures, round: model.petRound)) { await model.loadPets(pictures) }
-    }
-
-    private struct PetNeeds: Equatable {
-        let pictures: Set<FfiPicture>
-        let round: Int
+        .pets(pictures, from: model)
     }
 
     private func verdict(_ line: FfiHeadline) -> some View {
@@ -137,8 +131,9 @@ struct FleetView: View {
 
     @ViewBuilder private func need(_ row: FfiNeedRow, last: Bool, moving: Bool) -> some View {
         let content = HStack(alignment: .top, spacing: Metrics.inline) {
-            Portrait(art: model.art(for: row.picture), act: .waiting, moving: moving, offset: 0, size: Self.rowPet)
-                .frame(width: 38, height: 36, alignment: .bottom)
+            Portrait(art: model.art(for: row.picture), act: .waiting, moving: moving, offset: 0, size: PetSlot.pet)
+                .padding(.bottom, PetSlot.ground)
+                .frame(width: PetSlot.size.width, height: PetSlot.size.height, alignment: .bottom)
             VStack(alignment: .leading, spacing: 6) {
                 RowTitle(title: row.title, state: "", tone: look.palette.need, reference: row.reference)
                 FieldLine {
@@ -166,36 +161,5 @@ struct FleetView: View {
         } else {
             Button { if let link = model.open(row.opens) { openURL(link) } } label: { content }.buttonStyle(.plain)
         }
-    }
-}
-
-/// A pet as in its file, standing on the lower edge of a square of `size` points.
-private struct Portrait: View {
-    @Environment(\.look) private var look
-    let art: PetArt?
-    let act: FfiAct
-    let moving: Bool
-    let offset: UInt64
-    let size: CGFloat
-
-    var body: some View {
-        Color.clear.frame(width: size, height: size).overlay(alignment: .bottom) {
-            if let art {
-                let place = petPlace(stance: art.stance, size: Float(size))
-                let edge = art.stance.dark && look.palette.dark ? Color.white.opacity(0.7) : .clear
-                TimelineView(.animation(minimumInterval: 1 / 20, paused: !moving)) { clock in
-                    let ms = moving ? UInt64(clock.date.timeIntervalSinceReferenceDate * 1000) + offset : 0
-                    let pose = petPose(act: act, moving: moving, ms: ms)
-                    if let cell = art.cell(pose) {
-                        Image(decorative: cell, scale: 1).resizable().interpolation(.high)
-                            .frame(width: CGFloat(place.width), height: CGFloat(place.height))
-                            .shadow(color: edge, radius: 0.75)
-                            .offset(y: CGFloat(place.below) - CGFloat(pose.hop) * size)
-                    }
-                }
-                .fixedSize()
-            }
-        }
-        .accessibilityHidden(true)
     }
 }

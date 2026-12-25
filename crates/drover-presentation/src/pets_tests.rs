@@ -29,6 +29,19 @@ fn every_frame_shows_for_its_own_time() {
         assert_eq!(pose(act, true, 0).row, row);
         assert_eq!(pose(act, false, step * 3).column, 0);
     }
+    let still = |act| pose(act, false, 900);
+    assert_eq!(
+        [Act::Idle, Act::Failed].map(|act| (still(act).row, still(act).column)),
+        [(0, 0), (5, 0)]
+    );
+    assert_eq!(
+        [279, 280, 1099, 1100].map(|ms| pose(Act::Idle, true, ms).column),
+        [0, 1, 5, 0]
+    );
+    assert_eq!(
+        [979, 980, 1219, 1220].map(|ms| pose(Act::Failed, true, ms).column),
+        [6, 7, 7, 0]
+    );
 }
 
 #[test]

@@ -75,12 +75,23 @@ cannot match it to a board alert and always shows it, even if the board then ale
 
 **`FleetSnapshot`**
 
-The file widgets read from the App Group. It holds numbers, fixed labels and `drover://` links; repo names, issue
-titles and questions never enter it. Writes replace the file atomically and are serialized within the process.
+The file widgets read from the App Group. It holds numbers, pets with the icon of their stage, and a `drover://` link;
+repo names, issue titles and questions never enter it. Writes replace the file atomically and are serialized within the
+process.
 
 - A cached board never replaces a newer file. An unchanged board rewrites the file at most once a minute.
-- `disk_free_gb` is `0` when unknown. Drover's REST API has no free-disk field, so the value comes from a recent
-  `disk-warning` event or a Live Activity push, and expires after an hour.
+- `needs` is the one amber number: the open questions that are not quiet, plus what else the Fleet screen lists. A
+  question is quiet only when its repo is paused or a listed mirror item covers it. One that `/needs-you` could not
+  tell us about still counts and keeps its link.
+- A push says how many questions are open, not which ones closed. `pushed` takes the closed ones as the quiet ones
+  first, so `needs` can stay too high until the next board but does not hide a waiting question. One limit remains:
+  with the app closed nothing saves the pushes in between, so when a quiet question closes and a new one opens the
+  total looks unchanged and the new question is not counted until the next board.
+- `lanes` holds at most `FLEET_PETS` lanes, the ones that need you first. A push brings newer numbers but no lanes
+  and no needs other than questions. `keeps_board` says whether any of those are shown. `shown_at` then gives the older
+  of the two times, and the widget and the Live Activity show their age from it.
+- `keep_picture` keeps one small still picture for each pet and stage in `pets/` beside the file. It refuses a picture
+  over `FLEET_PICTURE_BYTES` and drops the ones no saved lane uses. A widget never opens a whole pet picture.
 - `alerts` counts recovering and rate-limited repos, or the count a push delivered in the last 15 minutes if higher.
 
 ## [`crates/drover-client/src/error.rs`](../crates/drover-client/src/error.rs)
@@ -220,6 +231,12 @@ replaced by the app's own pet with the same name, or by the horse. The app tries
 
 `Stance` measures one cell, so that every pet is equally tall and stands on the same ground line. A pet that is `dark`
 gets a light edge on a dark page.
+
+## [`crates/drover-presentation/src/row_pets.rs`](../crates/drover-presentation/src/row_pets.rs)
+
+The pet at the left of a Queue or Lanes row. It comes from the agent of the lane, so an agent that nobody chose a pet
+for gets the default one, and a row without an agent gets none. Clients keep the space of a missing pet, so that titles
+line up. Row 0 is a lane that rests and row 5 is one that failed.
 
 ## [`crates/drover-presentation/src/fleet.rs`](../crates/drover-presentation/src/fleet.rs)
 
@@ -431,6 +448,10 @@ reduced state or cache. Sequence checks, state reduction, and cache persistence 
 - `publish_fleet` writes the reduced board for widgets. `changed` says whether widgets should reload.
 
 - `fleet_glance` reads that file without a client, so a widget extension needs no server address or credentials.
+
+- `fleet_watch_glance` puts the numbers of a Live Activity over the lanes the app saved last.
+
+- `keep_fleet_picture` saves a still pet that the app drew, and `fleet_picture` reads it in the widget extension.
 
 ## [`crates/drover-ffi/src/stream.rs`](../crates/drover-ffi/src/stream.rs)
 

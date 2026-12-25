@@ -311,3 +311,18 @@ fn only_a_fresh_board_is_live() {
     }
     assert_eq!(Link::new(true, ConnectionState::Live), Link::Live);
 }
+
+#[test]
+fn a_widget_keeps_the_stage_of_a_lane_that_needs_you() {
+    let s = board(
+        vec![lane(1, "fix", "waiting-approval"), lane(2, "review", "working")],
+        vec![ask(2)],
+    );
+    let icon = |name| stage_icon(&s, name);
+    assert_eq!(
+        [icon("lane-1"), icon("lane-2"), icon("gone")],
+        [Some(Icon::Fix), Some(Icon::Review), None]
+    );
+    let view = Overview::new(&s);
+    assert_eq!(view.pictures().count(), view.lanes.len() + view.items.len());
+}

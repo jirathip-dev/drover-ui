@@ -130,15 +130,6 @@ private func state(
         let dark = scheme == .cleanDark
         let view = FleetView(model: model).environment(\.look, Look(scheme: scheme, still: true))
             .environment(\.colorScheme, dark ? .dark : .light).frame(width: 390, height: 760)
-        let host = NSHostingView(rootView: view)
-        host.frame = CGRect(x: 0, y: 0, width: 390, height: 760)
-        host.layoutSubtreeIfNeeded()
-        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: bitmap)
-        let png = try #require(bitmap.representation(using: .png, properties: [:]))
-        #expect(png.count > 4_000)
-        if let folder = ProcessInfo.processInfo.environment["CAPTURES"] {
-            try png.write(to: URL(filePath: "\(folder)/apple-\(lanes)-\(dark ? "dark" : "light").png"))
-        }
+        #expect(try picture(of: view, named: "\(lanes)-\(dark ? "dark" : "light")").count > 4_000)
     }
 }

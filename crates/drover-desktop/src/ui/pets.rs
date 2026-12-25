@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use drover_presentation::overview::Overview;
 use drover_presentation::pets::{self, CELL_HEIGHT, CELL_WIDTH, COLUMNS, Picture, Pose, Stance};
 use gpui::prelude::*;
 use gpui::{
@@ -106,9 +105,8 @@ impl Gallery {
 }
 
 impl DroverApp {
-    pub(super) fn gather_pets(&mut self, screen: &Overview, cx: &Context<Self>) {
-        let lanes = screen.lanes.iter().map(|pet| &pet.picture);
-        for picture in lanes.chain(screen.items.iter().map(|item| &item.picture)) {
+    pub(super) fn gather_pets(&mut self, pictures: &[Picture], cx: &Context<Self>) {
+        for picture in pictures {
             let picture = self.pets.wanted(picture);
             let key = key(&picture);
             if self.pets.0.contains_key(&key) {

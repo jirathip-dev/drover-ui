@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Show the agent's pet at the left of each Queue and Lanes row on Web, desktop and Apple. An unknown agent gets the
+  default pet. A row with no agent yet shows none, and its title still lines up. The iPhone widgets and the Live
+  Activity show still pets with the icon of their stage, one amber number for what needs you and the age of the data.
+  They no longer show free disk. A widget opens the oldest question, or Fleet when there is none (#149).
 - On iPhone and iPad, swipe a row that needs you to **Answer** it, or a row that has a pull request to open its **PR**.
   Answer only opens the question; a swipe never sends anything. VoiceOver lists the same actions, and they are also in
   the row's long-press menu and on its detail. Changing tab or choosing an option gives a light vibration, an accepted
