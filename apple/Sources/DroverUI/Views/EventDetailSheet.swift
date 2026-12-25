@@ -219,16 +219,11 @@ internal struct EventDetailSheet: View {
                     .buttonStyle(.plain)
                 }
 
-                if let prInfo, let url = model.forgeLink(.pull, repo: event.repo, number: prInfo.number, url: prInfo.url) {
-                    Link(destination: url) {
-                        Label("Open PR", systemImage: "arrow.up.right.square")
-                            .mono(11, .semibold)
-                            .foregroundStyle(look.palette.link)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .panelCard(look, radius: 8)
-                    }
-                }
+                RowActionButtons(actions: model.actions(for: event, prUrl: prInfo?.url), model: model)
+                    .buttonStyle(.plain)
+                    .mono(11, .semibold)
+                    .foregroundStyle(look.palette.link)
+                    .frame(minHeight: 44)
             }
         }
     }

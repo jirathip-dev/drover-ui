@@ -96,6 +96,7 @@ public struct RootView: View {
                 .preferredColorScheme(model.preferences.followSystem ? nil : look.preferredColorScheme)
         }
         .environment(\.look, look)
+        .modifier(HapticFeedback(haptics: model.haptics))
         .task { await model.start() }
         .onOpenURL { model.open(url: $0) }
         .onChange(of: scenePhase) { _, phase in
@@ -107,10 +108,12 @@ public struct RootView: View {
         }
     }
 
+    private var tabSelection: Binding<BoardTab> { model.haptics.binding($model.selectedTab, plays: .tabChanged) }
+
     // MARK: - iPhone Compact Tab Layout
 
     private var compactLayout: some View {
-        TabView(selection: $model.selectedTab) {
+        TabView(selection: tabSelection) {
             tabNavigation(.fleet) { FleetView(model: model) }
                 .tabItem { Label(BoardTab.fleet.title, systemImage: BoardTab.fleet.icon) }
                 .tag(BoardTab.fleet)
@@ -165,7 +168,7 @@ public struct RootView: View {
                 Section("Board") {
                     ForEach(BoardTab.allCases) { tab in
                         Button {
-                            model.selectedTab = tab
+                            tabSelection.wrappedValue = tab
                         } label: {
                             HStack {
                                 Label(tab.title, systemImage: tab.icon)

@@ -34,7 +34,7 @@ private func laneRow(_ lane: FfiLaneInfo, _ machine: FfiBadge?) -> FfiLaneRow {
     return FfiLaneRow(
         phase: phase, signal: building, name: lane.name, title: "A long lane title that has to be cut on a phone",
         reference: "drover-ui#51", state: "running", tone: .ok, section: "working", moving: false, reason: nil,
-        details: [role] + [on].compactMap(\.self)
+        details: [role] + [on].compactMap(\.self), pr: lane.prNumber, prUrl: nil
     )
 }
 

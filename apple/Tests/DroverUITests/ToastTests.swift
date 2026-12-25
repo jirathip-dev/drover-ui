@@ -7,7 +7,7 @@ import SwiftUI
 import Testing
 
 /// Virtual time: a sleep returns only once `advance` passes its deadline.
-private final class ToastClock: @unchecked Sendable {
+final class ToastClock: @unchecked Sendable {
     private struct Sleeper {
         let due: Duration
         let resume: CheckedContinuation<Void, any Error>
@@ -18,6 +18,8 @@ private final class ToastClock: @unchecked Sendable {
     private var lastID = 0
     private var sleepers: [Int: Sleeper] = [:]
     private var started = 0
+
+    var time: Duration { lock.withLock { now } }
 
     /// Timers that have begun, including cancelled ones.
     var startedCount: Int { lock.withLock { started } }

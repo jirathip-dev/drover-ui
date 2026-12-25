@@ -169,11 +169,14 @@ public final class BoardModel {
     private enum Presence { case here, away, returning }
     private var presence = Presence.here
     private var pushedAway = false
+    /// Open asks up to the last loaded board, or `nil` before the first one from this server.
+    private var knownAskIDs: Set<String>?
     /// Whether the server, not the board, alerts for asks that are new right now.
     private var serverAlerts: Bool { presence != .here && (pushedAway || push.status.on) }
 
     public let push: PushCoordinator
     public let appIcon = AppIconSetting()
+    public let haptics = Haptics()
     public let share: FleetShare
     public let notifications: NotificationCoordinator
     private let credentials: any CredentialStore
@@ -835,6 +838,7 @@ public final class BoardModel {
             if next.connection == .live {
                 reconnectAttempt = 0
             }
+            feelNewAsks(next)
             await announce(next)
         case .connection(let conn):
             if conn == .live {
@@ -965,8 +969,19 @@ public final class BoardModel {
     private func showRefreshed(_ next: FfiBoardState) async {
         let applied = applyBoardState(next)
         let pushed = serverAlerts
+        if applied { feelNewAsks(next) }
         if presence == .returning { presence = .here }
         if applied { await announce(next, asksPushed: pushed) }
+    }
+
+    /// The only board update that is felt: a new question while the app is open. Paused repositories stay quiet.
+    private func feelNewAsks(_ next: FfiBoardState) {
+        guard !next.stale, next.snapshot.fetchedAt > 0 else { return }
+        let new = openAsks.filter { knownAskIDs?.contains($0.id) == false }
+        knownAskIDs = (knownAskIDs ?? []).union(openAsks.map(\.id))
+        if presence == .here, new.contains(where: { repoStatus(named: $0.repo)?.paused != true }) {
+            haptics.play(.needsYou)
+        }
     }
 
     private func announce(_ next: FfiBoardState, asksPushed: Bool? = nil) async {
@@ -1135,6 +1150,7 @@ public final class BoardModel {
         manualRefreshToken &+= 1
         cancelOlderEvents()
         notifications.reset()
+        knownAskIDs = nil
         isRefreshing = false
         busyIDs.removeAll()
         runningJobKeys.removeAll()
@@ -1195,6 +1211,7 @@ public final class BoardModel {
         manualRefreshToken &+= 1
         cancelOlderEvents()
         notifications.reset()
+        knownAskIDs = nil
         isRefreshing = false
         busyIDs.removeAll()
         runningJobKeys.removeAll()
@@ -1336,8 +1353,16 @@ public final class BoardModel {
         guard let captured = service, !trimmed.isEmpty else { return }
         let gen = generation
         await performBusy("ask:\(ask.id)", generation: gen) {
-            _ = try await captured.answerAsk(id: ask.id, choice: trimmed, actor: self.actorName)
+            do {
+                _ = try await captured.answerAsk(id: ask.id, choice: trimmed, actor: self.actorName)
+            } catch {
+                if self.isCurrentConnection(captured, generation: gen) {
+                    self.haptics.play(.failed(error.localizedDescription))
+                }
+                throw error
+            }
             guard self.isCurrentConnection(captured, generation: gen) else { return }
+            self.haptics.play(.answered)
             self.applyBoardState(captured.currentState())
             self.replyDrafts.removeValue(forKey: ask.id)
             self.showToast("Answered: \(trimmed)", tone: .good)

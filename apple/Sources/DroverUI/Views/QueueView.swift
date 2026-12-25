@@ -26,6 +26,7 @@ internal struct QueueView: View {
             .padding(.bottom, 28)
         }
         .scrollEdgeEffectStyle(.soft, for: .all)
+        .modifier(RowSwipePage())
         .background(Backdrop())
         .refreshable { await model.refresh() }
     }
@@ -172,6 +173,7 @@ internal struct QueueView: View {
                 Picker("Window", selection: Binding(
                     get: { model.preferences.doneWindow },
                     set: { value in
+                        model.haptics.play(.optionChosen)
                         showDone = true
                         Task { await model.setDoneWindow(value) }
                     }
@@ -199,6 +201,7 @@ struct MergedRowCard: View {
     var last = false
 
     var body: some View {
+        let actions = model.actions(for: item)
         Button { model.selectedQueueItem = item.entry } label: {
             HStack(alignment: .top, spacing: Metrics.inline) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -217,6 +220,8 @@ struct MergedRowCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(RowSwipe(actions: actions, model: model))
+        .contextMenu { RowActionButtons(actions: actions, model: model) }
     }
 }
 
@@ -316,6 +321,7 @@ struct QueueRowCard: View {
         let status = ui?.rowStatus
         let signal = status?.signal ?? stageSignal(stage: entry.stage)
         let title = entry.title ?? model.snapshot.issues.first { $0.repo == entry.repo && $0.number == entry.issue }?.title ?? ""
+        let actions = model.actions(for: entry)
         return Button { model.selectedQueueItem = entry } label: {
             HStack(alignment: .top, spacing: Metrics.inline) {
                 if let rank = model.selectedRepo == nil ? ui?.rank : ui?.repoRank {
@@ -342,7 +348,9 @@ struct QueueRowCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(RowSwipe(actions: actions, model: model))
         .contextMenu {
+            RowActionButtons(actions: actions, model: model)
             Button("Move to top", systemImage: "arrow.up.to.line") { Task { await model.moveToTop(entry) } }
             Button(entry.stage == .parked ? "Unpark" : "Park", systemImage: entry.stage == .parked ? "play" : "pause") {
                 Task { await model.togglePark(entry) }

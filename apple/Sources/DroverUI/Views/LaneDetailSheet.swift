@@ -99,6 +99,11 @@ struct LaneDetailSheet: View {
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(palette.mute).textSelection(.enabled)
             }.scrollIndicators(.hidden)
+            let actions = model.actions(for: info)
+            if !actions.isEmpty {
+                HStack(spacing: Metrics.sheet) { RowActionButtons(actions: actions, model: model) }
+                    .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+            }
             if current == nil {
                 Text(runReplaced(run: run, lanes: model.snapshot.lanes) ? "Replaced by a newer run."
                      : "This lane is no longer in the current snapshot.").font(.footnote)

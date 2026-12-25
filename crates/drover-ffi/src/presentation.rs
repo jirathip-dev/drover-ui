@@ -108,10 +108,15 @@ pub struct FfiLaneRow {
     pub moving: bool,
     pub reason: Option<String>,
     pub details: Vec<FfiLaneField>,
+    pub pr: Option<u64>,
+    pub pr_url: Option<String>,
 }
 
 fn lane(s: &BoardSnapshot, l: &LaneInfo) -> FfiLaneRow {
     let row = fleet::lane_row(s, l, true);
+    let target = l.repo.as_deref().zip(l.issue);
+    let queued = target.and_then(|(repo, issue)| board::pick_queue_entry(&s.queue, repo, issue));
+    let (pr, pr_url) = fleet::lane_pr(l, queued).unzip();
     FfiLaneRow {
         phase: row.phase.into(),
         signal: row.signal.into(),
@@ -124,6 +129,8 @@ fn lane(s: &BoardSnapshot, l: &LaneInfo) -> FfiLaneRow {
         moving: row.moving,
         reason: row.reason,
         details: row.details.into_iter().map(Into::into).collect(),
+        pr,
+        pr_url: pr_url.flatten().map(str::to_owned),
     }
 }
 fn queue_entry(s: &BoardSnapshot, q: &QueueEntry) -> FfiQueueRow {
@@ -345,6 +352,10 @@ mod tests {
         let worker = ui.lanes.first().ok_or("no lane")?;
         assert!(worker.details.iter().any(|v| v.icon == Some(FfiIcon::Pull)));
         assert!(worker.details.iter().any(|v| v.icon == Some(FfiIcon::Codex)));
+        assert_eq!(worker.pr, Some(14));
+        assert_eq!(worker.pr_url.as_deref(), Some("https://example.org/pulls/14"));
+        let other = ui.lanes.get(1).ok_or("no second lane")?;
+        assert_eq!((other.pr, other.pr_url.as_deref()), (Some(15), None));
         let blocks = activity_blocks(include_str!("../../../design/output.txt"), true);
         assert!(blocks.iter().any(|b| b.kind == "tool" && b.status == "failed"));
         assert!(blocks.iter().flat_map(|b| &b.lines).any(|l| l.kind == "add"));

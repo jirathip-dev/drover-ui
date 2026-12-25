@@ -57,6 +57,11 @@ token use. The captures need visual review for layout, clipping, text, and tap t
   Confirm that outside click, Escape and native swipe affect just the top layer. Protect edits and
   in-flight requests. Check that returning restores the previous filter and selection.
   Linking an existing PR requires confirmation and must not take an issue from an active lane.
+- On iPhone and iPad, swipe rows on Fleet, Queue, Lanes and Events. A row that needs you offers Answer, a row with a pull request
+  offers PR, and any other row does not move. A full swipe runs nothing, and Answer only opens the question. VoiceOver
+  lists the same actions. From iOS 27 the system draws the swipe; iOS 26 uses `SnapRow`. Web and Mac have no swipes.
+- Feel vibrations on a real iPhone, because the simulator has none: a tab change, an answer option, an accepted and a
+  refused answer, and a new question while the app is open. The same error twice within 10 seconds is felt once.
 - Check that a toast leaves by itself, that its dismiss button works on the board and inside a sheet, and that swiping
   up dismisses it on Apple.
 - Check event groups, search, paging, detail, raw payload, PR diff, failed and empty states.

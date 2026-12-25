@@ -275,5 +275,7 @@ private struct PullAction: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, Metrics.row)
         .overlay(alignment: .bottom) { if !last { RowRule() } }
+        .contentShape(Rectangle())
+        .modifier(RowSwipe(actions: model.actions(for: pr), model: model))
     }
 }

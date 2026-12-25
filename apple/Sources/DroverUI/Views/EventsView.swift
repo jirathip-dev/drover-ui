@@ -66,6 +66,7 @@ internal struct EventsView: View {
             .padding(.bottom, 28)
         }
         .scrollEdgeEffectStyle(.soft, for: .all)
+        .modifier(RowSwipePage())
         .background(Backdrop())
         .refreshable { await model.refresh() }
         .onChange(
@@ -126,6 +127,7 @@ internal struct EventsView: View {
         let selected = model.selectedEventKind == kind
         return Button(label) {
             model.selectedEventKind = selected ? nil : kind
+            model.haptics.play(.optionChosen)
         }
         .font(.system(size: 11, weight: selected ? .bold : .medium))
         .foregroundStyle(selected ? look.palette.background : look.palette.mute)
@@ -148,6 +150,7 @@ internal struct EventRowCard: View {
 
     internal var body: some View {
         let row = eventRow(event: event, issueTitle: model.issueTitle(event.repo, event.issue) ?? "")
+        let actions = model.actions(for: event)
         Button(action: onTap) {
             HStack(alignment: .top, spacing: Metrics.inline) {
                 VStack(alignment: .leading, spacing: 5) {
@@ -169,6 +172,9 @@ internal struct EventRowCard: View {
             .padding(.vertical, 10)
             .overlay(alignment: .bottom) { if !last { RowRule() } }
             .contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }
+        .buttonStyle(.plain)
+        .modifier(RowSwipe(actions: actions, model: model))
+        .contextMenu { RowActionButtons(actions: actions, model: model) }
     }
 }

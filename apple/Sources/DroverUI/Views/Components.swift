@@ -330,9 +330,15 @@ private struct Repositories: View {
 
     private func choice(_ filter: FfiRepoFilter) -> some View {
         let picked = model.repoFilter == filter
-        return Button { model.repoFilter = filter; dismiss() } label: {
+        return Button { pick(filter) } label: {
             Label(repoFilterLabel(filter: filter), systemImage: picked ? "checkmark" : "square.stack")
         }.accessibilityAddTraits(picked ? .isSelected : [])
+    }
+
+    private func pick(_ filter: FfiRepoFilter) {
+        if model.repoFilter != filter { model.haptics.play(.optionChosen) }
+        model.repoFilter = filter
+        dismiss()
     }
 
     @ViewBuilder private func section(_ title: String, _ repos: [FfiRepoStatus]) -> some View {
@@ -341,8 +347,7 @@ private struct Repositories: View {
                 ForEach(repos) { repo in
                     HStack {
                         Button {
-                            model.repoFilter = .one(repo.name)
-                            dismiss()
+                            pick(.one(repo.name))
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 FieldLine {

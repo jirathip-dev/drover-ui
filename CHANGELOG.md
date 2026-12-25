@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- On iPhone and iPad, swipe a row that needs you to **Answer** it, or a row that has a pull request to open its **PR**.
+  Answer only opens the question; a swipe never sends anything. VoiceOver lists the same actions, and they are also in
+  the row's long-press menu and on its detail. Changing tab or choosing an option gives a light vibration, an accepted
+  answer a success and a failed one an error. A new question is felt while the app is open, unless its repo is paused.
+  Vibrations are at least 0.6 seconds apart, and the same error stays silent for 10 seconds (#152).
 - Open on Fleet, a new first tab on Web, desktop and Apple. It shows one pet for each working lane, whose movement says
   if the lane is building, in review or waiting for you, then "All good" or "Needs a look" with a row for each thing.
   Pets keep still with Reduce Motion, in the background and on old data, which is never called good. The list and the

@@ -148,7 +148,7 @@ export function checkAdapters(read = source) {
   const amber = {
     [desktop]: {"ui/fleet.rs":3, "ui/queue.rs":1, "ui/shell.rs":4, "ui/sheets/issue.rs":1, "ui/style.rs":2, "model/menubar.rs":1},
     [web]: {"web/asks.rs":2, "web/fleet_page.rs":2, "web/mod.rs":3, "web/queue.rs":1},
-    [apple]: {"AskViews.swift":2, "Components.swift":1, "FleetView.swift":5, "IssueDetailSheet.swift":1, "Presentation.swift":2, "RootView.swift":2},
+    [apple]: {"AskViews.swift":2, "Components.swift":1, "FleetView.swift":5, "IssueDetailSheet.swift":1, "Presentation.swift":2, "RootView.swift":2, "RowActions.swift":3},
   };
   for (const [dir, allowed] of Object.entries(amber)) {
     const used={};

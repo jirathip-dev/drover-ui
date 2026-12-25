@@ -223,6 +223,8 @@ public struct ParsedEventData: Sendable, Equatable {
     public var prNumber: UInt64?
     public var answer: String?
     public var question: String?
+    /// The question an event is about.
+    public var askID: String?
     public var gates: [GateResult] = []
     public var facts: [Fact] = []
     public var prettyJson: String
@@ -254,6 +256,7 @@ public struct ParsedEventData: Sendable, Equatable {
         parsed.branch = firstString(obj, keys: ["branch", "head_branch"])
         parsed.answer = firstString(obj, keys: ["answer", "choice"])
         parsed.question = firstString(obj, keys: ["question"])
+        parsed.askID = firstString(obj, keys: ["id", "ask"])
         parsed.prNumber = firstUInt64(obj, keys: ["pr", "pr_number", "pull_request"])
         parsed.gates = extractGates(obj)
 

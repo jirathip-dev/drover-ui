@@ -45,9 +45,9 @@ extension View {
         background { SoftShape(look: look, radius: CGFloat(radius)) }
     }
 
-    /// The card around a list of rows.
+    /// The card around a list of rows. A row that is swiped aside stays inside it.
     internal func softCard(_ look: Look) -> some View {
-        padding(.horizontal, 14).lifted(look, radius: look.soft.cardRadius)
+        padding(.horizontal, 14).clipped().lifted(look, radius: look.soft.cardRadius)
     }
 
     /// The slightly sunk search field.

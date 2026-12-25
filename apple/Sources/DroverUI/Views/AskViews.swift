@@ -118,6 +118,7 @@ internal struct AskCardView: View {
                         let primary = idx == 0
                         let shape = RoundedRectangle(cornerRadius: look.radius(10))
                         Button {
+                            model.haptics.play(.optionChosen)
                             Task { await model.answerAsk(ask, choice: option.answer) }
                         } label: {
                             Text(option.label)
@@ -186,6 +187,7 @@ internal struct AskCardView: View {
             choice = try askTextAnswer(ask: ask, draft: draft.wrappedValue)
         } catch {
             model.showToast(error.localizedDescription, tone: .bad)
+            model.haptics.play(.failed(error.localizedDescription))
             return
         }
         guard let choice else { return }

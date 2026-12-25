@@ -26,6 +26,7 @@ struct LanesView: View {
             .padding(.bottom, 28)
         }
         .scrollEdgeEffectStyle(.soft, for: .all)
+        .modifier(RowSwipePage())
         .background(Backdrop())
         .refreshable { await model.refresh() }
     }
@@ -67,6 +68,7 @@ struct LaneRowCard: View {
     @State private var confirmKill = false
 
     var body: some View {
+        let actions = model.actions(for: lane)
         Button { model.selectedLane = lane } label: {
             LaneHeading(lane: lane, model: model)
                 .padding(.vertical, Metrics.row)
@@ -74,7 +76,9 @@ struct LaneRowCard: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(RowSwipe(actions: actions, model: model))
         .contextMenu {
+            RowActionButtons(actions: actions, model: model)
             Button("View Activity", systemImage: "terminal") { model.selectedLane = lane }
             if lane.isLive {
                 Group {

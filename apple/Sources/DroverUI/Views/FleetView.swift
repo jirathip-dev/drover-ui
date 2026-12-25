@@ -28,7 +28,12 @@ struct FleetView: View {
                                              now: model.isDemoMode ? model.referenceNow : Int64(tick.date.timeIntervalSince1970)))
                     if !screen.items.isEmpty {
                         VStack(spacing: 0) {
-                            ForEach(screen.items, id: \.id) { need($0, last: $0.id == screen.items.last?.id, moving: moving) }
+                            ForEach(screen.items, id: \.id) { row in
+                                let actions = model.actions(for: row)
+                                need(row, last: row.id == screen.items.last?.id, moving: moving)
+                                    .modifier(RowSwipe(actions: actions, model: model))
+                                    .contextMenu { RowActionButtons(actions: actions, model: model) }
+                            }
                         }
                         .softCard(look)
                     }
@@ -40,6 +45,7 @@ struct FleetView: View {
             .padding(.horizontal, Metrics.sheet)
         }
         .scrollEdgeEffectStyle(.soft, for: .all)
+        .modifier(RowSwipePage())
         .background(Backdrop())
         .refreshable { await model.refresh() }
         .task(id: PetNeeds(pictures: pictures, round: model.petRound)) { await model.loadPets(pictures) }
@@ -92,7 +98,9 @@ struct FleetView: View {
     }
 
     private func rest(_ more: UInt64) -> some View {
-        Button { model.selectedTab = .lanes } label: {
+        Button {
+            model.haptics.binding($model.selectedTab, plays: .tabChanged).wrappedValue = .lanes
+        } label: {
             Text("+\(more)").font(.body.monospacedDigit()).foregroundStyle(look.palette.mute)
                 .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
         }
