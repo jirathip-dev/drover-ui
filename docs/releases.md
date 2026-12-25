@@ -106,6 +106,7 @@ restoration failures if launch or initialization fails), and safely recovers int
 and `upload` (`boolean`, default `false`). The signing job runs inside the protected `testflight` environment, builds
 the `drover-ffi` XCFramework (`scripts/build-apple-ffi.sh --release --platforms ios`), and archives/exports
 `apple/App/Drover.xcodeproj` via `scripts/testflight.sh` using `ASC_KEY_ID`, `ASC_ISSUER_ID`, and `ASC_KEY_P8`.
+It runs on GitHub's `xcode-27` image with the newest released Xcode there, because the app uses iOS 27 APIs.
 
 The app and its `.widgets` extension sign separately. `scripts/testflight.sh` registers both App IDs and enables
 App Groups on each, plus Push Notifications on the app. The App Store Connect API cannot create the group itself, so

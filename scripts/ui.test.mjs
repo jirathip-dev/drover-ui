@@ -216,7 +216,7 @@ test("adapters reject appearance and behavioral drift",()=>{
 });
 
 import {spawnSync} from 'node:child_process';
-import {mkdtempSync,mkdirSync,rmSync,writeFileSync as write} from 'node:fs';
+import {mkdtempSync,mkdirSync,realpathSync,rmSync,symlinkSync,writeFileSync as write} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
@@ -333,6 +333,23 @@ test('the web archive is complete and the same bytes for one commit',{skip:gnuTa
     return read(join(out,'SHA256SUMS.web'),'utf8');
   };
   assert.equal(pack('first'),pack('second'));
+});
+test('TestFlight builds with the newest released Xcode 27, never a prerelease behind a plain link',t=>{
+  const workflow=read('.github/workflows/testflight.yml','utf8');
+  assert.match(workflow,/^    runs-on: xcode-27$/m);
+  const step=workflow.match(/- name: Select Xcode\n        run: \|\n([\s\S]*?)\n      - name:/)[1].replace(/^ {10}/gm,'');
+  const root=realpathSync(scratch(t));
+  const pick=apps=>{
+    const dir=mkdtempSync(join(root,'apps-')),env=join(dir,'env');
+    for(const [name,target] of apps) target?symlinkSync(target,join(dir,name)):mkdirSync(join(dir,name,'Contents/Developer'),{recursive:true});
+    const run=spawnSync('bash',['-e','-c','xcodebuild(){ :; }\n'+step.replaceAll('/Applications',dir)],
+      {encoding:'utf8',env:{...process.env,GITHUB_ENV:env}});
+    return run.status===0?read(env,'utf8').trim().replace('DEVELOPER_DIR='+dir+'/',''):run.stdout;
+  };
+  const prerelease=[['Xcode_27.3_Release_Candidate.app'],['Xcode_27.3.app','Xcode_27.3_Release_Candidate.app']];
+  assert.equal(pick([['Xcode_27.app'],['Xcode_27.1.app'],['Xcode.app','Xcode_27.1.app'],['Xcode_27.2.app'],...prerelease]),
+    'Xcode_27.2.app/Contents/Developer');
+  assert.match(pick(prerelease),/only prerelease Xcodes installed/);
 });
 test('a failed TestFlight run names a signing cause only when Apple reported one',()=>{
   const source=read('scripts/testflight.sh','utf8').match(/^explain\(\) \{\n[\s\S]*?^\}$/m)[0];
