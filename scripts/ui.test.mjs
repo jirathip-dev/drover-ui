@@ -216,7 +216,7 @@ test("adapters reject appearance and behavioral drift",()=>{
 });
 
 import {spawnSync} from 'node:child_process';
-import {mkdtempSync,mkdirSync,realpathSync,rmSync,symlinkSync,writeFileSync as write} from 'node:fs';
+import {existsSync,mkdtempSync,mkdirSync,realpathSync,rmSync,symlinkSync,writeFileSync as write} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
@@ -371,7 +371,103 @@ test('a failed TestFlight run names a signing cause only when Apple reported one
     'Provisioning profile "Drover" doesn\'t include the aps-environment entitlement.',
     '"Drover" requires a provisioning profile with the App Groups and Push Notifications features.',
   ]) assert.match(explain(signed+'\nDrover.xcodeproj: error: '+cause),/Create the App Group group\.com\.example\.app/);
+  const limit=explain([signed,
+    'Drover.xcodeproj: error: Choose a certificate to revoke. Your account has reached the maximum number of certificates. To create a new one, you must choose a certificate to revoke.',
+    "Drover.xcodeproj: error: No profiles for 'com.example.app' were found"].join('\n'));
+  assert.match(limit,/Revoke old development certificates marked "Created via API" at https:\/\/developer\.apple\.com/);
+  assert.doesNotMatch(limit,/App Group/);
   const key=explain(signed+'\nerror: exportArchive: Cloud signing permission error');
   assert.match(key,/Admin role/);
   assert.doesNotMatch(key,/App Group/);
+});
+const testflight=t=>{
+  const root=scratch(t),bin=join(root,'bin');
+  mkdirSync(bin);
+  mkdirSync(join(root,'apple/App/Drover.xcodeproj'),{recursive:true});
+  write(join(root,'apple/App/Drover.xcodeproj/project.pbxproj'),'PRODUCT_BUNDLE_IDENTIFIER = com.example.app;\nMARKETING_VERSION = 1.0;\n');
+  const pem=(name,serial)=>{
+    const made=run('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-keyout',join(root,'key.pem'),'-subj','/CN='+name,'-set_serial','0x'+serial,'-days','2']);
+    assert.equal(made.status,0,made.stderr);
+    return made.stdout;
+  };
+  const cert=(id,certificateType,serialNumber)=>({id,type:'certificates',attributes:{certificateType,serialNumber}});
+  const before=[cert('OLD','DEVELOPMENT','DEF34'),cert('DIST','DISTRIBUTION','FED56')];
+  const after=[...before,cert('MADE','DEVELOPMENT','abc12'),cert('NEWDIST','DISTRIBUTION','CDE78'),cert('OTHER','DEVELOPMENT','BCD90')];
+  write(join(root,'before.json'),JSON.stringify({data:before}));
+  write(join(root,'after.json'),JSON.stringify({data:after}));
+  write(join(root,'made.pem'),pem('Apple Development: Created via API (A1)','0ABC12')+pem('Apple Development: Created via API (B2)','0DEF34')+
+    pem('Apple Distribution: Example (C3)','0FED56')+pem('Apple Distribution: Example (D4)','0CDE78'));
+  write(join(root,'reply.json'),JSON.stringify({data:[
+    {id:'app',attributes:{identifier:'com.example.app',bundleId:'com.example.app',seedId:'TEAM',version:'7',capabilityType:'APP_GROUPS'}},
+    {id:'widgets',attributes:{identifier:'com.example.app.widgets',capabilityType:'PUSH_NOTIFICATIONS'}}]}));
+  const fake=(name,body)=>write(join(bin,name),'#!/usr/bin/env bash\nset -euo pipefail\n'+body,{mode:0o755});
+  fake('swift','echo made >> "$FAKE/tokens"\necho "token-$(grep -c made "$FAKE/tokens")"\n');
+  fake('security',`case "$1" in
+  create-keychain) : > "\${!#}" ;;
+  delete-keychain) rm "$2" ;;
+  find-certificate) [ -f "\${!#}" ]; [ ! -f "$FAKE/archived" ] || cat "$FAKE/made.pem" ;;
+  default-keychain | list-keychains) echo '"/login.keychain-db"' ;;
+esac
+`);
+  fake('xcodebuild',`step=export
+[ "$1" != archive ] || { step=archive; touch "$FAKE/archived"; }
+if [ "$step" = "\${FAIL_STEP:-}" ]; then echo "error: $step went wrong"; exit 65; fi
+`);
+  fake('curl',`url="" method=GET out=/dev/stdout token=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    https://*) url=$1 ;;
+    -X) method=$2; shift ;;
+    -o) out=$2; shift ;;
+    -H) case "$2" in *Bearer*) token=\${2##* } ;; esac; shift ;;
+  esac
+  shift
+done
+reply="$FAKE/reply.json"
+case "$url" in
+  */certificates*)
+    echo "$method $token \${url##*/v1/}" >> "$FAKE/calls"
+    if [ "$method $token" = "\${FAIL_CALL:-}" ]; then echo 'curl: (22) error: 500' >&2; exit 22; fi
+    if [ "$method" = DELETE ]; then exit 0; fi
+    reply="$FAKE/before.json"
+    [ ! -f "$FAKE/archived" ] || reply="$FAKE/after.json" ;;
+esac
+cat "$reply" > "$out"
+`);
+  return (env={})=>{
+    for(const name of ['tokens','calls','archived']) rmSync(join(root,name),{force:true});
+    const out=run('bash',[realpathSync('scripts/testflight.sh')],{cwd:root,env:{...process.env,BUILD_NUMBER:'',APPLE_TEAM_ID:'',
+      PATH:bin+':'+process.env.PATH,FAKE:root,GITHUB_ACTIONS:'true',ASC_KEY_ID:'k',ASC_ISSUER_ID:'i',ASC_KEY_P8:'-----BEGIN',TESTFLIGHT_UPLOAD:'true',...env}});
+    const calls=existsSync(join(root,'calls'))?read(join(root,'calls'),'utf8').trim().split('\n'):[];
+    return {...out,calls,deleted:calls.filter(call=>call.startsWith('DELETE'))};
+  };
+};
+const testflightTools=['openssl','jq'].every(tool=>!run(tool,['--version']).error);
+const testflightTest=(name,body)=>test(name,{skip:testflightTools?false:'needs openssl and jq'},body);
+testflightTest('a TestFlight run revokes only the development certificate it made, also after a failure',t=>{
+  const go=testflight(t);
+  for(const [env,status] of [[{},0],[{FAIL_STEP:'archive'},65],[{FAIL_STEP:'export'},65]]){
+    const out=go(env);
+    assert.equal(out.status,status,out.stderr);
+    assert.deepEqual(out.deleted,['DELETE token-2 certificates/MADE']);
+    assert.match(out.stdout,/revoked development certificate MADE/);
+    assert.doesNotMatch(out.stderr,/warning:/);
+  }
+  const local=go({GITHUB_ACTIONS:''});
+  assert.equal(local.status,0,local.stderr);
+  assert.deepEqual(local.calls,[]);
+});
+testflightTest('a failed certificate list or revoke warns and keeps the exit code of the TestFlight run',t=>{
+  const go=testflight(t);
+  for(const [call,deletes,warning] of [
+    ['GET token-1',0,/could not be read before the archive, so this run revokes none/],
+    ['GET token-2',0,/Could not look up the development certificate/],
+    ['DELETE token-2',1,/Could not revoke development certificate MADE/],
+  ]) for(const [step,status] of [['',0],['archive',65]]){
+    const out=go({FAIL_CALL:call,FAIL_STEP:step});
+    assert.equal(out.status,status,out.stderr);
+    assert.equal(out.deleted.length,deletes);
+    assert.match(out.stderr,warning);
+    if(!step) assert.match(out.stdout,/uploaded to TestFlight/);
+  }
 });
