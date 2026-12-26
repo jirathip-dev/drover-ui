@@ -77,8 +77,7 @@ private struct SoftShape: View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let palette = look.palette
         let lift = LinearGradient(colors: [palette.raised, palette.raisedEnd], startPoint: .top, endPoint: .bottom)
-        let fill = look.soft.raised.filter(\.inset).reduce(AnyShapeStyle(lift)) { AnyShapeStyle($0.shadow($1.inner)) }
-        ZStack {
+        ZStack(alignment: .top) {
             ForEach(Array(look.soft.raised.filter { !$0.inset }.enumerated()), id: \.offset) { _, layer in
                 let base = shape.inset(by: CGFloat(-layer.spread))
                 if layer.blur == 0 {
@@ -88,8 +87,23 @@ private struct SoftShape: View {
                         .shadow(color: layer.color, radius: CGFloat(layer.blur) / 2, y: CGFloat(layer.y))
                 }
             }
-            shape.fill(fill)
+            shape.fill(lift)
+            ForEach(Array(look.soft.raised.filter(\.inset).enumerated()), id: \.offset) { _, layer in
+                TopEdge(radius: radius, depth: CGFloat(layer.y)).fill(layer.color).frame(maxHeight: radius * 4)
+            }
         }
+    }
+}
+
+/// The lit line inside the top of a card. An inner shadow on the fill needs one bitmap as tall as the card, and past
+/// 8192 pixels, about 40 rows, the system keeps the old one or draws none.
+private struct TopEdge: Shape {
+    let radius: CGFloat
+    let depth: CGFloat
+
+    nonisolated func path(in rect: CGRect) -> Path {
+        let edge = Path(roundedRect: rect, cornerRadius: radius, style: .continuous)
+        return edge.subtracting(edge.offsetBy(dx: 0, dy: depth))
     }
 }
 

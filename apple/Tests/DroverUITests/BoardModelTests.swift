@@ -3474,6 +3474,58 @@ private final class PagedLog: @unchecked Sendable {
     #expect(log.seen.allSatisfy { $0.kinds == ["merged"] })
 }
 
+/// Every layer under `layer` that is taller than one screen.
+@MainActor private func tallLayers(_ layer: CALayer?) -> [CALayer] {
+    guard let layer else { return [] }
+    return (layer.frame.height > 700 ? [layer] : []) + (layer.sublayers ?? []).flatMap(tallLayers)
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [SchemeID.cleanDark, .cleanLight])
+@MainActor func theEventsCardGrowsWithItsRows(scheme: SchemeID) async throws {
+    let log = PagedLog(total: 5_000, mergedEvery: 100)
+    let (model, service) = await log.board(live: 8)
+    defer { model.stop() }
+    let older = PaginationGate()
+    service.setEventsHandler { repo, limit, beforeSeq, kinds in
+        await older.enterAndWait()
+        return try log.page(EventQuery(repo: repo, limit: limit, beforeSeq: beforeSeq, kinds: kinds))
+    }
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 390, height: 700), styleMask: .borderless, backing: .buffered, defer: false
+    )
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    let host = NSHostingView(
+        rootView: EventsView(model: model).environment(\.look, Look(scheme: scheme)).frame(width: 390, height: 700)
+    )
+    window.contentView = host
+    func draw() {
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+    }
+    draw()
+    await older.waitUntilEntered()
+    #expect(model.filteredEvents.count == 8)
+    #expect(!tallLayers(host.layer).contains { $0 is CAGradientLayer })
+
+    older.release()
+    await until { model.filteredEvents.count >= 58 && !model.isLoadingOlderEvents }
+    var tall: [CALayer] = []
+    for _ in 0..<100 where !tall.contains(where: { $0 is CAGradientLayer }) {
+        draw()
+        tall = tallLayers(host.layer)
+        await Task.yield()
+    }
+    // iOS draws no bitmap past 8192 pixels, so a card this tall has to be made of gradients, shapes and plain layers.
+    let card = try #require(tall.compactMap { $0 as? CAGradientLayer }.first)
+    #expect(card.frame.height * 3 > 8_192)
+    let bitmaps = tall.filter { layer in
+        !(layer is CAGradientLayer || layer is CAShapeLayer || layer.delegate is NSView)
+            && (layer.contents != nil || type(of: layer) != CALayer.self)
+    }
+    #expect(bitmaps.isEmpty)
+}
+
 @Test @MainActor func allHasNoMissingEventsAfterLoadingMerges() async {
     let log = PagedLog(total: 5_000, mergedEvery: 100)
     let (model, _) = await log.board()
