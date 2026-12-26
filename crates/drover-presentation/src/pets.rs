@@ -1,4 +1,4 @@
-use drover_protocol::{BoardSnapshot, LaneInfo, Pet};
+use drover_protocol::{BoardSnapshot, LaneInfo, Pet, PetList};
 
 use super::filled;
 
@@ -8,6 +8,10 @@ pub const COLUMNS: u32 = 8;
 
 /// Pets that ship with every app, for a server without pets and for a picture that cannot be read.
 pub const BUILT_IN: [&str; 4] = ["horse", "sheepdog", "drop", "bunny"];
+
+/// The name Drover's own pet is kept under, beside those of the agents.
+pub const DROVER: &str = "drover";
+const DROVER_PET: &str = "sheepdog";
 
 /// Height of a pet at the left of a list row.
 pub const ROW_PET: f32 = 30.0;
@@ -71,6 +75,13 @@ pub struct Pose {
     pub row: u32,
     pub hop: f32,
 }
+
+/// A resting pet with its eyes closed.
+pub const NAP: Pose = Pose {
+    column: 4,
+    row: 0,
+    hop: 0.0,
+};
 
 /// A pet waiting for the owner jumps once in a while. A still pet keeps its first frame.
 #[must_use]
@@ -138,23 +149,34 @@ pub fn agent_key(agent: &str) -> String {
     lower.strip_suffix("-acp").unwrap_or(&lower).to_owned()
 }
 
+fn own(id: &str) -> Picture {
+    Picture {
+        id: stand_in(id).to_owned(),
+        sheet: None,
+    }
+}
+
+fn kept(list: &PetList, id: &str) -> Option<Picture> {
+    let mut pets = list.pets.iter().filter(|pet| pet.id == id).map(served);
+    pets.find(|picture| picture.sheet.is_some())
+}
+
+/// Drover's own pet: the chosen one while the server has it, else the sheepdog of this app.
+#[must_use]
+pub fn drover(s: &BoardSnapshot) -> Picture {
+    let chosen = s.pets.as_ref().and_then(|list| kept(list, list.agents.get(DROVER)?));
+    chosen.unwrap_or_else(|| own(DROVER_PET))
+}
+
 /// The pet of an agent. The server's own choice wins; an older server gets the pets of this app.
 #[must_use]
 pub fn picture(s: &BoardSnapshot, agent: Option<&str>) -> Picture {
     let agent = agent.map_or_default(agent_key);
-    let own = |id: &str| Picture {
-        id: stand_in(id).to_owned(),
-        sheet: None,
-    };
     let Some(list) = &s.pets else {
         return own(if agent == "antigravity" { "drop" } else { "horse" });
     };
     let chosen = list.agents.get(&agent).unwrap_or(&list.default);
-    let kept = |id: &String| {
-        let mut pets = list.pets.iter().filter(|pet| pet.id == *id).map(served);
-        pets.find(|picture| picture.sheet.is_some())
-    };
-    let shown = kept(chosen).or_else(|| kept(&list.default));
+    let shown = kept(list, chosen).or_else(|| kept(list, &list.default));
     shown.unwrap_or_else(|| own(chosen))
 }
 
@@ -174,6 +196,8 @@ pub struct Stance {
     pub foot: f32,
     /// Nearly black, so it needs a light edge on a dark page.
     pub dark: bool,
+    /// Whether the picture has the frame of [`NAP`].
+    pub naps: bool,
 }
 
 impl Default for Stance {
@@ -182,6 +206,7 @@ impl Default for Stance {
             fit: 1.0,
             foot: 0.0,
             dark: false,
+            naps: false,
         }
     }
 }
@@ -199,9 +224,10 @@ impl Stance {
     pub const COLUMN: u32 = 0;
     pub const ROW: u32 = 7;
 
-    /// Measures one cell given as rows of four-byte pixels, red first or, with `blue_first`, blue first.
+    /// Measures `cell` and looks for a drawing in `nap`, the cell of [`NAP`], both as RGBA or `blue_first` BGRA rows.
     #[must_use]
-    pub fn read(cell: &[u8], blue_first: bool) -> Self {
+    pub fn read(cell: &[u8], nap: &[u8], blue_first: bool) -> Self {
+        let naps = nap.as_chunks::<4>().0.iter().any(|[.., alpha]| *alpha > SOLID);
         let mut seen: Option<[u16; 4]> = None;
         let (mut light, mut count) = (0.0_f64, 0.0_f64);
         for (y, line) in (0_u16..).zip(cell.as_chunks::<{ 192 * 4 }>().0) {
@@ -218,7 +244,10 @@ impl Stance {
             }
         }
         let Some([left, right, top, bottom]) = seen else {
-            return Self::default();
+            return Self {
+                naps,
+                ..Self::default()
+            };
         };
         let tall = (f32::from(bottom - top) / 208.0).max(0.2);
         let wide = (f32::from(right - left) / 192.0).max(0.2);
@@ -226,7 +255,17 @@ impl Stance {
             fit: 1.9_f32.min(0.98 / tall).min(1.06 / wide),
             foot: 1.0 - f32::from(bottom) / 208.0,
             dark: light / count < DARK_LUMINANCE,
+            naps,
         }
+    }
+
+    /// The pose this picture can show. Without closed eyes it rests on its first frame.
+    #[must_use]
+    pub fn shown(self, pose: Pose) -> Pose {
+        if pose == NAP && !self.naps {
+            return Pose { column: 0, ..pose };
+        }
+        pose
     }
 
     #[must_use]

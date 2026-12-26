@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use drover_presentation::pets::{self, CELL_HEIGHT, CELL_WIDTH, COLUMNS, Picture, Pose, Stance};
+use drover_presentation::pets::{self, CELL_HEIGHT, CELL_WIDTH, COLUMNS, NAP, Picture, Pose, Stance};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Context, Corners, Image, ImageFormat, PathPromptOptions, Pixels, RenderImage, Window,
-    canvas, point, px, size,
+    AnyElement, App, Bounds, Context, Corners, Div, Image, ImageFormat, PathPromptOptions, Pixels, RenderImage, Window,
+    canvas, div, point, px, size,
 };
 
 use super::DroverApp;
@@ -16,6 +16,8 @@ use crate::model::pets::{LOCAL, ReadPet};
 
 const EDGE: f32 = 1.2;
 const EDGE_ALPHA: u8 = 5;
+const PALE_GRAY: f32 = 0.38;
+const PALE_COLOR: f32 = 0.275;
 const STILL_KEY: &str = "still:";
 const STILL: Pose = Pose {
     column: 0,
@@ -90,7 +92,8 @@ fn decode(bytes: Vec<u8>, still: bool, renderer: &gpui::SvgRenderer) -> Option<S
     let image = Image::from_bytes(format, bytes).to_image_data(renderer.clone()).ok()?;
     let area = image.size(0);
     pets::sheet_rows(area.width.into(), area.height.into())?;
-    let stance = Stance::read(&cell(&image, Stance::COLUMN, Stance::ROW)?, true);
+    let standing = cell(&image, Stance::COLUMN, Stance::ROW)?;
+    let stance = Stance::read(&standing, &cell(&image, NAP.column, NAP.row)?, true);
     let ready = |image: Option<Image>| image?.to_image_data(renderer.clone()).ok();
     let image = if still {
         let one = cell(&image, STILL.column, STILL.row)?;
@@ -261,7 +264,7 @@ impl DroverApp {
     }
 }
 
-fn paint(sheet: &Sheet, edge: bool, pose: Pose, bounds: Bounds<Pixels>, window: &mut Window) {
+fn paint(sheet: &Sheet, (edge, gray): (bool, bool), pose: Pose, bounds: Bounds<Pixels>, window: &mut Window) {
     let whole = |bounds: Bounds<Pixels>| {
         let (columns, rows) = (
             points(u32::from(sheet.image.size(0).width) / CELL_WIDTH),
@@ -289,13 +292,18 @@ fn paint(sheet: &Sheet, edge: bool, pose: Pose, bounds: Bounds<Pixels>, window: 
             drop(window.paint_image(around, whole(around), Corners::default(), light.clone(), 0, false));
         }
     }
-    drop(window.paint_image(bounds, whole(bounds), Corners::default(), sheet.image.clone(), 0, false));
+    drop(window.paint_image(bounds, whole(bounds), Corners::default(), sheet.image.clone(), 0, gray));
 }
 
 impl Sheet {
-    fn stand(self, edge: bool, pose: Pose, height: f32, (middle, ground): (f32, f32)) -> AnyElement {
+    fn stand(self, edge: bool, pose: Pose, height: f32, at: (f32, f32)) -> AnyElement {
+        self.tinted((edge, false), pose, height, at)
+    }
+
+    fn tinted(self, ink: (bool, bool), pose: Pose, height: f32, (middle, ground): (f32, f32)) -> AnyElement {
+        let pose = self.stance.shown(pose);
         let place = self.stance.place(height);
-        let draw = move |bounds, (), window: &mut Window, _: &mut App| paint(&self, edge, pose, bounds, window);
+        let draw = move |bounds, (), window: &mut Window, _: &mut App| paint(&self, ink, pose, bounds, window);
         let portrait = canvas(|_, _, _| (), draw)
             .absolute()
             .left(px(middle - place.width / 2.))
@@ -323,6 +331,22 @@ impl Gallery {
 impl Ui<'_> {
     pub(super) fn portrait(self, picture: &Picture, pose: Pose, height: f32, at: (f32, f32)) -> Option<AnyElement> {
         self.app.pets.portrait(picture, self.p.dark, pose, height, at)
+    }
+
+    pub(super) fn pale_portrait(
+        self,
+        picture: &Picture,
+        pose: Pose,
+        height: f32,
+        at: (f32, f32),
+    ) -> Option<AnyElement> {
+        let sheet = self.app.pets.sheet(picture, false)?;
+        let layer = |ink: (bool, bool), share: f32| -> Div {
+            let art = sheet.clone().tinted(ink, pose, height, at);
+            div().absolute().inset_0().opacity(share).child(art)
+        };
+        let layers = [layer((self.p.dark, true), PALE_GRAY), layer((false, false), PALE_COLOR)];
+        Some(div().absolute().inset_0().children(layers).into_any_element())
     }
 
     pub(super) fn still_portrait(self, picture: &Picture, height: f32, at: (f32, f32)) -> Option<AnyElement> {

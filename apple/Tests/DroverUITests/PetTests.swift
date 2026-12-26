@@ -77,7 +77,7 @@ struct PetTests {
         let (model, _) = board()
         for (index, name) in ["Claude", "Antigravity", "Somebody new", nil].enumerated() {
             let (entry, lane) = (model.snapshot.queue[index], model.snapshot.lanes[index])
-            #expect(model.pet(for: entry)?.agent == name)
+            #expect(model.pet(for: entry)?.agent == name ?? "Drover, waiting")
             #expect(model.pet(for: lane)?.agent == name)
             for labels in [spoken(QueueRowCard(entry: entry, model: model)).labels, spoken(LaneRowCard(lane: lane, model: model)).labels] {
                 let text = labels.joined(separator: "\n")
@@ -93,7 +93,7 @@ struct PetTests {
         let (model, service) = board(rows: 200)
         let fox = FfiPicture(id: "fox", sheet: "/api/v1/pets/fox/sheet?v=1"), lost = FfiPicture(id: "lost", sheet: "/api/v1/pets/lost/sheet?v=1")
         service.petSheets = [try #require(fox.sheet): builtInPet(id: "bunny")]
-        #expect(model.queuePictures == model.lanePictures && model.queuePictures.count == 2)
+        #expect(model.queuePictures.count == 3 && model.queuePictures.subtracting(model.lanePictures).map(\.id) == ["sheepdog"])
         await withTaskGroup(of: Void.self) { group in
             for _ in 0..<6 { group.addTask { await model.loadPets([fox, lost]) } }
         }
@@ -315,6 +315,77 @@ struct PetTests {
                 .background(scheme == .dark ? Color.black : Color(white: 0.92))
                 let name = "widgets-\(state)-\(scheme == .dark ? "dark" : "light")-\(mode)"
                 #expect(try picture(of: faces, named: name).count > 3_000)
+            }
+        }
+    }
+
+    @Test(arguments: ["sheepdog", "bunny"]) func eachQueueRowWithoutAnAgentSaysItsStateOnce(pet: String) async throws {
+        let look = FfiPicture(id: pet, sheet: nil)
+        let rows: [(FfiIssueStage, String?, FfiMark?, word: String?, reason: String?, says: String)] = [
+            (.fix, nil, nil, nil, nil, "Fixing"),
+            (.checking, "Checking", .checking, "Checking", nil, "Checking, running"),
+            (.fix, "heavy build slot busy", .waiting, nil, "heavy build slot busy", "heavy build slot busy"),
+            (.parked, "Parked", .held, "Parked", "Blocked by #174", "Parked"),
+            (.waitingAsk, "Needs you", .needsYou, "Needs you", nil, "Needs you"),
+            (.queued, nil, nil, nil, "in-flight cap reached", "in-flight cap reached"),
+        ]
+        var state = FixtureData.initialState
+        state.snapshot.queue = rows.enumerated().map { index, row in
+            FfiQueueEntry(
+                repo: "cooee", issue: UInt64(180 + index), position: Int64(index), stage: row.0, round: 0, blockedBy: [], lane: nil,
+                prNumber: row.0 == .queued ? nil : UInt64(220 + index), prUrl: nil, issueUrl: nil,
+                title: "feat(connectors): connect, choose accounts", headSha: nil, failedHeads: [], lastVerdict: nil, waiting: nil,
+                updatedAt: FixtureData.now - 60, isSpike: false
+            )
+        }
+        let entries = zip(state.snapshot.queue, rows).map { entry, row in
+            let stage = stageSignal(stage: entry.stage)
+            let moving = row.2 == nil && entry.stage == .fix || row.2 == .checking
+            let machine = FfiBadge(caption: "Runs on", label: "Mini", icon: .host, spoken: "Runs on Mini, host machine")
+            let status = FfiQueueStatus(
+                signal: FfiSignal(icon: stage.icon, tone: stage.tone, label: stage.label + (moving ? ", running" : ""), word: row.word),
+                label: stage.label, phase: FfiPhase(icon: stage.icon, tone: stage.tone, rhythm: .steps, cycleMs: 1350), moving: moving,
+                reason: row.reason, reasonTone: .muted, started: nil, machine: row.2 == .checking ? machine : nil
+            )
+            let drover = row.2.map { mark in
+                let act: FfiAct = mark == .checking ? .reviewing : mark == .needsYou ? .waiting : .idle
+                return FfiRowPet(picture: look, agent: "Drover", act: act, moving: !markLook(mark: mark).dim, mark: mark)
+            }
+            let agent = FfiRowPet(
+                picture: FfiPicture(id: pet == "sheepdog" ? "horse" : pet, sheet: nil), agent: "Claude", act: .working, moving: true, mark: nil
+            )
+            return FfiQueueRow(
+                repo: entry.repo, issue: entry.issue, inProgress: entry.stage != .queued, rank: nil, repoRank: nil, pending: [], completed: [],
+                unknown: [], checksRunning: moving, status: status, checks: nil, waitReason: nil, prWait: false, tone: stage.tone,
+                steps: [], search: "", verdicts: [], rowStatus: status, pet: entry.stage == .queued ? nil : drover ?? agent
+            )
+        }
+        state.snapshot.presentation = FfiPresentation(
+            activeRepos: ["cooee"], summary: [0, 0, 0, 0], blocked: 0, lanes: [], entries: entries, graph: [], pulls: [], epics: [], slots: []
+        )
+        let model = BoardModel(
+            service: ControlledBoardService(state: state), credentials: MemoryCredentials(), preferencesStore: MemoryPreferences()
+        )
+        await model.loadPets(model.queuePictures)
+        for (entry, row) in zip(state.snapshot.queue, rows) {
+            let card = QueueRowCard(entry: entry, model: model)
+            let text = spoken(card).labels.joined(separator: "\n")
+            #expect(text.components(separatedBy: row.says).count == 2, "\(text)")
+            #expect(text.contains("Drover") == (row.2 != nil), "\(text)")
+        }
+        let heights = Set(state.snapshot.queue.prefix(5).map { spoken(QueueRowCard(entry: $0, model: model)).height })
+        #expect(try #require(heights.max()) - #require(heights.min()) < 8, "\(heights)")
+        for scheme in [SchemeID.cleanLight, .cleanDark] {
+            for size in [DynamicTypeSize.large, .xxxLarge] {
+                let dark = scheme == .cleanDark, look = Look(scheme: scheme, still: true)
+                let view = VStack(spacing: 0) {
+                    ForEach(state.snapshot.queue) { QueueRowCard(entry: $0, model: model, last: $0.stage == .queued) }
+                }
+                .softCard(look).padding(12).background(look.palette.background)
+                .environment(\.look, look).environment(\.horizontalSizeClass, .compact).environment(\.dynamicTypeSize, size)
+                .environment(\.colorScheme, dark ? .dark : .light).frame(width: 390)
+                let name = "marks-\(pet)-\(size == .large ? "phone" : "large")-\(dark ? "dark" : "light")"
+                #expect(try picture(of: view, named: name).count > 4_000)
             }
         }
     }

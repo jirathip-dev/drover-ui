@@ -156,7 +156,7 @@ const places=async()=>{
     assert(inside,'the machine must fit its row');return text[0]<=text[1]+1;
   };
   const host=badge(item('Serialize offline'),'Runs on Mini, host machine'),check=badge(item('Follow the selected lane'),cloud);
-  assert.equal(await host.innerText(),'Mini');assert(await visible(host));assert(await visible(check));
+  assert.equal(await host.innerText(),'Mini');assert(await visible(host));assert(await visible(check)||width<360);
   assert.notEqual(await host.locator('path').getAttribute('d'),await check.locator('path').getAttribute('d'));
   assert(await host.locator('.icon').isVisible());
   assert.equal(await main.locator('.compact-row .badge').count(),2,'idle work must not name a machine');
@@ -271,7 +271,8 @@ const actions=async()=>{
   await phases();await places();await sharing();await stateRows();
   const checking=item('Follow the selected lane');
   const running=stateIcon(checking,'Checking, running');
-  await wait(running);assert.doesNotMatch(await checking.innerText(),/Checking|Running/i,'a normal stage needs no word');
+  await wait(running);assert.equal((await checking.innerText()).match(/checking|running/gi)?.join(),'Checking','a running check says so once');
+  assert.doesNotMatch(await item('Serialize offline').innerText(),/Fixing/i,'a normal stage needs no word');
   const started={...state.board.events[0],seq:2001,kind:'checks-started',issue:5,
     ts:Math.floor(Date.now()/1000)-123,data:{head_sha:'abcdef01'}};
   state.board.events.unshift(started);
@@ -727,7 +728,7 @@ const petsView=async()=>{
     s.pets={pets:[...['horse','sheepdog','drop','bunny'].map(id=>listed(id,id[0].toUpperCase()+id.slice(1))),listed('aardvark','Aardvark')],agents:{antigravity:'drop',claude:'sheepdog',codex:'horse'},default:'horse'};
     s.sheets.aardvark=pet('sheepdog');
     await live();await wait(open.getByRole('heading',{name:'Pets'}));
-    await go('Pick an agent, then its pet');await title('Pets');await shows(/Claude\s*Sheepdog/,/Codex\s*Horse/,/Antigravity\s*Drop/);
+    await go('Pick an agent or Drover, then its pet');await title('Pets');await shows(/Claude\s*Sheepdog/,/Codex\s*Horse/,/Antigravity\s*Drop/,/Drover\s*Sheepdog/);
     assert.deepEqual((await tiles.allInnerTexts()).map(t=>t.trim().split(/\s+/).at(-1)),['Horse','Sheepdog','Drop','Bunny','Aardvark','pet']);
     assert.match(await open.innerText(),/Added pets are made by other people\./);
     await drawn('dialog');await shot('shelf');
@@ -738,6 +739,8 @@ const petsView=async()=>{
     await tiles.nth(3).click();await shows(/Claude\s*Sheepdog/,/Codex\s*Bunny/);assert.deepEqual(writes(),['PUT /pets/agents/codex']);
     assert.equal(await tiles.nth(3).getAttribute('aria-pressed'),'true');
     await view.waitForTimeout(100);assert.notEqual(await lane(),before,'the open Fleet screen must show the new pet');
+    await cards.nth(3).click();await tiles.nth(2).click();await shows(/Claude\s*Sheepdog/,/Codex\s*Bunny/,/Antigravity\s*Drop/,/Drover\s*Drop/);
+    assert.deepEqual(writes(),['PUT /pets/agents/codex','PUT /pets/agents/drover']);await cards.nth(1).click();
     s.pets.agents.claude='drop';await live();await shows(/Claude\s*Drop/);
 
     await tiles.last().click();await title('Add a pet');
@@ -827,7 +830,63 @@ const petRows=async()=>{
     assert.deepEqual(s.errors,[]);await view.close();
   }));
 };
+const markRows=async()=>{
+  await Promise.all(['light','dark'].map(async scheme=>{
+    const view=await browser.newPage({viewport:{width,height:mobile?844:900},isMobile:mobile,hasTouch:mobile,colorScheme:scheme,deviceScaleFactor:2});
+    view.setDefaultTimeout(8000);
+    const s=await mock(view),b=s.board,rows=view.locator('main .item'),lane=b.lanes[0],entry=b.queue[0];
+    const live=async()=>{const done=view.waitForResponse(r=>r.url().includes('/api/v1/jobs'));await view.evaluate(()=>window.mockStream.dispatchEvent(new Event('update')));await done;await view.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));};
+    const wants=[
+      ['fix','lane working (fix)','Codex','',false,/^PR #300$/],
+      ['checking','checks running','Drover','model',false,/^Checking\s+PR #301\s+Nimbus North$/],
+      ['fix','heavy build slot busy','Drover','muted',true,/^PR #302\s+heavy build slot busy$/],
+      ['review',null,'Drover, waiting','muted',true,/^PR #303$/],
+      ['checking','held behind #9','Drover','muted',true,/^PR #304\s+held behind #9$/],
+      ['waiting-ask',null,'Drover','need',false,/^Needs you\s+PR #305$/],
+      ['parked','parked','Drover','muted',true,/^Parked\s+PR #306$/],
+      ['queued','in-flight cap reached',null,'',false,/^PR #307\s+in-flight cap reached$/],
+    ];
+    b.asks=[];b.issues=[];b.recent_done=[];
+    b.lanes=[{...lane,name:'drv-atlas-200',repo:'atlas',issue:200,role:'fix',acp:'codex-acp',account:null,state:'working',exit:null}];
+    b.queue=wants.map(([stage,waiting],n)=>({...entry,repo:'atlas',issue:200+n,position:n+1,title:'Row '+n,stage,waiting,lane:n?null:'drv-atlas-200',blocked_by:[],pr_number:300+n,pr_draft:false,
+      ...n===1&&{check:{runs_on:{name:'Nimbus North',place:'cloud'}}}}));
+    b.status.queue_items=[];
+    const drawn=n=>view.waitForFunction(n=>{const all=[...document.querySelectorAll('.row-pet .portrait')];return all.length===n&&all.every(el=>el.width===192&&el.getContext('2d').getImageData(0,0,192,208).data.some(v=>v));},n);
+    const frames=()=>rows.evaluateAll(all=>all.map(row=>{const art=row.querySelector('.portrait');return art?art.getContext('2d').getImageData(0,0,192,208).data.reduce((sum,v,n)=>(sum*31+v+n)>>>0,7):0;}));
+    const check=async name=>{
+      await drawn(7);
+      const seen=await rows.evaluateAll(all=>all.map(row=>{
+        const slot=row.querySelector('.row-pet'),mark=slot.querySelector('.mark'),art=slot.querySelector('.portrait'),head=row.querySelector('.headline').getBoundingClientRect(),meta=row.querySelector('.meta'),box=mark?.getBoundingClientRect();
+        return {says:slot.getAttribute('aria-label'),tone:mark?.className.replace('mark ','')??'',path:mark?.querySelector('path').getAttribute('d')??'',dim:!!art&&getComputedStyle(art).opacity==='0.55',
+          text:meta.innerText.trim(),left:Math.round(head.left),clear:!box||box.right<=head.left&&box.width===16,line:meta.getBoundingClientRect().height};
+      }));
+      for(const [n,[,,says,tone,dim,text]] of wants.entries()){
+        assert.deepEqual([seen[n].says,seen[n].tone,seen[n].dim],[says,tone,dim],name+' row '+n);assert.match(seen[n].text,text,name+' row '+n);
+      }
+      assert.equal(new Set(seen.map(row=>row.left)).size,1,name+' titles must line up');assert(seen.every(row=>row.clear),name+' a badge must stay beside the title '+JSON.stringify(seen));
+      assert(new Set(seen.map(row=>row.line)).size===1,name+' rows must keep one line '+JSON.stringify(seen.map(row=>row.line)));
+      assert.equal(new Set(seen.map(row=>row.path)).size,5,name+' each state needs its own badge');
+      const extra=await view.evaluate(()=>document.documentElement.scrollWidth-innerWidth);assert(extra<=0,name+' scrolls sideways by '+extra);
+      if(process.env.CAPTURES)await view.screenshot({path:process.env.CAPTURES+'/'+mode+width+'-marks-'+name+'-'+scheme+'.png'});
+    };
+    await view.goto(domain+'/#queue');await wait(rows);await check('sheepdog');
+    const first=await frames();
+    await view.waitForFunction(()=>new Promise(ok=>setTimeout(()=>ok(true),700)));
+    const later=await frames();
+    assert.deepEqual([2,3,4,6].map(n=>first[n]===later[n]),[true,true,true,true],'a waiting or held pet keeps still');
+    assert(first[4]===first[6]&&first[4]!==first[2],'a held pet closes its eyes');
+    await view.emulateMedia({colorScheme:scheme,reducedMotion:'reduce'});await view.reload();await wait(rows);await drawn(7);
+    const rest=await frames();await view.waitForTimeout(500);assert.deepEqual(await frames(),rest,'pets keep still with Reduce Motion');
+    s.sheets=Object.fromEntries(['horse','bunny'].map(id=>[id,pet(id)]));
+    s.pets={pets:[listed('horse','Horse'),listed('bunny','Bunny')],agents:{codex:'bunny',claude:'bunny',drover:'bunny'},default:'horse'};
+    await live();await view.waitForResponse(r=>r.url().includes('/pets/bunny/sheet')).catch(()=>{});await check('same-pet');
+    await view.evaluate(()=>{document.documentElement.style.fontSize='200%';});
+    const wide=await view.evaluate(()=>document.documentElement.scrollWidth-innerWidth);assert(wide<=0,'large text scrolls sideways by '+wide);
+    if(process.env.CAPTURES)await view.screenshot({path:process.env.CAPTURES+'/'+mode+width+'-marks-large-'+scheme+'.png'});
+    assert.deepEqual(s.errors,[]);await view.close();
+  }));
+};
 const only=process.argv[4];
-try{if(!only)await actions();if(!only||only==='repos')await repoFilter();if(!only||only==='toasts')await toasts();if(!only||only==='look')await softLook();if(!only||only==='fleet')await fleetView();if(!only||only==='pets'){await petsView();await petRows();}console.log('ok',mode,width);}
+try{if(!only)await actions();if(!only||only==='repos')await repoFilter();if(!only||only==='toasts')await toasts();if(!only||only==='look')await softLook();if(!only||only==='fleet')await fleetView();if(!only||only==='pets'){await petsView();await petRows();}if(!only||only==='pets'||only==='marks')await markRows();console.log('ok',mode,width);}
 catch(err){console.log(String(err.stack||err).slice(0,1400),state.errors.slice(0,2),state.requests.slice(-11),(await page.locator('body').innerText()).slice(0,560));process.exitCode=1;}
 finally{await browser.close();}

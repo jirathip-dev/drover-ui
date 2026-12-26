@@ -1,9 +1,9 @@
 use std::time::Duration;
 
-use drover_client::icons::Icon;
+use drover_client::icons::{self, Icon};
 use drover_presentation::overview::{LanePet, Link, NeedRow, Opens, Overview};
-use drover_presentation::pets::{self, Act, Picture, Pose, ROW_PET};
-use drover_presentation::row_pets::RowPet;
+use drover_presentation::pets::{self, Act, ROW_PET};
+use drover_presentation::row_pets::{self, Mark, RowPet};
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Div, FontWeight, Hsla, SharedString, Stateful, Window, black, div, px,
@@ -17,6 +17,7 @@ use crate::model::controller::ActiveSheet;
 use crate::model::fmt::{Tone, fmt_age};
 
 const HERD: f32 = 400.;
+const ROW_AT: (f32, f32) = (19., 3.);
 pub(super) const GLOW: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><radialGradient id="g"><stop/><stop offset="1" stop-opacity="0"/></radialGradient><rect width="64" height="64" fill="url(#g)"/></svg>"#;
 const GROUND: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 104 28"><radialGradient id="g"><stop/><stop offset="1" stop-opacity="0"/></radialGradient><rect width="104" height="28" fill="url(#g)"/></svg>"#;
 
@@ -28,6 +29,15 @@ impl Clock {
         let now = self.0.filter(|_| moves);
         pets::pose(act, now.is_some(), now.map_or(0, |ms| ms + offset))
     }
+
+    fn row(self, pet: &RowPet) -> pets::Pose {
+        let now = self.0.filter(|_| pet.moving);
+        row_pets::pose(pet.act, pet.mark, now.is_some(), now.unwrap_or_default())
+    }
+}
+
+fn row_slot(art: Option<AnyElement>) -> Div {
+    div().relative().flex_shrink_0().w(px(38.)).h(px(36.)).children(art)
 }
 
 pub(super) fn cloud(
@@ -135,18 +145,32 @@ impl Ui<'_> {
             .children(rest)
     }
 
-    fn row_slot(self, pet: Option<(&Picture, Pose)>) -> Div {
-        let art = pet.and_then(|(picture, pose)| self.portrait(picture, pose, ROW_PET, (19., 3.)));
-        div().relative().flex_shrink_0().w(px(38.)).h(px(36.)).children(art)
+    fn mark(self, mark: Mark) -> Div {
+        let icon = gpui::svg().data(icons::badge_svg(mark.icon()).as_bytes());
+        row(0.)
+            .absolute()
+            .right(px(-3.))
+            .bottom(px(0.))
+            .size(px(16.))
+            .justify_center()
+            .rounded_full()
+            .bg(hsla(self.p.raised_end))
+            .child(icon.size(px(11.)).flex_shrink_0().text_color(self.tint(mark.tone())))
     }
 
     pub(super) fn row_pet(self, id: &str, pet: Option<&RowPet>) -> AnyElement {
         let Some(pet) = pet else {
-            return self.row_slot(None).into_any_element();
+            return row_slot(None).into_any_element();
         };
-        let pose = self.clock.pose(pet.act, pet.moving, 0);
+        let (pose, at) = (self.clock.row(pet), ROW_AT);
+        let art = if pet.mark.is_some_and(Mark::dim) {
+            self.pale_portrait(&pet.picture, pose, ROW_PET, at)
+        } else {
+            self.portrait(&pet.picture, pose, ROW_PET, at)
+        };
         let name = SharedString::from(pet.agent.clone());
-        self.row_slot(Some((&pet.picture, pose)))
+        row_slot(art)
+            .children(pet.mark.map(|mark| self.mark(mark)))
             .id(format!("pet-{id}"))
             .role(gpui::Role::Image)
             .aria_label(name.clone())
@@ -157,7 +181,7 @@ impl Ui<'_> {
 
     fn need_row(self, item: NeedRow) -> Stateful<Div> {
         let pose = self.clock.pose(Act::Waiting, true, 0);
-        let pet = self.row_slot(Some((&item.picture, pose)));
+        let pet = row_slot(self.portrait(&item.picture, pose, ROW_PET, ROW_AT));
         let state = row(10.)
             .child(self.pill(item.state, Tone::Need))
             .children(item.pr.map(|number| self.pull_ref(number)));
