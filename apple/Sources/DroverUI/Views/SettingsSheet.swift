@@ -13,6 +13,7 @@ internal struct SettingsSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     pushAlertsCard
+                    if model.push.canWatch { lockScreenCard }
                     if model.petSettings != nil { petsCard }
                     limitsAndSetupCard
                     connectionCard
@@ -110,6 +111,34 @@ internal struct SettingsSheet: View {
         ))
         .ui(13, .regular, look)
         .tint(look.palette.lead)
+    }
+
+    private var lockScreenCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(isOn: Binding(
+                get: { model.push.isPinned },
+                set: { model.showFleetOnLockScreen($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Show fleet on Lock Screen")
+                        .ui(14, .semibold, look)
+                        .foregroundStyle(look.palette.foreground)
+                    Text("Keeps working lanes and what needs you on the Lock Screen and in the Dynamic Island.")
+                        .ui(12, .regular, look)
+                        .foregroundStyle(look.palette.mute)
+                }
+            }
+            .tint(look.palette.green)
+            .disabled(!model.canSwitchWatch)
+
+            if let note = model.watchNote {
+                Text(note)
+                    .ui(12, .medium, look)
+                    .foregroundStyle(look.palette.foreground)
+            }
+        }
+        .padding(14)
+        .panelCard(look, radius: 14)
     }
 
     private var petsCard: some View {

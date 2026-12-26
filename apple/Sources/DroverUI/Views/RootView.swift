@@ -247,9 +247,6 @@ public struct RootView: View {
                 Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
                     .labelStyle(.iconOnly).disabled(model.isRefreshing)
             }
-            if model.push.canWatch, !model.isDemoMode {
-                PinWatchButton(model: model)
-            }
             if model.requiredSetupGaps > 0 {
                 Button("Setup · \(model.requiredSetupGaps) required", systemImage: FfiIcon.setup.symbol) {
                     model.showSetup = true
@@ -257,25 +254,6 @@ public struct RootView: View {
             }
             Button("Settings", systemImage: "gearshape") { model.showSettings = true }
                 .labelStyle(.iconOnly)
-        }
-    }
-}
-
-/// Pins the fleet's Live Activity to the Lock Screen, or removes it.
-private struct PinWatchButton: View {
-    @Environment(\.look) private var look
-    let model: BoardModel
-
-    var body: some View {
-        let pinned = model.push.isPinned
-        Button(pinned ? "Unpin Watch" : "Pin Watch", systemImage: pinned ? "pin.fill" : "pin") {
-            model.togglePinnedWatch()
-        }
-        .labelStyle(.iconOnly)
-        .foregroundStyle(pinned ? look.palette.link : look.palette.mute)
-        .disabled(!pinned && model.share.latest == nil)
-        .onChange(of: model.push.watchNote) { _, note in
-            if let note { model.showToast(note, tone: .bad) }
         }
     }
 }

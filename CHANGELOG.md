@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Move the pin out of the top bar on iPhone and iPad. Settings has a switch instead, **Show fleet on Lock Screen**, which
+  says what it does and stays on for a watch that was already pinned. When it cannot work, the reason stands under it,
+  such as Live Activities being off in iOS Settings (#172).
 - Build the TestFlight app with Xcode 27 on GitHub, so the iPhone swipes compile there (#166).
 - Show which model version a lane uses, for every provider. When the model's id has no version, such as `opus`, the row
   shows the name that Drover sends, such as Opus 5.6. An id with a version stays as it is. Lane detail, and a tooltip on

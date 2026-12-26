@@ -69,6 +69,11 @@
                 Task { [weak self] in
                     for await activity in Watch.activityUpdates { self?.track(activity) }
                 },
+                Task { [weak self] in
+                    for await _ in ActivityAuthorizationInfo().activityEnablementUpdates {
+                        self?.model?.push.checkWatchAllowed()
+                    }
+                },
             ]
         }
 

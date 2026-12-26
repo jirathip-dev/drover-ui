@@ -49,6 +49,8 @@ token use. The captures need visual review for layout, clipping, text, and tap t
   the keyboard.
 - Check each widget size and the Live Activity in Light, Dark and tinted, with something that needs you, with nothing,
   and with data from hours ago. Pets are still, the amber number matches Fleet, and old data shows its age.
+- Check Settings > Show fleet on Lock Screen on iPhone: on, off, after a restart, after the activity was removed from the
+  Lock Screen, and with Live Activities off in iOS Settings, where the reason stands under the switch.
 - Check Settings > Pets on every client: choose a pet for each agent, add one by link and by file, refuse both, and remove
   one that an agent uses. A file is shown before anything is sent. A link that is not kept is removed again, also when the
   screen closes without an answer. Check Drover's reason for a refused link and file, a connection lost while adding, and
