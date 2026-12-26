@@ -44,12 +44,17 @@ token use. The captures need visual review for layout, clipping, text, and tap t
   picture that is missing. Dark pets need their light edge in Dark.
 - Check Queue and Lanes rows with an agent, with an agent nobody knows and with none yet. Titles line up, and a list of
   200 rows scrolls smoothly because each picture is decoded once.
+- Check a Queue row for each badge of Drover's pet: checks running, waiting, held and needing you. Checks running moves
+  slowly, waiting and held are pale and still, and a held pet has its eyes closed. A queued row has no pet. Repeat with
+  the Sheepdog, with one pet for Drover and every agent, with large text, and on a server without `pets`.
 - Check the Mac menu bar panel with 0, 1 and 20 lanes, several questions, low quota, and stale and offline data. Nothing
   in it moves. The menu bar number matches Fleet's list and is absent when nothing needs you. Reach every control with
   the keyboard.
 - Check each widget size and the Live Activity in Light, Dark and tinted, with something that needs you, with nothing,
   and with data from hours ago. Pets are still, the amber number matches Fleet, and old data shows its age.
-- Check Settings > Pets on every client: choose a pet for each agent, add one by link and by file, refuse both, and remove
+- Check Settings > Show fleet on Lock Screen on iPhone: on, off, after a restart, after the activity was removed from the
+  Lock Screen, and with Live Activities off in iOS Settings, where the reason stands under the switch.
+- Check Settings > Pets on every client: choose a pet for each agent and for Drover, add one by link and by file, refuse both, and remove
   one that an agent uses. A file is shown before anything is sent. A link that is not kept is removed again, also when the
   screen closes without an answer. Check Drover's reason for a refused link and file, a connection lost while adding, and
   that the part is hidden on a server without `pets`. Use only the four pets of this repository in fixtures and captures.

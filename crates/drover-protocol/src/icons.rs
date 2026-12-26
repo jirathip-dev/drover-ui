@@ -163,8 +163,18 @@ pub fn repo_host(provider: &str) -> Option<Icon> {
 
 #[must_use]
 pub fn svg(icon: Icon) -> String {
+    drawn(icon, 1.8)
+}
+
+/// The icon with thicker lines, for a badge that is too small for the usual ones.
+#[must_use]
+pub fn badge_svg(icon: Icon) -> String {
+    drawn(icon, 2.4)
+}
+
+fn drawn(icon: Icon, line: f32) -> String {
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{}" stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{}" stroke="black" fill="none" stroke-width="{line}" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
         named(icon)
     )
 }

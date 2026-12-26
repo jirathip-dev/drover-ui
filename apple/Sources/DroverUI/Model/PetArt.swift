@@ -18,18 +18,18 @@ public struct PetArt: @unchecked Sendable {
         let size = CGSize(width: 192, height: sheet.height / Int(rows))
         let columns = sheet.width / Int(size.width)
         var cells: [UInt32: [CGImage]] = [:]
-        var stance: FfiStance?
+        var stands = Data(), naps = Data()
         for act in Set(acts).union([.working]) {
             let row = petPose(act: act, moving: false, ms: 0).row
             for column in 0..<columns {
                 let corner = CGPoint(x: CGFloat(column) * size.width, y: CGFloat(row) * size.height)
                 guard let cut = sheet.cropping(to: CGRect(origin: corner, size: size)), let drawn = Self.draw(cut) else { return nil }
-                if act == .working, column == 0 { stance = petStance(cell: drawn.pixels) }
+                if act == .working, column == 0 { stands = drawn.pixels }
+                if act == .idle, column == 4 { naps = drawn.pixels }
                 cells[row, default: []].append(drawn.image)
             }
         }
-        guard let stance else { return nil }
-        self.stance = stance
+        stance = petStance(cell: stands, nap: naps)
         self.cells = cells
     }
 
@@ -45,6 +45,7 @@ public struct PetArt: @unchecked Sendable {
     }
 
     func cell(_ pose: FfiPose) -> CGImage? {
+        let pose = petShown(stance: stance, pose: pose)
         let row = cells[pose.row] ?? []
         return row.indices.contains(Int(pose.column)) ? row[Int(pose.column)] : nil
     }

@@ -71,7 +71,7 @@ pub(super) fn lane_work(s: &BoardSnapshot, lane: &LaneInfo, q: Option<&QueueEntr
 pub struct QueueStatus {
     /// Spoken label and tooltip of the icon, and the word on issue detail.
     pub label: String,
-    /// The part of `label` a row keeps as text, or `None` for a normal stage.
+    /// The part of `label` a row keeps as text. A normal stage has none, except checks while they run.
     pub word: Option<String>,
     pub phase: Phase,
     pub moving: bool,
@@ -137,6 +137,10 @@ fn mark_paused(s: &BoardSnapshot, q: &QueueEntry, held: (Option<String>, Tone)) 
     }
 }
 
+pub(super) fn checks_run(s: &BoardSnapshot, q: &QueueEntry) -> bool {
+    fleet::active_check(s, q, true) && fleet::dependencies(s, q).pending.is_empty()
+}
+
 #[must_use]
 pub fn queue_status(s: &BoardSnapshot, q: &QueueEntry, checking: bool, fresh: bool) -> QueueStatus {
     let phase = phase(q.stage.as_str());
@@ -160,9 +164,10 @@ pub fn queue_status(s: &BoardSnapshot, q: &QueueEntry, checking: bool, fresh: bo
         };
     let started = (moving && checking).then(|| check_start(&s.events, q)).flatten();
     let signal = signal::stage(q.stage.as_str());
+    let word = signal.word.or_else(|| checks_run(s, q).then(|| signal.label.clone()));
     QueueStatus {
         label: signal.label,
-        word: signal.word,
+        word,
         phase,
         moving,
         reason,

@@ -243,14 +243,27 @@ A picture has cells of 192 by 208 pixels, 8 to a row, in 9 or 11 rows. Row 6 is 
 reviewing. Clients draw the cells as they are in the file. A picture of another size, or one that cannot be loaded, is
 replaced by the app's own pet with the same name, or by the horse. The app tries it again after the board comes back.
 
+`drover` is the pet kept under the name `drover`. Without a choice, after that pet was removed and on a server without
+pets it is the sheepdog of the app, never the server's `default`.
+
+`NAP` is column 4 of row 0, where a pet has its eyes closed. `Stance::shown` gives the first frame for a picture that
+leaves the cell empty.
+
 `Stance` measures one cell, so that every pet is equally tall and stands on the same ground line. A pet that is `dark`
 gets a light edge on a dark page.
 
 ## [`crates/drover-presentation/src/row_pets.rs`](../crates/drover-presentation/src/row_pets.rs)
 
 The pet at the left of a Queue or Lanes row. It comes from the agent of the lane, so an agent that nobody chose a pet
-for gets the default one, and a row without an agent gets none. Clients keep the space of a missing pet, so that titles
-line up. Row 0 is a lane that rests and row 5 is one that failed.
+for gets the default one. Clients keep the space of a missing pet, so that titles line up. Row 0 is a lane that rests and
+row 5 is one that failed.
+
+**`Mark`**
+
+When no live lane of an issue has an agent, Drover's own pet takes the place and `mark` is its badge. `Checking` needs
+checks that run now, not only the stage. `Held` is a parked, blocked, draft or paused issue, or one whose wait says that
+it is held or stopped. Every other issue in progress is `Waiting`. `NeedsYou` wins over all of them. A queued issue has no
+pet unless it needs you. The pet of an agent never has a mark, so rows stay clear when all pets are the same.
 
 ## [`crates/drover-presentation/src/pet_file.rs`](../crates/drover-presentation/src/pet_file.rs)
 
@@ -259,7 +272,7 @@ a refusal: the client sends the file, and Drover gives its own reason.
 
 ## [`crates/drover-presentation/src/pet_settings.rs`](../crates/drover-presentation/src/pet_settings.rs)
 
-`PetSettings` lists Claude, Codex and Antigravity, then any other agent Drover names. Pets that come with Drover are first
+`PetSettings` lists Claude, Codex, Antigravity and Drover itself, then any other agent Drover names. Pets that come with Drover are first
 and cannot be removed. `removal` gives the question to ask, and names the agents that go back to their default pet.
 
 ## [`crates/drover-presentation/src/fleet.rs`](../crates/drover-presentation/src/fleet.rs)

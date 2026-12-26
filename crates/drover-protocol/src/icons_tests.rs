@@ -23,6 +23,11 @@ fn every_icon_is_a_distinct_well_formed_svg_path() {
             "{icon:?} svg must embed its path"
         );
         assert!(doc.ends_with("</svg>"));
+        assert_eq!(
+            badge_svg(icon),
+            doc.replace("stroke-width=\"1.8\"", "stroke-width=\"2.4\"")
+        );
+        assert_ne!(badge_svg(icon), doc);
     }
 }
 

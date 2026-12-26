@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use drover_presentation::pets::{self, Act, Picture, Stance};
-use drover_presentation::row_pets::RowPet;
+use drover_presentation::pets::{self, Act, NAP, Picture, Stance};
+use drover_presentation::row_pets::{self, Mark, RowPet};
 use leptos::leptos_dom::helpers::IntervalHandle;
 use leptos::{ev, html::Canvas, prelude::*};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlImageElement};
 
-use super::{App, listen};
+use super::{App, icon, listen, tone};
 
 const TICK_MS: u64 = 50;
 
@@ -66,9 +66,13 @@ fn decode(image: &HtmlImageElement) -> Option<Art> {
     let pixels = brush(&sheet, width, height)?;
     pixels.draw_image_with_html_image_element(image, 0., 0.).ok()?;
     let (width, height) = (f64::from(pets::CELL_WIDTH), f64::from(pets::CELL_HEIGHT));
-    let (left, top) = (f64::from(Stance::COLUMN) * width, f64::from(Stance::ROW) * height);
-    let cell = pixels.get_image_data(left, top, width, height).ok()?;
-    Some(Art::Ready(sheet, Stance::read(&cell.data(), false)))
+    let cell = |column: u32, row: u32| {
+        let (left, top) = (f64::from(column) * width, f64::from(row) * height);
+        Some(pixels.get_image_data(left, top, width, height).ok()?.data())
+    };
+    let (standing, nap) = (cell(Stance::COLUMN, Stance::ROW)?, cell(NAP.column, NAP.row)?);
+    let stance = Stance::read(&standing, &nap, false);
+    Some(Art::Ready(sheet, stance))
 }
 
 fn fetch(a: App, picture: &Picture) {
@@ -122,11 +126,16 @@ fn with_art<T>(a: App, picture: &Picture, read: impl FnOnce(&HtmlCanvasElement, 
     })
 }
 
-pub(super) fn portrait(
+pub(super) fn portrait(a: App, motion: Motion, picture: Picture, doing: (Act, bool, u64), size: f32) -> AnyView {
+    marked_portrait(a, motion, picture, doing, None, size)
+}
+
+fn marked_portrait(
     a: App,
     motion: Motion,
     picture: Picture,
     (act, moves, offset): (Act, bool, u64),
+    mark: Option<Mark>,
     size: f32,
 ) -> AnyView {
     let canvas = NodeRef::<Canvas>::new();
@@ -138,7 +147,8 @@ pub(super) fn portrait(
     });
     let pose = Memo::new(move |_| {
         let moving = moves && motion.running.get();
-        pets::pose(act, moving, if moving { motion.clock.get() + offset } else { 0 })
+        let ms = if moving { motion.clock.get() + offset } else { 0 };
+        stance.get().shown(row_pets::pose(act, mark, moving, ms))
     });
     let cell = Memo::new(move |_| (pose.get().column, pose.get().row));
     Effect::new(move |_| {
@@ -153,7 +163,7 @@ pub(super) fn portrait(
         picture.with_value(|picture| with_art(a, picture, paint));
     });
     let place = move || stance.get().place(size);
-    view! {<canvas node_ref=canvas class="portrait" class:dark=move||stance.get().dark aria-hidden="true"
+    view! {<canvas node_ref=canvas class="portrait" class:dim=mark.is_some_and(Mark::dim) class:dark=move||stance.get().dark aria-hidden="true"
     style:width=move||format!("{}px",place().width) style:height=move||format!("{}px",place().height)
     style:margin-bottom=move||format!("-{}px",place().below)
     style:transform=move||format!("translate(-50%,{}px)",pose.get().hop * -size)></canvas>}
@@ -191,6 +201,10 @@ pub(super) fn row_pet(a: App, motion: Motion, pet: Option<RowPet>) -> AnyView {
     let Some(pet) = pet else {
         return view! {<span class="row-pet"></span>}.into_any();
     };
-    let art = portrait(a, motion, pet.picture, (pet.act, pet.moving, 0), pets::ROW_PET);
-    view! {<span class="row-pet" role="img" aria-label=pet.agent.clone() title=pet.agent>{art}</span>}.into_any()
+    let doing = (pet.act, pet.moving, 0);
+    let art = marked_portrait(a, motion, pet.picture, doing, pet.mark, pets::ROW_PET);
+    let badge = pet
+        .mark
+        .map(|mark| view! {<span class=format!("mark {}",tone(mark.tone()))>{icon(mark.icon())}</span>});
+    view! {<span class="row-pet" role="img" aria-label=pet.agent.clone() title=pet.agent>{art}{badge}</span>}.into_any()
 }

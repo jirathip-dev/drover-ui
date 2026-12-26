@@ -60,17 +60,17 @@ fn only_a_moving_pet_that_waits_for_you_jumps() {
 
 #[test]
 fn pets_are_measured_from_their_own_pixels() {
-    let square = Stance::read(&cell(200, [50, 149, 20, 189]), false);
+    let square = Stance::read(&cell(200, [50, 149, 20, 189]), &[], false);
     assert!(near(square.fit, 0.98 / (169.0 / 208.0)) && near(square.foot, 1.0 - 189.0 / 208.0));
-    assert!(!square.dark && Stance::read(&cell(100, [50, 149, 20, 189]), false).dark);
+    assert!(!square.dark && Stance::read(&cell(100, [50, 149, 20, 189]), &[], false).dark);
     assert!(near(
-        Stance::read(&cell(200, [0, 191, 100, 120]), false).fit,
+        Stance::read(&cell(200, [0, 191, 100, 120]), &[], false).fit,
         1.06 / (191.0 / 192.0)
     ));
-    assert!(near(Stance::read(&cell(200, [90, 95, 100, 105]), false).fit, 1.9));
-    assert_eq!(Stance::read(&vec![0; 192 * 208 * 4], false), Stance::default());
+    assert!(near(Stance::read(&cell(200, [90, 95, 100, 105]), &[], false).fit, 1.9));
+    assert_eq!(Stance::read(&vec![0; 192 * 208 * 4], &[], false), Stance::default());
     let blue: Vec<u8> = [255, 0, 0, 255].repeat(192 * 208);
-    assert!(Stance::read(&blue, true).dark && !Stance::read(&blue, false).dark);
+    assert!(Stance::read(&blue, &[], true).dark && !Stance::read(&blue, &[], false).dark);
     let placed = square.place(68.0);
     assert!(near(placed.height, 68.0 * square.fit) && near(placed.width, placed.height * 192.0 / 208.0));
     assert!(near(placed.below, placed.height * square.foot));
@@ -139,4 +139,50 @@ fn the_servers_choice_wins_and_an_old_server_gets_our_pets() {
     }
     assert_eq!(picture(&s, Some("grok-acp")), own("bunny"));
     assert_eq!(picture(&s, Some("codex")), own("horse"));
+}
+
+#[test]
+fn a_picture_without_closed_eyes_rests_on_its_first_frame() {
+    let stand = cell(200, [50, 149, 20, 189]);
+    let blank = vec![0; 192 * 208 * 4];
+    let (napping, staring) = (Stance::read(&stand, &stand, false), Stance::read(&stand, &blank, false));
+    assert_eq!(
+        (napping.shown(NAP), staring.shown(NAP)),
+        (NAP, pose(Act::Idle, false, 0))
+    );
+    let working = pose(Act::Working, true, 500);
+    assert_eq!((working.column, staring.shown(working)), (4, working));
+}
+
+fn chosen(pet: Option<&str>, pets: &[&str]) -> BoardSnapshot {
+    let listed = |id: &&str| Pet {
+        id: (*id).into(),
+        sheet: format!("/api/v1/pets/{id}/sheet?v=1"),
+        ..Pet::default()
+    };
+    BoardSnapshot {
+        pets: Some(PetList {
+            pets: pets.iter().map(listed).collect(),
+            agents: pet.map(|pet| (DROVER.into(), pet.into())).into_iter().collect(),
+            default: "horse".into(),
+        }),
+        ..BoardSnapshot::default()
+    }
+}
+
+#[test]
+fn drover_has_the_sheepdog_until_another_pet_is_chosen() {
+    let sheepdog = Picture {
+        id: "sheepdog".into(),
+        sheet: None,
+    };
+    let all = ["horse", "sheepdog", "clawd"];
+    assert_eq!(drover(&BoardSnapshot::default()), sheepdog, "a server without pets");
+    assert_eq!(drover(&chosen(None, &all)), sheepdog, "no choice");
+    assert_eq!(drover(&chosen(Some("clawd"), &all[..2])), sheepdog, "a removed pet");
+    let clawd = drover(&chosen(Some("clawd"), &all));
+    assert_eq!(
+        (clawd.id.as_str(), clawd.sheet.as_deref()),
+        ("clawd", Some("/api/v1/pets/clawd/sheet?v=1"))
+    );
 }

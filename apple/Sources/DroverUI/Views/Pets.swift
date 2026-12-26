@@ -7,6 +7,7 @@ enum PetSlot {
     static let size = CGSize(width: 38, height: 36)
     static let pet: CGFloat = 30
     static let ground: CGFloat = 3
+    static let badge: CGFloat = 16
 }
 
 /// A pet as in its file, standing on the lower edge of a square of `size` points.
@@ -17,6 +18,7 @@ struct Portrait: View {
     let moving: Bool
     let offset: UInt64
     let size: CGFloat
+    var mark: FfiMark?
 
     var body: some View {
         Color.clear.frame(width: size, height: size).overlay(alignment: .bottom) {
@@ -25,7 +27,7 @@ struct Portrait: View {
                 let edge = art.stance.dark && look.palette.dark ? Color.white.opacity(0.7) : .clear
                 TimelineView(.animation(minimumInterval: 1 / 20, paused: !moving)) { clock in
                     let ms = moving ? UInt64(clock.date.timeIntervalSinceReferenceDate * 1000) + offset : 0
-                    let pose = petPose(act: act, moving: moving, ms: ms)
+                    let pose = petPose(act: act, moving: moving, ms: ms, mark: mark)
                     if let cell = art.cell(pose) {
                         Image(decorative: cell, scale: 1).resizable().interpolation(.high)
                             .frame(width: CGFloat(place.width), height: CGFloat(place.height))
@@ -40,7 +42,7 @@ struct Portrait: View {
     }
 }
 
-/// The pet of the agent on a row. Its space stays when there is no agent yet, so titles line up.
+/// The pet of the agent on a row, or Drover's own with a badge. Its space stays when there is none, so titles line up.
 struct RowPet: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.scenePhase) private var phase
@@ -62,6 +64,8 @@ struct RowPet: View {
                         }
                     }
                     .padding(.bottom, PetSlot.ground)
+                    .frame(width: PetSlot.size.width, height: PetSlot.size.height, alignment: .bottom)
+                    .overlay(alignment: .bottomTrailing) { if let mark = pet.mark { badge(markLook(mark: mark)) } }
                     .help(Text(verbatim: pet.agent))
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(verbatim: pet.agent))
@@ -73,7 +77,17 @@ struct RowPet: View {
     }
 
     private func portrait(_ pet: FfiRowPet, moving: Bool) -> some View {
-        Portrait(art: model.art(for: pet.picture), act: pet.act, moving: moving, offset: 0, size: PetSlot.pet)
+        let dim = pet.mark.map { markLook(mark: $0).dim } ?? false
+        return Portrait(art: model.art(for: pet.picture), act: pet.act, moving: moving, offset: 0, size: PetSlot.pet, mark: pet.mark)
+            .saturation(dim ? 0.5 : 1).opacity(dim ? 0.55 : 1)
+    }
+
+    private func badge(_ mark: FfiMarkLook) -> some View {
+        Image(systemName: mark.icon.symbol).resizable().scaledToFit().fontWeight(.bold)
+            .foregroundStyle(mark.tone.color(look.palette))
+            .frame(width: 11, height: 11).frame(width: PetSlot.badge, height: PetSlot.badge)
+            .background(look.palette.raisedEnd, in: Circle())
+            .offset(x: 3)
     }
 }
 
@@ -92,7 +106,8 @@ private struct PetNeeds: Equatable {
 extension BoardModel {
     func pet(for entry: FfiQueueEntry) -> FfiRowPet? {
         if let row = presentation(for: entry) { return row.pet }
-        return snapshot.lanes.first { $0.name == entry.lane }.flatMap(rowPetSample)
+        let lanes = snapshot.lanes.filter { $0.name == entry.lane || $0.repo == entry.repo && $0.issue == entry.issue }
+        return queuePetSample(entry: entry, lanes: lanes)
     }
 
     func pet(for lane: FfiLaneInfo) -> FfiRowPet? {

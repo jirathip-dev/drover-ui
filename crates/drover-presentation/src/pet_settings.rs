@@ -5,7 +5,7 @@ use drover_protocol::{BoardSnapshot, Pet};
 use super::pets::{self, Act, Picture};
 
 pub const TITLE: &str = "Pets";
-pub const AGENTS_TITLE: &str = "Pick an agent, then its pet";
+pub const AGENTS_TITLE: &str = "Pick an agent or Drover, then its pet";
 pub const SHELF_TITLE: &str = "Default pets";
 pub const ADD: &str = "Add a pet";
 pub const REMOVE: &str = "Remove a pet";
@@ -14,7 +14,7 @@ pub const ADD_HINT: &str = "Paste a link from codex-pets.net, or a link to a pet
 pub const MADE_BY_OTHERS: &str = "Added pets are made by other people.";
 pub const TOO_LARGE: &str = "The file is larger than 16 MB, so Drover cannot take it.";
 
-const AGENTS: [&str; 3] = ["claude", "codex", "antigravity"];
+const AGENTS: [&str; 4] = ["claude", "codex", "antigravity", pets::DROVER];
 const SHELF: [&str; 13] = [
     "clawd",
     "codex",
@@ -32,7 +32,7 @@ const SHELF: [&str; 13] = [
 ];
 const ACTS: [Act; 4] = [Act::Working, Act::Working, Act::Reviewing, Act::Reviewing];
 
-/// One agent and the pet it has now.
+/// One agent, or Drover itself, and the pet it has now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentPet {
     pub agent: String,
@@ -138,7 +138,11 @@ impl PetSettings {
     pub fn new(s: &BoardSnapshot) -> Option<Self> {
         let list = s.pets.as_ref()?;
         let agents = agents(s).into_iter().zip(ACTS.into_iter().cycle()).map(|(agent, act)| {
-            let picture = pets::picture(s, Some(&agent));
+            let picture = if agent == pets::DROVER {
+                pets::drover(s)
+            } else {
+                pets::picture(s, Some(&agent))
+            };
             let pet = list.pets.iter().find(|pet| pet.id == picture.id);
             AgentPet {
                 name: agent_name(&agent),
@@ -171,7 +175,7 @@ impl PetSettings {
         let users = self.agents.iter().filter(|card| card.picture.id == id);
         let users: Vec<&str> = users.map(|card| card.name.as_str()).collect();
         let detail = match users.as_slice() {
-            [] => "No agent uses it now.".to_owned(),
+            [] => "It is not in use now.".to_owned(),
             [one] => format!("{one} uses it now and goes back to its default pet."),
             [first @ .., last] => format!(
                 "{} and {last} use it now and go back to their default pets.",

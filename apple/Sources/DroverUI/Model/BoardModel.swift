@@ -1321,9 +1321,21 @@ public final class BoardModel {
         }
     }
 
-    /// Pins the fleet's Live Activity, or unpins it.
-    public func togglePinnedWatch() {
-        if push.isPinned {
+    /// Whether the Lock Screen switch can be used now; a watch that is on can always be turned off.
+    public var canSwitchWatch: Bool {
+        push.isPinned || (!isDemoMode && share.latest != nil && !push.watchBlocked)
+    }
+
+    /// What stands under the Lock Screen switch: why it cannot work, or why the activity is still there.
+    public var watchNote: String? {
+        if isDemoMode || service == nil, !push.isPinned { return "Connect to a server first" }
+        return push.watchNote ?? (canSwitchWatch ? nil : "Waiting for the board to load")
+    }
+
+    /// Keeps the fleet's Live Activity on the Lock Screen, or lets it go.
+    public func showFleetOnLockScreen(_ on: Bool) {
+        guard on != push.isPinned, canSwitchWatch else { return }
+        if !on {
             push.unpin()
         } else if let counters = share.latest?.counters {
             push.pin(counters)

@@ -65,7 +65,7 @@ private struct Device {
 @MainActor
 private func board(
     _ service: any BoardService, demo: Bool = false, permission: NotificationPermission = .authorized,
-    dispatcher: RecordingNotificationDispatcher? = nil
+    dispatcher: RecordingNotificationDispatcher? = nil, push: PushCoordinator? = nil
 ) throws -> BoardModel {
     let notifications = NotificationCoordinator(
         dispatcher: dispatcher ?? RecordingNotificationDispatcher(status: permission)
@@ -74,7 +74,7 @@ private func board(
         service: service, isDemoMode: demo, credentials: MemoryCredentials(),
         preferencesStore: MemoryPreferences(initial: UserPreferences(alerts: AlertSettings(enabled: true))),
         notifications: notifications,
-        push: PushCoordinator(env: .production, defaults: try scratchDefaults()),
+        push: try push ?? PushCoordinator(env: .production, defaults: scratchDefaults()),
         share: FleetShare(path: nil) {}
     )
 }
@@ -381,6 +381,84 @@ struct PushTests {
         device.push.pin(counters())
         #expect(!device.push.isPinned)
         #expect(device.push.watchNote == "Turn on Live Activities for Drover in iOS Settings")
+    }
+
+    @Test func theReasonGoesWhenLiveActivitiesAreAllowedAgainOrTheWatchEnds() async throws {
+        let device = try Device()
+        device.host.allowed = false
+        device.push.sync(again: true)
+        #expect(device.push.watchNote == "Turn on Live Activities for Drover in iOS Settings")
+        device.host.allowed = true
+        device.push.sync(again: true)
+        #expect(device.push.watchNote == nil)
+
+        device.service.setPushReply(.success(FfiApnsRegistration(registered: true, enabled: false)))
+        device.push.pin(counters())
+        device.push.received(updateToken: Data("U1".utf8), activity: "W1")
+        await device.push.idle()
+        #expect(device.push.watchNote == "Updates only while Drover is open")
+        device.host.running = []
+        device.push.activityEnded("W1")
+        #expect(!device.push.isPinned && device.push.watchNote == nil)
+    }
+
+    @Test func theSettingsSwitchTurnsTheWatchOnAndOffAndFollowsIt() async throws {
+        let defaults = try scratchDefaults()
+        let host = FakeHost()
+        func launch() throws -> BoardModel {
+            let push = PushCoordinator(env: .sandbox, defaults: defaults)
+            push.host = host
+            let service = ControlledBoardService()
+            service.setFleet(fleetWatchGlance(path: nil, counters: counters(asks: 1), now: 5))
+            return try board(service, push: push)
+        }
+        let model = try launch()
+        #expect(!model.push.isPinned && !model.canSwitchWatch)
+        #expect(model.watchNote == "Waiting for the board to load")
+        model.showFleetOnLockScreen(true)
+        #expect(host.running.isEmpty)
+        await model.share.idle()
+        #expect(model.canSwitchWatch && model.watchNote == nil)
+        model.showFleetOnLockScreen(true)
+        #expect(model.push.isPinned && host.running == ["W1"] && host.shown["W1"]?.openAsks == 1)
+
+        let relaunched = try launch()
+        #expect(relaunched.push.isPinned && relaunched.canSwitchWatch)
+        relaunched.showFleetOnLockScreen(false)
+        await settle { host.running.isEmpty }
+        #expect(!relaunched.push.isPinned && host.running.isEmpty)
+
+        await relaunched.share.idle()
+        relaunched.showFleetOnLockScreen(true)
+        host.running = []
+        #expect(try !launch().push.isPinned)
+        host.allowed = false
+        let blocked = try launch()
+        await blocked.share.idle()
+        #expect(!blocked.canSwitchWatch)
+        #expect(blocked.watchNote == "Turn on Live Activities for Drover in iOS Settings")
+    }
+
+    @Test func theSettingsSwitchStaysOffForAnActivityAnAlertStarted() async throws {
+        let push = PushCoordinator(env: .sandbox, defaults: try scratchDefaults())
+        let host = FakeHost()
+        host.running = ["A1"]
+        push.host = host
+        let service = ControlledBoardService()
+        service.setFleet(fleetWatchGlance(path: nil, counters: counters(asks: 1), now: 5))
+        let model = try board(service, push: push)
+        await model.share.idle()
+        #expect(!model.push.isPinned && host.running == ["A1"])
+        model.showFleetOnLockScreen(true)
+        #expect(model.push.pinned == ["A1"] && host.running == ["A1"])
+    }
+
+    @Test func theSettingsSwitchNeedsAServer() async throws {
+        let demo = try board(ControlledBoardService(), demo: true)
+        demo.push.host = FakeHost()
+        demo.showFleetOnLockScreen(true)
+        #expect(!demo.push.isPinned && !demo.canSwitchWatch)
+        #expect(demo.watchNote == "Connect to a server first")
     }
 
     @Test func widgetsFollowTheConnectedServerAndForgetTheLast() async throws {

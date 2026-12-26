@@ -106,8 +106,15 @@ restoration failures if launch or initialization fails), and safely recovers int
 and `upload` (`boolean`, default `false`). The signing job runs inside the protected `testflight` environment, builds
 the `drover-ffi` XCFramework (`scripts/build-apple-ffi.sh --release --platforms ios`), and archives/exports
 `apple/App/Drover.xcodeproj` via `scripts/testflight.sh` using `ASC_KEY_ID`, `ASC_ISSUER_ID`, and `ASC_KEY_P8`.
+It runs on GitHub's `xcode-27` image with the newest released Xcode there, because the app uses iOS 27 APIs.
 
 The app and its `.widgets` extension sign separately. `scripts/testflight.sh` registers both App IDs and enables
 App Groups on each, plus Push Notifications on the app. The App Store Connect API cannot create the group itself, so
 do this once in Certificates, Identifiers & Profiles: create the App Group `group.com.jirathip.drover` and assign it
 to both App IDs. TestFlight builds use Apple's production push service and Xcode debug builds use the sandbox.
+
+Each archive makes Xcode create an "Apple Development: Created via API" certificate, because the runner's temporary
+keychain starts empty. An Apple account holds only a few of them, for all its apps together. When it ends, also after
+a failure, `scripts/testflight.sh` revokes the development certificate that is in its own keychain and was not in the
+account before the archive. If it cannot, it prints a warning and keeps the result of the build. Xcode refuses to
+archive without a development certificate while the app has the App Group and push entitlements.

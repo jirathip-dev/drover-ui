@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Show what an issue does in the Queue while no agent works on it, on Web, desktop and Apple. Drover's own pet stands in
+  the empty place with a small badge: a clipboard while checks run, a clock while the issue waits, a pause while it is
+  held and an amber mark when it needs you. A row says **Checking** again while its checks run. A queued issue still has
+  no pet. Drover has the Sheepdog until you choose another pet for it in Settings > Pets (#171).
+- Move the pin out of the top bar on iPhone and iPad. Settings has a switch instead, **Show fleet on Lock Screen**, which
+  says what it does and stays on for a watch that was already pinned. When it cannot work, the reason stands under it,
+  such as Live Activities being off in iOS Settings (#172).
+- Build the TestFlight app with Xcode 27 on GitHub, so the iPhone swipes compile there (#166).
 - Show which model version a lane uses, for every provider. When the model's id has no version, such as `opus`, the row
   shows the name that Drover sends, such as Opus 5.6. An id with a version stays as it is. Lane detail, and a tooltip on
   Web and Mac, give both, and the lane filter finds both. Nothing changes until Drover sends the name (#155).

@@ -49,6 +49,7 @@ fn agents_come_in_the_designs_order_with_the_pet_each_one_has() {
             ("Claude", "Stacky"),
             ("Codex", "Horse"),
             ("Antigravity", "Drop"),
+            ("Drover", "Sheepdog"),
             ("Gemini", "Horse"),
             ("Grok", "Horse")
         ]
@@ -56,7 +57,14 @@ fn agents_come_in_the_designs_order_with_the_pet_each_one_has() {
     let acts: Vec<_> = settings.agents.iter().map(|card| card.act).collect();
     assert_eq!(
         acts,
-        [Act::Working, Act::Working, Act::Reviewing, Act::Reviewing, Act::Working]
+        [
+            Act::Working,
+            Act::Working,
+            Act::Reviewing,
+            Act::Reviewing,
+            Act::Working,
+            Act::Working
+        ]
     );
     assert_eq!(settings.agent("codex").map(|card| card.agent.as_str()), Some("codex"));
     assert_eq!(settings.agent("").map(|card| card.agent.as_str()), Some("claude"));
@@ -106,8 +114,10 @@ fn removing_a_pet_says_which_agents_lose_it() {
     assert_eq!(ask(&[], "horse"), None);
     assert_eq!(ask(&[], "gone"), None);
     assert_eq!(ask(&[], "stacky").unwrap().question, "Remove Stacky?");
-    assert!(detail(&[]).starts_with("No agent uses it now. To have it again"));
+    assert!(detail(&[]).starts_with("It is not in use now. To have it again"));
     assert!(detail(&[("codex", "stacky")]).starts_with("Codex uses it now and goes back to its default pet."));
+    let drover = detail(&[("drover", "stacky")]);
+    assert!(drover.starts_with("Drover uses it now and goes back to its default pet."));
     let all = [("codex", "stacky"), ("claude", "stacky"), ("grok", "stacky")];
     assert!(detail(&all).starts_with("Claude, Codex and Grok use it now and go back to their default pets."));
 }
@@ -121,4 +131,12 @@ fn only_a_pet_from_a_link_is_already_in_drover() {
     };
     assert_eq!(offer(true).text().refuse, "Don't keep it");
     assert_eq!(offer(false).text().accept, "Add this pet");
+}
+
+#[test]
+fn drover_is_listed_once_with_the_pet_chosen_for_it() {
+    let settings = PetSettings::new(&board(&[("drover", "bunny"), ("claude", "bunny")])).unwrap();
+    let cards = settings.agents.iter().filter(|card| card.agent == "drover");
+    let cards: Vec<_> = cards.map(|card| (card.name.as_str(), card.pet.as_str())).collect();
+    assert_eq!(cards, [("Drover", "Bunny")]);
 }

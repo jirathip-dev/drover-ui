@@ -31,7 +31,11 @@ public final class PushCoordinator {
 
     /// Whether remote alerts reach this device; `on` only after iOS, Apple and the server accepted it.
     public private(set) var status = FfiPushStatus(on: false, note: "Off")
-    public private(set) var watchNote: String?
+    /// Why the watch cannot work or stays on screen, if there is something to say.
+    public var watchNote: String? { watchBlocked ? "Turn on Live Activities for Drover in iOS Settings" : note }
+    /// Whether iOS keeps Drover from showing Live Activities.
+    public private(set) var watchBlocked = false
+    private var note: String?
     public private(set) var pinned: Set<String>
 
     /// Asks Apple for the device token. Set by the iOS app, and absent where remote push is unsupported.
@@ -39,7 +43,10 @@ public final class PushCoordinator {
         didSet { if active { requestDeviceToken?() } }
     }
     @ObservationIgnored public var host: (any WatchHost)? {
-        didSet { dropEnded() }
+        didSet {
+            checkWatchAllowed()
+            dropEnded()
+        }
     }
 
     private static let deviceKey = "drover.push.device"
@@ -146,7 +153,7 @@ public final class PushCoordinator {
         held = []
         ended = []
         setPinned([])
-        watchNote = nil
+        note = nil
         for id in host?.running ?? [] {
             Task { await host?.end(id) }
         }
@@ -178,6 +185,7 @@ public final class PushCoordinator {
         if again {
             settled = [:]
             current = false
+            checkWatchAllowed()
             dropEnded()
             if active, deviceToken == nil { requestDeviceToken?() }
         }
@@ -225,6 +233,7 @@ public final class PushCoordinator {
     public func activityEnded(_ id: String) {
         if pinned.contains(id) { held.insert(id) }
         setPinned(pinned.subtracting([id]))
+        if pinned.isEmpty { note = nil }
         served[id] = nil
         settled[.update(id)] = nil
         updateTokens[id] = nil
@@ -236,23 +245,26 @@ public final class PushCoordinator {
 
     // MARK: - Pin Watch
 
+    /// Asks iOS again whether Drover may show Live Activities.
+    public func checkWatchAllowed() {
+        watchBlocked = host?.allowed == false
+    }
+
     /// Puts the fleet on the Lock Screen, or keeps the activity an alert already started.
     public func pin(_ counters: FfiFleetCounters) {
         guard let host else { return }
+        checkWatchAllowed()
+        note = nil
         if let id = host.running.first {
             setPinned([id])
             sync()
             return
         }
-        guard host.allowed else {
-            watchNote = "Turn on Live Activities for Drover in iOS Settings"
-            return
-        }
+        guard !watchBlocked else { return }
         do {
             setPinned([try host.start(counters)])
-            watchNote = nil
         } catch {
-            watchNote = error.localizedDescription
+            note = error.localizedDescription
         }
     }
 
@@ -260,10 +272,10 @@ public final class PushCoordinator {
     public func unpin() {
         let ids = pinned
         setPinned([])
-        watchNote = nil
+        note = nil
         for id in ids where host?.running.contains(id) == true {
             if served[id] == true, latest.map(fleetNeedsOwner) == true {
-                watchNote = "Stays until nothing needs you"
+                note = "Stays until nothing needs you"
                 sync()
             } else {
                 finish(id)
@@ -363,7 +375,7 @@ public final class PushCoordinator {
             guard updateTokens[id] != nil else { return }
             let on = reply.map { $0.registered && $0.enabled } ?? false
             let wasUnserved = served.updateValue(on, forKey: id) == false
-            if pinned.contains(id) { watchNote = on ? nil : "Updates only while Drover is open" }
+            if pinned.contains(id) { note = on ? nil : "Updates only while Drover is open" }
             guard !on, !wasUnserved, current, let latest, host?.running.contains(id) == true else { return }
             draw(latest, on: id)
         }

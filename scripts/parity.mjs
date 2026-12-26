@@ -87,6 +87,7 @@ export function checkAdapters(read = source) {
   for (const [name, use] of [
     [web+"web/queue.rs", "row_pets::queue("], [web+"web/lanes.rs", "row_pets::lane("],
     [desktop+"ui/queue.rs", "row_pets::queue("], [desktop+"ui/lanes.rs", "row_pets::lane("],
+    [web+"web/pets.rs", "mark.icon()"], [desktop+"ui/fleet.rs", "self.mark(mark)"], [apple+"Pets.swift", "markLook(mark: mark)"],
     [apple+"QueueView.swift", "RowPet(model: model, pet: model.pet(for: entry))"], [apple+"LanesView.swift", "RowPet(model: model, pet: model.pet(for: lane))"],
   ]) assert(read(name).includes(use),name+" rows must show the shared pet with "+use);
   const faces=read("apple/Sources/DroverUI/Surfaces/FleetViews.swift")+read("apple/App/DroverWidgets/DroverWidgets.swift");
