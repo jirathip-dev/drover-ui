@@ -1,0 +1,6 @@
+about = "The tests of the rust/mutants crates compile for Linux on their own, so a dependency feature that only the macOS graph turns on cannot break the Sunday nightly run"
+fix = "Declare the missing feature in that crate's own Cargo.toml: on macOS native-tls turns on extra tokio features that Linux does not have"
+budget_secs = 240
+setup = ["rust"]
+paths = ["crates/drover-client/**", "crates/drover-ffi/**", "crates/drover-protocol/**", "crates/drover-presentation/**", "crates/drover-sha256/**", "Cargo.toml", "Cargo.lock"]
+run = "cargo check --locked --target x86_64-unknown-linux-gnu --tests -p drover-client -p drover-ffi -p drover-protocol"
