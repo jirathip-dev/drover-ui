@@ -78,7 +78,7 @@ fn enforces_exact_frame_limits_and_field_edge_cases() {
     assert_eq!(frames[0].event, "message");
     assert_eq!(frames[0].data, "0123456789");
 
-    let mut exact_size = SseParser::with_limit("", 10);
+    let mut exact_size = SseParser::with_limit("", 12);
     let ok = exact_size.feed(b"data: 1234\ndata: 5678\ndata: 90\n\n");
     assert_eq!(ok.len(), 1);
     assert_eq!(ok[0].data, "1234\n5678\n90");
@@ -92,6 +92,34 @@ fn enforces_exact_frame_limits_and_field_edge_cases() {
     assert_eq!(out[0].id, "42");
     assert_eq!(out[1].id, "42");
     assert_eq!(fields.last_id(), "42");
+}
+
+#[test]
+fn empty_data_lines_stay_within_the_frame_limit() {
+    let mut parser = SseParser::with_limit("", 8);
+    let frames = parser.feed(format!("{}\n", "data\n".repeat(12)).as_bytes());
+    assert!(frames.iter().all(|frame| frame.data.len() <= 8));
+
+    let exact = format!("{}\n", "data\n".repeat(9));
+    let frames = parser.feed(exact.as_bytes());
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].data, "\n".repeat(8));
+    assert_partition_invariance_with_limit(exact.as_bytes(), 8);
+
+    let over = format!("{}\ndata: ok\n\n", "data\n".repeat(10));
+    let frames = parser.feed(over.as_bytes());
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].data, "ok");
+    assert_partition_invariance_with_limit(over.as_bytes(), 8);
+}
+
+#[test]
+fn endless_empty_data_lines_do_not_grow_the_buffered_list() {
+    let mut parser = SseParser::with_limit("", 8);
+    for _ in 0..64 {
+        assert_eq!(parser.feed(b"data\n"), vec![]);
+        assert!(parser.data.len() <= 9);
+    }
 }
 
 fn fnv_bytes(mut hash: u64, bytes: &[u8]) -> u64 {

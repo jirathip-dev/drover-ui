@@ -163,7 +163,8 @@ impl SseParser {
     fn handle_field_line(&mut self, line: &str) {
         let (key, raw_value) = line.split_once(':').unwrap_or((line, ""));
         let value = raw_value.strip_prefix(' ').unwrap_or(raw_value).to_owned();
-        self.size = self.size.saturating_add(value.len());
+        let newline = usize::from(key == "data" && !self.data.is_empty());
+        self.size = self.size.saturating_add(value.len()).saturating_add(newline);
         if self.size > self.limit {
             self.mark_broken();
             return;
@@ -192,3 +193,7 @@ mod kani_proofs;
 #[cfg(test)]
 #[path = "sse_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "sse_props.rs"]
+mod props;
