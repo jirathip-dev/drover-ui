@@ -109,6 +109,9 @@ button.primary,button.primary:hover{color:var(--background);background:var(--tex
 .tabs{position:fixed;left:50%;bottom:max(12px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(100% - 24px,440px);padding:6px 8px;gap:4px;border-radius:var(--bar-radius);background:var(--lift);box-shadow:var(--raised-shadow);color:var(--muted)}
 .tabs button{flex:1;flex-direction:column;min-height:54px;padding:6px 0;gap:2px!important;font-size:.79rem;border-radius:19px}
 .tabs .icon{width:20px;height:20px}
+.tabs button{position:relative}
+.tabs .count{position:absolute;top:4px;left:calc(50% + 5px);min-width:17px;padding:0 5px;border-radius:9px;background:var(--text);color:var(--background);font-size:11px;line-height:17px;text-align:center}
+.tabs.small .count{top:3px}
 .tabs button[aria-pressed=true]{color:var(--text);background:rgb(128 128 128/.17)}
 .tabs.small{width:min(100% - 116px,348px);padding:2px 6px}
 .tabs.small button{font-size:0;min-height:42px}

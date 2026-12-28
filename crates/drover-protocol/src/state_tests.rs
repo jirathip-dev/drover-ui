@@ -143,6 +143,28 @@ fn pet_changes_show_at_once_and_an_old_server_stays_without_pets() {
 }
 
 #[test]
+fn clearing_a_pets_error_is_a_change() {
+    let pets = PetList {
+        pets: vec![Pet::default()],
+        ..PetList::default()
+    };
+    let mut state = BoardState::default();
+    state.reduce(ReducerAction::PetsChanged(pets.clone()));
+    state.reduce(ReducerAction::SnapshotReceived(BoardSnapshot {
+        pets_error: Some("boom".into()),
+        ..BoardSnapshot::default()
+    }));
+    let before = state.revision;
+    let change = state.reduce(ReducerAction::PetsChanged(pets.clone()));
+    assert!(change.changed && state.revision == before + 1);
+    assert_eq!(state.snapshot.pets_error, None);
+
+    let settled = state.clone();
+    assert_eq!(state.reduce(ReducerAction::PetsChanged(pets)), StateChange::default());
+    assert_eq!(state, settled);
+}
+
+#[test]
 fn fold_live_events_replaces_history_on_sequence_gap() {
     let old = vec![sample_event(3), sample_event(2)];
     let gapped = vec![sample_event(10), sample_event(9)];

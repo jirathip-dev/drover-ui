@@ -1,11 +1,12 @@
 use super::{
     App, Badge, BoardSnapshot, ForgeItem, Icon, Sheet, Tone, activity, api, badge, clipboard, confirm, contains, empty,
-    every, fleet, fmt, forge_url, icon, link, model, pressed, rich, rows_or, section, spawn_local, state_end,
+    every, fleet, fmt, forge_url, icon, link, model, pressed, pull_tag, rich, rows_or, section, spawn_local, state_end,
     state_word, tone,
 };
 use drover_client::LaneInfo;
 use drover_presentation::row_pets;
 use drover_presentation::run::{RunBinding, TailFollow};
+use drover_presentation::testing::{self, TestRow};
 use fmt::board::LaneGroup;
 use leptos::prelude::*;
 
@@ -56,6 +57,28 @@ fn row(a: App, s: &BoardSnapshot, l: &LaneInfo, r: fleet::LaneRow, motion: Motio
         </button>
     }.into_any()
 }
+fn test_row(a: App, s: &BoardSnapshot, t: TestRow, motion: Motion) -> AnyView {
+    let age = fmt::fmt_age(t.since, s.fetched_at);
+    let sheet = Sheet::Issue(t.repo, t.issue);
+    let title = (t.title != t.reference).then(|| format!(" {}", t.title));
+    view! {
+        <button class="item compact-row test" title=t.title on:click=move|_|a.show(sheet.clone())>
+            {row_pet(a,motion,Some(t.pet))}
+            <div class="grow"><div class="headline"><strong>{t.reference}</strong>{title}</div>
+                <div class="meta">{t.pr.map(pull_tag)}{t.machine.map(badge)}</div></div>
+            {state_end(t.signal,a.recent().then_some(t.phase),age)}
+        </button>
+    }
+    .into_any()
+}
+fn testing_section(a: App, s: &BoardSnapshot, motion: Motion) -> Option<AnyView> {
+    let view = a.repo_view(s);
+    let search = a.query.get();
+    let shown = |t: &TestRow| view.shows(&t.repo) && contains(&t.search, &search);
+    let tests = testing::rows(s).into_iter().filter(shown);
+    let rows: Vec<_> = tests.map(|t| test_row(a, s, t, motion)).collect();
+    section(view! {<h2>{testing::LABEL}" · "{rows.len()}</h2>}, rows)
+}
 fn content(a: App, s: &BoardSnapshot, motion: Motion) -> AnyView {
     let view = a.repo_view(s);
     let search = a.query.get();
@@ -68,7 +91,7 @@ fn content(a: App, s: &BoardSnapshot, motion: Motion) -> AnyView {
         (LaneGroup::Recent, sorted.recent),
     ]
     .into_iter()
-    .filter_map(|(group, lanes)| {
+    .flat_map(|(group, lanes)| {
         let rows = lanes
             .into_iter()
             .filter(|l| view.shows(l.repo.as_deref().unwrap_or_default()))
@@ -80,8 +103,11 @@ fn content(a: App, s: &BoardSnapshot, motion: Motion) -> AnyView {
                     .then(|| row(a, s, l, r, motion))
             })
             .collect::<Vec<_>>();
-        section(view! {<h2>{group.label()}" · "{rows.len()}</h2>}, rows)
+        let lanes = section(view! {<h2>{group.label()}" · "{rows.len()}</h2>}, rows);
+        let tests = (group == LaneGroup::Working).then(|| testing_section(a, s, motion));
+        [lanes, tests.flatten()]
     })
+    .flatten()
     .collect::<Vec<_>>();
     if views.is_empty() && view.none_active() {
         return ().into_any();

@@ -104,6 +104,12 @@ token use. The captures need visual review for layout, clipping, text, and tap t
   The note `Checks alone` stays readable on a phone. Issue detail lists the other PRs or gives the full reason.
   A screen reader hears the heading in full words, and the note as part of its row.
   The apps say bundle, never batch, except in text the server wrote. An older server shows neither.
+- Check Lanes with five running checks and one agent, with checks only, and with none. Testing sits below Working with its
+  count, checks alone never show "No matching lanes", and the section is absent without a running check. Issues that wait
+  for a slot, are held or are parked are not in it. Repeat with and without `check.runs_on`. A row opens the issue.
+  The number on the Lanes tab counts agents and checks, also in the small tab bar, and is absent at 0. While two of four
+  PRs of a bundle are checked again, only those two are listed and counted.
+  `node scripts/browser.mjs webkit 390 testing` runs only this part.
 - Check Jobs from Queue, the selected repo first, scope of fleet actions, job details and return.
   Check setup, limits, settings, server connection, stale and error recovery.
   On iPhone, change App icon in Settings, restart, and check that the choice and the Home Screen icon stay.

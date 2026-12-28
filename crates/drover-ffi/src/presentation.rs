@@ -1,7 +1,7 @@
 use crate::FfiError;
 use crate::models::{FfiAskRecord, FfiIcon, FfiLaneInfo, FfiTone, to_u64};
 use drover_client::{BoardSnapshot, LaneInfo, QueueEntry};
-use drover_presentation::{board, bundles, fleet, machines, row_pets, transcript, work};
+use drover_presentation::{board, bundles, fleet, machines, row_pets, testing, transcript, work};
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiPresentation {
@@ -20,6 +20,11 @@ pub struct FfiPresentation {
     pub overview: Option<crate::overview::FfiOverview>,
     #[uniffi(default = None)]
     pub pets: Option<crate::pet_settings::FfiPetSettings>,
+    #[uniffi(default = [])]
+    pub tests: Vec<FfiTestRow>,
+    /// The number on the Lanes tab: live agents and running checks together.
+    #[uniffi(default = 0)]
+    pub lanes_count: u64,
 }
 /// Epic header count: members merged out of every known member, open or closed.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -100,6 +105,27 @@ ffi_record! {
         agent: bool,
         #[uniffi(default = None)] full: Option<String>,
     }
+}
+ffi_record! {
+    FfiTestRow from testing::TestRow {
+        repo: String,
+        issue: u64,
+        reference: String,
+        title: String,
+        pr: Option<u64>,
+        since: i64,
+        machine: Option<crate::models::FfiBadge> => opt,
+        signal: crate::models::FfiSignal => into,
+        phase: crate::models::FfiPhase => into,
+        pet: crate::overview::FfiRowPet,
+        search: String,
+    }
+}
+/// Heading of the section for running checks on Lanes, as on Web and desktop.
+#[uniffi::export]
+#[must_use]
+pub fn testing_label() -> String {
+    testing::LABEL.to_owned()
 }
 /// The model of a lane without a presentation record, by the same rule as the row.
 #[uniffi::export]
@@ -216,6 +242,8 @@ impl From<&BoardSnapshot> for FfiPresentation {
             summary: fleet::summary(s).into_iter().map(to_u64).collect(),
             lanes: s.lanes.iter().map(|l| lane(s, l)).collect(),
             entries: ranked_entries(s),
+            tests: testing::rows(s).into_iter().map(Into::into).collect(),
+            lanes_count: to_u64(testing::lanes_count(s)),
             pulls: fleet::pull_rows(s).into_iter().map(Into::into).collect(),
             graph: fleet::edges(s, ""),
             slots: s
@@ -395,6 +423,24 @@ mod tests {
         assert_eq!(repo_host("github").and_then(|h| h.icon), Some(FfiIcon::Github));
         assert_eq!(repo_host("new-forge").and_then(|h| h.icon), None);
         assert_eq!(repo_host(""), None);
+        Ok(())
+    }
+    #[test]
+    fn native_lanes_list_running_checks_and_count_them_with_agents() -> Result<(), Box<dyn std::error::Error>> {
+        let s: BoardSnapshot = serde_json::from_str(include_str!("../../../design/board.json"))?;
+        let ui = FfiPresentation::from(&s);
+        let [test] = ui.tests.as_slice() else {
+            return Err("one running check".into());
+        };
+        assert_eq!((test.reference.as_str(), test.pr), ("atlas#5", Some(19)));
+        assert_eq!(
+            test.machine.as_ref().map(|on| on.spoken.as_str()),
+            Some("Runs on Nimbus North, cloud machine")
+        );
+        assert_eq!(ui.lanes_count, 4);
+        assert_eq!(testing_label(), "testing");
+        let idle = FfiPresentation::from(&BoardSnapshot::default());
+        assert_eq!((idle.tests.len(), idle.lanes_count), (0, 0));
         Ok(())
     }
     #[test]

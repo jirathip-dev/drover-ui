@@ -1,5 +1,6 @@
-use drover_client::{AskRecord, ConnectionState, icons::Icon};
+use drover_client::{AskRecord, BoardSnapshot, ConnectionState, icons::Icon};
 use drover_presentation::look::{BAR_RADIUS, CONTROL_RADIUS};
+use drover_presentation::testing;
 use gpui::prelude::*;
 use gpui::{Animation, AnimationExt, Div, FontWeight, Stateful, div, linear_color_stop, linear_gradient, px, rgba};
 use std::time::Duration;
@@ -19,6 +20,19 @@ pub(super) const HEADER_HEIGHT: f32 = 56.;
 const BAR_MARGIN: f32 = 12.;
 const BOTTOM_FADE: f32 = 120.;
 pub(super) const BELOW_LAST_ROW: f32 = BOTTOM_FADE + 12.;
+
+fn tab_count(s: &BoardSnapshot, tab: Tab) -> Option<usize> {
+    let count = (tab == Tab::Lanes).then(|| testing::lanes_count(s))?;
+    (count > 0).then_some(count)
+}
+
+fn tab_name(tab: Tab, count: Option<usize>) -> String {
+    let title = tab.title();
+    count.map_or_else(
+        || title.to_owned(),
+        |count| format!("{title}, {}", testing::count_label(count)),
+    )
+}
 
 impl Ui<'_> {
     pub(super) fn header(self) -> Div {
@@ -271,6 +285,24 @@ impl Ui<'_> {
         ))
     }
 
+    fn tab_icon(self, icon: Icon, ink: gpui::Hsla, count: Option<usize>) -> Div {
+        let number = count.map(|count| {
+            txt(count.to_string(), 10.5, hsla(self.p.bg))
+                .absolute()
+                .top(px(-4.))
+                .left(px(14.))
+                .min_w(px(16.))
+                .h(px(16.))
+                .px(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.))
+                .bg(hsla(self.p.fg))
+        });
+        div().relative().child(glyph(icon, ink, 20.0)).children(number)
+    }
+
     fn tab(self, tab: Tab, small: bool) -> Stateful<Div> {
         let icon = match tab {
             Tab::Fleet => Icon::Fleet,
@@ -279,12 +311,13 @@ impl Ui<'_> {
             Tab::Lanes => Icon::Lanes,
         };
         let active = self.s.prefs.tab == tab;
+        let count = tab_count(self.snap(), tab);
         let ink = hsla(if active { self.p.fg } else { self.p.mute });
         let label = txt(tab.title(), 11.5, ink).font_weight(FontWeight::MEDIUM);
         div()
             .id(format!("nav-{}", tab.label()))
             .role(gpui::Role::Tab)
-            .aria_label(tab.title())
+            .aria_label(tab_name(tab, count))
             .flex_1()
             .h_full()
             .flex()
@@ -296,7 +329,7 @@ impl Ui<'_> {
             .cursor_pointer()
             .hover(move |v| v.bg(ink.opacity(0.08)))
             .when(active, |v| v.bg(rgba(0x8080_802b)))
-            .child(glyph(icon, ink, 20.0))
+            .child(self.tab_icon(icon, ink, count))
             .children((!small).then_some(label))
             .on_click(self.on(move |app, _| app.select_tab_view(tab)))
     }
@@ -356,5 +389,35 @@ impl BarShape {
 
     fn apply(self, bar: Div) -> Div {
         bar.w(px(self.width)).h(px(self.height)).pad(self.x, self.y)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_lanes_tab_counts_agents_and_running_checks() -> Result<(), serde_json::Error> {
+        let agents = json!([{"name": "a", "state": "running"}, {"name": "b", "state": "exited"}]);
+        let checks = json!([
+            {"repo": "atlas", "issue": 1, "stage": "checking", "waiting": "checks running"},
+            {"repo": "atlas", "issue": 2, "stage": "checking", "waiting": "checks running"},
+            {"repo": "atlas", "issue": 3, "stage": "checking", "waiting": "heavy build slot busy"},
+        ]);
+        for (lanes, queue, count, name) in [
+            (&agents, &json!([]), Some(1), "Lanes, 1 active"),
+            (&json!([]), &checks, Some(2), "Lanes, 2 active"),
+            (&agents, &checks, Some(3), "Lanes, 3 active"),
+            (&json!([]), &json!([]), None, "Lanes"),
+        ] {
+            let s = serde_json::from_value(json!({"fetched_at": 1, "lanes": lanes, "queue": queue}))?;
+            assert_eq!(tab_count(&s, Tab::Lanes), count);
+            assert_eq!(tab_name(Tab::Lanes, count), name);
+            for tab in [Tab::Fleet, Tab::Queue, Tab::Events] {
+                assert_eq!(tab_count(&s, tab), None);
+            }
+        }
+        Ok(())
     }
 }

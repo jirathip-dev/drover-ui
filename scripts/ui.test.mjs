@@ -199,6 +199,12 @@ test("adapters reject appearance and behavioral drift",()=>{
     ["Views/LanesView.swift","laneModel(lane: lane).map(text(of:))","lane.model",/must show the model of a lane|model text from the shared client/],
     ["Model/BoardModel.swift","($0.full ?? $0.label).localized","$0.label.localized",/must match the model's name and id/],
     ["Views/LanesView.swift","RowPet(model: model, pet: model.pet(for: lane))","",/must show the shared pet/],
+    ["web/lanes.rs","testing::rows(","local_tests(",/must show running checks/],
+    ["ui/lanes.rs","testing::rows(","local_tests(",/must show running checks/],
+    ["web/mod.rs","testing::lanes_count","live_lanes",/must show running checks/],
+    ["ui/shell.rs","testing::lanes_count(","live_lanes(",/must show running checks/],
+    ["Views/RootView.swift","model.lanesTabCount","model.liveLaneCount",/must show running checks/],
+    ["Views/LanesView.swift","testingLabel()",'"testing"',/must show running checks/],
     ["Surfaces/FleetViews.swift","pet.icon.symbol","local.symbol",/widgets must show the shared pets/],
     ["DroverWidgets.swift","What needs you, and the lanes at work.","What needs you and free disk.",/must not show disk/],
     ["Views/FleetView.swift","import SwiftUI",'import SwiftUI\nlet good = "All good"',/Fleet text from the shared client/],
@@ -353,6 +359,8 @@ test('TestFlight builds with the newest released Xcode 27, never a prerelease be
   assert.equal(pick([['Xcode_27.app'],['Xcode_27.1.app'],['Xcode.app','Xcode_27.1.app'],['Xcode_27.2.app'],...prerelease]),
     'Xcode_27.2.app/Contents/Developer');
   assert.match(pick(prerelease),/only prerelease Xcodes installed/);
+  assert.match(pick([]),/no Xcode installed/);
+  assert.equal(pick([['Xcode.app']]),'Xcode.app/Contents/Developer');
 });
 test('a failed TestFlight run names a signing cause only when Apple reported one',()=>{
   const source=read('scripts/testflight.sh','utf8').match(/^explain\(\) \{\n[\s\S]*?^\}$/m)[0];

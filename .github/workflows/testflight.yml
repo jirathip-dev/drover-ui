@@ -132,7 +132,8 @@ jobs:
       - name: Select Xcode
         run: |
           shopt -s nullglob
-          candidates=(/Applications/Xcode_*.app /Applications/Xcode.app)
+          # The brackets make the plain name a pattern, so nullglob drops it when it is not installed.
+          candidates=(/Applications/Xcode_*.app /Applications/Xcode[.]app)
           if [ "${#candidates[@]}" -eq 0 ]; then
             echo "::error::no Xcode installed on ${RUNNER_NAME:-runner}"
             exit 1

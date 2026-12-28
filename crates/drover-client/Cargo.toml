@@ -43,7 +43,7 @@ reqwest = { workspace = true, features = ["native-tls"] }
 drover-presentation.workspace = true
 axum.workspace = true
 futures-util.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

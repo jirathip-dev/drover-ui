@@ -37,27 +37,89 @@ struct LanesView: View {
         let groups = Dictionary(grouping: lanes) { lane in
             model.presentation(for: lane)?.section ?? (lane.isLive ? "working" : "recent")
         }
-        if lanes.isEmpty {
+        let tests = model.filteredTests
+        if lanes.isEmpty && tests.isEmpty {
             if model.repoView.notice()?.noneActive != true {
                 EmptyStateCard(icon: "waveform.path.ecg", title: "No matching lanes",
                                subtitle: "No active or recent lanes match these filters.")
                     .padding(.horizontal, Metrics.sheet)
             }
         } else {
-            ForEach(["needs attention", "working", "at the gate", "recent"], id: \.self) { key in
-                if let rows = groups[key] {
-                    Text("\(key.prefix(1).uppercased())\(key.dropFirst()) · \(rows.count)")
-                        .font(.subheadline.weight(.medium)).foregroundStyle(look.palette.mute)
-                        .padding(.horizontal, Metrics.sheet + 14).padding(.top, 6)
-                        .accessibilityAddTraits(.isHeader)
-                    LazyVStack(spacing: 0) {
-                        ForEach(rows) { LaneRowCard(lane: $0, model: model, last: $0.id == rows.last?.id) }
+            ForEach(["needs attention", "working"], id: \.self) { laneSection($0, groups[$0] ?? []) }
+            section(testingLabel(), tests) { TestRowCard(test: $0, model: model, last: $0.id == tests.last?.id) }
+            ForEach(["at the gate", "recent"], id: \.self) { laneSection($0, groups[$0] ?? []) }
+        }
+    }
+
+    private func laneSection(_ key: String, _ rows: [FfiLaneInfo]) -> some View {
+        section(key, rows) { LaneRowCard(lane: $0, model: model, last: $0.id == rows.last?.id) }
+    }
+
+    @ViewBuilder
+    private func section<Row: Identifiable>(
+        _ key: String, _ rows: [Row], @ViewBuilder card: @escaping (Row) -> some View
+    ) -> some View {
+        if !rows.isEmpty {
+            Text("\(key.prefix(1).uppercased())\(key.dropFirst()) · \(rows.count)")
+                .font(.subheadline.weight(.medium)).foregroundStyle(look.palette.mute)
+                .padding(.horizontal, Metrics.sheet + 14).padding(.top, 6)
+                .accessibilityAddTraits(.isHeader)
+            LazyVStack(spacing: 0) { ForEach(rows, content: card) }
+                .softCard(look)
+                .padding(.horizontal, Metrics.sheet)
+        }
+    }
+}
+
+extension FfiTestRow: Identifiable {
+    public var id: String { reference }
+}
+
+/// One pull request whose check runs. It opens the same issue detail as its Queue row.
+struct TestRowCard: View {
+    @Environment(\.look) private var look
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let test: FfiTestRow
+    let model: BoardModel
+    var last = false
+
+    @ViewBuilder private var facts: some View {
+        if let pr = test.pr {
+            Label("PR #\(pr)", systemImage: FfiIcon.pull.symbol).foregroundStyle(look.palette.link)
+        }
+        if let machine = test.machine {
+            PlaceBadge(machine).foregroundStyle(look.palette.mute)
+        }
+    }
+
+    var body: some View {
+        let entry = model.queueEntry(for: test)
+        let actions = entry.map(model.actions(for:)) ?? []
+        Button { model.selectedQueueItem = entry } label: {
+            HStack(spacing: Metrics.inline) {
+                RowPet(model: model, pet: test.pet)
+                HStack(alignment: .top, spacing: Metrics.inline) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        RowTitle(title: test.title == test.reference ? "" : test.title, reference: test.reference)
+                        if typeSize.isAccessibilitySize {
+                            FieldLine { facts }.font(.footnote)
+                        } else {
+                            HStack(spacing: Metrics.inline) { facts }.font(.footnote).lineLimit(1)
+                        }
                     }
-                    .softCard(look)
-                    .padding(.horizontal, Metrics.sheet)
+                    StateEnd(model: model, signal: test.signal, phase: test.phase,
+                             age: Formatting.relativeAge(from: test.since, now: model.referenceNow))
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .multilineTextAlignment(.leading)
+            .padding(.vertical, Metrics.row)
+            .overlay(alignment: .bottom) { if !last { RowRule() } }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .modifier(RowSwipe(actions: actions, model: model))
+        .contextMenu { RowActionButtons(actions: actions, model: model) }
     }
 }
 
