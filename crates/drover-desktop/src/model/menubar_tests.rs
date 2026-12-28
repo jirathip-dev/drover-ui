@@ -1,4 +1,5 @@
 use std::path::Path;
+#[cfg(all(target_os = "macos", feature = "gui"))]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -6,6 +7,7 @@ use std::time::Duration;
 use drover_client::icons::Icon;
 use drover_client::{AskRecord, BoardState, ConnectionState};
 use drover_presentation::overview::Opens;
+#[cfg(all(target_os = "macos", feature = "gui"))]
 use gpui::{SvgRenderer, size};
 use serde_json::{Value, json};
 
@@ -437,6 +439,7 @@ fn status_image_is_black_with_source_alpha() {
     assert_eq!(template_rgba(&[9, 8, 7, 200], true), [0, 0, 0, 100]);
 }
 
+#[cfg(all(target_os = "macos", feature = "gui"))]
 #[test]
 fn status_image_keeps_the_horse_clear_at_18_px() {
     let svg = include_bytes!("../../../../assets/logo/drover-menubar.svg");

@@ -5,6 +5,7 @@ pub(crate) mod fmt;
 pub(crate) mod login_item;
 pub(crate) mod menubar;
 pub(crate) mod pets;
+#[cfg(any(test, all(target_os = "macos", feature = "gui")))]
 pub(crate) use drover_desktop_assets::keys;
 pub(crate) use drover_desktop_assets::theme;
 pub(crate) use drover_updater as updater;
