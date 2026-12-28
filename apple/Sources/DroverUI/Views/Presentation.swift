@@ -107,6 +107,10 @@ extension BoardModel {
         snapshot.presentation?.entries.first { $0.repo == item.repo && $0.issue == item.issue }
     }
 
+    func queueEntry(for test: FfiTestRow) -> FfiQueueEntry? {
+        snapshot.queue.first { $0.repo == test.repo && $0.issue == test.issue && $0.stage == .checking }
+    }
+
     func runningJob(_ activeLane: String?, paused: Bool) -> Bool {
         guard !paused, let activeLane else { return false }
         return snapshot.presentation?.lanes.first { $0.name == activeLane }?.moving == true

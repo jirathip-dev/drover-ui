@@ -25,7 +25,8 @@ const main=page.locator("main"),modal=page.locator('dialog[open]:not(.lightbox)'
 const wait=async(sel)=>sel.first().waitFor({state:'visible'});
 const close=async()=>{await click('Close',modal);await modal.waitFor({state:'detached'});};
 const named=async(id)=>{await wait(modal.locator('#sheet-title'));await snap(id);};
-const tab=async(name)=>{await click(name,nav);await wait(page.locator('header h1').getByText(name,{exact:true}));};
+const tabButton=(root,name)=>root.locator('nav button').filter({hasText:name});
+const tab=async(name)=>{await tabButton(page,name).click();await wait(page.locator('header h1').getByText(name,{exact:true}));};
 const item=(text,root=main)=>root.locator('.item').filter({hasText:text}).first();
 const tick=async()=>{const done=page.waitForResponse(r=>r.url().includes('/api/v1/jobs'));await page.evaluate(()=>window.mockStream.dispatchEvent(new Event('update')));await done;await page.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));};
 const models=async()=>{
@@ -534,7 +535,7 @@ const toasts=async()=>{
   await older.click();await shown('Synthetic failure');
   await live();await wait(toast('Synthetic failure'));
   s.fail.clear();await live();await gone();
-  await view.getByRole('button',{name:'Lanes',exact:true}).first().click();
+  await tabButton(view,'Lanes').click();
   s.fail.add('/drive');
   await view.getByRole('button',{name:'Drive now'}).click();await shown('Synthetic failure');
   await live();await wait(toast('Synthetic failure'));
@@ -555,7 +556,7 @@ const repoFilter=async()=>{
   b.asks.push({...b.asks[0],id:'q70',repo:'vault',issue:70,question:'Open the vault?'});
   const root=view.locator('main'),open=view.locator('dialog[open]');
   const go=(name,at=view)=>at.getByRole('button',{name,exact:typeof name==='string'}).first().click();
-  const go_tab=async name=>{await go(name,view.locator('nav'));await wait(view.locator('header h1').getByText(name,{exact:true}));};
+  const go_tab=async name=>{await tabButton(view,name).click();await wait(view.locator('header h1').getByText(name,{exact:true}));};
   const label=async want=>assert.equal((await root.locator('.repo-select span').innerText()).trim(),want);
   const live=async()=>{const done=view.waitForResponse(r=>r.url().includes('/api/v1/jobs'));await view.evaluate(()=>window.mockStream.dispatchEvent(new Event('update')));await done;await view.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));};
   const rows={Queue:['Vault work','Beta work'],Lanes:['vault#70','beta#'],Events:['Vault failure','Beta event']};
@@ -886,7 +887,55 @@ const markRows=async()=>{
     assert.deepEqual(s.errors,[]);await view.close();
   }));
 };
+const testRows=async()=>{
+  await Promise.all(['light','dark'].map(async scheme=>{
+    const view=await browser.newPage({viewport:{width,height:mobile?844:900},isMobile:mobile,hasTouch:mobile,colorScheme:scheme,deviceScaleFactor:2});
+    view.setDefaultTimeout(8000);
+    const s=await mock(view),b=s.board,root=view.locator('main'),lane=b.lanes[0],entry=b.queue[0],now=Math.floor(Date.now()/1000);
+    const live=async()=>{const done=view.waitForResponse(r=>r.url().includes('/api/v1/jobs'));await view.evaluate(()=>window.mockStream.dispatchEvent(new Event('update')));await done;await view.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));};
+    const heads=()=>root.locator('h2').allInnerTexts(),tests=root.locator('.item.test'),tabs=view.locator('nav.tabs');
+    const counts=async n=>{
+      const text=n?String(n):null;
+      await view.waitForFunction(text=>(document.querySelector('nav.tabs .count')?.textContent??null)===text,text);
+      assert.equal(await tabs.locator('.count').count(),n?1:0,'only Lanes has a number');
+      await wait(tabs.getByRole('button',{name:n?new RegExp('^Lanes\\s*'+n+' active$'):'Lanes',exact:true}));
+    };
+    const shot=async name=>{const extra=await view.evaluate(()=>document.documentElement.scrollWidth-innerWidth);assert(extra<=0,name+' scrolls sideways by '+extra);if(process.env.CAPTURES)await view.screenshot({path:process.env.CAPTURES+'/'+mode+width+'-testing-'+name+'-'+scheme+'.png'});};
+    const titles=['Nightly backup reads the new store','Sign in with the managed identity','Start a retried run by hand','An open tab keeps the old account after it changes in another tab','Field and daily report polish'];
+    const row=(n,stage,waiting,title)=>({...entry,repo:'atlas',issue:200+n,position:n,title,stage,waiting,lane:null,blocked_by:[],last_verdict:null,pr_number:300+n,pr_draft:false,updated_at:now-60*(4+n*7)});
+    b.asks=[];b.issues=[];b.recent_done=[];b.events=[];b.status.queue_items=[];b.status.active_lanes=[];
+    b.lanes=[{...lane,name:'drv-atlas-100',repo:'atlas',issue:100,role:'impl',acp:'claude-acp',state:'working',exit:null,since:now-900}];
+    b.queue=[{...row(-100,'impl','lane working (impl)','Import old recipes'),lane:'drv-atlas-100',pr_number:null},...titles.map((title,n)=>row(n+1,'checking','checks running',title)),
+      row(11,'checking','heavy build slot busy','Waits for a slot'),row(12,'checking','held behind #161 (both PRs change lib.rs)','Held'),row(13,'parked','parked','Parked')];
+    await view.goto(domain+'/#lanes');await wait(tests);
+    assert.deepEqual(await heads(),['working · 1','testing · 5']);await counts(6);
+    assert.match((await tests.first().innerText()).replace(/\s+/g,' '),/^atlas#201 Nightly backup reads the new store PR #301 11m$/);
+    assert.equal(await tests.locator('.badge').count(),0,'an older server names no machine');
+    assert.equal(await tests.locator('.phase-icon.stepped.moving').count(),5);await shot('five');
+    b.status.queue_items=[{repo:'atlas',issue:201,check:{runs_on:{name:'Nimbus North',place:'cloud'},since:now-120}}];await live();
+    await wait(tests.first().getByRole('img',{name:'Runs on Nimbus North, cloud machine',exact:true}));
+    assert.equal(await tests.locator('.badge').count(),1);assert.equal(await tests.first().locator('.age').innerText(),'2m');await shot('machine');
+    await view.locator('#search').fill('managed');await view.waitForFunction(()=>document.querySelectorAll('main .item').length===1);assert.deepEqual(await heads(),['testing · 1']);await view.locator('#search').fill('');
+    await tests.first().click();await wait(view.locator('dialog[open] .issue-title').getByText(titles[0]));await view.keyboard.press('Escape');
+    b.lanes=[];await live();await view.waitForFunction(()=>!document.querySelector('main .lane'));
+    await counts(5);assert.deepEqual(await heads(),['testing · 5']);assert.equal(await root.getByText('No matching lanes').count(),0,'checks alone are not an empty page');await shot('no-agents');
+    b.lanes=[{...lane,name:'drv-atlas-100',repo:'atlas',issue:100,role:'impl',acp:'claude-acp',state:'working',exit:null,since:now-900}];
+    b.queue=b.queue.filter(q=>q.waiting!=='checks running');await live();await wait(root.locator('.lane'));
+    assert.deepEqual(await heads(),['working · 1']);await counts(1);await shot('none');
+    b.lanes=[];await live();await wait(root.getByText('No matching lanes'));await counts(0);
+    const members=[204,201,203,202],retry=n=>{
+      b.queue=members.map(issue=>({...row(issue-200,'checking','checks running'+(n<4?' on '+n+' of 4 PRs to find the failing one':'')+' (in batch b7f3)',titles[issue-201])}));
+      b.status.queue_items=members.map(issue=>({repo:'atlas',issue,batch:{id:'b7f3',state:'checking',since:now-120,members:members.map(issue=>({issue,pr:issue+100}))}}));
+    };
+    for(const n of [2,4]){
+      retry(n);await live();await counts(n);assert.deepEqual(await heads(),['testing · '+n]);
+      assert.deepEqual((await tests.locator('strong').allInnerTexts()).sort(),members.slice(0,n).map(issue=>'atlas#'+issue).sort());
+      await shot('batch-'+n);
+    }
+    assert.deepEqual(s.errors,[]);await view.close();
+  }));
+};
 const only=process.argv[4];
-try{if(!only)await actions();if(!only||only==='repos')await repoFilter();if(!only||only==='toasts')await toasts();if(!only||only==='look')await softLook();if(!only||only==='fleet')await fleetView();if(!only||only==='pets'){await petsView();await petRows();}if(!only||only==='pets'||only==='marks')await markRows();console.log('ok',mode,width);}
+try{if(!only)await actions();if(!only||only==='repos')await repoFilter();if(!only||only==='testing')await testRows();if(!only||only==='toasts')await toasts();if(!only||only==='look')await softLook();if(!only||only==='fleet')await fleetView();if(!only||only==='pets'){await petsView();await petRows();}if(!only||only==='pets'||only==='marks')await markRows();console.log('ok',mode,width);}
 catch(err){console.log(String(err.stack||err).slice(0,1400),state.errors.slice(0,2),state.requests.slice(-11),(await page.locator('body').innerText()).slice(0,560));process.exitCode=1;}
 finally{await browser.close();}

@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Show running checks on Lanes, on Web, desktop and Apple. A **Testing** section below Working has one row for each pull
+  request whose check runs now, with its issue, title, number and how long it has run, so the page no longer looks idle
+  while only checks run. A row opens the issue. It names the machine once Drover sends it. An issue that waits for a
+  slot, is held or is parked stays on Queue only. While Drover checks part of a bundle again to find the failing pull
+  request, only that part is listed. The number on the Lanes tab counts agents and checks together (#185).
 - Show what an issue does in the Queue while no agent works on it, on Web, desktop and Apple. Drover's own pet stands in
   the empty place with a small badge: a clipboard while checks run, a clock while the issue waits, a pause while it is
   held and an amber mark when it needs you. A row says **Checking** again while its checks run. A queued issue still has

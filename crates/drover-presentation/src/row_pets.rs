@@ -140,6 +140,14 @@ fn drover(s: &BoardSnapshot, status: &QueueStatus, mark: Mark) -> RowPet {
         Mark::Held if silent => "Drover, held",
         _ => "Drover",
     };
+    own(s, agent, mark)
+}
+
+pub(super) fn checking(s: &BoardSnapshot) -> RowPet {
+    own(s, "Drover", Mark::Checking)
+}
+
+fn own(s: &BoardSnapshot, agent: &str, mark: Mark) -> RowPet {
     RowPet {
         picture: pets::drover(s),
         agent: agent.to_owned(),

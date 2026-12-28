@@ -46,7 +46,7 @@ pub fn lane_machine(s: &BoardSnapshot, lane: &LaneInfo) -> Option<Badge> {
     machine(lane.runs_on.as_ref().or_else(reported)?)
 }
 
-fn running_check<'a>(s: &'a BoardSnapshot, q: &'a QueueEntry) -> Option<&'a CheckRun> {
+pub(super) fn running_check<'a>(s: &'a BoardSnapshot, q: &'a QueueEntry) -> Option<&'a CheckRun> {
     q.check.as_ref().or_else(|| {
         let mut items = s.status.iter().flat_map(|st| &st.queue_items);
         items.find(|i| i.repo == q.repo && i.issue == q.issue)?.check.as_ref()

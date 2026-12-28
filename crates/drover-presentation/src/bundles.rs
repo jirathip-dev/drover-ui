@@ -41,6 +41,10 @@ fn batch<'a>(s: &'a BoardSnapshot, q: &'a QueueEntry) -> Option<&'a Batch> {
     (is_active(q) && !batch.id.is_empty()).then_some(batch)
 }
 
+pub(super) fn place(s: &BoardSnapshot, q: &QueueEntry) -> Option<usize> {
+    batch(s, q)?.members.iter().position(|member| member.issue == q.issue)
+}
+
 fn members(s: &BoardSnapshot, q: &QueueEntry) -> Vec<BatchMember> {
     let Some(own) = batch(s, q) else {
         return Vec::new();

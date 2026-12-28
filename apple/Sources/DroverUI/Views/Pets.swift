@@ -116,5 +116,7 @@ extension BoardModel {
     }
 
     var queuePictures: Set<FfiPicture> { Set(snapshot.queue.compactMap { pet(for: $0)?.picture }) }
-    var lanePictures: Set<FfiPicture> { Set(snapshot.lanes.compactMap { pet(for: $0)?.picture }) }
+    var lanePictures: Set<FfiPicture> {
+        Set(snapshot.lanes.compactMap { pet(for: $0)?.picture } + (snapshot.presentation?.tests ?? []).map(\.pet.picture))
+    }
 }

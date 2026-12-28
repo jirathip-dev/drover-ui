@@ -224,6 +224,27 @@ label or count, and no client guesses a name.
 A running check wins over the issue's lane. Both are read from the queue and lane lists first, then from the status
 feed, because Drover adds `check` and `runs_on` to `GET /api/v1/status`.
 
+## [`crates/drover-presentation/src/testing.rs`](../crates/drover-presentation/src/testing.rs)
+
+**`rows`**
+
+The Testing section of Lanes. An issue is listed when its stage is `checking` and `waiting` says `checks running`, also
+with the note of a bundle after it. Any other `waiting` text, such as a busy slot or a hold, keeps it out. Without that
+text, a `check` or a check slot held for the issue counts. Open dependencies do not hide a check that runs.
+
+Drover writes `checks running on 2 of 4 PRs …` on every member of a batch while it checks the first two again. Only the
+first members of `Batch::members`, up to that count, are listed. When the server sends no members, only an issue with its
+own `check` or check slot is.
+
+**`TestRow::since`**
+
+`check.since`, else `updated_at`. `machine` comes from `check.runs_on` only, never from the issue's lane.
+
+**`lanes_count`**
+
+Live agents and running checks of the whole fleet, whatever the repo filter shows. Every client puts it on the Lanes tab
+and shows no number at 0.
+
 ## [`crates/drover-presentation/src/overview.rs`](../crates/drover-presentation/src/overview.rs)
 
 **`Overview`**

@@ -1,7 +1,9 @@
-use drover_client::LaneInfo;
 use drover_client::icons::Icon;
+use drover_client::{BoardSnapshot, LaneInfo};
 use drover_presentation::fleet::{self, LaneRow};
+use drover_presentation::repos::RepoView;
 use drover_presentation::row_pets;
+use drover_presentation::testing::{self, TestRow};
 use gpui::prelude::*;
 use gpui::{Div, Stateful, px};
 
@@ -20,35 +22,78 @@ fn matches(lane: &LaneInfo, item: &LaneRow, needle: &str) -> bool {
         .any(|s| s.to_lowercase().contains(needle))
 }
 
+enum Rows<'a> {
+    Agents(Vec<(&'a LaneInfo, LaneRow)>),
+    Tests(Vec<TestRow>),
+}
+
+fn sections<'a>(s: &'a BoardSnapshot, view: &RepoView, search: &str, fresh: bool) -> Vec<(&'static str, Rows<'a>)> {
+    let query = search.trim().to_lowercase();
+    let shown = s
+        .lanes
+        .iter()
+        .filter(|l| view.shows(l.repo.as_deref().unwrap_or_default()));
+    let mut lanes: Vec<_> = shown
+        .map(|l| (l, fleet::lane_row(s, l, fresh)))
+        .filter(|(l, r)| matches(l, r, &query))
+        .collect();
+    let mut tests = testing::rows(s);
+    tests.retain(|test| view.shows(&test.repo) && test.search.contains(&query));
+    let mut agents = |group: LaneGroup| {
+        let rows: Vec<_> = lanes.extract_if(.., |(_, item)| item.group == group).collect();
+        (!rows.is_empty()).then(|| (group.label(), Rows::Agents(rows)))
+    };
+    let above = [agents(LaneGroup::Needs), agents(LaneGroup::Working)];
+    let below = [agents(LaneGroup::Gate), agents(LaneGroup::Recent)];
+    let tests = (!tests.is_empty()).then_some((testing::LABEL, Rows::Tests(tests)));
+    above.into_iter().chain([tests]).chain(below).flatten().collect()
+}
+
 impl Ui<'_> {
     pub(super) fn lanes_tab(self) -> Div {
         let (snap, view) = (self.snap(), self.s.repo_view());
-        let query = self.s.search.trim().to_lowercase();
-        let lanes = snap
-            .lanes
-            .iter()
-            .filter(|l| view.shows(l.repo.as_deref().unwrap_or_default()))
-            .map(|l| (l, fleet::lane_row(snap, l, self.app.fresh())))
-            .filter(|(l, r)| matches(l, r, &query))
-            .collect::<Vec<_>>();
+        let sections = sections(snap, &view, &self.s.search, self.app.fresh());
         let filters = row(8.)
             .w_full()
             .child(self.repo_filters())
             .child(self.search("Filter lanes, models or repositories…").flex_1());
-        let groups = [LaneGroup::Needs, LaneGroup::Working, LaneGroup::Gate, LaneGroup::Recent];
         col(fleet::INLINE_SPACE)
             .child(filters)
             .children(self.hidden_repos())
-            .children((lanes.is_empty() && !view.none_active()).then(|| self.empty("No matching lanes")))
-            .children(groups.into_iter().filter_map(|group| {
-                let rows = lanes.iter().filter(|(_, item)| item.group == group);
-                let count = rows.clone().count();
-                (count > 0).then(|| {
-                    col(0.0)
-                        .child(self.heading(format!("{} · {count}", group.label()), Tone::Muted))
-                        .children(self.soft(rows.map(|(lane, item)| self.lane_row(lane, item))))
-                })
+            .children((sections.is_empty() && !view.none_active()).then(|| self.empty("No matching lanes")))
+            .children(sections.into_iter().map(|(label, rows)| {
+                let rows: Vec<_> = match &rows {
+                    Rows::Agents(lanes) => lanes.iter().map(|(lane, item)| self.lane_row(lane, item)).collect(),
+                    Rows::Tests(tests) => tests.iter().map(|test| self.test_row(test)).collect(),
+                };
+                col(0.0)
+                    .child(self.heading(format!("{label} · {}", rows.len()), Tone::Muted))
+                    .children(self.soft(rows))
             }))
+    }
+
+    fn test_row(self, test: &TestRow) -> Stateful<Div> {
+        let (repo, issue) = (test.repo.clone(), test.issue);
+        let id = format!("test-{}", test.reference);
+        let machine = test.machine.clone().map(|on| {
+            self.badge(format!("machine-{id}"), on.icon, on.label, on.spoken)
+                .flex_shrink_0()
+        });
+        let facts = row(10.)
+            .min_w(px(0.))
+            .overflow_hidden()
+            .children(test.pr.map(|number| self.pull_ref(number)))
+            .children(machine);
+        let summary = col(3.)
+            .fill()
+            .child(self.headline(&test.reference, &test.title, false))
+            .child(facts);
+        let moving = self.app.fresh().then_some(test.phase);
+        self.list_row(id.clone())
+            .child(self.row_pet(&id, Some(&test.pet)))
+            .child(summary)
+            .child(self.state_end(&id, &test.signal, moving, fmt_age(test.since, self.now)))
+            .on_click(self.on(move |app, _| app.open_issue_detail(&repo, issue)))
     }
 
     fn lane_row(self, lane: &LaneInfo, item: &LaneRow) -> Stateful<Div> {
@@ -131,7 +176,7 @@ impl Ui<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use drover_client::BoardSnapshot;
+    use drover_presentation::repos::RepoFilter;
 
     #[test]
     fn the_filter_matches_the_model_id_and_its_name() {
@@ -150,5 +195,49 @@ mod tests {
         assert!(finds("zephyr-12", "Breeze", "zephyr-12"));
         assert!(finds("zephyr-12", "Breeze", "breeze"));
         assert!(!finds("zephyr-12", "Breeze", "gale"));
+    }
+
+    fn shown(s: &BoardSnapshot, search: &str) -> Vec<(&'static str, Vec<String>)> {
+        let all = sections(s, &RepoFilter::Active.view(s), search, true);
+        let names = all.into_iter().map(|(label, rows)| match rows {
+            Rows::Agents(lanes) => (label, lanes.into_iter().map(|(lane, _)| lane.name.clone()).collect()),
+            Rows::Tests(tests) => (label, tests.into_iter().map(|test| test.reference).collect()),
+        });
+        names.collect()
+    }
+
+    #[test]
+    fn running_checks_have_their_own_section_below_working() -> Result<(), serde_json::Error> {
+        let check = |repo: &str, issue: u64, waiting: &str| serde_json::json!({"repo": repo, "issue": issue, "stage": "checking", "waiting": waiting, "pr_number": 9});
+        let mut s: BoardSnapshot = serde_json::from_value(serde_json::json!({
+            "fetched_at": 1,
+            "status": {"repos": [{"name": "atlas"}, {"name": "off", "paused": true}]},
+            "queue": [check("atlas", 1, "checks running"), check("atlas", 2, "heavy build slot busy"),
+                check("off", 3, "checks running")],
+        }))?;
+        let tests = || ("testing", vec!["atlas#1".to_owned()]);
+        assert_eq!(
+            shown(&s, ""),
+            [tests()],
+            "checks without an agent are not an empty page"
+        );
+        assert_eq!(shown(&s, " PR #9 "), [tests()]);
+        assert_eq!(shown(&s, "gale").len(), 0);
+        for (name, role) in [("a", "impl"), ("b", "review")] {
+            s.lanes.push(LaneInfo {
+                name: name.into(),
+                role: Some(role.into()),
+                state: "running".into(),
+                ..LaneInfo::default()
+            });
+        }
+        let agent = |label, name: &str| (label, vec![name.to_owned()]);
+        assert_eq!(
+            shown(&s, ""),
+            [agent("working", "a"), tests(), agent("at the gate", "b")]
+        );
+        s.queue.clear();
+        assert_eq!(shown(&s, ""), [agent("working", "a"), agent("at the gate", "b")]);
+        Ok(())
     }
 }

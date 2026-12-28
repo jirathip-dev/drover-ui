@@ -129,7 +129,7 @@ public struct RootView: View {
 
             tabNavigation(.lanes) { LanesView(model: model) }
                 .tabItem { Label(BoardTab.lanes.title, systemImage: BoardTab.lanes.icon) }
-                .badge(model.liveLaneCount)
+                .badge(model.lanesTabCount)
                 .tag(BoardTab.lanes)
         }
         #if os(iOS)
@@ -223,7 +223,7 @@ public struct RootView: View {
     private func sidebarBadge(for tab: BoardTab) -> Int? {
         switch tab {
         case .queue: model.allOpenAsksCount
-        case .lanes: model.liveLaneCount
+        case .lanes: model.lanesTabCount
         case .fleet, .events: nil
         }
     }

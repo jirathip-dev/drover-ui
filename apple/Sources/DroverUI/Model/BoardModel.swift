@@ -563,6 +563,20 @@ public final class BoardModel {
             }
     }
 
+    /// Pull requests whose check runs now, by the rule Web and desktop use.
+    public var filteredTests: [FfiTestRow] {
+        let view = repoView
+        let query = searchText.lowercased()
+        return (snapshot.presentation?.tests ?? []).filter { test in
+            view.shows(repo: test.repo) && (query.isEmpty || test.search.contains(query))
+        }
+    }
+
+    /// The number on the Lanes tab: agents and running checks together.
+    public var lanesTabCount: Int {
+        snapshot.presentation.map { Int($0.lanesCount) } ?? liveLaneCount
+    }
+
     public var liveLaneCount: Int {
         snapshot.lanes.filter(\.isLive).count
     }

@@ -7,6 +7,7 @@ use drover_presentation::look::TabBar;
 use drover_presentation::machines::{self, Badge};
 use drover_presentation::repos::{RepoFilter, RepoView};
 use drover_presentation::signal::Signal;
+use drover_presentation::testing;
 use drover_presentation::toast::{ToastCause, ToastSlot};
 use drover_presentation::work::Phase;
 use drover_presentation::{self as fmt, Tone, board as model, fleet};
@@ -622,6 +623,11 @@ fn navigation(a: App) -> impl IntoView {
             bar.set(next);
         }
     });
+    let lanes = Memo::new(move |_| a.read(testing::lanes_count));
+    let count = move || {
+        let count = Some(lanes.get()).filter(|count| *count > 0)?;
+        Some(view! {<span class="count" role="img" aria-label=testing::count_label(count)>{count}</span>})
+    };
     let item = move |tab: Tab| {
         let glyph = match tab {
             Tab::Fleet => Icon::Fleet,
@@ -630,7 +636,7 @@ fn navigation(a: App) -> impl IntoView {
             Tab::Lanes => Icon::Lanes,
         };
         pressed(
-            (icon(glyph), tab.title()),
+            (icon(glyph), tab.title(), (tab == Tab::Lanes).then_some(count)),
             move || a.tab.get() == tab,
             move || a.navigate(tab),
         )

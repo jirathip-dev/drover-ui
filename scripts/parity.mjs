@@ -90,6 +90,16 @@ export function checkAdapters(read = source) {
     [web+"web/pets.rs", "mark.icon()"], [desktop+"ui/fleet.rs", "self.mark(mark)"], [apple+"Pets.swift", "markLook(mark: mark)"],
     [apple+"QueueView.swift", "RowPet(model: model, pet: model.pet(for: entry))"], [apple+"LanesView.swift", "RowPet(model: model, pet: model.pet(for: lane))"],
   ]) assert(read(name).includes(use),name+" rows must show the shared pet with "+use);
+  for (const [name, uses] of [
+    [web+"web/lanes.rs", ["testing::rows(", "testing::LABEL"]], [desktop+"ui/lanes.rs", ["testing::rows(", "testing::LABEL"]],
+    [ffi+"presentation.rs", ["testing::rows(", "testing::LABEL", "testing::lanes_count("]],
+    [web+"web/mod.rs", ["testing::lanes_count", "testing::count_label("]], [desktop+"ui/shell.rs", ["testing::lanes_count(", "testing::count_label("]],
+    [apple+"LanesView.swift", ["model.filteredTests", "testingLabel()"]], [apple+"RootView.swift", [".badge(model.lanesTabCount)", "case .lanes: model.lanesTabCount"]],
+  ]) {
+    const code=read(name).split("#[cfg(test)]")[0];
+    for (const use of uses) assert(code.includes(use),name+" must show running checks with "+use);
+    assert.doesNotMatch(code,/"testing"|checks running/i,name+" must take running checks from the shared client");
+  }
   const faces=read("apple/Sources/DroverUI/Surfaces/FleetViews.swift")+read("apple/App/DroverWidgets/DroverWidgets.swift");
   for (const use of ["fleetPicture(", "fleetWatchGlance(", "glance.needs", "glance.stale", "pet.icon.symbol", ".widgetAccentedRenderingMode(.fullColor)"]) {
     assert(faces.includes(use),"widgets must show the shared pets with "+use);
@@ -123,7 +133,7 @@ export function checkAdapters(read = source) {
     for (const use of uses) assert(clients.get(dir).includes(use),dir+" repo filter must use "+use);
   }
   assert(model.includes("laneModel(lane: lane)")&&model.includes("($0.full ?? $0.label).localized"),"Swift lane filter must match the model's name and id");
-  assert.equal(model.match(/view\.shows\(repo: /g)?.length,4,"Swift tabs must use the shared repo filter");
+  assert.equal(model.match(/view\.shows\(repo: /g)?.length,5,"Swift tabs must use the shared repo filter");
   assert.match(model,/FfiRepoView\(filter: repoFilter,/,"Swift must resolve the shared repo filter");
   assert.equal(swift.match(/HiddenRepos\(model: model\)/g)?.length,3,"Swift tabs must say how many repos are hidden");
   for (const use of ["toastTimeoutMs(", "toastClearsOnRecovery(", "cause: .boardRead"]) {

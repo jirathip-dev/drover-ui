@@ -202,12 +202,16 @@ pub fn active_check(s: &BoardSnapshot, q: &QueueEntry, fresh: bool) -> bool {
     match q.waiting.as_deref().map(str::trim) {
         Some(text) if running_checks(text) => true,
         Some(reason) if !reason.is_empty() => false,
-        _ => s.status.iter().flat_map(|status| &status.heavy.holders).any(|holder| {
-            holder.repo == q.repo
-                && holder.issue == Some(q.issue)
-                && matches!(holder.role.as_str(), "check" | "checks" | "checking")
-        }),
+        _ => holds_check_slot(s, q),
     }
+}
+
+pub(super) fn holds_check_slot(s: &BoardSnapshot, q: &QueueEntry) -> bool {
+    s.status.iter().flat_map(|status| &status.heavy.holders).any(|holder| {
+        holder.repo == q.repo
+            && holder.issue == Some(q.issue)
+            && matches!(holder.role.as_str(), "check" | "checks" | "checking")
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
