@@ -359,6 +359,8 @@ test('TestFlight builds with the newest released Xcode 27, never a prerelease be
   assert.equal(pick([['Xcode_27.app'],['Xcode_27.1.app'],['Xcode.app','Xcode_27.1.app'],['Xcode_27.2.app'],...prerelease]),
     'Xcode_27.2.app/Contents/Developer');
   assert.match(pick(prerelease),/only prerelease Xcodes installed/);
+  assert.match(pick([]),/no Xcode installed/);
+  assert.equal(pick([['Xcode.app']]),'Xcode.app/Contents/Developer');
 });
 test('a failed TestFlight run names a signing cause only when Apple reported one',()=>{
   const source=read('scripts/testflight.sh','utf8').match(/^explain\(\) \{\n[\s\S]*?^\}$/m)[0];
