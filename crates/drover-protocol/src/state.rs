@@ -365,10 +365,10 @@ impl BoardState {
     }
 
     fn apply_pets(&mut self, pets: PetList) -> StateChange {
-        let changed = self.snapshot.pets.as_ref() != Some(&pets);
+        let error_cleared = self.snapshot.pets_error.take().is_some();
+        let replaced = self.snapshot.pets.as_ref() != Some(&pets);
         self.snapshot.pets = Some(pets);
-        self.snapshot.pets_error = None;
-        StateChange::only_changed(changed)
+        StateChange::only_changed(error_cleared || replaced)
     }
 
     fn apply_pet_added(&mut self, pet: Pet) -> StateChange {
@@ -632,3 +632,7 @@ fn should_retain_queue_item(item: &QueueEntry, repo: &str, issue: u64) -> bool {
 #[cfg(test)]
 #[path = "state_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "state_props.rs"]
+mod props;
