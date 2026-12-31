@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Show the whole diff in lane activity and issue text when it adds, deletes, renames, copies or changes the mode of a
+  file, or changes a binary file, on Web, desktop and Apple. It was cut off after its first lines and the rest was drawn
+  as prose. A sentence or a list right after the diff stays prose (#199).
 - Show running checks on Lanes, on Web, desktop and Apple. A **Testing** section below Working has one row for each pull
   request whose check runs now, with its issue, title, number and how long it has run, so the page no longer looks idle
   while only checks run. A row opens the issue. It names the machine once Drover sends it. An issue that waits for a

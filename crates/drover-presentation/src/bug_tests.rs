@@ -20,10 +20,12 @@ struct WrittenDiff {
     file_starts: Vec<usize>,
     additions: usize,
     deletions: usize,
+    ends_in_payload: bool,
 }
 
 impl WrittenDiff {
     fn line(&mut self, line: &str) {
+        self.ends_in_payload = false;
         writeln!(self.text, "{line}").unwrap();
         self.lines += 1;
     }
@@ -50,11 +52,19 @@ impl WrittenDiff {
             body.extend(end_of_old_file);
             body.push(('+', *rng.pick(&TEXTS).unwrap()));
         }
+        let bare_blanks = rng.chance(1, 4);
+        if bare_blanks && rng.chance(3, 4) {
+            body.push((' ', ""));
+        }
         let count = |sign| body.iter().filter(|(s, _)| *s == sign).count();
         let (added, removed, kept) = (count('+'), count('-'), count(' '));
         self.line(&format!("@@ -1,{} +1,{} @@ fn main()", removed + kept, added + kept));
         for (sign, text) in &body {
-            self.line(&format!("{sign}{text}"));
+            if bare_blanks && (*sign, *text) == (' ', "") {
+                self.line("");
+            } else {
+                self.line(&format!("{sign}{text}"));
+            }
         }
         if rng.chance(1, 4) {
             self.line("\\ No newline at end of file");
@@ -63,48 +73,107 @@ impl WrittenDiff {
         self.deletions += removed;
     }
 
+    fn payload(&mut self, rng: &mut SplitMix64) {
+        self.line(&format!(
+            "{} {}",
+            rng.pick(&["literal", "delta"]).unwrap(),
+            rng.below(900)
+        ));
+        for _ in 0..rng.below(3) {
+            self.line(&format!("z{}", "+-@ab".repeat(13)));
+        }
+        self.line(rng.pick(&["HcmV?d00001", "ScmZQzWMWRr%u^^S&j$bs!UDPg"]).unwrap());
+        self.line("");
+        self.ends_in_payload = true;
+    }
+
     fn file(&mut self, rng: &mut SplitMix64) {
         let n = self.file_starts.len();
+        let form = rng.below(8);
+        let spaced = rng.chance(1, 4);
+        let old = if spaced {
+            format!("{n} and b.rs")
+        } else {
+            format!("{n}.rs")
+        };
+        let new = if matches!(form, 0 | 5) {
+            format!("new {old}")
+        } else {
+            old.clone()
+        };
         if self.from_git {
             self.file_starts.push(self.lines);
-            self.line(&format!("diff --git a/{n}.rs b/{n}.rs"));
+            self.line(&format!("diff --git a/{old} b/{new}"));
         } else {
             self.file_starts.push(self.lines + 1);
         }
-        match rng.below(5) {
+        if self.header(form, &old, &new, rng) {
+            for _ in 0..=rng.below(3) {
+                self.hunk(rng);
+            }
+        }
+    }
+
+    fn header(&mut self, form: usize, old: &str, new: &str, rng: &mut SplitMix64) -> bool {
+        let tab = |path: &str| if path.contains(' ') { "\t" } else { "" };
+        let (old_tab, new_tab) = (tab(old), tab(new));
+        match form {
             _ if !self.from_git => {
-                self.line(&format!("--- a/{n}.rs\t2026-12-23"));
-                self.line(&format!("+++ b/{n}.rs\t2026-12-23"));
+                self.line(&format!("--- a/{old}\t2026-12-23"));
+                self.line(&format!("+++ b/{new}\t2026-12-23"));
             }
             0 => {
                 self.line("similarity index 100%");
-                self.line(&format!("rename from {n}.rs"));
-                self.line(&format!("rename to {n}-new.rs"));
-                return;
+                self.line(&format!("rename from {old}"));
+                self.line(&format!("rename to {new}"));
+                return false;
             }
             1 => {
                 self.line("index 1111111..2222222 100644");
-                self.line(&format!("Binary files a/{n}.rs and b/{n}.rs differ"));
-                return;
+                self.line(&format!("Binary files a/{old} and b/{new} differ"));
+                return false;
             }
             2 => {
                 self.line("new file mode 100644");
+                self.line("index 0000000..1111111");
                 self.line("--- /dev/null");
-                self.line(&format!("+++ b/{n}.rs"));
+                self.line(&format!("+++ b/{new}{new_tab}"));
             }
             3 => {
                 self.line("deleted file mode 100644");
-                self.line(&format!("--- a/{n}.rs"));
+                self.line("index 1111111..0000000");
+                self.line(&format!("--- a/{old}{old_tab}"));
                 self.line("+++ /dev/null");
             }
+            4 => {
+                self.line("old mode 100644");
+                self.line("new mode 100755");
+                return false;
+            }
+            5 => {
+                self.line("similarity index 90%");
+                self.line(&format!("copy from {old}"));
+                self.line(&format!("copy to {new}"));
+                if rng.chance(1, 2) {
+                    return false;
+                }
+                self.line("index 1111111..2222222 100644");
+                self.line(&format!("--- a/{old}{old_tab}"));
+                self.line(&format!("+++ b/{new}{new_tab}"));
+            }
+            6 => {
+                self.line("index 1111111..2222222 100644");
+                self.line("GIT binary patch");
+                self.payload(rng);
+                self.payload(rng);
+                return false;
+            }
             _ => {
-                self.line(&format!("--- a/{n}.rs"));
-                self.line(&format!("+++ b/{n}.rs"));
+                self.line(&format!("--- a/{old}{old_tab}"));
+                self.line(&format!("+++ b/{new}{new_tab}"));
             }
         }
-        for _ in 0..=rng.below(3) {
-            self.hunk(rng);
-        }
+        true
     }
 }
 
@@ -146,6 +215,72 @@ fn bug_116_totals_describe_the_whole_patch_whatever_part_is_drawn() {
         assert_eq!(notice, Some(expected), "case {case}");
     });
     assert!(whole > 5 && shortened > 5, "{whole} whole, {shortened} shortened");
+}
+
+const PROSE_AFTER_A_DIFF: [&str; 21] = [
+    "Done, see above.",
+    "index the table next",
+    "new file added for the parser",
+    "old mode was fine",
+    "rename it later",
+    "rename from the old name",
+    "copy to the new folder",
+    "similarity is high",
+    "Binary files stay as they are",
+    "Binary files can look identical and still differ",
+    "diff --git explained",
+    "diff --git a/x b/x explained",
+    "diff --git compares and/or shows b/x",
+    "literal values stay",
+    "--- and more",
+    "+1 from me",
+    "@@ marks a hunk",
+    "@@ opens and @@ closes it",
+    "@@ -1 +1 opens it",
+    "\\ No newline means the file ends there",
+    "- Verify the result",
+];
+
+#[test]
+fn bug_199_a_git_diff_in_a_message_is_one_block_and_the_prose_around_it_stays_prose() {
+    let (mut after_hunk, mut after_header, mut after_blank) = (0, 0, 0);
+    cases(0x0199_D1FF, 300, |case, rng| {
+        let mut raw = String::from("before\n");
+        let mut expected = vec![("text", "before".to_owned())];
+        for _ in 0..=rng.below(2) {
+            let mut diff = WrittenDiff {
+                from_git: true,
+                ..WrittenDiff::default()
+            };
+            for _ in 0..=rng.below(4) {
+                diff.file(rng);
+            }
+            let mut last_file = diff.text.lines().skip(*diff.file_starts.last().unwrap());
+            if last_file.any(|line| line.starts_with("@@")) {
+                after_hunk += 1;
+            } else {
+                after_header += 1;
+            }
+            let prose = *rng.pick(&PROSE_AFTER_A_DIFF).unwrap();
+            let (kind, shown) = prose
+                .strip_prefix("- ")
+                .map_or(("text", prose), |item| ("bullet", item));
+            writeln!(raw, "{}{prose}", diff.text).unwrap();
+            let end = if diff.ends_in_payload { "\n\n" } else { "\n" };
+            let drawn = diff.text.strip_suffix(end).unwrap();
+            after_blank += usize::from(drawn.ends_with('\n'));
+            expected.push(("diff", drawn.to_owned()));
+            expected.push((kind, shown.to_owned()));
+        }
+        for lane in [true, false] {
+            let blocks: Vec<_> = parse(&raw, lane).iter().map(|b| (b.kind, b.text())).collect();
+            assert_eq!(blocks, expected, "case {case} lane {lane}");
+        }
+    });
+    assert!(
+        after_hunk > 20 && after_header > 20 && after_blank > 20,
+        "{after_hunk} after a hunk, {after_header} after a header, {after_blank} after a blank line"
+    );
 }
 
 #[test]

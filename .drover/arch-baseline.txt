@@ -12,7 +12,7 @@ crates/drover-desktop/src/ui/menubar.rs 827
 crates/drover-desktop/src/ui/mod.rs 621
 crates/drover-desktop/src/ui/style.rs 619
 crates/drover-ffi/tests/roundtrip.rs 1500
-crates/drover-presentation/src/board.rs 803
+crates/drover-presentation/src/board.rs 774
 crates/drover-presentation/src/fleet.rs 831
 crates/drover-protocol/src/state.rs 638
 crates/drover-protocol/src/state_tests.rs 1068

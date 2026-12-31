@@ -1,6 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
+use super::git_diff::{hunk_counts, is_meta_header, starts_file};
 use super::repos::RepoView;
 use super::{Tone, epic_of, filled, fleet, in_repo, number, queue_key, text, work};
 use drover_protocol::{
@@ -458,38 +459,8 @@ pub struct DiffStats {
     pub deletions: usize,
 }
 
-fn hunk_counts(line: &str) -> Option<(usize, usize)> {
-    let count = |range: &str| match range.split_once(',') {
-        Some((_, count)) => count.parse().ok(),
-        None => range.parse::<usize>().ok().map(|_| 1),
-    };
-    let mut ranges = line.strip_prefix("@@ ")?.split(" @@").next()?.split_whitespace();
-    let old = count(ranges.next()?.strip_prefix('-')?)?;
-    Some((old, count(ranges.next()?.strip_prefix('+')?)?))
-}
-
-fn is_diff_meta_header(line: &str) -> bool {
-    [
-        "+++ ",
-        "+++\t",
-        "--- ",
-        "---\t",
-        "index ",
-        "new file ",
-        "deleted file ",
-        "old mode ",
-        "new mode ",
-        "rename ",
-        "similarity ",
-        "Binary files ",
-        "diff -",
-    ]
-    .iter()
-    .any(|prefix| line.starts_with(prefix))
-}
-
 fn classify_diff_line(line: &str, left: &mut (usize, usize)) -> DiffLineKind {
-    if line.starts_with("diff --git ") {
+    if starts_file(line) {
         *left = (0, 0);
         return DiffLineKind::File;
     }
@@ -497,7 +468,7 @@ fn classify_diff_line(line: &str, left: &mut (usize, usize)) -> DiffLineKind {
         *left = hunk_counts(line).unwrap_or((usize::MAX, usize::MAX));
         return DiffLineKind::Hunk;
     }
-    if *left == (0, 0) && is_diff_meta_header(line) {
+    if *left == (0, 0) && is_meta_header(line) {
         return DiffLineKind::Meta;
     }
     let (kind, old, new) = match line.chars().next() {

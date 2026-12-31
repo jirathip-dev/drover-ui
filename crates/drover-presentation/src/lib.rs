@@ -4,6 +4,7 @@ pub mod events;
 pub mod fleet;
 pub mod forge;
 pub mod gates;
+mod git_diff;
 mod highlight;
 mod inflate;
 pub mod look;

@@ -1,6 +1,7 @@
 mod markdown;
 
 use super::board::{DiffLineKind, DiffSummary, classify_diff_lines};
+use super::git_diff::patch_len;
 use super::highlight::{SyntaxLang, highlight_line};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -113,6 +114,9 @@ fn diff(rows: &[(DiffLineKind, &str)]) -> Block {
     let lines = rows
         .iter()
         .map(|&(kind, text)| {
+            if kind == DiffLineKind::File {
+                lang = SyntaxLang::Plain;
+            }
             if let Some(path) = text.strip_prefix("+++ ").or_else(|| text.strip_prefix("--- "))
                 && path != "/dev/null"
                 && matches!(kind, DiffLineKind::File | DiffLineKind::Meta)
@@ -132,9 +136,13 @@ fn diff(rows: &[(DiffLineKind, &str)]) -> Block {
         ..Block::new("diff", lines)
     }
 }
+fn diff_of(lines: &[&str]) -> Block {
+    let text: String = lines.iter().flat_map(|line| [line, "\n"]).collect();
+    diff(&classify_diff_lines(&text))
+}
 fn fence(lines: &[&str], tag: &str) -> Block {
     if matches!(tag, "diff" | "patch") {
-        return diff(&classify_diff_lines(&lines.join("\n")));
+        return diff_of(lines);
     }
     let lang = SyntaxLang::from_path_or_tag(tag);
     Block {
@@ -187,9 +195,6 @@ fn tool(title: &str, lines: &[&str]) -> (Block, usize) {
         consumed,
     )
 }
-fn patch_line(line: &str) -> bool {
-    line.starts_with([' ', '-', '+', '@', '\\']) || line.starts_with("index ") || line.starts_with("diff --git ")
-}
 
 fn fence_open(line: &str) -> Option<(char, usize)> {
     let start = line.trim_start();
@@ -235,11 +240,11 @@ pub fn parse(raw: &str, lane: bool) -> Vec<Block> {
     }
     let mut pending = it;
     while let Some((&line, rest)) = it.split_first() {
+        let (own, _) = it.split_at(patch_len(it));
         let (block, skip) = if let Some(title) = line.strip_prefix("[tool] ").filter(|_| lane) {
             tool(title, rest)
-        } else if line.starts_with("diff --git ") {
-            let n = rest.iter().take_while(|s| patch_line(s)).count();
-            (diff(&classify_diff_lines(&it.split_at(n + 1).0.join("\n"))), n)
+        } else if !own.is_empty() {
+            (diff_of(own), own.len() - 1)
         } else {
             it = it.split_at(fenced_lines(it).unwrap_or(1)).1;
             continue;
