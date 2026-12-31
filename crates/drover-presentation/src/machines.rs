@@ -1,4 +1,4 @@
-use super::{Tone, board::is_active, filled};
+use super::{Tone, board::is_active, bundles, filled, fleet};
 use drover_protocol::icons::{self, Icon};
 use drover_protocol::{BoardSnapshot, CheckRun, LaneInfo, Place, QueueEntry, RunsOn, StatusSnapshot};
 
@@ -47,10 +47,7 @@ pub fn lane_machine(s: &BoardSnapshot, lane: &LaneInfo) -> Option<Badge> {
 }
 
 pub(super) fn running_check<'a>(s: &'a BoardSnapshot, q: &'a QueueEntry) -> Option<&'a CheckRun> {
-    q.check.as_ref().or_else(|| {
-        let mut items = s.status.iter().flat_map(|st| &st.queue_items);
-        items.find(|i| i.repo == q.repo && i.issue == q.issue)?.check.as_ref()
-    })
+    q.check.as_ref().or_else(|| bundles::reported(s, q)?.check.as_ref())
 }
 
 pub(super) fn check_machine(s: &BoardSnapshot, q: &QueueEntry) -> Option<Badge> {
@@ -96,8 +93,9 @@ pub fn repo_host(provider: &str) -> Option<Badge> {
 /// The lines of issue detail: `Runs on` while a lane or check runs, then `Hosted on`.
 #[must_use]
 pub fn issue_places(s: &BoardSnapshot, repo: &str, q: Option<&QueueEntry>) -> Vec<Badge> {
-    let mut repos = s.status.iter().flat_map(|st| &st.repos);
-    let host = repos.find(|r| r.name == repo).and_then(|r| repo_host(&r.provider));
+    let host = fleet::repos(s)
+        .find(|r| r.name == repo)
+        .and_then(|r| repo_host(&r.provider));
     let machine = q.and_then(|entry| queue_machine(s, entry));
     machine.into_iter().chain(host).collect()
 }

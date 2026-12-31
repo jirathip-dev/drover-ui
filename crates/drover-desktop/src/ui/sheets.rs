@@ -12,7 +12,10 @@ use drover_presentation::{fleet, look, machines};
 use gpui::prelude::*;
 use gpui::{AnyElement, Div, Image, ImageFormat, Stateful, div, img, px};
 
-use crate::model::controller::{ActiveSheet, InputTarget, LightboxState, SettingsSheetState, ToastPlace};
+use crate::model::controller::{
+    ActiveSheet, BacklogSheetState, EventSheetState, InputTarget, LaneTailState, LightboxState, NewIssueState,
+    SettingsSheetState, ToastPlace, UiState,
+};
 use crate::model::fmt::ops::{NormalizedGap, NormalizedSetup, SetupFilter};
 use crate::model::fmt::{Tone, fmt_age};
 use crate::model::pets::PetsSheetState;
@@ -20,6 +23,27 @@ use crate::model::theme::SchemeId;
 use crate::model::updater::{AvailableUpdate, BuildInfo, UpdateState};
 
 use super::style::{Layout, Ui, between, chevron, col, host_strip_summary, hsla, row, wrap_row};
+
+macro_rules! edit_sheet {
+    ($($name:ident: $sheet:ident($state:ty),)*) => {$(
+        pub(crate) fn $name(&mut self, edit: impl FnOnce(&mut $state)) {
+            if let Some(ActiveSheet::$sheet(state)) = &mut self.sheet {
+                edit(state);
+            }
+        }
+    )*};
+}
+
+impl UiState {
+    edit_sheet! {
+        edit_new_issue: NewIssue(NewIssueState),
+        edit_backlog: Backlog(BacklogSheetState),
+        edit_event: Event(EventSheetState),
+        edit_lane: LaneTail(LaneTailState),
+        edit_settings: Settings(SettingsSheetState),
+        edit_pets: Pets(PetsSheetState),
+    }
+}
 
 impl Ui<'_> {
     fn scrim(self, id: &'static str) -> Div {
@@ -346,9 +370,7 @@ impl Ui<'_> {
         let field = self.field("set-token", &st.token, placeholder, InputTarget::SettingsToken);
         row(6.0).child(div().flex_1().child(field)).children(clearable.then(|| {
             self.toggle("set-token-clear", label, tone, [st.clear_token, false], |app, _| {
-                if let Some(ActiveSheet::Settings(form)) = &mut app.ui.sheet {
-                    form.clear_token ^= true;
-                }
+                app.ui.edit_settings(|form| form.clear_token ^= true);
             })
         }))
     }
@@ -382,11 +404,7 @@ impl Ui<'_> {
             .text_color(hsla(self.p.accent))
             .id("set-schemes-toggle")
             .cursor_pointer()
-            .on_click(self.on(|app, _| {
-                if let Some(ActiveSheet::Settings(form)) = &mut app.ui.sheet {
-                    form.schemes_expanded ^= true;
-                }
-            }));
+            .on_click(self.on(|app, _| app.ui.edit_settings(|form| form.schemes_expanded ^= true)));
         let schemes = SchemeId::ALL.map(|scheme| {
             self.chip(
                 format!("sch-{}", scheme.id()),

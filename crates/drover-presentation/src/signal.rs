@@ -136,8 +136,8 @@ fn went_wrong(kind: &str) -> bool {
         )
 }
 
-fn known(kind: &str) -> Option<(Icon, Option<&'static str>)> {
-    let routine = match kind {
+fn routine(kind: &str) -> Option<(Icon, &'static str)> {
+    Some(match kind {
         "merged" => (Icon::Merge, "Merged"),
         "batch-landed" => (Icon::Merge, "Bundle merged"),
         "checks-pass" | "batch-checks-pass" => (Icon::Pass, "Checks passed"),
@@ -153,13 +153,12 @@ fn known(kind: &str) -> Option<(Icon, Option<&'static str>)> {
         "pure-update" => (Icon::Branch, "Branch updated"),
         "lane-ended" => (Icon::Check, "Lane ended"),
         "ask-answered" => (Icon::Talk, "Answered"),
-        _ => return rare(kind).map(|icon| (icon, None)),
-    };
-    Some((routine.0, Some(routine.1)))
+        _ => return None,
+    })
 }
 
-fn rare(kind: &str) -> Option<Icon> {
-    Some(match kind {
+fn rare(kind: &str) -> Icon {
+    match kind {
         "checks-stale" | "checks-fallback" | "checks-stopped" | "checks-remote-pass" => Icon::Setup,
         "verify" | "verify-verdict" | "spawn-verify" | "stage-revisions-requested" => Icon::Review,
         "stage-approved" => Icon::Tick,
@@ -197,26 +196,23 @@ fn rare(kind: &str) -> Option<Icon> {
                 ("push-", Icon::Host),
                 ("apns-", Icon::Host),
             ];
-            return family
-                .into_iter()
-                .find_map(|(prefix, icon)| kind.starts_with(prefix).then_some(icon));
+            let known = family.into_iter().find(|(prefix, _)| kind.starts_with(prefix));
+            known.map_or(Icon::Dot, |(_, icon)| icon)
         }
-    })
+    }
 }
 
 /// Icon and label of an event kind without its payload. An unknown kind keeps its own text.
 #[must_use]
 pub fn event_kind(kind: &str) -> Signal {
     match kind {
-        "checks-fail" | "batch-checks-fail" => return Signal::worded(Icon::Fail, "Checks failed"),
-        "ask" | "ask-opened" | "needs-decision" => return Signal::worded(Icon::Alert, NEEDS_YOU),
-        _ if went_wrong(kind) => return Signal::worded(Icon::Cross, &humanize(kind)),
-        _ => {}
-    }
-    match known(kind) {
-        Some((icon, Some(label))) => Signal::quiet(icon, label),
-        Some((icon, None)) => Signal::worded(icon, &humanize(kind)),
-        None => Signal::worded(Icon::Dot, &humanize(kind)),
+        "checks-fail" | "batch-checks-fail" => Signal::worded(Icon::Fail, "Checks failed"),
+        "ask" | "ask-opened" | "needs-decision" => Signal::worded(Icon::Alert, NEEDS_YOU),
+        _ if went_wrong(kind) => Signal::worded(Icon::Cross, &humanize(kind)),
+        _ => routine(kind).map_or_else(
+            || Signal::worded(rare(kind), &humanize(kind)),
+            |(icon, label)| Signal::quiet(icon, label),
+        ),
     }
 }
 

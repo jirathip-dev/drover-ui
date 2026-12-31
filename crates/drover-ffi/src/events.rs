@@ -1,30 +1,30 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
-use drover_client::EventRecord;
+use drover_client::{EventRecord, EventsQuery};
 use drover_presentation::events::{self, EventLoad, EventScope, EventsEnd};
 
 use crate::models::{FfiEventRecord, to_u64};
 use crate::repos::FfiRepoView;
 
-/// One page to fetch with `DroverFfiClient.events`.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiEventsRequest {
-    pub repo: Option<String>,
-    pub limit: u32,
-    pub before_seq: Option<i64>,
-    pub kinds: Vec<String>,
+ffi_record! {
+    /// One page to fetch with `DroverFfiClient.events`.
+    pub FfiEventsRequest from |v: EventsQuery| {
+        pub repo: Option<String>,
+        pub limit: u32 = v.limit.and_then(|n| u32::try_from(n).ok()).unwrap_or(u32::MAX),
+        pub before_seq: Option<i64>,
+        pub kinds: Vec<String>,
+    }
 }
 
-/// What lies past the oldest event a list has loaded.
-pub type FfiEventsEnd = EventsEnd;
-
-#[uniffi::remote(Enum)]
-pub enum FfiEventsEnd {
-    More,
-    PageLimit { reached: i64 },
-    Failed,
-    History,
-    Full,
+ffi_remote! {
+    /// What lies past the oldest event a list has loaded.
+    pub enum FfiEventsEnd = EventsEnd {
+        More,
+        PageLimit { reached: i64 },
+        Failed,
+        History,
+        Full,
+    }
 }
 
 /// One load of older events: fetch `request()`, pass the page to `accept()`, repeat until `request()` is `nil`.
@@ -55,12 +55,7 @@ impl EventLoader {
     /// The next page to fetch, or `nil` once the load is finished.
     #[must_use]
     pub fn request(&self) -> Option<FfiEventsRequest> {
-        self.lock().request().map(|query| FfiEventsRequest {
-            repo: query.repo,
-            limit: query.limit.and_then(|n| u32::try_from(n).ok()).unwrap_or(u32::MAX),
-            before_seq: query.before_seq,
-            kinds: query.kinds,
-        })
+        self.lock().request().map(Into::into)
     }
 
     /// Takes the requested page and returns its older events that belong in the list.

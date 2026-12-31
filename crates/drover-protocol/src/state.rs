@@ -344,18 +344,15 @@ impl BoardState {
         if history_replaced {
             self.events_history_gen = self.events_history_gen.wrapping_add(1);
         }
-        if snapshot.setup.is_none() && snapshot.setup_error.is_some() {
-            snapshot.setup = self.snapshot.setup.take();
-        }
-        if snapshot.jobs.is_none() && snapshot.jobs_error.is_some() {
-            snapshot.jobs = self.snapshot.jobs.take();
-        }
-        if snapshot.needs_you.is_none() && snapshot.needs_you_error.is_some() {
-            snapshot.needs_you = self.snapshot.needs_you.take();
-        }
-        if snapshot.pets.is_none() && snapshot.pets_error.is_some() {
-            snapshot.pets = self.snapshot.pets.take();
-        }
+        let last = &mut self.snapshot;
+        keep_last(&mut snapshot.setup, snapshot.setup_error.is_some(), &mut last.setup);
+        keep_last(&mut snapshot.jobs, snapshot.jobs_error.is_some(), &mut last.jobs);
+        keep_last(
+            &mut snapshot.needs_you,
+            snapshot.needs_you_error.is_some(),
+            &mut last.needs_you,
+        );
+        keep_last(&mut snapshot.pets, snapshot.pets_error.is_some(), &mut last.pets);
         self.snapshot = snapshot;
         self.trim_events();
         self.stale = false;
@@ -470,8 +467,7 @@ impl BoardState {
         let positions: HashMap<u64, i64> = order.iter().copied().zip(0..).collect();
         let mut changed = false;
         for item in &mut self.snapshot.queue {
-            if item.repo == repo
-                && !item.stage.is_terminal()
+            if is_active_in(item, repo)
                 && let Some(&position) = positions.get(&item.issue)
             {
                 changed |= item.position != position;
@@ -483,6 +479,12 @@ impl BoardState {
             queue.sort_by(|a, b| (&a.repo, a.position, a.issue).cmp(&(&b.repo, b.position, b.issue)));
         }
         StateChange::only_changed(changed)
+    }
+}
+
+fn keep_last<T>(fresh: &mut Option<T>, failed: bool, last: &mut Option<T>) {
+    if failed && fresh.is_none() {
+        *fresh = last.take();
     }
 }
 
@@ -514,14 +516,8 @@ fn promote_issue(current: &[u64], issue: u64) -> Vec<u64> {
     if !current.contains(&issue) {
         return Vec::new();
     }
-    let mut order = Vec::with_capacity(current.len());
-    order.push(issue);
-    for &num in current {
-        if num != issue {
-            order.push(num);
-        }
-    }
-    order
+    let rest = current.iter().copied().filter(|num| *num != issue);
+    std::iter::once(issue).chain(rest).collect()
 }
 
 fn newest_first_unique(events: &[EventRecord]) -> Vec<&EventRecord> {
@@ -542,38 +538,11 @@ fn merge_descending_bounded<'a>(
     incoming: &[&'a EventRecord],
     limit: usize,
 ) -> Vec<&'a EventRecord> {
-    let cap = existing.len().saturating_add(incoming.len()).min(limit);
-    let mut out = Vec::with_capacity(cap);
-    let (mut a, mut b) = (existing, incoming);
-    while out.len() < limit {
-        match (a.split_first(), b.split_first()) {
-            (Some((ea, ra)), Some((eb, rb))) => match ea.seq.cmp(&eb.seq) {
-                std::cmp::Ordering::Greater => {
-                    out.push(*ea);
-                    a = ra;
-                }
-                std::cmp::Ordering::Less => {
-                    out.push(*eb);
-                    b = rb;
-                }
-                std::cmp::Ordering::Equal => {
-                    out.push(*eb);
-                    a = ra;
-                    b = rb;
-                }
-            },
-            (Some((ea, ra)), None) => {
-                out.push(*ea);
-                a = ra;
-            }
-            (None, Some((eb, rb))) => {
-                out.push(*eb);
-                b = rb;
-            }
-            (None, None) => break,
-        }
-    }
-    out
+    let mut merged: Vec<&EventRecord> = incoming.iter().chain(existing).copied().collect();
+    merged.sort_by_key(|ev| std::cmp::Reverse(ev.seq));
+    merged.dedup_by_key(|ev| ev.seq);
+    merged.truncate(limit);
+    merged
 }
 
 /// Merges two event slices deduplicated by `seq`, sorted newest (`seq` descending) first.
@@ -626,7 +595,7 @@ pub fn fold_live_events(existing: &[EventRecord], fresh: &[EventRecord]) -> Vec<
 mod kani_proofs;
 
 fn should_retain_queue_item(item: &QueueEntry, repo: &str, issue: u64) -> bool {
-    !(item.repo == repo && item.issue == issue && !item.stage.is_terminal())
+    !(is_active_in(item, repo) && item.issue == issue)
 }
 
 #[cfg(test)]

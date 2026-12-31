@@ -6,24 +6,20 @@ use drover_presentation::repos::{HiddenRepos, RepoFilter, RepoView};
 use crate::links::lane_infos;
 use crate::models::{FfiLaneInfo, FfiRepoStatus};
 
-/// Which repositories the board shows; see [`RepoFilter`].
-pub type FfiRepoFilter = RepoFilter;
+ffi_remote! {
+    /// Which repositories the board shows; see [`RepoFilter`].
+    pub enum FfiRepoFilter = RepoFilter {
+        Active,
+        All,
+        One(String),
+    }
 
-#[uniffi::remote(Enum)]
-pub enum FfiRepoFilter {
-    Active,
-    All,
-    One(String),
-}
-
-/// How many paused repositories are hidden, and the action that shows them; see [`HiddenRepos`].
-pub type FfiHiddenRepos = HiddenRepos;
-
-#[uniffi::remote(Record)]
-pub struct FfiHiddenRepos {
-    pub text: String,
-    pub action: String,
-    pub none_active: bool,
+    /// How many paused repositories are hidden, and the action that shows them; see [`HiddenRepos`].
+    pub struct FfiHiddenRepos = HiddenRepos {
+        pub text: String,
+        pub action: String,
+        pub none_active: bool,
+    }
 }
 
 /// Name of the current choice, as on Web and desktop.

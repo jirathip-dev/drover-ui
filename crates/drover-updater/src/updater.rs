@@ -149,14 +149,9 @@ pub(crate) enum UpdateComparison {
 }
 
 fn is_exact_build_match(current: &BuildInfo, tag: &str, release_commitish: Option<&str>) -> bool {
-    if current.build_tag.as_deref() == Some(tag) {
-        return true;
-    }
     let release_sha = extract_build_sha(tag).or_else(|| release_commitish.map(str::trim).filter(|s| is_hex_sha(s)));
-    matches!(
-        (current.commit_sha.as_deref(), release_sha),
-        (Some(cur_sha), Some(rel_sha)) if shas_match(cur_sha, rel_sha)
-    )
+    let shas = current.commit_sha.as_deref().zip(release_sha);
+    current.build_tag.as_deref() == Some(tag) || shas.is_some_and(|(running, release)| shas_match(running, release))
 }
 
 fn decide_release_comparison(
@@ -502,11 +497,13 @@ async fn read_github_json<T: DeserializeOwned>(resp: reqwest::Response, api: &st
     if !status.is_success() {
         return Err(format!("GitHub {api} returned HTTP {status}"));
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("reading {noun} response: {e}"))?;
-    serde_json::from_slice(&bytes).map_err(|e| format!("parsing {noun} JSON: {e}"))
+    let body = read_body(resp, &format!("{noun} response")).await?;
+    serde_json::from_slice(&body).map_err(|e| format!("parsing {noun} JSON: {e}"))
+}
+
+async fn read_body(resp: reqwest::Response, what: &str) -> Result<Vec<u8>, String> {
+    let body = resp.bytes().await.map_err(|e| format!("reading {what}: {e}"))?;
+    Ok(body.into())
 }
 
 fn has_next_page_link(headers: &HeaderMap) -> bool {
@@ -765,10 +762,8 @@ fn verify_staged_code_signature(live_app: &Path, staged_app: &Path) -> Result<()
         },
         |app, requirement| {
             let mut codesign = Command::new("/usr/bin/codesign");
-            codesign
-                .args(["--verify", "--deep", "--strict", "-R", requirement])
-                .arg(app);
-            run_checked(&mut codesign, "running codesign --verify", |_| {
+            codesign.args(["--verify", "--deep", "--strict", "-R", requirement]);
+            run_checked(codesign.arg(app), "running codesign --verify", |_| {
                 format!("downloaded {APP_BUNDLE_NAME} failed code signature verification")
             })
             .map(drop)
@@ -918,12 +913,8 @@ async fn stage_update(
             .read_timeout(DOWNLOAD_READ_TIMEOUT)
     })?;
     let sums = send_download(&client, &update.sums_url, SHA256SUMS_ASSET).await?;
-    let sums = sums
-        .bytes()
-        .await
-        .map_err(|e| format!("reading {SHA256SUMS_ASSET}: {e}"))?;
-    let sums_text =
-        String::from_utf8(sums.to_vec()).map_err(|e| format!("{SHA256SUMS_ASSET} is not valid UTF-8: {e}"))?;
+    let sums = read_body(sums, SHA256SUMS_ASSET).await?;
+    let sums_text = String::from_utf8(sums).map_err(|e| format!("{SHA256SUMS_ASSET} is not valid UTF-8: {e}"))?;
 
     let label = &update.asset_name;
     let archive_path = stage_dir.join(label);

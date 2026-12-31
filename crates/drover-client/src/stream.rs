@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::cache::{CacheScope, SnapshotCache};
-use crate::client::{DroverClient, extract_error_message};
+use crate::client::DroverClient;
 use crate::error::ClientError;
 use crate::models::{DEFAULT_DONE_HOURS, DEFAULT_EVENTS_LIMIT};
 use crate::sse::{SseEvent, SseParser};
@@ -422,10 +422,7 @@ async fn open_stream(request: reqwest::RequestBuilder) -> Result<reqwest::Respon
         return Ok(response);
     }
     let body = read_refusal_body(response, REFUSAL_BODY_CAP, REFUSAL_BODY_BUDGET).await;
-    Err(ClientError::Http {
-        status: status.as_u16(),
-        message: extract_error_message(&body),
-    })
+    Err(ClientError::refused(status.as_u16(), &body))
 }
 
 async fn read_refusal_body(mut response: reqwest::Response, cap: usize, budget: Duration) -> Vec<u8> {

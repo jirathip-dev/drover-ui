@@ -1,6 +1,5 @@
-use drover_client::StatusSnapshot;
 use drover_client::{
-    BoardSnapshot,
+    BoardSnapshot, StatusSnapshot,
     icons::{self, Icon},
 };
 use drover_presentation::{
@@ -48,6 +47,19 @@ pub(crate) trait Layout: Styled + Sized {
 }
 
 impl<T: Styled> Layout for T {}
+
+pub(crate) trait Act: Fn(&mut DroverApp, &mut Context<DroverApp>) + 'static {}
+
+impl<F: Fn(&mut DroverApp, &mut Context<DroverApp>) + 'static> Act for F {}
+
+pub(crate) trait Text: Into<SharedString> {}
+
+impl<T: Into<SharedString>> Text for T {}
+
+pub(crate) fn hover_tip(text: impl Text) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView + 'static {
+    let tip = text.into();
+    move |_, cx| cx.new(|_| Tip(tip.clone())).into()
+}
 
 pub(crate) fn hsla(color: RgbaColor) -> Hsla {
     rgba(color.packed_rgba()).into()
@@ -104,7 +116,7 @@ pub(crate) fn between(gap: f32) -> Div {
     row(gap).justify_between()
 }
 
-pub(crate) fn txt(label: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
+pub(crate) fn txt(label: impl Text, size: f32, color: Hsla) -> Div {
     div().text_size(px(size)).text_color(color).child(label.into())
 }
 
@@ -121,10 +133,7 @@ pub(crate) const fn chevron(open: bool) -> &'static str {
 }
 
 impl<'a> Ui<'a> {
-    pub(crate) fn on<E: ?Sized>(
-        self,
-        act: impl Fn(&mut DroverApp, &mut Context<DroverApp>) + 'static,
-    ) -> impl Fn(&E, &mut Window, &mut gpui::App) + 'static {
+    pub(crate) fn on<E: ?Sized>(self, act: impl Act) -> impl Fn(&E, &mut Window, &mut gpui::App) + 'static {
         self.cx.listener(move |app, _, _, cx| {
             act(app, cx);
             cx.notify();
@@ -139,27 +148,27 @@ impl<'a> Ui<'a> {
         tone_hsla(self.p, tone)
     }
 
-    pub(crate) fn toned(self, label: impl Into<SharedString>, size: f32, tone: Tone) -> Div {
+    pub(crate) fn toned(self, label: impl Text, size: f32, tone: Tone) -> Div {
         txt(label, size, self.tint(tone))
     }
 
-    pub(crate) fn muted(self, label: impl Into<SharedString>, size: f32) -> Div {
+    pub(crate) fn muted(self, label: impl Text, size: f32) -> Div {
         self.toned(label, size, Tone::Muted)
     }
 
-    pub(crate) fn mono(self, label: impl Into<SharedString>) -> Div {
+    pub(crate) fn mono(self, label: impl Text) -> Div {
         self.muted(label, 12.).font_family("Menlo")
     }
 
-    pub(crate) fn fg(self, label: impl Into<SharedString>, size: f32) -> Div {
+    pub(crate) fn fg(self, label: impl Text, size: f32) -> Div {
         txt(label, size, hsla(self.p.fg))
     }
 
-    pub(crate) fn bold(self, label: impl Into<SharedString>, size: f32) -> Div {
+    pub(crate) fn bold(self, label: impl Text, size: f32) -> Div {
         self.fg(label, size).font_weight(FontWeight::SEMIBOLD)
     }
 
-    pub(crate) fn pill(self, label: impl Into<SharedString>, tone: Tone) -> Div {
+    pub(crate) fn pill(self, label: impl Text, tone: Tone) -> Div {
         self.toned(label, 12., tone).font_weight(FontWeight::MEDIUM)
     }
 
@@ -195,7 +204,7 @@ impl<'a> Ui<'a> {
             .child(self.fg(on.label, 12.))
     }
 
-    pub(crate) fn empty(self, msg: impl Into<SharedString>) -> Div {
+    pub(crate) fn empty(self, msg: impl Text) -> Div {
         self.muted(msg, 12.).py(px(12.))
     }
 
@@ -225,21 +234,14 @@ impl<'a> Ui<'a> {
             .gap(px(gap))
     }
 
-    pub(crate) fn heading(self, title: impl Into<SharedString>, tone: Tone) -> Div {
+    pub(crate) fn heading(self, title: impl Text, tone: Tone) -> Div {
         self.toned(title, 11., tone)
             .font_weight(FontWeight::SEMIBOLD)
             .mt(px(12.0))
             .pb(px(6.0))
     }
 
-    pub(crate) fn disclosure(
-        self,
-        id: impl Into<SharedString>,
-        label: &str,
-        open: bool,
-        tone: Tone,
-        act: impl Fn(&mut DroverApp, &mut Context<DroverApp>) + 'static,
-    ) -> Stateful<Div> {
+    pub(crate) fn disclosure(self, id: impl Text, label: &str, open: bool, tone: Tone, act: impl Act) -> Stateful<Div> {
         self.toned(format!("{} {label}", chevron(open)), 11., tone)
             .font_weight(FontWeight::SEMIBOLD)
             .id(id.into())
@@ -249,7 +251,7 @@ impl<'a> Ui<'a> {
             .on_click(self.on(act))
     }
 
-    pub(crate) fn list_row(self, id: impl Into<SharedString>) -> Stateful<Div> {
+    pub(crate) fn list_row(self, id: impl Text) -> Stateful<Div> {
         let hover = hsla(self.p.fg).opacity(0.035);
         between(10.0)
             .id(id.into())
@@ -283,11 +285,11 @@ impl<'a> Ui<'a> {
 
     pub(crate) fn toggle(
         self,
-        id: impl Into<SharedString>,
-        label: impl Into<SharedString>,
+        id: impl Text,
+        label: impl Text,
         tone: impl Into<Option<Tone>>,
         [active, disabled]: [bool; 2],
-        act: impl Fn(&mut DroverApp, &mut Context<DroverApp>) + 'static,
+        act: impl Act,
     ) -> Stateful<Div> {
         let raised = hsla(self.p.raised);
         let pressed = raised.blend(hsla(self.p.fg).opacity(0.1));
@@ -300,10 +302,10 @@ impl<'a> Ui<'a> {
 
     pub(crate) fn flat(
         self,
-        id: impl Into<SharedString>,
-        label: impl Into<SharedString>,
+        id: impl Text,
+        label: impl Text,
         tone: impl Into<Option<Tone>>,
-        act: impl Fn(&mut DroverApp, &mut Context<DroverApp>) + 'static,
+        act: impl Act,
     ) -> Stateful<Div> {
         let hover = hsla(self.p.fg).opacity(0.08);
         self.pressable(id, label, tone, [false, false], act)
@@ -314,11 +316,11 @@ impl<'a> Ui<'a> {
 
     fn pressable(
         self,
-        id: impl Into<SharedString>,
-        label: impl Into<SharedString>,
+        id: impl Text,
+        label: impl Text,
         tone: impl Into<Option<Tone>>,
         [active, disabled]: [bool; 2],
-        act: impl Fn(&mut DroverApp, &mut Context<DroverApp>) + 'static,
+        act: impl Act,
     ) -> Stateful<Div> {
         let ink = match tone.into() {
             _ if disabled => self.tint(Tone::Muted),
@@ -343,31 +345,19 @@ impl<'a> Ui<'a> {
 
     pub(crate) fn btn(
         self,
-        id: impl Into<SharedString>,
-        label: impl Into<SharedString>,
+        id: impl Text,
+        label: impl Text,
         tone: impl Into<Option<Tone>>,
-        act: impl Fn(&mut DroverApp, &mut Context<DroverApp>) + 'static,
+        act: impl Act,
     ) -> Stateful<Div> {
         self.toggle(id, label, tone, [false, false], act)
     }
 
-    pub(crate) fn chip(
-        self,
-        id: impl Into<SharedString>,
-        label: impl Into<SharedString>,
-        active: bool,
-        act: impl Fn(&mut DroverApp, &mut Context<DroverApp>) + 'static,
-    ) -> Stateful<Div> {
+    pub(crate) fn chip(self, id: impl Text, label: impl Text, active: bool, act: impl Act) -> Stateful<Div> {
         self.toggle(id, label, None, [active, false], act)
     }
 
-    pub(crate) fn tool(
-        self,
-        id: &'static str,
-        icon: Icon,
-        name: &'static str,
-        act: impl Fn(&mut DroverApp, &mut Context<DroverApp>) + 'static,
-    ) -> Stateful<Div> {
+    pub(crate) fn tool(self, id: &'static str, icon: Icon, name: &'static str, act: impl Act) -> Stateful<Div> {
         let hover = hsla(self.p.fg).opacity(0.08);
         row(6.0)
             .id(id)
@@ -378,17 +368,11 @@ impl<'a> Ui<'a> {
             .child(glyph(icon, hsla(self.p.fg), 17.0))
             .hover(move |v| v.bg(hover))
             .aria_label(name)
-            .tooltip(move |_, cx| cx.new(|_| Tip(name.into())).into())
+            .tooltip(hover_tip(name))
             .on_click(self.on(act))
     }
 
-    pub(crate) fn field(
-        self,
-        id: impl Into<SharedString>,
-        value: &str,
-        placeholder: &str,
-        target: InputTarget,
-    ) -> Stateful<Div> {
+    pub(crate) fn field(self, id: impl Text, value: &str, placeholder: &str, target: InputTarget) -> Stateful<Div> {
         let disabled = self.s.is_input_locked(&target);
         let focused = !disabled && self.s.active_input.as_ref() == Some(&target);
         let mut shown = if target == InputTarget::SettingsToken {
@@ -457,7 +441,7 @@ impl<'a> Ui<'a> {
             .id(format!("state-{id}"))
             .role(gpui::Role::Image)
             .aria_label(tip.clone())
-            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+            .tooltip(hover_tip(tip))
             .child(icon);
         div()
             .flex()

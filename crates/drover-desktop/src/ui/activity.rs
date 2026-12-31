@@ -1,5 +1,5 @@
 use super::DroverApp;
-use super::style::{Layout, Ui, between, col, hsla, row, wrap_row};
+use super::style::{Layout, Text, Ui, between, col, hsla, row, wrap_row};
 use crate::model::controller::{ActiveSheet, LaneTailState, LoadedDiff};
 use crate::model::fmt::Tone;
 use crate::model::theme::Palette;
@@ -9,7 +9,7 @@ use drover_presentation::{fleet, run::TailFollow};
 use gpui::prelude::*;
 use gpui::{
     ClipboardItem, Context, Div, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveText, ScrollEvent,
-    ScrollHandle, SharedString, Stateful, StrikethroughStyle, StyledText, TextRun, TextStyle, UnderlineStyle, div, px,
+    ScrollHandle, Stateful, StrikethroughStyle, StyledText, TextRun, TextStyle, UnderlineStyle, div, px,
 };
 use std::{collections::HashSet, time::Duration};
 
@@ -210,7 +210,7 @@ impl Ui<'_> {
             .children(state.tail.as_ref().map(|tail| self.copy("copy-log", tail)))
     }
 
-    pub(super) fn copy(self, id: impl Into<SharedString>, text: &str) -> Stateful<Div> {
+    pub(super) fn copy(self, id: impl Text, text: &str) -> Stateful<Div> {
         self.copy_as(id, "Copy", Tone::Accent, text, "Copied".to_owned())
             .flex()
             .items_center()
@@ -220,8 +220,8 @@ impl Ui<'_> {
 
     pub(super) fn copy_as(
         self,
-        id: impl Into<SharedString>,
-        label: impl Into<SharedString>,
+        id: impl Text,
+        label: impl Text,
         tone: Tone,
         text: &str,
         notice: String,
@@ -256,7 +256,7 @@ impl Ui<'_> {
         (label, can_fold, long)
     }
 
-    pub(super) fn rich_text(self, id: impl Into<SharedString>, text: &str) -> Stateful<Div> {
+    pub(super) fn rich_text(self, id: impl Text, text: &str) -> Stateful<Div> {
         let blocks = transcript::parse(text, false);
         let blocks = blocks.iter().enumerate();
         col(fleet::INLINE_SPACE)
@@ -562,7 +562,7 @@ mod tests {
         for line in transcript::patch(&long).block.lines {
             let mut paragraph = paragraph(0, &line, &palette, hsla(palette.fg));
             let runs = paragraph.runs(&base);
-            let text: SharedString = paragraph.text.clone().into();
+            let text: gpui::SharedString = paragraph.text.clone().into();
             let rows = shaper
                 .shape_text(text.clone(), px(12.), &runs, Some(width), None)
                 .unwrap();

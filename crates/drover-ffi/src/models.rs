@@ -10,6 +10,24 @@ pub(crate) fn to_u64(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
+macro_rules! ffi_remote {
+    (@item $(#[$meta:meta])* pub struct $name:ident = $src:path { $($body:tt)+ }) => {
+        $(#[$meta])*
+        pub type $name = $src;
+        #[uniffi::remote(Record)]
+        pub struct $name { $($body)+ }
+    };
+    (@item $(#[$meta:meta])* pub enum $name:ident = $src:path { $($body:tt)+ }) => {
+        $(#[$meta])*
+        pub type $name = $src;
+        #[uniffi::remote(Enum)]
+        pub enum $name { $($body)+ }
+    };
+    ($( $(#[$meta:meta])* pub $shape:ident $name:ident = $src:path { $($body:tt)+ } )+) => {
+        $( ffi_remote!(@item $(#[$meta])* pub $shape $name = $src { $($body)+ }); )+
+    };
+}
+
 macro_rules! ffi_unit_enum {
     ($(#[$meta:meta])* $name:ident from $src:path { $($variant:ident),+ $(,)? }) => {
         $(#[$meta])*
@@ -20,25 +38,15 @@ macro_rules! ffi_unit_enum {
                 match v { $(<$src>::$variant => Self::$variant),+ }
             }
         }
+        impl From<$name> for $src {
+            fn from(v: $name) -> Self {
+                match v { $($name::$variant => Self::$variant),+ }
+            }
+        }
     };
 }
 
 ffi_unit_enum! { FfiTone from drover_presentation::Tone { Ok, Need, Bad, Accent, Blue, Pink, Purple, Cyan, Muted } }
-impl From<FfiTone> for drover_presentation::Tone {
-    fn from(tone: FfiTone) -> Self {
-        match tone {
-            FfiTone::Ok => Self::Ok,
-            FfiTone::Need => Self::Need,
-            FfiTone::Bad => Self::Bad,
-            FfiTone::Accent => Self::Accent,
-            FfiTone::Blue => Self::Blue,
-            FfiTone::Pink => Self::Pink,
-            FfiTone::Purple => Self::Purple,
-            FfiTone::Cyan => Self::Cyan,
-            FfiTone::Muted => Self::Muted,
-        }
-    }
-}
 ffi_unit_enum! { FfiStroke from drover_presentation::rails::Stroke { Through, Up, Down, Fork } }
 ffi_unit_enum! { FfiWorkflowStateKind from drover_presentation::board::StepState { Done,Active,Fail,Todo } }
 ffi_unit_enum! { FfiIcon from drover_client::icons::Icon { Pull,
@@ -99,35 +107,32 @@ macro_rules! ffi_field {
 
 macro_rules! ffi_record {
     (
-        @build [$( $derive:path ),+]
+        @build [$($derive:tt)+]
         $(#[$meta:meta])*
-        $name:ident from |$v:ident: $src:path|
-        $(pre { $(let $pid:ident = $pexpr:expr;)+ })?
-        { $( $(#[$fmeta:meta])* $f:ident : $ty:ty $(=> $conv:ident)? $(= $e:expr)? ),+ $(,)? }
+        $vis:vis $name:ident from |$v:ident: $src:ty|
+        $(pre { $(let $bound:pat = $pexpr:expr;)+ })?
+        { $( $(#[$fmeta:meta])* $field_vis:vis $f:ident : $ty:ty $(=> $conv:ident)? $(= $e:expr)? ),+ $(,)? }
     ) => {
         $(#[$meta])*
-        #[derive($($derive),+)]
+        #[derive($($derive)+)]
         pub struct $name {
             $( $(#[$fmeta])* pub $f: $ty, )+
         }
         impl From<$src> for $name {
             fn from($v: $src) -> Self {
-                $($(let $pid = $pexpr;)+)?
+                $($(let $bound = $pexpr;)+)?
                 Self { $( $f: ffi_field!($v, $f, $(=> $conv)? $(= $e)?), )+ }
             }
         }
     };
-    ($(#[$meta:meta])* $name:ident from |$v:ident: $src:path| $($rest:tt)+) => {
-        ffi_record!(@build [Debug, Clone, PartialEq, Eq, uniffi::Record] $(#[$meta])* $name from |$v: $src| $($rest)+);
+    (@build [$($derive:tt)+] $(#[$meta:meta])* $vis:vis $name:ident from $src:path { $($body:tt)+ }) => {
+        ffi_record!(@build [$($derive)+] $(#[$meta])* $vis $name from |v: $src| { $($body)+ });
     };
-    ($(#[$meta:meta])* $name:ident from $src:path { $($body:tt)+ }) => {
-        ffi_record!(@build [Debug, Clone, PartialEq, Eq, uniffi::Record] $(#[$meta])* $name from |v: $src| { $($body)+ });
+    (@float $($rest:tt)+) => {
+        ffi_record!(@build [Debug, Clone, PartialEq, uniffi::Record] $($rest)+);
     };
-    (@float $(#[$meta:meta])* $name:ident from |$v:ident: $src:path| $($rest:tt)+) => {
-        ffi_record!(@build [Debug, Clone, PartialEq, uniffi::Record] $(#[$meta])* $name from |$v: $src| $($rest)+);
-    };
-    (@float $(#[$meta:meta])* $name:ident from $src:path { $($body:tt)+ }) => {
-        ffi_record!(@build [Debug, Clone, PartialEq, uniffi::Record] $(#[$meta])* $name from |v: $src| { $($body)+ });
+    ($($rest:tt)+) => {
+        ffi_record!(@build [Debug, Clone, PartialEq, Eq, uniffi::Record] $($rest)+);
     };
 }
 
@@ -146,13 +151,12 @@ pub struct FfiServerConfig {
     pub cache_path: Option<String>,
 }
 
-/// Decoded event from `/api/v1/stream`.
-pub type FfiStreamEvent = drover_client::SseEvent;
-
-#[uniffi::remote(Enum)]
-pub enum FfiStreamEvent {
-    Update { reason: String, id: String },
-    Other { event: String, data: String, id: String },
+ffi_remote! {
+    /// Decoded event from `/api/v1/stream`.
+    pub enum FfiStreamEvent = drover_client::SseEvent {
+        Update { reason: String, id: String },
+        Other { event: String, data: String, id: String },
+    }
 }
 
 ffi_unit_enum! {
@@ -163,27 +167,6 @@ ffi_unit_enum! {
     FfiIssueStage from IssueStage {
         Queued, Spike, Design, Architect, Impl, Checking, Review, Verify, Fix,
         ReadyToMerge, Merged, WaitingAsk, Parked, Closed, Unknown,
-    }
-}
-impl From<FfiIssueStage> for IssueStage {
-    fn from(stage: FfiIssueStage) -> Self {
-        match stage {
-            FfiIssueStage::Queued => Self::Queued,
-            FfiIssueStage::Spike => Self::Spike,
-            FfiIssueStage::Design => Self::Design,
-            FfiIssueStage::Architect => Self::Architect,
-            FfiIssueStage::Impl => Self::Impl,
-            FfiIssueStage::Checking => Self::Checking,
-            FfiIssueStage::Review => Self::Review,
-            FfiIssueStage::Verify => Self::Verify,
-            FfiIssueStage::Fix => Self::Fix,
-            FfiIssueStage::ReadyToMerge => Self::ReadyToMerge,
-            FfiIssueStage::Merged => Self::Merged,
-            FfiIssueStage::WaitingAsk => Self::WaitingAsk,
-            FfiIssueStage::Parked => Self::Parked,
-            FfiIssueStage::Closed => Self::Closed,
-            FfiIssueStage::Unknown => Self::Unknown,
-        }
     }
 }
 
@@ -299,23 +282,22 @@ ffi_record! {
     FfiLaneActionResult from LaneActionResult { ok: bool, name: String, action: String }
 }
 
-/// One owner ask card.
-pub type FfiAskRecord = drover_client::AskRecord;
-
-#[uniffi::remote(Record)]
-pub struct FfiAskRecord {
-    pub id: String,
-    pub repo: String,
-    pub issue: Option<u64>,
-    pub kind: String,
-    pub question: String,
-    pub options: Vec<String>,
-    pub status: String,
-    pub answer: Option<String>,
-    pub answered_by: Option<String>,
-    pub created_at: i64,
-    pub answered_at: Option<i64>,
-    pub images: Vec<String>,
+ffi_remote! {
+    /// One owner ask card.
+    pub struct FfiAskRecord = drover_client::AskRecord {
+        pub id: String,
+        pub repo: String,
+        pub issue: Option<u64>,
+        pub kind: String,
+        pub question: String,
+        pub options: Vec<String>,
+        pub status: String,
+        pub answer: Option<String>,
+        pub answered_by: Option<String>,
+        pub created_at: i64,
+        pub answered_at: Option<i64>,
+        pub images: Vec<String>,
+    }
 }
 
 ffi_record! {

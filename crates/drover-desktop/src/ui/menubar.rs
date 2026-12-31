@@ -25,7 +25,7 @@ use crate::model::updater::running_app_bundle_path;
 
 use super::DroverApp;
 use super::fleet::{GLOW, call, cloud};
-use super::style::{Tip, between, col, glyph, hsla, lifted, row, tone_hsla, txt};
+use super::style::{Text, between, col, glyph, hover_tip, hsla, lifted, row, tone_hsla, txt};
 
 const STATUS_SVG: &[u8] = include_bytes!("../../../../assets/logo/drover-menubar.svg");
 const ICON_PIXELS_PER_POINT: f64 = 4.0;
@@ -417,18 +417,18 @@ impl Panel<'_> {
         tone_hsla(self.p, tone)
     }
 
-    fn fg(self, label: impl Into<SharedString>, size: f32) -> Div {
+    fn fg(self, label: impl Text, size: f32) -> Div {
         txt(label, size, hsla(self.p.fg))
     }
 
-    fn muted(self, label: impl Into<SharedString>, size: f32) -> Div {
+    fn muted(self, label: impl Text, size: f32) -> Div {
         txt(label, size, self.tint(Tone::Muted))
     }
 
     fn control(
         self,
-        id: impl Into<SharedString>,
-        spoken: impl Into<SharedString>,
+        id: impl Text,
+        spoken: impl Text,
         act: impl Fn(&mut FleetPopover, &mut Window, &mut Context<FleetPopover>) + 'static,
     ) -> Stateful<Div> {
         let ring = hsla(self.p.accent);
@@ -465,12 +465,11 @@ impl Panel<'_> {
     fn header(self, model: &Popover) -> Div {
         let status = &model.status;
         let spoken = SharedString::from(status.spoken.clone());
-        let tip = spoken.clone();
         let dot = div()
             .id("menubar-status")
             .role(gpui::Role::Image)
-            .aria_label(spoken)
-            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+            .aria_label(spoken.clone())
+            .tooltip(hover_tip(spoken))
             .size(px(7.0))
             .flex_shrink_0()
             .rounded_full()
@@ -504,7 +503,7 @@ impl Panel<'_> {
                 .aria_expanded(self.view.menu)
                 .child(row(2.2).children(dots));
         }
-        tool.tooltip(move |_, cx| cx.new(|_| Tip(command.label().into())).into())
+        tool.tooltip(hover_tip(command.label()))
             .child(glyph(Icon::Refresh, ink, 16.0))
             .when(self.app.ui.loading, |tool| tool.opacity(0.4))
     }
@@ -582,7 +581,7 @@ impl Panel<'_> {
             .children(more)
     }
 
-    fn label(self, label: impl Into<SharedString>) -> Div {
+    fn label(self, label: impl Text) -> Div {
         between(8.0)
             .h(px(LABEL_HEIGHT))
             .flex_shrink_0()
@@ -596,11 +595,10 @@ impl Panel<'_> {
         let name = lane.name.clone();
         let pet = lane.pet.as_ref();
         let pet = pet.and_then(|pet| self.pet(&pet.picture, pet.act, 28.0, (17.0, 3.0)));
-        let tip = SharedString::from(lane.signal.label.clone());
         let mark = div()
             .id(format!("menubar-stage-{name}"))
             .flex_shrink_0()
-            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+            .tooltip(hover_tip(lane.signal.label.clone()))
             .child(glyph(lane.signal.icon, self.tint(lane.signal.tone), 16.0));
         let text = row(7.0)
             .flex_1()
@@ -631,7 +629,7 @@ impl Panel<'_> {
                 .id("menubar-checks")
                 .role(gpui::Role::Image)
                 .aria_label(said.clone())
-                .tooltip(move |_, cx| cx.new(|_| Tip(said.clone())).into())
+                .tooltip(hover_tip(said))
                 .child(glyph(icon, self.tint(tone), 14.0))
                 .child(txt(model.checking.to_string(), 11.5, self.tint(tone)).font_weight(FontWeight::SEMIBOLD))
         });

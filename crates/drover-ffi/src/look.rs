@@ -2,17 +2,16 @@ use drover_presentation::look::{self, Shadow};
 
 use crate::models::{FfiIssueStage, FfiTone};
 
-/// One layer of a soft shadow in points, with its opacity in thousandths. An inset layer sits inside the shape.
-pub type FfiShadow = Shadow;
-
-#[uniffi::remote(Record)]
-pub struct FfiShadow {
-    pub inset: bool,
-    pub y: i16,
-    pub blur: i16,
-    pub spread: i16,
-    pub rgb: u32,
-    pub opacity: u16,
+ffi_remote! {
+    /// One layer of a soft shadow in points, with its opacity in thousandths. An inset layer sits inside the shape.
+    pub struct FfiShadow = Shadow {
+        pub inset: bool,
+        pub y: i16,
+        pub blur: i16,
+        pub spread: i16,
+        pub rgb: u32,
+        pub opacity: u16,
+    }
 }
 
 /// The soft surfaces of one color mode, shared with Web and desktop.

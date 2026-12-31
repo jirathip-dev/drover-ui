@@ -31,7 +31,7 @@ pub struct Alone {
     pub reason: String,
 }
 
-fn reported<'a>(s: &'a BoardSnapshot, q: &QueueEntry) -> Option<&'a CheckedIssue> {
+pub(super) fn reported<'a>(s: &'a BoardSnapshot, q: &QueueEntry) -> Option<&'a CheckedIssue> {
     let mut items = s.status.iter().flat_map(|st| &st.queue_items);
     items.find(|i| i.repo == q.repo && i.issue == q.issue)
 }

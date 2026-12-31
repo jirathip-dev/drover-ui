@@ -10,126 +10,101 @@ use drover_presentation::overview::{self, Opens, Overview};
 use drover_presentation::{fmt_age, signal};
 
 use crate::client::DroverFfiClient;
-use crate::error::FfiError;
+use crate::error::{FfiError, local};
 use crate::models::{FfiIcon, FfiTone, to_u64};
 use crate::overview::FfiPicture;
 use crate::runtime;
 
-/// See [`ApnsEnv`].
-pub type FfiApnsEnv = ApnsEnv;
+ffi_remote! {
+    /// See [`ApnsEnv`].
+    pub enum FfiApnsEnv = ApnsEnv {
+        Sandbox,
+        Production,
+    }
 
-#[uniffi::remote(Enum)]
-pub enum FfiApnsEnv {
-    Sandbox,
-    Production,
-}
+    /// See [`ActivityToken`].
+    pub enum FfiActivityToken = ActivityToken {
+        Start,
+        Update { activity_id: String, pinned: bool },
+    }
 
-/// See [`ActivityToken`].
-pub type FfiActivityToken = ActivityToken;
+    /// See [`ApnsRegistration`].
+    pub struct FfiApnsRegistration = ApnsRegistration {
+        pub registered: bool,
+        pub enabled: bool,
+    }
 
-#[uniffi::remote(Enum)]
-pub enum FfiActivityToken {
-    Start,
-    Update { activity_id: String, pinned: bool },
-}
+    /// See [`PushStatus`].
+    pub struct FfiPushStatus = PushStatus {
+        pub on: bool,
+        pub note: String,
+    }
 
-/// See [`ApnsRegistration`].
-pub type FfiApnsRegistration = ApnsRegistration;
+    /// See [`DeepLink`].
+    pub enum FfiDeepLink = DeepLink {
+        Ask { id: String },
+        Status,
+        Lanes,
+        Fleet,
+    }
 
-#[uniffi::remote(Record)]
-pub struct FfiApnsRegistration {
-    pub registered: bool,
-    pub enabled: bool,
-}
+    /// See [`PushAlert`].
+    pub struct FfiPushAlert = PushAlert {
+        pub link: FfiDeepLink,
+        pub shown_in_app: bool,
+    }
 
-/// See [`PushStatus`].
-pub type FfiPushStatus = PushStatus;
-
-#[uniffi::remote(Record)]
-pub struct FfiPushStatus {
-    pub on: bool,
-    pub note: String,
-}
-
-/// See [`DeepLink`].
-pub type FfiDeepLink = DeepLink;
-
-#[uniffi::remote(Enum)]
-pub enum FfiDeepLink {
-    Ask { id: String },
-    Status,
-    Lanes,
-    Fleet,
-}
-
-/// See [`PushAlert`].
-pub type FfiPushAlert = PushAlert;
-
-#[uniffi::remote(Record)]
-pub struct FfiPushAlert {
-    pub link: FfiDeepLink,
-    pub shown_in_app: bool,
-}
-
-/// See [`FleetCounters`].
-pub type FfiFleetCounters = FleetCounters;
-
-#[uniffi::remote(Record)]
-pub struct FfiFleetCounters {
-    pub open_asks: u64,
-    pub active_lanes: u64,
-    pub checking: u64,
-    pub alerts: u64,
-}
-
-/// One working lane on a widget: a still pet and the icon of its stage, or the amber one when it needs the owner.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiFleetPet {
-    pub picture: FfiPicture,
-    /// Row of the pet's picture that shows what it does.
-    pub row: u32,
-    pub icon: FfiIcon,
-    pub tone: FfiTone,
-    /// What a screen reader says instead of the icon.
-    pub label: String,
-}
-
-impl From<FleetPet> for FfiFleetPet {
-    fn from(pet: FleetPet) -> Self {
-        let mark = signal::widget(if pet.needs { Icon::Alert } else { pet.icon });
-        Self {
-            icon: mark.icon.into(),
-            tone: mark.tone.into(),
-            label: mark.label,
-            row: pet.row,
-            picture: FfiPicture {
-                id: pet.id,
-                sheet: pet.sheet,
-            },
-        }
+    /// See [`FleetCounters`].
+    pub struct FfiFleetCounters = FleetCounters {
+        pub open_asks: u64,
+        pub active_lanes: u64,
+        pub checking: u64,
+        pub alerts: u64,
     }
 }
 
-/// The fleet ready to draw on a widget.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiFleetGlance {
-    pub counters: FfiFleetCounters,
-    /// The one amber number; see [`FleetSnapshot::needs`].
-    pub needs: u64,
-    pub headline: String,
-    /// Said beside `needs`, because the headline then leaves the warnings out.
-    pub warnings: Option<String>,
-    /// What a tap opens.
-    pub url: String,
-    pub lanes: Vec<FfiFleetPet>,
-    /// Working lanes without a pet in `lanes`.
-    pub more: u64,
-    /// When the oldest thing shown was read.
-    pub updated_at: i64,
-    /// Whether something shown comes from the last board, so a Live Activity must say its age.
-    pub keeps_board: bool,
-    pub age: String,
-    pub stale: bool,
+ffi_record! {
+    /// One working lane on a widget: a still pet and the icon of its stage, or the amber one when it needs the owner.
+    pub FfiFleetPet from |v: FleetPet| pre {
+        let mark = signal::widget(if v.needs { Icon::Alert } else { v.icon });
+    } {
+        pub picture: FfiPicture = FfiPicture { id: v.id, sheet: v.sheet },
+        /// Row of the pet's picture that shows what it does.
+        pub row: u32,
+        pub icon: FfiIcon = mark.icon.into(),
+        pub tone: FfiTone = mark.tone.into(),
+        /// What a screen reader says instead of the icon.
+        pub label: String = mark.label,
+    }
+}
+
+ffi_record! {
+    /// The fleet ready to draw on a widget.
+    pub FfiFleetGlance from |v: (FleetSnapshot, i64)| pre {
+        let (fleet, now) = v;
+        let alerts = fleet.counters.alerts;
+        let shown_at = fleet.shown_at();
+        let warned = fleet.needs() > 0 && alerts > 0;
+        let plural = if alerts == 1 { "" } else { "s" };
+    } {
+        pub counters: FfiFleetCounters = fleet.counters,
+        /// The one amber number; see [`FleetSnapshot::needs`].
+        pub needs: u64 = fleet.needs(),
+        pub headline: String = fleet.headline(),
+        /// Said beside `needs`, because the headline then leaves the warnings out.
+        pub warnings: Option<String> = warned.then(|| format!("{alerts} warning{plural}")),
+        /// What a tap opens.
+        pub url: String = fleet.link().url(),
+        pub lanes: Vec<FfiFleetPet> = fleet.lanes.iter().cloned().map(Into::into).collect(),
+        /// Working lanes without a pet in `lanes`.
+        pub more: u64 = fleet.counters.active_lanes.saturating_sub(to_u64(fleet.lanes.len())),
+        /// When the oldest thing shown was read.
+        pub updated_at: i64 = shown_at,
+        /// Whether something shown comes from the last board, so a Live Activity must say its age.
+        pub keeps_board: bool = fleet.keeps_board(),
+        pub age: String = fmt_age(shown_at, now),
+        pub stale: bool = fleet.is_stale(now),
+    }
 }
 
 /// Outcome of publishing the board to the App Group; `glance` is `nil` until a board has loaded.
@@ -140,25 +115,7 @@ pub struct FfiFleetUpdate {
 }
 
 fn glance(snapshot: FleetSnapshot, now: i64) -> FfiFleetGlance {
-    let alerts = snapshot.counters.alerts;
-    let shown_at = snapshot.shown_at();
-    FfiFleetGlance {
-        needs: snapshot.needs(),
-        headline: snapshot.headline(),
-        warnings: (snapshot.needs() > 0 && alerts > 0)
-            .then(|| format!("{alerts} warning{}", if alerts == 1 { "" } else { "s" })),
-        url: snapshot.link().url(),
-        more: snapshot
-            .counters
-            .active_lanes
-            .saturating_sub(to_u64(snapshot.lanes.len())),
-        updated_at: shown_at,
-        keeps_board: snapshot.keeps_board(),
-        age: fmt_age(shown_at, now),
-        stale: snapshot.is_stale(now),
-        counters: snapshot.counters,
-        lanes: snapshot.lanes.into_iter().map(Into::into).collect(),
-    }
+    (snapshot, now).into()
 }
 
 fn crew(board: &BoardSnapshot) -> FleetCrew {
@@ -337,9 +294,7 @@ impl DroverFfiClient {
                 FleetSnapshot::publish(path.map(PathBuf::from).as_deref(), &board, crew)
             };
             let written = tokio::task::spawn_blocking(write).await;
-            let update = written.map_err(|err| FfiError::Local {
-                message: format!("share fleet snapshot: {err}"),
-            })??;
+            let update = written.map_err(|err| local(format!("share fleet snapshot: {err}")))??;
             Ok(FfiFleetUpdate {
                 glance: (update.snapshot.updated_at > 0).then(|| glance(update.snapshot, now)),
                 changed: update.changed,

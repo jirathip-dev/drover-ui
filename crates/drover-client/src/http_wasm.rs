@@ -6,7 +6,7 @@ use web_sys::{
     Response, UrlSearchParams, Window,
 };
 
-use super::{API_PREFIX, ClientError, DEFAULT_TIMEOUT_SECS, MAX_BODY, Payload, extract_error_message};
+use super::{API_PREFIX, ClientError, DEFAULT_TIMEOUT_SECS, MAX_BODY, Payload};
 
 /// Browser requests always go to the current Drover origin.
 #[derive(Debug, Default, Clone)]
@@ -85,15 +85,11 @@ async fn read_body(response: &Response) -> Result<Vec<u8>, ClientError> {
         let chunk = Uint8Array::new(&Reflect::get(&result, &"value".into())?);
         let len = usize::try_from(chunk.length()).unwrap_or(usize::MAX);
         if bytes.len().saturating_add(len) > MAX_BODY {
-            return Err(if response.ok() {
-                ClientError::Decode {
-                    message: format!("response exceeds {MAX_BODY} bytes"),
-                }
-            } else {
-                ClientError::Http {
-                    status: response.status(),
-                    message: extract_error_message(&bytes),
-                }
+            if !response.ok() {
+                break;
+            }
+            return Err(ClientError::Decode {
+                message: format!("response exceeds {MAX_BODY} bytes"),
             });
         }
         bytes.extend_from_slice(&chunk.to_vec());
@@ -146,10 +142,7 @@ impl DroverClient {
             .dyn_into()?;
         let bytes = read_body(&response).await?;
         if !response.ok() {
-            return Err(ClientError::Http {
-                status: response.status(),
-                message: extract_error_message(&bytes),
-            });
+            return Err(ClientError::refused(response.status(), &bytes));
         }
         if let Ok(Some(id)) = response.headers().get("x-build") {
             *self.build.borrow_mut() = Some(id);

@@ -117,9 +117,9 @@ fn open_questions(s: &BoardSnapshot) -> Vec<NeedItem> {
         title: ask
             .question
             .lines()
-            .find(|line| !line.trim().is_empty())
+            .map(str::trim)
+            .find(|line| !line.is_empty())
             .unwrap_or_default()
-            .trim()
             .to_owned(),
         since: ask.created_at,
         ..NeedItem::default()

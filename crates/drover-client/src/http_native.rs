@@ -5,8 +5,9 @@ use std::time::Duration;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use tokio::sync::watch;
 
-use super::{API_PREFIX, ClosedEpics, DEFAULT_RETRY_MS, DEFAULT_TIMEOUT_SECS, MAX_BODY, MIN_RETRY_MS, Payload};
-use super::{ClientError, extract_error_message};
+use super::{
+    API_PREFIX, ClientError, ClosedEpics, DEFAULT_RETRY_MS, DEFAULT_TIMEOUT_SECS, MAX_BODY, MIN_RETRY_MS, Payload,
+};
 use crate::cache::CacheScope;
 
 pub(super) use reqwest::Method;
@@ -245,32 +246,22 @@ async fn read_checked_body(
     max_body: usize,
 ) -> reqwest::Result<Result<Vec<u8>, ClientError>> {
     let status = resp.status();
-    let refused = |body: &[u8]| ClientError::Http {
-        status: status.as_u16(),
-        message: extract_error_message(body),
-    };
-    let overflow = |body: &[u8]| {
-        if !status.is_success() {
-            return refused(body);
-        }
-        ClientError::Decode {
-            message: format!("response body exceeds {max_body} bytes"),
-        }
-    };
     let cap = u64::try_from(max_body).unwrap_or(u64::MAX);
-    if resp.content_length().is_some_and(|len| len > cap) {
-        return Ok(Err(overflow(&[])));
-    }
+    let mut fits = resp.content_length().is_none_or(|len| len <= cap);
     let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await? {
-        if body.len().saturating_add(chunk.len()) > max_body {
-            return Ok(Err(overflow(&body)));
+    while fits && let Some(chunk) = resp.chunk().await? {
+        fits = body.len().saturating_add(chunk.len()) <= max_body;
+        if fits {
+            body.extend_from_slice(&chunk);
         }
-        body.extend_from_slice(&chunk);
     }
-    Ok(if status.is_success() {
+    Ok(if !status.is_success() {
+        Err(ClientError::refused(status.as_u16(), &body))
+    } else if fits {
         Ok(body)
     } else {
-        Err(refused(&body))
+        Err(ClientError::Decode {
+            message: format!("response body exceeds {max_body} bytes"),
+        })
     })
 }

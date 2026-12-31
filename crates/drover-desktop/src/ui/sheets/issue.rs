@@ -271,18 +271,14 @@ impl Ui<'_> {
                     DesktopBackend::queue_move_top,
                 ));
             }
+            let park = |label, send| act("iss-park", label, Tone::Accent, send);
             buttons.push(if q.stage == IssueStage::Parked {
-                act(
-                    "iss-park",
-                    "unpark",
-                    Tone::Accent,
-                    |backend, repo, num, actor, sheet| {
-                        backend.queue_set_parked(repo, num, false, actor, sheet);
-                    },
-                )
+                park("unpark", |to, repo, num, actor, sheet| {
+                    to.queue_set_parked(repo, num, false, actor, sheet);
+                })
             } else {
-                act("iss-park", "park", Tone::Accent, |backend, repo, num, actor, sheet| {
-                    backend.queue_set_parked(repo, num, true, actor, sheet);
+                park("park", |to, repo, num, actor, sheet| {
+                    to.queue_set_parked(repo, num, true, actor, sheet);
                 })
             });
             let state = [blockers_open, false];
@@ -341,17 +337,13 @@ impl Ui<'_> {
             let name = repo.name.clone();
             let state = [form.repo == name, submitting];
             self.toggle(format!("ni-repo-{name}"), name.clone(), None, state, move |app, _| {
-                if let Some(ActiveSheet::NewIssue(form)) = &mut app.ui.sheet {
-                    form.repo.clone_from(&name);
-                }
+                app.ui.edit_new_issue(|form| form.repo.clone_from(&name));
             })
         });
         let actions = between(8.0)
             .child(
                 self.toggle("ni-enqueue", enqueue_label, Tone::Ok, enqueue_state, |app, _| {
-                    if let Some(ActiveSheet::NewIssue(form)) = &mut app.ui.sheet {
-                        form.enqueue ^= true;
-                    }
+                    app.ui.edit_new_issue(|form| form.enqueue ^= true);
                 }),
             )
             .child(self.toggle("ni-submit", label, Tone::Ok, [false, blocked], |app, _| {
@@ -385,9 +377,7 @@ impl Ui<'_> {
         });
         let hint = "search unqueued backlog issues…";
         let spike = self.chip("bl-spike", "Spike · 30 min", state.spike, |app, _| {
-            if let Some(ActiveSheet::Backlog(backlog)) = &mut app.ui.sheet {
-                backlog.spike ^= true;
-            }
+            app.ui.edit_backlog(|backlog| backlog.spike ^= true);
         });
         let stack = col(8.0)
             .child(wrap_row(6.0).children(picker))

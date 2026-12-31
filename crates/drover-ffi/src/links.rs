@@ -3,32 +3,28 @@ use drover_client::LaneInfo;
 use drover_presentation::forge::{ForgeItem, ForgeLink, forge_item_url};
 use drover_presentation::run::{RunBinding, RunPhase};
 
-/// Lane run a Swift view or control is bound to; see [`RunBinding`].
-pub type FfiRunBinding = RunBinding;
+ffi_remote! {
+    /// Lane run a Swift view or control is bound to; see [`RunBinding`].
+    pub struct FfiRunBinding = RunBinding {
+        pub name: String,
+        pub repo: Option<String>,
+        pub issue: Option<u64>,
+        pub role: Option<String>,
+        pub cwd: String,
+        pub state: String,
+        pub since: Option<i64>,
+        pub ended: bool,
+        pub phase: FfiRunPhase,
+        pub confirmed: Option<i64>,
+    }
 
-#[uniffi::remote(Record)]
-pub struct FfiRunBinding {
-    pub name: String,
-    pub repo: Option<String>,
-    pub issue: Option<u64>,
-    pub role: Option<String>,
-    pub cwd: String,
-    pub state: String,
-    pub since: Option<i64>,
-    pub ended: bool,
-    pub phase: FfiRunPhase,
-    pub confirmed: Option<i64>,
-}
-
-/// See [`RunPhase`].
-pub type FfiRunPhase = RunPhase;
-
-#[uniffi::remote(Enum)]
-pub enum FfiRunPhase {
-    Unseen,
-    Seen,
-    Missing,
-    Replaced,
+    /// See [`RunPhase`].
+    pub enum FfiRunPhase = RunPhase {
+        Unseen,
+        Seen,
+        Missing,
+        Replaced,
+    }
 }
 
 fn lane_info(l: FfiLaneInfo) -> LaneInfo {
@@ -106,14 +102,13 @@ pub fn run_acknowledge(mut run: FfiRunBinding) -> FfiRunBinding {
     run
 }
 
-/// Forge item kind for [`forge_url`].
-pub type FfiForgeItem = ForgeItem;
-
-#[uniffi::remote(Enum)]
-pub enum FfiForgeItem {
-    Issue,
-    Pull,
-    Diff,
+ffi_remote! {
+    /// Forge item kind for [`forge_url`].
+    pub enum FfiForgeItem = ForgeItem {
+        Issue,
+        Pull,
+        Diff,
+    }
 }
 
 /// Browser URL for an issue, a PR or its full diff, mapping Anvil API and loopback URLs onto the Anvil UI reachable from `page_host`.

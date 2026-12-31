@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use tokio::runtime::{Builder, Runtime};
 use tokio::task::{AbortHandle, JoinHandle};
 
-use crate::error::FfiError;
+use crate::error::{FfiError, local};
 
 static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
 
@@ -19,9 +19,7 @@ fn runtime() -> Result<&'static Runtime, FfiError> {
                 .map_err(|err| err.to_string())
         })
         .as_ref()
-        .map_err(|message| FfiError::Local {
-            message: message.clone(),
-        })
+        .map_err(local)
 }
 
 pub(crate) fn spawn<F>(work: F) -> Result<JoinHandle<F::Output>, FfiError>
@@ -47,9 +45,7 @@ where
 {
     let handle = spawn(work)?;
     let _abort = AbortOnDrop(handle.abort_handle());
-    handle.await.map_err(|err| FfiError::Local {
-        message: err.to_string(),
-    })?
+    handle.await.map_err(|err| local(err.to_string()))?
 }
 
 pub(crate) fn blocking<R>(f: impl FnOnce() -> R) -> R {

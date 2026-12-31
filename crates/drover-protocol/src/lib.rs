@@ -1,3 +1,31 @@
+macro_rules! named_enum {
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident;
+        $(#[$doc:meta])*
+        pub const fn $text:ident;
+        $($(#[$attr:meta])* $variant:ident => $value:literal,)+
+    ) => {
+        $(#[$meta])*
+        pub enum $name {
+            $($(#[$attr])* $variant,)+
+        }
+
+        impl $name {
+            /// Every variant in declaration order.
+            pub const ALL: [Self; [$($value),+].len()] = [$(Self::$variant),+];
+
+            $(#[$doc])*
+            #[must_use]
+            pub const fn $text(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $value,)+
+                }
+            }
+        }
+    };
+}
+
 pub mod icons;
 pub mod models;
 pub mod run;

@@ -386,11 +386,7 @@ impl DroverApp {
                     .apply_settings_reconnect(sub.url, sub.actor, sub.credential, session_id);
                 self.persist_prefs();
             }
-            Err(err) => {
-                if let Some(ActiveSheet::Settings(form)) = &mut self.ui.sheet {
-                    form.error = Some(err);
-                }
-            }
+            Err(err) => self.ui.edit_settings(|form| form.error = Some(err)),
         }
     }
 

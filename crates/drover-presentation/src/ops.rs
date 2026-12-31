@@ -155,13 +155,7 @@ pub fn job_tone_tag(job: &JobInfo) -> Option<(String, Tone)> {
 
 #[must_use]
 pub fn job_open_issue(job: &JobInfo) -> Option<JobOpenIssue> {
-    let open = job.open_issue.as_ref()?;
-    let detail = |key| text(open, &[key]).unwrap_or_default().to_owned();
-    Some(JobOpenIssue {
-        number: issue_number(open)?,
-        title: detail("title"),
-        url: detail("url"),
-    })
+    job.parsed_open_issue()
 }
 
 fn issue_number(issue: &Value) -> Option<u64> {

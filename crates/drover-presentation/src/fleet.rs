@@ -7,7 +7,8 @@ use super::work::{self, Phase};
 use super::{Tone, filled, fmt_bytes, fmt_tok_s, in_repo, queue_key};
 use drover_protocol::icons::{self, Icon};
 use drover_protocol::{
-    AskRecord, BoardSnapshot, EventRecord, FleetIssue, IssueStage, LaneInfo, QueueEntry, RecentDoneItem, RepoStatus,
+    AskRecord, BoardSnapshot, EventRecord, FleetIssue, IssueStage, JobInfo, LaneInfo, QueueEntry, RecentDoneItem,
+    RepoStatus,
 };
 
 /// A feed can stay open even while snapshot refreshes fail.
@@ -37,6 +38,11 @@ pub(super) fn open_ask<'a>(s: &'a BoardSnapshot, repo: &str, n: u64) -> Option<&
 
 fn fleet_issue<'a>(s: &'a BoardSnapshot, repo: &str, n: u64) -> Option<&'a FleetIssue> {
     s.issues.iter().find(|i| i.repo == repo && i.number == n)
+}
+
+pub(super) fn lane_job<'a>(s: &'a BoardSnapshot, lane: &LaneInfo) -> Option<&'a JobInfo> {
+    let mut jobs = s.jobs.iter().flatten();
+    jobs.find(|job| job.active_lane.as_ref() == Some(&lane.name))
 }
 
 fn blocked(s: &BoardSnapshot, q: &QueueEntry) -> bool {
@@ -336,12 +342,6 @@ pub fn lane_row(s: &BoardSnapshot, lane: &LaneInfo, fresh: bool) -> LaneRow {
         .map(str::to_owned);
     let (work, phase) = work::lane_work(s, lane, q);
     let needs = group == LaneGroup::Needs;
-    let job = || {
-        s.jobs
-            .iter()
-            .flatten()
-            .find(|j| j.active_lane.as_ref() == Some(&lane.name))
-    };
     let title = filled(
         issue
             .map(|i| i.title.as_str())
@@ -354,13 +354,14 @@ pub fn lane_row(s: &BoardSnapshot, lane: &LaneInfo, fresh: bool) -> LaneRow {
     };
     let tone = lane_tone(lane, q, group, ask.is_some());
     let signal = lane_signal(lane, &state, tone, needs, &work);
-    let named = signal == work;
-    let machine = machines::lane_machine(s, lane);
+    let paused = lane.repo.as_deref().is_some_and(|r| repo_paused(s, r));
+    let mark = paused.then(|| LaneField::new(REPO_PAUSED.into(), Tone::Accent, None));
+    let details = lane_details(lane, q, machines::lane_machine(s, lane), signal == work, phase.tone);
     LaneRow {
         phase,
         signal,
         title: title
-            .or_else(|| job().map(|j| j.job.as_str()))
+            .or_else(|| lane_job(s, lane).map(|j| j.job.as_str()))
             .unwrap_or(if target.is_some() { "" } else { &lane.name })
             .to_owned(),
         reference: target.map_or_else(|| lane.repo.clone().unwrap_or_default(), |(r, n)| queue_key(r, n)),
@@ -369,20 +370,14 @@ pub fn lane_row(s: &BoardSnapshot, lane: &LaneInfo, fresh: bool) -> LaneRow {
         group,
         moving: fresh
             && phase.cycle_ms > 0
-            && !lane.repo.as_deref().is_some_and(|r| repo_paused(s, r))
+            && !paused
             && lane.exit.is_none()
             && !needs
             && reason.is_none()
             && matches!(lane.state.as_str(), "running" | "working")
             && q.is_none_or(|entry| is_active(entry) && entry.stage != IssueStage::Parked),
         reason,
-        details: {
-            let paused = lane.repo.as_deref().is_some_and(|r| repo_paused(s, r));
-            let mark = paused.then(|| LaneField::new(REPO_PAUSED.into(), Tone::Accent, None));
-            mark.into_iter()
-                .chain(lane_details(lane, q, machine, named, phase.tone))
-                .collect()
-        },
+        details: mark.into_iter().chain(details).collect(),
     }
 }
 

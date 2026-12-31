@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::client::extract_error_message;
+
 /// Why a Drover client operation failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientError {
@@ -29,6 +31,13 @@ impl fmt::Display for ClientError {
 impl std::error::Error for ClientError {}
 
 impl ClientError {
+    pub(crate) fn refused(status: u16, body: &[u8]) -> Self {
+        Self::Http {
+            status,
+            message: extract_error_message(body),
+        }
+    }
+
     /// Whether retrying the same request or stream attempt may succeed.
     #[must_use]
     pub const fn retryable(&self) -> bool {

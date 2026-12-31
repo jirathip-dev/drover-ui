@@ -492,11 +492,9 @@ pub fn ops_summary(label: &str, res: &Value) -> String {
     .iter()
     .filter_map(|key| {
         let value = res.get(key)?;
-        let count = value.as_array().map(|items| items.len().to_string());
-        Some(format!(
-            "{} {key}",
-            count.or_else(|| Some(value.as_u64()?.to_string()))?
-        ))
+        let listed = value.as_array().map(|items| to_u64(items.len()));
+        let count = listed.or_else(|| value.as_u64())?;
+        Some(format!("{count} {key}"))
     })
     .collect::<Vec<_>>();
     let detail = if counts.is_empty() {

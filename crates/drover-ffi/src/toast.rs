@@ -2,13 +2,12 @@ use drover_presentation::toast::{self, ToastCause};
 
 use crate::models::{FfiConnectionState, FfiTone};
 
-/// Why a toast is on screen, which decides whether a recovered board makes it stale.
-pub type FfiToastCause = ToastCause;
-
-#[uniffi::remote(Enum)]
-pub enum FfiToastCause {
-    Notice,
-    BoardRead,
+ffi_remote! {
+    /// Why a toast is on screen, which decides whether a recovered board makes it stale.
+    pub enum FfiToastCause = ToastCause {
+        Notice,
+        BoardRead,
+    }
 }
 
 /// Milliseconds a toast of `tone` stays before it dismisses itself, as on Web and desktop.

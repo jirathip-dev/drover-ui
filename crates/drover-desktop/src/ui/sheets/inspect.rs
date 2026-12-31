@@ -140,9 +140,7 @@ impl Ui<'_> {
         let raw = state.raw_json_expanded;
         let raw_label = if raw { "hide raw JSON" } else { "raw JSON" };
         let raw_toggle = self.toggle("ev-raw-json", raw_label, Tone::Muted, [raw, false], |app, _| {
-            if let Some(ActiveSheet::Event(state)) = &mut app.ui.sheet {
-                state.raw_json_expanded ^= true;
-            }
+            app.ui.edit_event(|state| state.raw_json_expanded ^= true);
         });
         let raw_view = raw.then(|| {
             let pretty = serde_json::to_string_pretty(ev).unwrap_or_default();
@@ -289,9 +287,7 @@ impl Ui<'_> {
         };
         let confirm = |id: &'static str, label: &'static str, tone, on| {
             self.toggle(id, label, tone, busy, move |app, _| {
-                if let Some(ActiveSheet::LaneTail(lane)) = &mut app.ui.sheet {
-                    lane.kill_confirm = on;
-                }
+                app.ui.edit_lane(|lane| lane.kill_confirm = on);
             })
         };
         let stop = row(6.0).child(control("lt-stop", "Stop gracefully", Tone::Accent, false));

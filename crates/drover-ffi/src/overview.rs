@@ -1,4 +1,4 @@
-use drover_client::{BoardSnapshot, ConnectionState, QueueEntry, StatusSnapshot};
+use drover_client::{BoardSnapshot, QueueEntry, StatusSnapshot};
 use drover_presentation::overview::{Headline, LanePet, Link, NeedRow, Opens, Overview};
 use drover_presentation::pets::{self, Act, Picture, Placed, Pose, Stance};
 use drover_presentation::row_pets::{self, Mark, RowPet};
@@ -7,67 +7,57 @@ use drover_presentation::{fleet, work};
 use crate::links::lane_infos;
 use crate::models::{FfiAskRecord, FfiConnectionState, FfiIcon, FfiLaneInfo, FfiQueueEntry, FfiTone};
 
-/// What a pet is doing; see [`Act`].
-pub type FfiAct = Act;
+ffi_remote! {
+    /// What a pet is doing; see [`Act`].
+    pub enum FfiAct = Act {
+        Idle,
+        Failed,
+        Waiting,
+        Working,
+        Reviewing,
+    }
 
-#[uniffi::remote(Enum)]
-pub enum FfiAct {
-    Idle,
-    Failed,
-    Waiting,
-    Working,
-    Reviewing,
+    /// Which pet to show; see [`Picture`].
+    pub struct FfiPicture = Picture {
+        pub id: String,
+        pub sheet: Option<String>,
+    }
+
+    /// What an issue does while no agent works on it; see [`Mark`].
+    pub enum FfiMark = Mark {
+        Checking,
+        Waiting,
+        Held,
+        NeedsYou,
+    }
 }
 
-/// Which pet to show; see [`Picture`].
-pub type FfiPicture = Picture;
-
-#[uniffi::remote(Record)]
-pub struct FfiPicture {
-    pub id: String,
-    pub sheet: Option<String>,
-}
-
-/// What an issue does while no agent works on it; see [`Mark`].
-pub type FfiMark = Mark;
-
-#[uniffi::remote(Enum)]
-pub enum FfiMark {
-    Checking,
-    Waiting,
-    Held,
-    NeedsYou,
-}
-
-/// The badge of a [`Mark`], and whether the pet beside it is pale.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
-pub struct FfiMarkLook {
-    pub icon: FfiIcon,
-    pub tone: FfiTone,
-    pub dim: bool,
+ffi_record! {
+    @build [Debug, Clone, Copy, PartialEq, Eq, uniffi::Record]
+    /// The badge of a [`Mark`], and whether the pet beside it is pale.
+    pub FfiMarkLook from |v: FfiMark| {
+        pub icon: FfiIcon = v.icon().into(),
+        pub tone: FfiTone = v.tone().into(),
+        pub dim: bool = v.dim(),
+    }
 }
 
 /// How to draw a mark, as on Web and desktop.
 #[uniffi::export]
 #[must_use]
 pub fn mark_look(mark: FfiMark) -> FfiMarkLook {
-    FfiMarkLook {
-        icon: mark.icon().into(),
-        tone: mark.tone().into(),
-        dim: mark.dim(),
-    }
+    mark.into()
 }
 
-/// The pet at the left of a Queue or Lanes row; see [`RowPet`].
-pub type FfiRowPet = RowPet;
-
-#[uniffi::remote(Record)]
-pub struct FfiRowPet {
-    pub picture: FfiPicture,
-    pub agent: String,
-    pub act: FfiAct,
-    pub moving: bool,
-    pub mark: Option<FfiMark>,
+ffi_remote! {
+    /// The pet at the left of a Queue or Lanes row; see [`RowPet`].
+    pub struct FfiRowPet = RowPet {
+        pub picture: FfiPicture,
+        pub agent: String,
+        pub act: FfiAct,
+        pub moving: bool,
+        pub mark: Option<FfiMark>,
+    }
 }
 
 /// The row pet of a lane on a sample board, which has no presentation of its own.
@@ -102,116 +92,87 @@ pub fn queue_pet_sample(entry: FfiQueueEntry, lanes: Vec<FfiLaneInfo>) -> Option
     row_pets::queue(&board, &entry, &work::queue_status(&board, &entry, false, true))
 }
 
-/// One working lane as a pet; see [`LanePet`].
-pub type FfiLanePet = LanePet;
+ffi_remote! {
+    /// One working lane as a pet; see [`LanePet`].
+    pub struct FfiLanePet = LanePet {
+        pub lane: String,
+        pub spoken: String,
+        pub picture: FfiPicture,
+        pub act: FfiAct,
+        pub needs: bool,
+        pub moving: bool,
+        pub offset_ms: u64,
+        pub lift: i32,
+    }
 
-#[uniffi::remote(Record)]
-pub struct FfiLanePet {
-    pub lane: String,
-    pub spoken: String,
-    pub picture: FfiPicture,
-    pub act: FfiAct,
-    pub needs: bool,
-    pub moving: bool,
-    pub offset_ms: u64,
-    pub lift: i32,
-}
+    /// What a tap on a row opens; see [`Opens`].
+    pub enum FfiOpens = Opens {
+        Requests,
+        Lane { name: String },
+        Issue { repo: String, issue: u64 },
+        Nothing,
+    }
 
-/// What a tap on a row opens; see [`Opens`].
-pub type FfiOpens = Opens;
+    /// One thing that needs the owner; see [`NeedRow`].
+    pub struct FfiNeedRow = NeedRow {
+        pub id: String,
+        pub reference: String,
+        pub title: String,
+        pub state: String,
+        pub pr: Option<u64>,
+        pub since: i64,
+        pub picture: FfiPicture,
+        pub opens: FfiOpens,
+    }
 
-#[uniffi::remote(Enum)]
-pub enum FfiOpens {
-    Requests,
-    Lane { name: String },
-    Issue { repo: String, issue: u64 },
-    Nothing,
-}
+    /// The Fleet screen; see [`Overview`].
+    pub struct FfiOverview = Overview {
+        pub loaded: bool,
+        pub fetched_at: i64,
+        pub lanes: Vec<FfiLanePet>,
+        pub more: u64,
+        pub columns: u32,
+        pub pet_size: u32,
+        pub row_height: u32,
+        pub quiet: Option<String>,
+        pub items: Vec<FfiNeedRow>,
+        pub unread: Vec<String>,
+    }
 
-/// One thing that needs the owner; see [`NeedRow`].
-pub type FfiNeedRow = NeedRow;
+    /// The one line that answers "is everything fine?"; see [`Headline`].
+    pub struct FfiHeadline = Headline {
+        pub title: String,
+        pub detail: String,
+    }
 
-#[uniffi::remote(Record)]
-pub struct FfiNeedRow {
-    pub id: String,
-    pub reference: String,
-    pub title: String,
-    pub state: String,
-    pub pr: Option<u64>,
-    pub since: i64,
-    pub picture: FfiPicture,
-    pub opens: FfiOpens,
-}
+    /// The cell to show now; see [`Pose`].
+    pub struct FfiPose = Pose {
+        pub column: u32,
+        pub row: u32,
+        pub hop: f32,
+    }
 
-/// The Fleet screen; see [`Overview`].
-pub type FfiOverview = Overview;
+    /// How a picture stands on the ground; see [`Stance`].
+    pub struct FfiStance = Stance {
+        pub fit: f32,
+        pub foot: f32,
+        pub dark: bool,
+        pub naps: bool,
+    }
 
-#[uniffi::remote(Record)]
-pub struct FfiOverview {
-    pub loaded: bool,
-    pub fetched_at: i64,
-    pub lanes: Vec<FfiLanePet>,
-    pub more: u64,
-    pub columns: u32,
-    pub pet_size: u32,
-    pub row_height: u32,
-    pub quiet: Option<String>,
-    pub items: Vec<FfiNeedRow>,
-    pub unread: Vec<String>,
-}
-
-/// The one line that answers "is everything fine?"; see [`Headline`].
-pub type FfiHeadline = Headline;
-
-#[uniffi::remote(Record)]
-pub struct FfiHeadline {
-    pub title: String,
-    pub detail: String,
-}
-
-/// The cell to show now; see [`Pose`].
-pub type FfiPose = Pose;
-
-#[uniffi::remote(Record)]
-pub struct FfiPose {
-    pub column: u32,
-    pub row: u32,
-    pub hop: f32,
-}
-
-/// How a picture stands on the ground; see [`Stance`].
-pub type FfiStance = Stance;
-
-#[uniffi::remote(Record)]
-pub struct FfiStance {
-    pub fit: f32,
-    pub foot: f32,
-    pub dark: bool,
-    pub naps: bool,
-}
-
-/// Size of a drawn cell; see [`Placed`].
-pub type FfiPlaced = Placed;
-
-#[uniffi::remote(Record)]
-pub struct FfiPlaced {
-    pub width: f32,
-    pub height: f32,
-    pub below: f32,
+    /// Size of a drawn cell; see [`Placed`].
+    pub struct FfiPlaced = Placed {
+        pub width: f32,
+        pub height: f32,
+        pub below: f32,
+    }
 }
 
 /// The headline for this moment. Only a fresh board can be good.
 #[uniffi::export]
 #[must_use]
 pub fn overview_headline(screen: &FfiOverview, fresh: bool, connection: FfiConnectionState, now: i64) -> FfiHeadline {
-    let connection = match connection {
-        FfiConnectionState::Disconnected => ConnectionState::Disconnected,
-        FfiConnectionState::Connecting => ConnectionState::Connecting,
-        FfiConnectionState::Live => ConnectionState::Live,
-        FfiConnectionState::Reconnecting => ConnectionState::Reconnecting,
-        FfiConnectionState::Offline => ConnectionState::Offline,
-    };
-    screen.headline(Link::new(fresh, connection), now)
+    screen.headline(Link::new(fresh, connection.into()), now)
 }
 
 /// The Fleet screen of a sample board, which has no presentation of its own.

@@ -46,15 +46,9 @@ fn lane_phase_name<'a>(lane: &'a LaneInfo, q: Option<&QueueEntry>) -> &'a str {
 
 fn is_job_lane(s: &BoardSnapshot, lane: &LaneInfo) -> bool {
     let named = |repo: &str| lane.name.starts_with(&format!("drv-{repo}-job-"));
-    let active = || {
-        s.jobs
-            .iter()
-            .flatten()
-            .any(|job| job.active_lane.as_ref() == Some(&lane.name))
-    };
     match lane.issue {
         Some(issue) => issue == 0,
-        None => lane.repo.as_deref().is_some_and(named) || active(),
+        None => lane.repo.as_deref().is_some_and(named) || fleet::lane_job(s, lane).is_some(),
     }
 }
 

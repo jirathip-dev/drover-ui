@@ -36,10 +36,10 @@ impl Ui<'_> {
                 None,
                 [st.removing, self.s.pets_busy],
                 |app, _| {
-                    if let Some(ActiveSheet::Pets(sheet)) = &mut app.ui.sheet {
+                    app.ui.edit_pets(|sheet| {
                         sheet.removing ^= true;
                         sheet.asked = None;
-                    }
+                    });
                 },
             );
             let hint = st.removing.then(|| self.muted(words::REMOVE_HINT, 12.));
@@ -86,9 +86,7 @@ impl Ui<'_> {
             .child(self.bold(name, 15.))
             .child(self.muted(pet, 12.))
             .on_click(self.on(move |app, _| {
-                if let Some(ActiveSheet::Pets(sheet)) = &mut app.ui.sheet {
-                    sheet.agent.clone_from(&agent);
-                }
+                app.ui.edit_pets(|sheet| sheet.agent.clone_from(&agent));
             }))
     }
 
@@ -170,9 +168,7 @@ impl Ui<'_> {
                 }
             }))
             .child(self.btn("pet-remove-no", "Cancel", Tone::Accent, |app, _| {
-                if let Some(ActiveSheet::Pets(sheet)) = &mut app.ui.sheet {
-                    sheet.asked = None;
-                }
+                app.ui.edit_pets(|sheet| sheet.asked = None);
             }));
         let card = self.card(8., Some(Tone::Bad));
         Some(

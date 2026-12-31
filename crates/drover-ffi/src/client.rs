@@ -5,7 +5,7 @@ use drover_client::{
     QueueAddRequest, ReducerAction, SnapshotCache, WatchOptions,
 };
 
-use crate::error::FfiError;
+use crate::error::{FfiError, local};
 use crate::links::FfiRunBinding;
 use crate::models::{
     FfiAskRecord, FfiBoardState, FfiDashboardStats, FfiDriveReport, FfiEventRecord, FfiFleetIssue, FfiHealth,
@@ -117,9 +117,8 @@ impl DroverFfiClient {
                 store.commit(&refresh, &snapshot, save).1
             };
             let next = tokio::task::spawn_blocking(commit).await;
-            next.map(Into::into).map_err(|err| FfiError::Local {
-                message: format!("commit board refresh: {err}"),
-            })
+            next.map(Into::into)
+                .map_err(|err| local(format!("commit board refresh: {err}")))
         })
         .await
     }

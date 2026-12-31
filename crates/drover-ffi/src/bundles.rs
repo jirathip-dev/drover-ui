@@ -3,17 +3,16 @@ use drover_presentation::rails::{self, Placed, Slot};
 
 use crate::models::{FfiPhase, to_u64};
 
-/// Pull requests that share one check. `size` counts every member, including ones a filter hides.
-pub type FfiBundle = Bundle;
-
-#[uniffi::remote(Record)]
-pub struct FfiBundle {
-    pub key: String,
-    pub state: String,
-    pub since: Option<i64>,
-    pub machine: Option<String>,
-    pub size: u64,
-    pub running: bool,
+ffi_remote! {
+    /// Pull requests that share one check. `size` counts every member, including ones a filter hides.
+    pub struct FfiBundle = Bundle {
+        pub key: String,
+        pub state: String,
+        pub since: Option<i64>,
+        pub machine: Option<String>,
+        pub size: u64,
+        pub running: bool,
+    }
 }
 
 ffi_record! {
@@ -27,14 +26,13 @@ pub fn bundle_heading(bundle: &FfiBundle, shown: u64, now: i64) -> FfiBundleHead
     bundle.heading(shown, now).into()
 }
 
-/// One visible queue row for [`queue_lines`]. Leave `epic` empty unless epics are grouped.
-pub type FfiQueueSlot = Slot;
-
-#[uniffi::remote(Record)]
-pub struct FfiQueueSlot {
-    pub in_progress: bool,
-    pub epic: Option<String>,
-    pub bundle: Option<String>,
+ffi_remote! {
+    /// One visible queue row for [`queue_lines`]. Leave `epic` empty unless epics are grouped.
+    pub struct FfiQueueSlot = Slot {
+        pub in_progress: bool,
+        pub epic: Option<String>,
+        pub bundle: Option<String>,
+    }
 }
 
 /// One line of the grouped queue. `Row` points back at the slot it was made from.

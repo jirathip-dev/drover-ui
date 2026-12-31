@@ -13,6 +13,12 @@ pub enum FfiError {
     Cache { message: String },
 }
 
+pub(crate) fn local(message: impl Into<String>) -> FfiError {
+    FfiError::Local {
+        message: message.into(),
+    }
+}
+
 /// User-facing text for a failed call.
 #[uniffi::export]
 #[must_use]

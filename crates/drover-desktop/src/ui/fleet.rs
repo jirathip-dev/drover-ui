@@ -11,7 +11,7 @@ use gpui::{
 
 use super::DroverApp;
 use super::pets::points;
-use super::style::{Tip, Ui, col, hsla, row, txt, wrap_row};
+use super::style::{Text, Ui, col, hover_tip, hsla, row, txt, wrap_row};
 use crate::model::config::Tab;
 use crate::model::controller::ActiveSheet;
 use crate::model::fmt::{Tone, fmt_age};
@@ -75,7 +75,7 @@ impl DroverApp {
 }
 
 impl Ui<'_> {
-    pub(super) fn beat(self, id: impl Into<SharedString>, moves: bool) -> Option<AnyElement> {
+    pub(super) fn beat(self, id: impl Text, moves: bool) -> Option<AnyElement> {
         self.clock.0.filter(|_| moves)?;
         let tick = Animation::new(Duration::from_secs(1)).repeat_synced().with_max_fps(20.);
         let beat = div().with_animation(id.into(), tick, |tick, _| tick);
@@ -174,7 +174,7 @@ impl Ui<'_> {
             .id(format!("pet-{id}"))
             .role(gpui::Role::Image)
             .aria_label(name.clone())
-            .tooltip(move |_, cx| cx.new(|_| Tip(name.clone())).into())
+            .tooltip(hover_tip(name))
             .children(self.beat(format!("pet-clock-{id}"), pet.moving))
             .into_any_element()
     }

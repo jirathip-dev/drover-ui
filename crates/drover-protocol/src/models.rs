@@ -39,71 +39,33 @@ pub use machines::{CheckRun, CheckSlots, CheckedIssue, Place, RunsOn};
 pub use needs::{NeedItem, NeedKind, NeedsYou, Pet, PetList, Unreadable};
 pub use requests::{EventsQuery, IssueCreateRequest, OpsRepoRequest, QueueAddRequest};
 
-/// Lifecycle stage of a queued Drover issue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum IssueStage {
+named_enum! {
+    /// Lifecycle stage of a queued Drover issue.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    pub enum IssueStage;
+    /// Canonical kebab-case stage name matching Drover's wire format.
+    pub const fn as_str;
     #[default]
-    Queued,
-    Spike,
-    Design,
-    Architect,
-    Impl,
-    Checking,
-    Review,
-    Verify,
-    Fix,
-    ReadyToMerge,
-    Merged,
-    WaitingAsk,
-    Parked,
-    Closed,
+    Queued => "queued",
+    Spike => "spike",
+    Design => "design",
+    Architect => "architect",
+    Impl => "impl",
+    Checking => "checking",
+    Review => "review",
+    Verify => "verify",
+    Fix => "fix",
+    ReadyToMerge => "ready-to-merge",
+    Merged => "merged",
+    WaitingAsk => "waiting-ask",
+    Parked => "parked",
+    Closed => "closed",
     #[serde(other)]
-    Unknown,
+    Unknown => "unknown",
 }
 
 impl IssueStage {
-    /// Every [`IssueStage`] variant in canonical pipeline order.
-    pub const ALL: [Self; 15] = [
-        Self::Queued,
-        Self::Spike,
-        Self::Design,
-        Self::Architect,
-        Self::Impl,
-        Self::Checking,
-        Self::Review,
-        Self::Verify,
-        Self::Fix,
-        Self::ReadyToMerge,
-        Self::Merged,
-        Self::WaitingAsk,
-        Self::Parked,
-        Self::Closed,
-        Self::Unknown,
-    ];
-
-    /// Canonical kebab-case stage name matching Drover's wire format.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Queued => "queued",
-            Self::Spike => "spike",
-            Self::Design => "design",
-            Self::Architect => "architect",
-            Self::Impl => "impl",
-            Self::Checking => "checking",
-            Self::Review => "review",
-            Self::Verify => "verify",
-            Self::Fix => "fix",
-            Self::ReadyToMerge => "ready-to-merge",
-            Self::Merged => "merged",
-            Self::WaitingAsk => "waiting-ask",
-            Self::Parked => "parked",
-            Self::Closed => "closed",
-            Self::Unknown => "unknown",
-        }
-    }
-
     /// Whether the issue is actively running through a pipeline stage.
     #[must_use]
     pub const fn is_in_flight(self) -> bool {

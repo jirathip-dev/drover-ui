@@ -4,37 +4,6 @@ const SPARE_BLOCKS: usize = 1024;
 const MIN_BLOCK_BYTES: usize = 64;
 const MAX_BITS: usize = 15;
 const END_OF_BLOCK: usize = 256;
-const LENGTHS: [(usize, u32); 29] = [
-    (3, 0),
-    (4, 0),
-    (5, 0),
-    (6, 0),
-    (7, 0),
-    (8, 0),
-    (9, 0),
-    (10, 0),
-    (11, 1),
-    (13, 1),
-    (15, 1),
-    (17, 1),
-    (19, 2),
-    (23, 2),
-    (27, 2),
-    (31, 2),
-    (35, 3),
-    (43, 3),
-    (51, 3),
-    (59, 3),
-    (67, 4),
-    (83, 4),
-    (99, 4),
-    (115, 4),
-    (131, 5),
-    (163, 5),
-    (195, 5),
-    (227, 5),
-    (258, 0),
-];
 const CODE_LENGTH_ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
 struct Bits<'a> {
@@ -143,12 +112,24 @@ fn dynamic(bits: &mut Bits<'_>) -> Option<(Codes, Codes)> {
     complete.then_some((Codes::new(literals)?, Codes::new(distances)?))
 }
 
-fn distance(symbol: usize, bits: &mut Bits<'_>) -> Option<usize> {
-    if symbol < 4 {
-        return Some(symbol + 1);
+fn span(symbol: usize, step: usize, least: usize, bits: &mut Bits<'_>) -> Option<usize> {
+    if symbol < 2 * step {
+        return Some(symbol + least);
     }
-    let extra = u32::try_from(symbol / 2 - 1).ok().filter(|_| symbol < 30)?;
-    Some(((2 + symbol % 2) << extra) + 1 + bits.take(extra)?)
+    let extra = u32::try_from(symbol / step - 1).ok()?;
+    Some(((step + symbol % step) << extra) + least + bits.take(extra)?)
+}
+
+fn length(symbol: usize, bits: &mut Bits<'_>) -> Option<usize> {
+    match symbol {
+        0..28 => span(symbol, 4, 3, bits),
+        28 => Some(258),
+        _ => None,
+    }
+}
+
+fn distance(symbol: usize, bits: &mut Bits<'_>) -> Option<usize> {
+    if symbol < 30 { span(symbol, 2, 1, bits) } else { None }
 }
 
 fn block(bits: &mut Bits<'_>, (literals, distances): &(Codes, Codes), out: &mut Vec<u8>, size: usize) -> Option<()> {
@@ -160,8 +141,7 @@ fn block(bits: &mut Bits<'_>, (literals, distances): &(Codes, Codes), out: &mut 
         if let Ok(byte) = u8::try_from(symbol) {
             out.push(byte);
         } else {
-            let (base, extra) = *LENGTHS.get(symbol.checked_sub(END_OF_BLOCK + 1)?)?;
-            let length = base + bits.take(extra)?;
+            let length = length(symbol.checked_sub(END_OF_BLOCK + 1)?, bits)?;
             let start = out.len().checked_sub(distance(distances.next(bits)?, bits)?)?;
             for at in start..start + length {
                 out.push(*out.get(at)?);

@@ -6,73 +6,58 @@ use crate::client::DroverFfiClient;
 use crate::error::FfiError;
 use crate::overview::{FfiAct, FfiPicture};
 
-/// One agent and its pet; see [`AgentPet`].
-pub type FfiAgentPet = AgentPet;
+ffi_remote! {
+    /// One agent and its pet; see [`AgentPet`].
+    pub struct FfiAgentPet = AgentPet {
+        pub agent: String,
+        pub name: String,
+        pub pet: String,
+        pub picture: FfiPicture,
+        pub act: FfiAct,
+    }
 
-#[uniffi::remote(Record)]
-pub struct FfiAgentPet {
-    pub agent: String,
-    pub name: String,
-    pub pet: String,
-    pub picture: FfiPicture,
-    pub act: FfiAct,
+    /// One pet to choose; see [`ShelfPet`].
+    pub struct FfiShelfPet = ShelfPet {
+        pub id: String,
+        pub name: String,
+        pub picture: FfiPicture,
+        pub removable: bool,
+    }
+
+    /// The Pets part of Settings; see [`PetSettings`].
+    pub struct FfiPetSettings = PetSettings {
+        pub agents: Vec<FfiAgentPet>,
+        pub shelf: Vec<FfiShelfPet>,
+    }
+
+    /// The question before a pet is removed; see [`Removal`].
+    pub struct FfiRemoval = Removal {
+        pub question: String,
+        pub detail: String,
+    }
+
+    /// A pet on show before it joins the others; see [`Offer`].
+    pub struct FfiOffer = Offer {
+        pub id: String,
+        pub name: String,
+        pub in_drover: bool,
+    }
+
+    /// A pet read from a zip file on this device; see [`PetFile`].
+    pub struct FfiPetFile = PetFile {
+        pub id: String,
+        pub name: String,
+        pub picture: Vec<u8>,
+    }
 }
 
-/// One pet to choose; see [`ShelfPet`].
-pub type FfiShelfPet = ShelfPet;
-
-#[uniffi::remote(Record)]
-pub struct FfiShelfPet {
-    pub id: String,
-    pub name: String,
-    pub picture: FfiPicture,
-    pub removable: bool,
-}
-
-/// The Pets part of Settings; see [`PetSettings`].
-pub type FfiPetSettings = PetSettings;
-
-#[uniffi::remote(Record)]
-pub struct FfiPetSettings {
-    pub agents: Vec<FfiAgentPet>,
-    pub shelf: Vec<FfiShelfPet>,
-}
-
-/// The question before a pet is removed; see [`Removal`].
-pub type FfiRemoval = Removal;
-
-#[uniffi::remote(Record)]
-pub struct FfiRemoval {
-    pub question: String,
-    pub detail: String,
-}
-
-/// A pet on show before it joins the others; see [`Offer`].
-pub type FfiOffer = Offer;
-
-#[uniffi::remote(Record)]
-pub struct FfiOffer {
-    pub id: String,
-    pub name: String,
-    pub in_drover: bool,
-}
-
-/// A pet read from a zip file on this device; see [`PetFile`].
-pub type FfiPetFile = PetFile;
-
-#[uniffi::remote(Record)]
-pub struct FfiPetFile {
-    pub id: String,
-    pub name: String,
-    pub picture: Vec<u8>,
-}
-
-/// The words around an offer; see [`OfferText`].
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiOfferText {
-    pub detail: String,
-    pub accept: String,
-    pub refuse: String,
+ffi_record! {
+    /// The words around an offer; see [`OfferText`].
+    pub FfiOfferText from OfferText {
+        pub detail: String => into,
+        pub accept: String => into,
+        pub refuse: String => into,
+    }
 }
 
 /// The words of the Pets screens, and the largest file they take.
@@ -126,12 +111,7 @@ pub fn pet_removal(settings: &FfiPetSettings, id: &str) -> Option<FfiRemoval> {
 #[uniffi::export]
 #[must_use]
 pub fn pet_offer_text(offer: &FfiOffer) -> FfiOfferText {
-    let OfferText { detail, accept, refuse } = offer.text();
-    FfiOfferText {
-        detail: detail.into(),
-        accept: accept.into(),
-        refuse: refuse.into(),
-    }
+    offer.text().into()
 }
 
 /// Reads a pet to show it before anything is sent. `None` means that Drover must judge the file.

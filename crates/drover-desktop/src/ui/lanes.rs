@@ -10,7 +10,7 @@ use gpui::{Div, Stateful, px};
 use crate::model::fmt::board::LaneGroup;
 use crate::model::fmt::{Tone, fmt_age};
 
-use super::style::{Layout, Tip, Ui, col, row, wrap_row};
+use super::style::{Layout, Ui, col, hover_tip, row, wrap_row};
 
 fn matches(lane: &LaneInfo, item: &LaneRow, needle: &str) -> bool {
     [&lane.name, &item.title, &item.state, &item.reference]
@@ -135,12 +135,12 @@ impl Ui<'_> {
                         .map(|icon| self.icon(icon, f.tone, 14.0)),
                 )
                 .child(label.when(!expanded, gpui::Styled::truncate));
-            let Some(tip) = f.full.clone().filter(|_| !expanded) else {
+            let Some(full) = f.full.clone().filter(|_| !expanded) else {
                 return field.into_any_element();
             };
             field
                 .id(format!("model-{}", lane.name))
-                .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
+                .tooltip(hover_tip(full))
                 .into_any_element()
         }))
     }
