@@ -1,0 +1,11 @@
+about = "line coverage of the workspace's Rust tests, by cargo-llvm-cov"
+fix = "fix the failing test the log names; for a drop, cover the lines the change added, or delete the dead code"
+budget_secs = 900
+when = "nightly"
+needs = ["coverage"]
+setup = ["rust"]
+run = 'PATH="$(dirname {tool:cargo-nextest}):$PATH" {tool:cargo-llvm-cov} llvm-cov nextest --workspace --all-features --locked --json --summary-only --output-path target/cov.json'
+
+[coverage]
+tool = "llvm-cov"
+summary = "target/cov.json"

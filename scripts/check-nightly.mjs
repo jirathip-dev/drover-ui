@@ -37,6 +37,7 @@ for (const cron of crons) {
 for (const tool of ['cargo-mutants', 'cargo-nextest']) {
   assert(new RegExp(`tool: .*\\b${tool}@\\d+\\.\\d+\\.\\d+`).test(jobs.nightly), `nightly.yml does not install a pinned ${tool}`);
 }
+assert(/\n          rustup component add .*\bllvm-tools\b/.test(jobs.nightly), 'nightly.yml nightly does not install llvm-tools, which local/coverage needs');
 const refs = {
   commit: "${{ github.event_name == 'schedule' && github.ref != 'refs/heads/staging' && 'refs/heads/staging' || '' }}",
   full: '${{ needs.commit.outputs.sha }}',
