@@ -17,5 +17,6 @@ This folder holds drover-ui's focused docs, reviewed in pull requests like the c
 
 ## Project
 
+- [Hot files](hotspots.md): which busy files to split, and which to leave
 - [Logo](logo.md)
 - [Contributing](../CONTRIBUTING.md), [Security](../SECURITY.md), [Changelog](../CHANGELOG.md)
