@@ -23,4 +23,4 @@ In the Mac menu bar panel:
 | `Enter`, `Space` | Use the control |
 | `Esc` | Close the "..." menu, then the panel |
 
-See `register_shortcuts` in `crates/drover-web/src/web/mod.rs` and the interaction checks in `scripts/browser.mjs`.
+See `register_shortcuts` in `crates/drover-web/src/web/shell/mod.rs` and the interaction checks in `scripts/browser/tour.mjs`.

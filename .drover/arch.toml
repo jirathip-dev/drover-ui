@@ -1,2 +1,70 @@
+[[layer]]
+name = "sha256"
+paths = ["crates/drover-sha256/src/**"]
+mods = ["drover_sha256"]
+may_use = []
+
+[[layer]]
+name = "protocol"
+paths = ["crates/drover-protocol/src/**"]
+mods = ["drover_protocol"]
+may_use = []
+
+[[layer]]
+name = "presentation"
+paths = ["crates/drover-presentation/src/**"]
+mods = ["drover_presentation"]
+may_use = ["protocol"]
+
+[[layer]]
+name = "client"
+paths = ["crates/drover-client/src/**"]
+mods = ["drover_client"]
+may_use = ["sha256", "protocol"]
+
+[[layer]]
+name = "updater"
+paths = ["crates/drover-updater/src/**"]
+mods = ["drover_updater"]
+may_use = ["sha256"]
+
+[[layer]]
+name = "desktop-assets"
+paths = ["crates/drover-desktop-assets/src/**"]
+mods = ["drover_desktop_assets"]
+may_use = []
+
+[[layer]]
+name = "ffi"
+paths = ["crates/drover-ffi/src/**"]
+mods = ["drover_ffi"]
+may_use = ["presentation", "client"]
+
+[[layer]]
+name = "desktop"
+paths = ["crates/drover-desktop/src/**"]
+mods = ["drover_desktop"]
+may_use = ["presentation", "client", "updater", "desktop-assets"]
+
+[[layer]]
+name = "web"
+paths = ["crates/drover-web/src/**"]
+mods = ["drover_web"]
+may_use = ["presentation", "client"]
+
+[[size]]
+paths = [
+    "crates/**/*.rs",
+    "crates/**/*.mjs",
+    "apple/**/*.swift",
+    "scripts/**/*.mjs",
+    "scripts/**/*.sh",
+    "scripts/**/*.swift",
+    "ci/**/*.py",
+    "dist/board.css",
+]
+exclude = ["apple/DroverFFI/Sources/DroverFFI/drover_ffi.swift"]
+max_file_lines = 600
+
 [comments]
 policy = "strict"

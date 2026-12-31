@@ -9,8 +9,8 @@ const fail = (msg) => {
 };
 
 import "./design.mjs";
-import {checkAdapters} from "./parity.mjs";
-checkAdapters();
+import {adapters} from "./parity.mjs";
+(await adapters()).checkAdapters();
 import "./web-id.mjs";
 const app = "crates/drover-web/src/";
 const modules = fs.readdirSync(app, {recursive:true}).filter(p => p.endsWith(".rs")).map(p=>fs.readFileSync(app+p,"utf8")).join("\n");

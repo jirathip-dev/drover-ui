@@ -51,11 +51,9 @@ fn parse_lint_sections(path: &str, prefix: &str) -> BTreeMap<String, BTreeMap<St
 
 #[test]
 fn ffi_lints_match_workspace_except_unsafe_code() {
-    let mut want = parse_lint_sections(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml"),
-        "workspace.lints.",
-    );
-    let mut got = parse_lint_sections(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"), "lints.");
+    let crate_dir = std::env::var("CARGO_MANIFEST_DIR").expect("crate directory");
+    let mut want = parse_lint_sections(&format!("{crate_dir}/../../Cargo.toml"), "workspace.lints.");
+    let mut got = parse_lint_sections(&format!("{crate_dir}/Cargo.toml"), "lints.");
     assert!(!want.is_empty() && !got.is_empty());
     let ffi_unsafe = got.get_mut("rust").unwrap().remove("unsafe_code");
     assert_eq!(ffi_unsafe.as_deref(), Some("\"deny\""));

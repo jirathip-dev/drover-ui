@@ -41,7 +41,7 @@ fn fresh_temp_dir(prefix: &str) -> PathBuf {
 }
 
 fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("crate directory"))
         .parent()
         .and_then(Path::parent)
         .expect("workspace root")

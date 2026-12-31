@@ -16,7 +16,7 @@ use drover_client::{
 };
 
 fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("crate directory"))
         .parent()
         .expect("crates dir")
         .parent()

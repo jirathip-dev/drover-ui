@@ -11,7 +11,15 @@ explicit, and old requests cannot silently replace the active sheet.
   preferences stay in the browser. The client treats API data as text and restricts navigation links.
 - `scripts/build-web.sh` compiles for `wasm32-unknown-unknown`, generates `dist/drover_web.js` with
   wasm-bindgen, optimizes `dist/drover_web_bg.wasm` with Binaryen, then fingerprints the inputs and artifacts.
-  See [Contributing](../CONTRIBUTING.md) for the toolchain. Drover serves `dist/` directly.
+  See [Contributing](../CONTRIBUTING.md) for the toolchain.
+- `dist/` stays in git: Drover serves it straight from a checkout, and the release job packs it on a runner without the
+  WASM tools. `scripts/build-web.sh` rebuilds all of its generated files, and `scripts/build-web.sh --resolve` does that
+  in a merge that conflicts only in them and has nothing else unstaged. It builds from a private copy of the staged
+  source. Neither uses a Cargo target directory shared between checkouts. `.gitattributes` keeps conflict markers out
+  of the generated files.
+- Each feature has a folder in `crates/drover-web/src/web/`, with its browser test in `browser.mjs` beside the code.
+  `state.rs` holds the shared app state, `parts.rs` the shared pieces of a row, `page.rs` the browser calls and `shell`
+  the header and shortcuts. A new feature adds a folder, its `mod` line and, for a sheet, one entry in `sheets`.
 - `dist/board.css` is the stylesheet. Its generated block and native colors come from `design/ui.json`.
   Shadows and corner sizes come from there too. [The shared look](../crates/drover-presentation/src/look.rs) decides
   when the floating tab bar shrinks.

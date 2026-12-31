@@ -16,7 +16,7 @@ the `(kind, data)` pairs passed to `queue_save_drive_*`. Kinds built from a name
 2. Rebuild the checked-in release with `scripts/build-web.sh` after a client or web change.
 3. Run `node scripts/check-ui.mjs` and `node --test scripts/ui.test.mjs`. The adapter checks
    cover shared entry points, syntax roles, spacing, motion and header branding. Negative tests
-   deliberately disconnect an adapter. Contrast is checked for every ink on the page, cards, fields and code.
+   deliberately disconnect an adapter. `scripts/parity/` has one file per feature with both. Contrast is checked for every ink on the page, cards, fields and code.
 4. Run `cargo nextest run --locked --workspace` and `./.gatekeeper/run check`.
    The UI gate runs the shared client parity cases, Node tests and the WASM lint. It also checks
    the bundle fingerprint. Rebuild Apple bindings via `scripts/build-apple-ffi.sh` and run
@@ -26,7 +26,9 @@ the `(kind, data)` pairs passed to `queue_save_drive_*`. Kinds built from a name
    Run `node scripts/browser.mjs chromium 1280`, `node scripts/browser.mjs chromium 360`,
    `node scripts/browser.mjs chromium 320` and
    `node scripts/browser.mjs webkit 390`. The browser driver intercepts the API and the event
-   stream. Never direct these mutation tests at a live server.
+   stream. Never direct these mutation tests at a live server. `scripts/browser/tour.mjs` walks every screen, and each
+   `browser.mjs` in `crates/drover-web/src/web/` adds the parts of its feature. A part's name as the last argument runs
+   only that part.
 
 ## Layout review
 

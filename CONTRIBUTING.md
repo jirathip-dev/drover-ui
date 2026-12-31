@@ -22,12 +22,18 @@ Rust WebAssembly target, matching wasm-bindgen CLI and Binaryen. Keep the genera
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install --locked wasm-bindgen-cli@0.2.130
-node scripts/design.mjs --write
 scripts/build-web.sh
 node scripts/check-ui.mjs
 node --test scripts/ui.test.mjs
 cargo nextest run --workspace
 ```
+
+When a merge conflicts in the generated files of `dist/`, run `scripts/build-web.sh --resolve` instead of editing them.
+It builds a private copy of what is staged. It refuses while any other file has unstaged changes or is untracked, and
+when the staged source changes during the build.
+
+A file of source or tests has at most 600 lines. `.drover/arch-baseline.txt` lists the older ones that are over, and
+they may only shrink: run `./.gatekeeper/run baseline core/arch` after making one smaller.
 
 Use Node 22 or newer. For interaction and screenshot checks see [Client parity](docs/parity.md).
 

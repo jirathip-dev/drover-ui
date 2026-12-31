@@ -21,4 +21,4 @@ An installed board updates itself like a tab does: when a newer build is served 
 
 Where the browser supports Web Push (on iOS, only in an installed PWA), `⚙` shows **push alerts**. Turning them on
 subscribes this device to drover's alerts, such as an owner ask or a lane that needs recovery. drover serves the
-service worker (`/sw.js`) and the VAPID key; the board only subscribes and unsubscribes (`crates/drover-web/src/web/alerts.rs`).
+service worker (`/sw.js`) and the VAPID key; the board only subscribes and unsubscribes (`crates/drover-web/src/web/alerts/mod.rs`).

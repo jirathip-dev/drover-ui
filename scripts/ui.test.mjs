@@ -125,97 +125,10 @@ test('synthetic renderer inputs cover every tab and bounded history',()=>{
   assert.equal(board.recent_done[0].issue,50);
 });
 
-import {checkAdapters} from "./parity.mjs";
+import {adapters} from "./parity.mjs";
 
-test("adapters reject appearance and behavioral drift",()=>{
-  const cases = [
-    ["Views/Presentation.swift",".help(Text(verbatim: signal.label))","",/must show states with/],
-    ["src/web/mod.rs","aria-label=mark.label.clone() title=mark.label","",/must show states with/],
-    ["ui/style.rs",".aria_label(tip.clone())","",/must show states with/],
-    ["ui/events.rs","signal::event_row(","local_row(",/must show states with/],
-    ["Views/Presentation.swift","sheet: CGFloat = 16","sheet: CGFloat = 8",/Swift sheet/],
-    ["Views/ActivityText.swift",'case "keyword": colors.purple','case "keyword": colors.link',/Swift keyword/],
-    ["ui/activity.rs",'"type" => hsla(p.cyan)','"type" => hsla(p.fg)',/GPUI type/],
-    ["src/presentation.rs","fleet::active_check(","local_check(",/must use fleet::active_check/],
-    ["src/web/mod.rs","<i/><i/><i/>","<i/>",/Web bars/],
-    ["Views/QueueLinks.swift","queueRails(","legacyPairs(",/queueRails/],
-    ["Views/JobsSheet.swift",".boardSheet(item: $model.selectedJob, model: model)",".sheet(item: $model.selectedJob)",/must use boardSheet/],
-    ["Views/BoardSheet.swift","content().modifier(SheetNotice(model: model))","content()",/Swift sheets must show notices/],
-    ["ui/sheets.rs","self.toast(ToastPlace::Sheet)","self.toast(ToastPlace::Board)",/GPUI sheets must show notices/],
-    ["Model/BoardModel.swift","toastClearsOnRecovery(","localRule(",/Swift toasts must use toastClearsOnRecovery/],
-    ["Model/BoardModel.swift","toastTimeoutMs(","localTimeout(",/Swift toasts must use toastTimeoutMs/],
-    ["Views/Components.swift","dismissTarget: CGFloat = 44","dismissTarget: CGFloat = 20",/Swift toast dismiss target/],
-    ["Model/BoardModel.swift","guard view.shows(repo: lane.repo)","guard lane.isLive",/shared repo filter/],
-    ["Views/LanesView.swift","HiddenRepos(model: model)","EmptyView()",/how many repos are hidden/],
-    ["src/web/mod.rs","repo_view(s).notice()","local_notice(s)",/repo filter must use repo_view/],
-    ["ui/mod.rs",".expire(id)",".dismiss()",/toasts must use \.expire/],
-    ["src/web/mod.rs",".recover(",".local(",/toasts must use \.recover/],
-    ["dist/board.css",".toast>button{pointer-events:auto;",".toast>button{",/must receive clicks/],
-    ["web/queue.rs","bundles::row_status(","local_queue(",/bundles::row_status/],
-    ["src/web/sheets/issue.rs","work::checks(","other_checks(",/work::checks/],
-    ["web/queue.rs","work.machine.map(badge)","()",/must show machines and hosts/],
-    ["ui/queue.rs","status.machine.map(","None::<Badge>.map(",/must show machines and hosts/],
-    ["Views/LimitsSheet.swift","presentation?.slots","presentation?.pulls",/must show machines and hosts/],
-    ["Views/Presentation.swift","Text(verbatim: spoken)","Text(verbatim: label)",/must show machines and hosts/],
-    ["src/web/mod.rs","aria-label=on.spoken>",">",/must show machines and hosts/],
-    ["ui/style.rs",".aria_label(on.spoken)","",/must show machines and hosts/],
-    ["Views/LanesView.swift","field.spoken != nil ||","",/must show machines and hosts/],
-    ["ui/lanes.rs","use ",'const HOST: &str = "Mini";\nuse ',/machine and host text from the shared client/],
-    ["web/queue.rs","aria-label=move||heading().spoken","",/must show bundles/],
-    ["ui/queue.rs",".aria_label(heading.spoken)","",/must show bundles/],
-    ["ui/queue.rs","why.note","String::new()",/must show bundles/],
-    ["src/bundles.rs","rails::arrange(","local_order(",/must show bundles/],
-    ["Views/QueueLinks.swift","queueLines(","localLines(",/must show bundles/],
-    ["Views/QueueLinks.swift","Text(verbatim: heading.spoken)","Text(verbatim: heading.label)",/must show bundles/],
-    ["Views/QueueView.swift","ui?.aloneNote","ui?.waitReason",/must show bundles/],
-    ["web/queue.rs","use ",'const NAME: &str = "Bundle of";\nuse ',/bundle text from the shared client/],
-    ["ui/queue.rs","use ",'const NAME: &str = "in a batch";\nuse ',/bundle text from the shared client/],
-    ["ui/shell.rs","use ",'.child("drover")\nuse ',/repeats the launcher/],
-    ["dist/board.css",".need{color:var(--need)}",".need,.stale{color:var(--need)}",/amber only for what needs you/],
-    ["ui/shell.rs","use ","const LOW: Tone = Tone::Need;\nuse ",/amber only for what needs you/],
-    ["src/web/mod.rs","use ","const LOW: Tone = Tone::Need;\nuse ",/amber only for what needs you/],
-    ["Views/LimitsSheet.swift","import ","let low = Tone.need\nimport ",/amber only for what needs you/],
-    ["src/web/mod.rs","bar.scrolled(","local_bar(",/tab bar must use the shared rule/],
-    ["ui/mod.rs","self.tab_bar.scrolled(","local_bar(",/tab bar must use the shared rule/],
-    ["Views/RootView.swift",".tabBarMinimizeBehavior(.onScrollDown)","",/tab bar must shrink/],
-    ["Views/EventsView.swift",".softCard(look)","",/rows must sit in soft cards/],
-    ["web/pets.rs","prefers-reduced-motion","prefers-contrast",/must show the shared Fleet screen/],
-    ["ui/fleet.rs","window.is_window_active()","true",/must show the shared Fleet screen/],
-    ["ui/fleet.rs","screen.headline(link","local_headline(link",/must show the shared Fleet screen/],
-    ["Views/Pets.swift","petPose(","localPose(",/must show the shared Fleet screen/],
-    ["Views/FleetView.swift","fresh && !reduce","!reduce",/must show the shared Fleet screen/],
-    ["ui/menubar.rs","pets::pose(act, false, 0)","pets::pose(act, true, now)",/must show still pets/],
-    ["ui/menubar.rs","use ","fn spin() { self.beat(id, true) }\nuse ",/Nothing may move in the menu bar/],
-    ["ui/menubar.rs","window.focus(&this.focus, cx)","cx.notify()",/must keep the keyboard/],
-    ["ui/menubar.rs","self.close_menu(window, cx);\n            }","self.menu = false;\n            }",/must close through close_menu/],
-    ["ui/menubar.rs","window.focus(&self.more, cx);","",/must close through close_menu/],
-    ["web/queue.rs","row_pets::queue(","local_pet(",/must show the shared pet/],
-    ["ui/lanes.rs","row_pets::lane(","local_pet(",/must show the shared pet/],
-    ["web/pets.rs","mark.icon()","Icon::Pause",/must show the shared pet/],
-    ["ui/fleet.rs","self.mark(mark)","div()",/must show the shared pet/],
-    ["Views/Pets.swift","markLook(mark: mark)","localLook(mark)",/must show the shared pet/],
-    ["ui/lanes.rs","LaneField::full_text","label_of",/must show the model of a lane/],
-    ["web/lanes.rs","title=tip","",/must show the model of a lane/],
-    ["Views/LanesView.swift","laneModel(lane: lane).map(text(of:))","lane.model",/must show the model of a lane|model text from the shared client/],
-    ["Model/BoardModel.swift","($0.full ?? $0.label).localized","$0.label.localized",/must match the model's name and id/],
-    ["Views/LanesView.swift","RowPet(model: model, pet: model.pet(for: lane))","",/must show the shared pet/],
-    ["web/lanes.rs","testing::rows(","local_tests(",/must show running checks/],
-    ["ui/lanes.rs","testing::rows(","local_tests(",/must show running checks/],
-    ["web/mod.rs","testing::lanes_count","live_lanes",/must show running checks/],
-    ["ui/shell.rs","testing::lanes_count(","live_lanes(",/must show running checks/],
-    ["Views/RootView.swift","model.lanesTabCount","model.liveLaneCount",/must show running checks/],
-    ["Views/LanesView.swift","testingLabel()",'"testing"',/must show running checks/],
-    ["Surfaces/FleetViews.swift","pet.icon.symbol","local.symbol",/widgets must show the shared pets/],
-    ["DroverWidgets.swift","What needs you, and the lanes at work.","What needs you and free disk.",/must not show disk/],
-    ["Views/FleetView.swift","import SwiftUI",'import SwiftUI\nlet good = "All good"',/Fleet text from the shared client/],
-    ["web/pets_page.rs","pet_file::read(","local_read(",/must share the Pets part/],
-    ["ui/sheets/pets.rs",".text()",".words()",/must share the Pets part/],
-    ["Views/SettingsSheet.swift","model.petSettings != nil","true",/must share the Pets part/],
-    ["Views/PetsView.swift","petRemoval(","localRemoval(",/must share the Pets part/],
-    ["Views/PetsView.swift","import SwiftUI",'import SwiftUI\nlet name = "Clawd"',/pet words from the shared client/],
-    ["Views/QueueLinks.swift","ForEach(card.rows) { row($0, last: $0.id ==","ForEach(card.rows.indices, id: \\.self) { row(card.rows[$0], last: $0 ==",/keep the ID of their issue/],
-    ["Views/QueueLinks.swift","ForEach(QueueCard.group(rows, rails))","ForEach(Array(QueueCard.group(rows, rails).enumerated()), id: \\.offset)",/keep the ID of their issue/]
-  ];
+test("adapters reject appearance and behavioral drift",async()=>{
+  const {checkAdapters,cases}=await adapters();
   for(const [suffix,from,to,message] of cases){
     assert.throws(()=>checkAdapters(name=>{
       const original=read(name,"utf8");
@@ -227,7 +140,7 @@ test("adapters reject appearance and behavioral drift",()=>{
 import {spawnSync} from 'node:child_process';
 import {existsSync,mkdtempSync,mkdirSync,realpathSync,rmSync,symlinkSync,writeFileSync as write} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 
 const scratch=t=>{
   const dir=mkdtempSync(join(tmpdir(),'drover-release-'));
@@ -481,4 +394,114 @@ testflightTest('a failed certificate list or revoke warns and keeps the exit cod
     assert.match(out.stderr,warning);
     if(!step) assert.match(out.stdout,/uploaded to TestFlight/);
   }
+});
+const generated=['dist/drover_web.js','dist/drover_web_bg.wasm','dist/build-id.txt'];
+const webRepo=(t,cargo)=>{
+  const dir=scratch(t),bin=join(dir,'bin'),repo=join(dir,'repo');
+  const env={...process.env,PATH:bin+':'+process.env.PATH};
+  for(const name of ['CARGO_TARGET_DIR','CARGO_BUILD_TARGET_DIR','CARGO_BUILD_BUILD_DIR']) delete env[name];
+  const git=(...args)=>run('git',['-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgsign=false',...args],{cwd:repo});
+  const build=(args=[],extra={})=>run('bash',['scripts/build-web.sh',...args],{cwd:repo,env:{...env,...extra}});
+  const resolve=(extra={})=>build(['--resolve'],extra);
+  const conflicts=()=>git('diff','--name-only','--diff-filter=U').stdout.trim().split('\n').filter(Boolean).sort();
+  const bundle=()=>generated.map(file=>read(join(repo,file),'latin1'));
+  const save=files=>{
+    for(const [file,text] of Object.entries(files)){mkdirSync(dirname(join(repo,file)),{recursive:true});write(join(repo,file),text);}
+  };
+  mkdirSync(bin);
+  for(const [name,body] of [
+    ['cargo','eval "$BEFORE_CARGO"\n'+cargo+'\neval "$AFTER_CARGO"'],
+    ['wasm-bindgen','if [ "$1" = --version ]; then echo "wasm-bindgen 0.2.130"; exit; fi\nfor wasm; do :; done\ncp "$wasm" dist/drover_web_bg.wasm\nprintf "// %s\\nexport { __wbg_init as default };\\n" "$(cksum < "$wasm")" > dist/drover_web.js'],
+    ['wasm-opt','eval "$DURING_OPT"'],
+    ['node','case "$1" in *design.mjs) cat design.txt > dist/board.css ;; *web-id.mjs) cat dist/drover_web_bg.wasm > dist/build-id.txt ;; esac'],
+  ]) write(join(bin,name),'#!/bin/sh\nset -e\n'+body+'\n',{mode:0o755});
+  save({'scripts/build-web.sh':read('scripts/build-web.sh'),'.gitattributes':read('.gitattributes'),'.gitignore':'target/\n','design.txt':'plain\n','dist/board.css':''});
+  git('init','-q','-b','main');
+  const commit=(name,files)=>{
+    save(files);
+    const out=build();assert.equal(out.status,0,out.stderr);
+    git('add','-A');assert.equal(git('commit','-qm',name).status,0);
+  };
+  return {dir,repo,env,git,build,resolve,conflicts,bundle,save,commit};
+};
+test('one command rebuilds the web bundle in a merge from staged source and refuses any other conflict',t=>{
+  const out='"${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release-wasm"';
+  const {repo,git,resolve,conflicts,bundle,commit}=webRepo(t,'mkdir -p '+out+' && cat screen-*.rs > '+out+'/drover_web.wasm');
+  commit('base',{'screen-a.rs':'a\n','screen-b.rs':'b\n','notes.md':'base\n'});
+  git('checkout','-qb','left');commit('left',{'screen-a.rs':'a left\n','notes.md':'left\n'});
+  git('checkout','-q','main');commit('right',{'screen-b.rs':'b right\n'});
+  assert.notEqual(resolve().status,0,'nothing conflicts yet');
+  assert.notEqual(git('merge','left').status,0);
+  assert.deepEqual(conflicts(),[...generated].sort());
+  for(const file of generated) assert.doesNotMatch(read(join(repo,file),'utf8'),/<<<<<<<|>>>>>>>/,file);
+  const refuses=(file,why)=>{
+    const before=bundle(),out=resolve();
+    assert.equal(out.status,1,why);assert(out.stderr.split('\n').includes(file),why+': '+out.stderr);
+    assert.deepEqual(conflicts(),[...generated].sort(),why);assert.deepEqual(bundle(),before,why);
+  };
+  write(join(repo,'screen-b.rs'),'local unstaged change\n');refuses('screen-b.rs','an unstaged edit');
+  git('checkout','--','screen-b.rs');
+  write(join(repo,'screen-c.rs'),'local new file\n');refuses('screen-c.rs','an untracked file');
+  rmSync(join(repo,'screen-c.rs'));
+  write(join(repo,'design.txt'),'bold\n');git('add','design.txt');refuses('dist/board.css','tokens regenerated by the run');
+  git('add','dist/board.css');
+  mkdirSync(join(repo,'.drover'));write(join(repo,'.drover/pr-body.md'),'local notes\n');
+  const staged=git('ls-files','-s','screen-b.rs').stdout;
+  const kept=bundle(),raced=resolve({DURING_OPT:'cd "'+repo+'"; echo "staged during the build" > screen-b.rs; git add screen-b.rs'});
+  assert.notEqual(git('ls-files','-s','screen-b.rs').stdout,staged,'the edit must be staged during the build');
+  assert.equal(raced.status,1,'source staged during the build');assert.match(raced.stderr,/staged source changed during the build/);
+  assert.deepEqual(conflicts(),[...generated].sort(),'the merge must stay unresolved');assert.deepEqual(bundle(),kept);
+  write(join(repo,'screen-b.rs'),'b right\n');git('add','screen-b.rs');
+  assert.equal(git('ls-files','-s','screen-b.rs').stdout,staged);
+  const solved=resolve();
+  assert.equal(solved.status,0,solved.stderr);assert.deepEqual(conflicts(),[]);
+  assert.equal(git('diff','--quiet').status,0,'nothing may be left unstaged');
+  assert.equal(read(join(repo,'dist/build-id.txt'),'utf8'),'a left\nb right\n');
+  git('commit','-qm','merged');git('checkout','-q','left');commit('again',{'notes.md':'other\n','screen-a.rs':'a again\n'});
+  git('checkout','-q','main');commit('theirs',{'notes.md':'mine\n','screen-b.rs':'b again\n'});
+  assert.notEqual(git('merge','left').status,0);
+  const refused=resolve();
+  assert.equal(refused.status,1);assert.match(refused.stderr,/notes\.md is not generated/);
+  assert(conflicts().includes('dist/build-id.txt'),'a refusal must leave the merge alone');
+});
+
+const label=(name,text)=>({['crates/drover-web/src/'+name+'.rs']:'#[unsafe(no_mangle)]\npub extern "C" fn '+name+'() -> *const u8 {\n    "'+text+'".as_ptr()\n}\n'});
+const mergedCrate=t=>{
+  const web=webRepo(t,'PATH="${PATH#*:}" cargo "$@"');
+  web.commit('base',{
+    'Cargo.toml':'[workspace]\nresolver = "3"\nmembers = ["crates/drover-web"]\n\n[profile.release-wasm]\ninherits = "release"\n',
+    'Cargo.lock':'version = 4\n\n[[package]]\nname = "drover-web"\nversion = "0.1.0"\n',
+    'crates/drover-web/Cargo.toml':'[package]\nname = "drover-web"\nversion = "0.1.0"\nedition = "2024"\n\n[lib]\ncrate-type = ["cdylib"]\n',
+    'crates/drover-web/src/lib.rs':'mod left;\nmod right;\n',
+    ...label('left','left base'),...label('right','right base'),
+  });
+  web.git('checkout','-qb','left');web.commit('left',label('left','left merged'));
+  web.git('checkout','-q','main');web.commit('right',label('right','right merged'));
+  assert.notEqual(web.git('merge','left').status,0);
+  assert.deepEqual(web.conflicts(),[...generated].sort());
+  const labels=()=>read(join(web.repo,'dist/drover_web_bg.wasm'),'latin1').match(/(left|right) (base|merged|elsewhere|passing)/g).sort();
+  return {...web,labels};
+};
+for(const shared of ['CARGO_TARGET_DIR','CARGO_BUILD_BUILD_DIR']) test('a bundle never reuses the build of another checkout through '+shared,t=>{
+  const {dir,repo,env,git,build,resolve,conflicts,labels}=mergedCrate(t),other=join(dir,'other');
+  assert.equal(git('clone','-q',repo,other).status,0);
+  write(join(other,'crates/drover-web/src/right.rs'),Object.values(label('right','right elsewhere'))[0]);
+  const extra={[shared]:join(dir,'shared')};
+  const built=run('cargo',['build','--target','wasm32-unknown-unknown','--profile','release-wasm','-p','drover-web','--locked'],{cwd:other,env:{...env,...extra}});
+  assert.equal(built.status,0,built.stderr);
+  const solved=resolve(extra);
+  assert.equal(solved.status,0,solved.stderr);assert.deepEqual(conflicts(),[]);
+  assert.deepEqual(labels(),['left merged','right merged']);
+  const plain=build([],extra);
+  assert.equal(plain.status,0,plain.stderr);assert.deepEqual(labels(),['left merged','right merged']);
+});
+test('an edit that is undone while the bundle compiles never enters it',t=>{
+  const {dir,repo,git,resolve,conflicts,labels}=mergedCrate(t);
+  const file=join(repo,'crates/drover-web/src/right.rs'),edit=join(dir,'edit.rs'),kept=join(dir,'kept.rs');
+  write(edit,Object.values(label('right','right passing'))[0]);
+  const solved=resolve({BEFORE_CARGO:'cp "'+file+'" "'+kept+'"; cp "'+edit+'" "'+file+'"',AFTER_CARGO:'cp "'+kept+'" "'+file+'"'});
+  assert.equal(solved.status,0,solved.stderr);assert.deepEqual(conflicts(),[]);
+  assert.match(read(kept,'utf8'),/right merged/,'the edit must happen during the build');
+  assert.equal(git('diff','--quiet').status,0);
+  assert.deepEqual(labels(),['left merged','right merged']);
 });

@@ -1,0 +1,4 @@
+# scripts/build-web.sh writes these files. A conflict keeps one whole side: run scripts/build-web.sh --resolve.
+dist/drover_web.js linguist-generated -merge
+dist/drover_web_bg.wasm linguist-generated -merge
+dist/build-id.txt linguist-generated -merge
