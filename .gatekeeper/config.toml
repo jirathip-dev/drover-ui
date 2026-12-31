@@ -6,6 +6,9 @@ integration = "staging"
 [legs.macos]
 platform = "macos"
 
+[tests]
+soak = ["crates/drover-presentation/tests/bench/speed.rs"]
+
 [scope]
 graphs = ["cargo"]
 ignore = ["README.md", "docs/**"]

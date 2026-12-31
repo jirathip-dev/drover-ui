@@ -10,6 +10,15 @@ autotests = false
 [lib]
 doctest = false
 
+[[test]]
+name = "presentation"
+path = "tests/main.rs"
+
+[[bench]]
+name = "speed"
+path = "tests/bench/speed.rs"
+harness = false
+
 [dependencies]
 drover-protocol.workspace = true
 pulldown-cmark.workspace = true

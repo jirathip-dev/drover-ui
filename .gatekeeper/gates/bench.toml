@@ -1,0 +1,7 @@
+about = "decoding a board, reading the event stream, refreshing the board and drawing its rows, events, lane text and diffs are at most 10% slower than at the base (origin/main in the nightly run), both run turn about on one quiet host by scripts/bench.mjs"
+fix = "the log names the benchmark and both times: find what the change made slower with cargo bench -p drover-presentation --bench speed. When the base cannot build the bench, both sides cannot run the same work: keep the bench on API the base also has, or promote staging first"
+budget_secs = 900
+when = "nightly"
+needs = ["quiet-host"]
+setup = ["node", "rust"]
+run = "node --test scripts/bench.test.mjs && node scripts/bench.mjs {--base}"
