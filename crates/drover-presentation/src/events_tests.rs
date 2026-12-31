@@ -1,5 +1,6 @@
 use super::super::repos::RepoFilter;
 use super::*;
+use crate::bug_tests::serve;
 use drover_protocol::BoardSnapshot;
 use serde_json::json;
 
@@ -19,16 +20,6 @@ fn log(total: i64, every: i64, kind: &str) -> Vec<EventRecord> {
     (1..=total)
         .rev()
         .map(|seq| event(seq, if seq % every == 0 { kind } else { "update-failed-retry" }))
-        .collect()
-}
-
-fn serve(log: &[EventRecord], query: &EventsQuery) -> Vec<EventRecord> {
-    log.iter()
-        .filter(|ev| query.before_seq.is_none_or(|before| ev.seq < before))
-        .filter(|ev| query.repo.as_ref().is_none_or(|repo| *repo == ev.repo))
-        .filter(|ev| query.kinds.is_empty() || query.kinds.contains(&ev.kind))
-        .take(query.limit.unwrap_or(PAGE_MAX).min(PAGE_MAX))
-        .cloned()
         .collect()
 }
 

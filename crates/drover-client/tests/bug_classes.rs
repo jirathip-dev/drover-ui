@@ -4,6 +4,8 @@
     reason = "integration tests assert loudly on broken invariants"
 )]
 
+mod tokio_features;
+
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;

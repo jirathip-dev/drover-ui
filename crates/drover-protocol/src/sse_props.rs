@@ -36,7 +36,7 @@ fn stream(rng: &mut SplitMix64) -> Vec<u8> {
 }
 
 #[test]
-fn prop_a_frame_payload_never_exceeds_the_limit() {
+fn bug_190_a_frame_payload_never_exceeds_the_limit() {
     let (mut exact, mut joined) = (0, 0);
     crate::sim::cases(0x5EED_0190_0001, 4000, |case, rng| {
         let limit = rng.below(24);

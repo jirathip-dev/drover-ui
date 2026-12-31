@@ -1,0 +1,406 @@
+use std::fmt::Write as _;
+use std::time::Duration;
+
+use drover_protocol::{BoardSnapshot, BoardState, ConnectionState, EventRecord, EventsQuery};
+use serde_json::json;
+
+use crate::Tone;
+use crate::board::DIFF_LINE_LIMIT;
+use crate::events::{EventLoad, EventScope, EventsEnd, PAGE_MAX, PAGES_PER_LOAD, SCREENFUL};
+use crate::repos::RepoFilter;
+use crate::sim::{SplitMix64, cases};
+use crate::toast::{ToastCause, ToastSlot};
+use crate::transcript::{Block, Line, parse, patch};
+
+#[derive(Default)]
+struct WrittenDiff {
+    from_git: bool,
+    text: String,
+    lines: usize,
+    file_starts: Vec<usize>,
+    additions: usize,
+    deletions: usize,
+}
+
+impl WrittenDiff {
+    fn line(&mut self, line: &str) {
+        writeln!(self.text, "{line}").unwrap();
+        self.lines += 1;
+    }
+
+    fn hunk(&mut self, rng: &mut SplitMix64) {
+        const TEXTS: [&str; 8] = [
+            "",
+            "let x = 1;",
+            "++ b/fake.rs",
+            "-- a/fake.rs",
+            "diff --git a/x b/x",
+            "@@ -1 +1 @@",
+            "index 0000000..1111111",
+            "Binary files differ",
+        ];
+        let mut body: Vec<(char, &str)> = (0..=rng.below(60))
+            .map(|_| {
+                let sign = *rng.pick(&['+', '-', ' ']).unwrap();
+                (sign, *rng.pick(&TEXTS).unwrap())
+            })
+            .collect();
+        if rng.chance(1, 4) {
+            let end_of_old_file = [('-', "last"), ('\\', " No newline at end of file")];
+            body.extend(end_of_old_file);
+            body.push(('+', *rng.pick(&TEXTS).unwrap()));
+        }
+        let count = |sign| body.iter().filter(|(s, _)| *s == sign).count();
+        let (added, removed, kept) = (count('+'), count('-'), count(' '));
+        self.line(&format!("@@ -1,{} +1,{} @@ fn main()", removed + kept, added + kept));
+        for (sign, text) in &body {
+            self.line(&format!("{sign}{text}"));
+        }
+        if rng.chance(1, 4) {
+            self.line("\\ No newline at end of file");
+        }
+        self.additions += added;
+        self.deletions += removed;
+    }
+
+    fn file(&mut self, rng: &mut SplitMix64) {
+        let n = self.file_starts.len();
+        if self.from_git {
+            self.file_starts.push(self.lines);
+            self.line(&format!("diff --git a/{n}.rs b/{n}.rs"));
+        } else {
+            self.file_starts.push(self.lines + 1);
+        }
+        match rng.below(5) {
+            _ if !self.from_git => {
+                self.line(&format!("--- a/{n}.rs\t2026-12-23"));
+                self.line(&format!("+++ b/{n}.rs\t2026-12-23"));
+            }
+            0 => {
+                self.line("similarity index 100%");
+                self.line(&format!("rename from {n}.rs"));
+                self.line(&format!("rename to {n}-new.rs"));
+                return;
+            }
+            1 => {
+                self.line("index 1111111..2222222 100644");
+                self.line(&format!("Binary files a/{n}.rs and b/{n}.rs differ"));
+                return;
+            }
+            2 => {
+                self.line("new file mode 100644");
+                self.line("--- /dev/null");
+                self.line(&format!("+++ b/{n}.rs"));
+            }
+            3 => {
+                self.line("deleted file mode 100644");
+                self.line(&format!("--- a/{n}.rs"));
+                self.line("+++ /dev/null");
+            }
+            _ => {
+                self.line(&format!("--- a/{n}.rs"));
+                self.line(&format!("+++ b/{n}.rs"));
+            }
+        }
+        for _ in 0..=rng.below(3) {
+            self.hunk(rng);
+        }
+    }
+}
+
+#[test]
+fn bug_116_totals_describe_the_whole_patch_whatever_part_is_drawn() {
+    let (mut whole, mut shortened) = (0, 0);
+    cases(0x0116_D1FF, 40, |case, rng| {
+        let mut diff = WrittenDiff {
+            from_git: rng.chance(2, 3),
+            ..WrittenDiff::default()
+        };
+        for _ in 0..=rng.below(40) {
+            diff.file(rng);
+        }
+        let shown = patch(&diff.text);
+        let files = diff.file_starts.len();
+        let noun = if files == 1 { "file" } else { "files" };
+        let totals = format!("{files} {noun} · +{} −{}", diff.additions, diff.deletions);
+        assert_eq!(shown.summary.totals(), totals, "case {case}");
+
+        let drawn: Vec<&str> = diff.text.lines().take(DIFF_LINE_LIMIT).collect();
+        let lines: Vec<String> = shown.block.lines.iter().map(Line::text).collect();
+        assert_eq!(lines, drawn, "case {case}");
+
+        let files_drawn = diff.file_starts.iter().filter(|&&at| at < drawn.len()).count();
+        let notice = shown.summary.notice();
+        if diff.lines <= DIFF_LINE_LIMIT {
+            whole += 1;
+            assert_eq!(notice, None, "case {case}");
+            return;
+        }
+        shortened += 1;
+        let of_lines = format!("{} of {} lines", drawn.len(), diff.lines);
+        let expected = if files_drawn < files {
+            format!("Showing {files_drawn} of {files} files, {of_lines}")
+        } else {
+            format!("Showing {of_lines}")
+        };
+        assert_eq!(notice, Some(expected), "case {case}");
+    });
+    assert!(whole > 5 && shortened > 5, "{whole} whole, {shortened} shortened");
+}
+
+#[test]
+fn a_patch_in_a_message_is_one_block_between_the_prose() {
+    let file = |name: &str| {
+        format!(
+            "diff --git a/{name} b/{name}\nindex 1..2 100644\n--- a/{name}\n+++ b/{name}\n@@ -1,2 +1,2 @@\n same\n-old\n\\ No newline at end of file\n+new"
+        )
+    };
+    let patch = format!("{}\n{}", file("a.rs"), file("b.rs"));
+    let raw = format!("before\n{patch}\nafter\n[tool] ls (completed)\n```rust\nlet x = 1;\n```");
+    let blocks = parse(&raw, true);
+    assert_eq!(
+        blocks.iter().map(|b| (b.kind, b.label.as_str())).collect::<Vec<_>>(),
+        [
+            ("text", ""),
+            ("diff", "Diff"),
+            ("text", ""),
+            ("tool", "Command"),
+            ("code", "rust")
+        ]
+    );
+    assert_eq!(blocks.get(1).map(Block::text), Some(patch));
+    let fenced = parse("```diff\n+a\n```", true);
+    assert_eq!(
+        fenced.first().map(|b| (b.kind, b.label.as_str())),
+        Some(("diff", "Diff"))
+    );
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Shown {
+    text: &'static str,
+    until: Duration,
+    cause: ToastCause,
+}
+
+#[derive(Default)]
+struct ToastClient {
+    slot: ToastSlot,
+    timers: Vec<(Duration, u64)>,
+    now: Duration,
+    expected: Option<Shown>,
+}
+
+impl ToastClient {
+    fn show(&mut self, rng: &mut SplitMix64) {
+        let (tone, secs) = *rng
+            .pick(&[
+                (Tone::Ok, 4),
+                (Tone::Muted, 4),
+                (Tone::Accent, 4),
+                (Tone::Need, 7),
+                (Tone::Bad, 7),
+            ])
+            .unwrap();
+        let text = *rng.pick(&["Copied", "connection refused"]).unwrap();
+        let cause = *rng.pick(&[ToastCause::Notice, ToastCause::BoardRead]).unwrap();
+        let id = self.slot.show(text, tone, cause);
+        let timeout = self.slot.current().unwrap().timeout();
+        self.timers.push((self.now + timeout, id));
+        self.expected = Some(Shown {
+            text,
+            until: self.now + Duration::from_secs(secs),
+            cause,
+        });
+    }
+
+    fn wait(&mut self, time: Duration) {
+        self.now += time;
+        self.timers.sort_unstable();
+        let due = self.timers.partition_point(|(at, _)| *at <= self.now);
+        for (_, id) in self.timers.drain(..due) {
+            self.slot.expire(id);
+        }
+        self.expected.take_if(|toast| toast.until <= self.now);
+    }
+
+    fn board(&mut self, rng: &mut SplitMix64) {
+        let board = BoardState {
+            connection: *rng
+                .pick(&[
+                    ConnectionState::Live,
+                    ConnectionState::Live,
+                    ConnectionState::Reconnecting,
+                ])
+                .unwrap(),
+            stale: rng.chance(1, 4),
+            last_error: rng.chance(1, 4).then(|| "refused".to_owned()),
+            ..BoardState::default()
+        };
+        let recovered = board.connection == ConnectionState::Live && !board.stale && board.last_error.is_none();
+        let cleared = self
+            .expected
+            .take_if(|toast| recovered && toast.cause == ToastCause::BoardRead);
+        assert_eq!(self.slot.recover(&board), cleared.is_some());
+    }
+}
+
+#[test]
+fn bug_120_every_toast_leaves_on_its_own_time_and_never_early() {
+    cases(0x0120_70A5, 300, |case, rng| {
+        let mut client = ToastClient::default();
+        for step in 0..60 {
+            match rng.below(8) {
+                0 | 1 => client.show(rng),
+                2 => assert_eq!(client.slot.dismiss(), client.expected.take().is_some()),
+                3 => client.board(rng),
+                _ => client.wait(Duration::from_millis(500 * u64::try_from(rng.below(6)).unwrap())),
+            }
+            assert_eq!(
+                client.slot.current().map(|toast| (toast.text.as_str(), toast.cause)),
+                client.expected.as_ref().map(|toast| (toast.text, toast.cause)),
+                "case {case} step {step}"
+            );
+        }
+        client.wait(Duration::from_secs(7));
+        assert_eq!(client.slot.current(), None, "case {case}");
+    });
+}
+
+const REPOS: [&str; 3] = ["atlas", "beta", "gamma"];
+
+fn event_log(rng: &mut SplitMix64) -> Vec<EventRecord> {
+    const KINDS: [&str; 7] = [
+        "merged",
+        "queue-added",
+        "verdict",
+        "ask-opened",
+        "lane-spawned",
+        "housekeep",
+        "update-failed",
+    ];
+    let noise = rng.below(400) + 1;
+    let mut seq = 0;
+    let mut log: Vec<EventRecord> = (0..rng.below(6_000))
+        .map(|_| {
+            seq += rng.range_i64(1, 3);
+            let kind = if rng.chance(1, noise) {
+                *rng.pick(&KINDS).unwrap()
+            } else {
+                "tick"
+            };
+            EventRecord {
+                seq,
+                ts: seq * 10,
+                repo: (*rng.pick(&REPOS).unwrap()).to_owned(),
+                issue: Some(7),
+                kind: kind.to_owned(),
+                actor: "drover".to_owned(),
+                data: json!({ "body": if rng.chance(1, 2) { "FAIL needle" } else { "PASS" } }),
+            }
+        })
+        .collect();
+    log.reverse();
+    log
+}
+
+fn event_scope(rng: &mut SplitMix64) -> (EventScope, RepoFilter, &'static str, &'static str) {
+    let filter = match rng.below(3) {
+        0 => RepoFilter::All,
+        1 => RepoFilter::Active,
+        _ => RepoFilter::One((*rng.pick(&REPOS).unwrap()).to_owned()),
+    };
+    let repos: Vec<_> = REPOS
+        .iter()
+        .map(|name| json!({"name": name, "paused": *name == "beta"}))
+        .collect();
+    let board: BoardSnapshot = serde_json::from_value(json!({"status": {"now": 0, "repos": repos}})).unwrap();
+    let group = *rng
+        .pick(&[
+            "all",
+            "merges",
+            "merges",
+            "important",
+            "asks",
+            "checks",
+            "lanes",
+            "queue",
+            "housekeep",
+        ])
+        .unwrap();
+    let search = *rng.pick(&["", "", "NEEDLE"]).unwrap();
+    (
+        EventScope::new(filter.view(&board), group, search),
+        filter,
+        group,
+        search,
+    )
+}
+
+pub(crate) fn serve(log: &[EventRecord], query: &EventsQuery) -> Vec<EventRecord> {
+    log.iter()
+        .filter(|ev| query.before_seq.is_none_or(|before| ev.seq < before))
+        .filter(|ev| query.repo.as_ref().is_none_or(|repo| *repo == ev.repo))
+        .filter(|ev| query.kinds.is_empty() || query.kinds.contains(&ev.kind))
+        .take(query.limit.unwrap_or(PAGE_MAX).min(PAGE_MAX))
+        .cloned()
+        .collect()
+}
+
+fn load_older(log: &[EventRecord], load: &mut EventLoad, check: impl Fn(&EventsQuery)) -> Vec<EventRecord> {
+    let mut rows = Vec::new();
+    let mut pages = 0;
+    while let Some(query) = load.request() {
+        check(&query);
+        pages += 1;
+        assert!(pages <= PAGES_PER_LOAD + 1, "a load must stop");
+        let page = serve(log, &query);
+        let log_ended = page.is_empty();
+        rows.extend(load.accept(page));
+        assert!(!log_ended || load.end() == Some(EventsEnd::History));
+    }
+    rows
+}
+
+#[test]
+fn bug_129_each_load_adds_a_screenful_or_says_why_and_skips_no_match() {
+    let mut limited = 0;
+    cases(0x0129_E7E7, 60, |case, rng| {
+        let log = event_log(rng);
+        let (scope, filter, group, search) = event_scope(rng);
+        let matching: Vec<i64> = log.iter().filter(|ev| scope.matches(ev)).map(|ev| ev.seq).collect();
+        let label = format!("case {case}: {filter:?} {group} {search}");
+        assert_eq!(scope.is_search(), !search.is_empty(), "{label}");
+        let mut seen: Vec<i64> = Vec::new();
+        let mut cursor = rng.chance(1, 2).then(|| log.first().map_or(1, |ev| ev.seq + 1));
+        loop {
+            let mut load = EventLoad::new(scope.clone(), cursor, SCREENFUL);
+            let rows = load_older(&log, &mut load, |query| {
+                assert_eq!(query.repo.as_deref(), filter.repo(), "{label}");
+                let kinds: &[&str] = match group {
+                    "merges" => &["merged"],
+                    "housekeep" => &["housekeep"],
+                    _ => &[],
+                };
+                assert_eq!(query.kinds, kinds, "{label}");
+            });
+            let left = matching.len() - seen.len();
+            seen.extend(rows.iter().map(|ev| ev.seq));
+            match load.end().unwrap() {
+                EventsEnd::History => break,
+                EventsEnd::PageLimit { reached } => {
+                    limited += 1;
+                    assert_eq!(Some(reached), load.cursor().map(|seq| seq * 10), "{label}");
+                }
+                end => {
+                    assert_eq!(end, EventsEnd::More, "{label}");
+                    assert!(rows.len() >= SCREENFUL.min(left), "{label}: {} of {left}", rows.len());
+                }
+            }
+            assert!(cursor.is_none_or(|before| load.cursor() < Some(before)), "{label}");
+            cursor = load.cursor();
+        }
+        assert_eq!(seen, matching, "{label}");
+    });
+    assert!(limited > 5, "{limited} loads reached the page limit");
+}

@@ -32,7 +32,7 @@ use super::updater_swap::{
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn fresh_temp_dir(prefix: &str) -> PathBuf {
+pub(super) fn fresh_temp_dir(prefix: &str) -> PathBuf {
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("drover-updater-test-{prefix}-{}-{seq}", std::process::id()));
     drop(fs::remove_dir_all(&dir));
@@ -40,7 +40,7 @@ fn fresh_temp_dir(prefix: &str) -> PathBuf {
     dir
 }
 
-fn repo_root() -> PathBuf {
+pub(super) fn repo_root() -> PathBuf {
     PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("crate directory"))
         .parent()
         .and_then(Path::parent)
@@ -301,7 +301,7 @@ fn select_latest_desktop_release_skips_drafts_prereleases_and_web_only() {
     assert_eq!(selected.target_commitish.as_deref(), Some("ddddddd"));
 }
 
-fn release_at(tag: &str, published_at: Option<&str>, created_at: Option<&str>) -> GitHubRelease {
+pub(super) fn release_at(tag: &str, published_at: Option<&str>, created_at: Option<&str>) -> GitHubRelease {
     let asset = macos_app_asset_name(tag);
     GitHubRelease {
         published_at: published_at.map(str::to_owned),

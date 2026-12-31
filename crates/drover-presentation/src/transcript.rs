@@ -311,6 +311,20 @@ mod tests {
         );
     }
     #[test]
+    fn a_command_ends_at_its_own_status_or_at_the_next_record() {
+        for raw in [
+            "[tool] echo it's (completed)\nlater (failed)",
+            "[tool] printf 'a\n[tool] ls (failed)",
+        ] {
+            let blocks = parse(raw, true);
+            assert_eq!(
+                blocks.iter().map(|b| b.lines.len()).collect::<Vec<_>>(),
+                [1, 1],
+                "{raw}"
+            );
+        }
+    }
+    #[test]
     fn command_continuation_and_safe_links() {
         let blocks = parse(
             "[tool] printf 'a\nb' (completed)\n[tool] status unknown\ntext\n[a](https://example.com) [b](javascript:unsafe)",

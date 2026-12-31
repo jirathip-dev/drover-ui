@@ -509,3 +509,10 @@ pub fn ops_summary(label: &str, res: &Value) -> String {
 #[cfg(kani)]
 #[path = "presentation_kani.rs"]
 mod kani_proofs;
+
+#[cfg(test)]
+mod bug_tests;
+#[cfg(test)]
+#[allow(dead_code, reason = "shared harness: each test target uses a subset")]
+#[path = "../../drover-protocol/src/sim.rs"]
+mod sim;

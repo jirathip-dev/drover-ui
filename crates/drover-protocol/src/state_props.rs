@@ -101,7 +101,7 @@ fn action(rng: &mut SplitMix64) -> ReducerAction {
 }
 
 #[test]
-fn prop_an_action_that_reports_no_change_leaves_the_state_as_it_was() {
+fn bug_191_an_action_that_reports_no_change_leaves_the_state_as_it_was() {
     let (mut quiet, mut errors_cleared) = (0, 0);
     crate::sim::cases(0x5EED_0191_0001, 400, |case, rng| {
         let mut state = BoardState::with_max_events(rng.below(8));

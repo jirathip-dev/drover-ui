@@ -9,7 +9,7 @@ use axum::response::Response;
 use axum::routing::get;
 use drover_client::{ClientConfig, ClientError, DroverClient, EventsQuery, OpsRepoRequest};
 use futures_util::stream;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -223,4 +223,57 @@ async fn a_get_that_times_out_is_not_retried() {
     let err = DroverClient::new(config).unwrap().health().await.unwrap_err();
     assert!(matches!(err, ClientError::Network { .. }), "{err:?}");
     assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+async fn serve_one_cut(cut: Arc<AtomicUsize>) -> (DroverClient, Arc<AtomicUsize>, usize) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let served = Arc::clone(&hits);
+    let body = health_body(40);
+    let head = format!("HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {}", body.len());
+    let reply = format!("{head}\r\n\r\n{body}");
+    let whole = reply.len();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            assert!(socket.read(&mut [0; 4096]).await.unwrap_or_default() > 0);
+            served.fetch_add(1, Ordering::SeqCst);
+            let end = cut.swap(whole, Ordering::SeqCst);
+            socket.write_all(&reply.as_bytes()[..end]).await.ok();
+            socket.shutdown().await.ok();
+        }
+    });
+    (sized_client(&format!("http://{addr}"), 4096), hits, whole)
+}
+
+#[tokio::test]
+async fn bug_121_one_drop_at_any_byte_is_retried_for_a_get_and_never_for_a_post() {
+    let cut = Arc::new(AtomicUsize::new(0));
+    let (client, hits, whole) = serve_one_cut(Arc::clone(&cut)).await;
+    for sent in 0..=whole {
+        let dropped = sent < whole;
+        cut.store(sent, Ordering::SeqCst);
+        hits.store(0, Ordering::SeqCst);
+        let health = client.health().await;
+        assert!(health.as_ref().is_ok_and(|health| health.ok), "{sent}: {health:?}");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            if dropped { 2 } else { 1 },
+            "GET cut at {sent}"
+        );
+
+        cut.store(sent, Ordering::SeqCst);
+        hits.store(0, Ordering::SeqCst);
+        let posted = client.ops_housekeep().await;
+        if dropped {
+            let lost = matches!(posted, Err(ClientError::Network { offline: false, .. }));
+            assert!(lost, "{sent}: {posted:?}");
+        } else {
+            assert_eq!(
+                posted.unwrap(),
+                serde_json::from_str::<Value>(&health_body(40)).unwrap()
+            );
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "POST cut at {sent}");
+    }
 }
