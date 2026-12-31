@@ -1,6 +1,10 @@
 use super::*;
 use crate::sim::SplitMix64;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "sse_traces.rs"]
+mod traces;
+
 const LINES: [&str; 12] = [
     "",
     "",

@@ -1,0 +1,15 @@
+about = "no downgrade, no clobbered install, unsigned apps refused, no tar/ref/codesign injection"
+fix = "Kani found an input that breaks this law: fix crates/drover-updater/src/updater.rs or updater_swap.rs, not the proof. Add -Z concrete-playback --concrete-playback=print to the failing harness for the input"
+budget_secs = 400
+setup = ["rust"]
+paths = [
+    "crates/drover-updater/Cargo.toml",
+    "crates/drover-updater/src/**",
+    "crates/drover-sha256/**",
+    "Cargo.toml",
+    "Cargo.lock",
+]
+run = "{tool:kani} kani -p drover-updater -j 4 --output-format terse --harness updater::kani_proofs:: --harness updater_swap::kani_proofs::"
+
+[law]
+holds = ["crates/drover-updater/src/updater_kani.rs", "crates/drover-updater/src/updater_swap_kani.rs"]

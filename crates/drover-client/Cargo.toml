@@ -42,6 +42,7 @@ reqwest = { workspace = true, features = ["native-tls"] }
 [dev-dependencies]
 drover-presentation.workspace = true
 axum.workspace = true
+proptest.workspace = true
 futures-util.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "time"] }
 

@@ -14,5 +14,9 @@ doctest = false
 serde.workspace = true
 serde_json.workspace = true
 
+# proptest needs getrandom, which has no backend for the browser target.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+proptest.workspace = true
+
 [lints]
 workspace = true

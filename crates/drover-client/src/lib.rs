@@ -30,6 +30,8 @@ pub use sha256::{Sha256Hasher, sha256_file, sha256_hex};
 pub use stream::{BoardStore, RefreshTicket, SetupClock, StreamCallbacks, WatchOptions};
 
 #[cfg(test)]
+mod client_props;
+#[cfg(test)]
 #[allow(dead_code, reason = "shared harness: each test module uses a subset")]
 #[path = "../../drover-protocol/src/sim.rs"]
 mod sim;

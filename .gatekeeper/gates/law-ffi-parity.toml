@@ -1,0 +1,17 @@
+about = "stages, connection states and errors cross the FFI unchanged"
+fix = "Kani found an input that breaks this law: fix the conversions in crates/drover-ffi/src/models.rs or error.rs, not the proof. Add -Z concrete-playback --concrete-playback=print to the failing harness for the input"
+budget_secs = 240
+setup = ["rust"]
+paths = [
+    "crates/drover-ffi/Cargo.toml",
+    "crates/drover-ffi/src/**",
+    "crates/drover-client/src/**",
+    "crates/drover-protocol/src/**",
+    "crates/drover-presentation/src/**",
+    "Cargo.toml",
+    "Cargo.lock",
+]
+run = "{tool:kani} kani -p drover-ffi --lib -j 4 --output-format terse --harness models::kani_proofs:: --harness error::kani_proofs::"
+
+[law]
+holds = ["crates/drover-ffi/src/models_kani.rs", "crates/drover-ffi/src/error_kani.rs"]

@@ -11,6 +11,7 @@ tray-icon = "Owner-approved safe NSStatusItem wrapper for the macOS menu bar ite
 reqwest = "async HTTP and SSE transport in drover-client (native-tls on Apple platforms)"
 serde = "typed serialization across Drover API v1 wire models, desktop prefs, and offline snapshot cache"
 serde_json = "JSON encoding/decoding for Drover REST payloads, event data, desktop prefs, and snapshot cache"
+proptest = "Owner-approved (drover-ui#88) dev-only property tests with shrinking and saved regressions, run by the rust/proptest gate"
 tokio = "async runtime and timers for HTTP/SSE streams, drover-ffi executor, and drover-desktop background I/O"
 uniffi = "UniFFI 0.33 Swift 6 scaffolding and bindgen CLI for drover-ffi"
 js-sys = "JavaScript interop bindings for browser fetch/EventSource/DOM APIs on wasm32"

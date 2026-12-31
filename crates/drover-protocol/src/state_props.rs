@@ -1,6 +1,10 @@
 use super::*;
 use crate::sim::SplitMix64;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "state_traces.rs"]
+mod traces;
+
 const CONNECTIONS: [ConnectionState; 5] = [
     ConnectionState::Disconnected,
     ConnectionState::Connecting,

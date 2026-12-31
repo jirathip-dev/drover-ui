@@ -206,3 +206,7 @@ mod kani_proofs;
 #[cfg(test)]
 #[path = "cache_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "cache_props.rs"]
+mod props;

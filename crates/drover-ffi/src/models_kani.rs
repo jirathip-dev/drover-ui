@@ -1,29 +1,25 @@
 use super::*;
 
-const ALL_CONNS: [ConnectionState; 5] = [
-    ConnectionState::Disconnected,
-    ConnectionState::Connecting,
-    ConnectionState::Live,
-    ConnectionState::Reconnecting,
-    ConnectionState::Offline,
+const CONNECTIONS: [(ConnectionState, FfiConnectionState); 5] = [
+    (ConnectionState::Disconnected, FfiConnectionState::Disconnected),
+    (ConnectionState::Connecting, FfiConnectionState::Connecting),
+    (ConnectionState::Live, FfiConnectionState::Live),
+    (ConnectionState::Reconnecting, FfiConnectionState::Reconnecting),
+    (ConnectionState::Offline, FfiConnectionState::Offline),
 ];
 
 #[kani::proof]
 fn verify_ffi_issue_stage_and_connection_bijection() {
     let i: usize = kani::any();
-    let j: usize = kani::any();
-    kani::assume(i < IssueStage::ALL.len() && j < IssueStage::ALL.len());
-    let lhs: FfiIssueStage = IssueStage::ALL[i].into();
-    let rhs: FfiIssueStage = IssueStage::ALL[j].into();
-    assert_eq!(lhs == rhs, i == j);
+    kani::assume(i < IssueStage::ALL.len());
+    let stage = IssueStage::ALL[i];
+    assert_eq!(IssueStage::from(FfiIssueStage::from(stage)), stage);
 
-    let a: usize = kani::any();
-    let b: usize = kani::any();
-    kani::assume(a < ALL_CONNS.len() && b < ALL_CONNS.len());
-    let ca: FfiConnectionState = ALL_CONNS[a].into();
-    let cb: FfiConnectionState = ALL_CONNS[b].into();
-    assert_eq!(ca == cb, a == b);
+    let c: usize = kani::any();
+    kani::assume(c < CONNECTIONS.len());
+    let (connection, expected) = CONNECTIONS[c];
+    assert_eq!(FfiConnectionState::from(connection), expected);
 
     let val: usize = kani::any();
-    assert!(to_u64(val) <= u64::MAX);
+    assert_eq!(usize::try_from(to_u64(val)), Ok(val));
 }

@@ -3,4 +3,4 @@ fix = "Regenerate design tokens with node scripts/design.mjs --write, rebuild wi
 budget_secs = 240
 setup = ["node", "rust"]
 paths = ["design/**", "assets/**", "apple/App/**", "dist/**", "scripts/**", ".github/workflows/release.yml", "apple/Sources/**", "crates/**", "Cargo.toml", "Cargo.lock", ".drover/**"]
-run = "node scripts/check-ui.mjs && node --test scripts/ui.test.mjs && cargo clippy --locked --target wasm32-unknown-unknown -p drover-web -- -D warnings && cargo nextest run --locked -p drover-client --test client --no-tests=fail parity::"
+run = "node scripts/check-ui.mjs && node --test scripts/ui.test.mjs && cargo clippy --locked --target wasm32-unknown-unknown -p drover-web -- -D warnings && cargo check --locked --target wasm32-unknown-unknown -p drover-protocol --tests && cargo nextest run --locked -p drover-client --test client --no-tests=fail parity::"

@@ -89,19 +89,6 @@ pub(crate) struct SemVer {
     pub pre: Option<String>,
 }
 
-impl Ord for SemVer {
-    fn cmp(&self, other: &Self) -> Ordering {
-        let core = |v: &Self| (v.major, v.minor, v.patch, v.pre.is_none());
-        core(self).cmp(&core(other)).then_with(|| self.pre.cmp(&other.pre))
-    }
-}
-
-impl PartialOrd for SemVer {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
 pub(crate) fn parse_semver(raw: &str) -> Option<SemVer> {
     let trimmed = raw.trim();
     let without_v = trimmed.strip_prefix('v').unwrap_or(trimmed);
@@ -344,7 +331,7 @@ fn validate_tar_entry_bytes(entry: &[u8]) -> Result<bool, TarEntryRejection> {
 
 pub(crate) fn validate_tar_entries(listing: &str) -> Result<(), String> {
     let mut has_entries = false;
-    for entry in listing.lines().map(str::trim) {
+    for entry in listing.split('\n') {
         has_entries |= validate_tar_entry_bytes(entry.as_bytes()).map_err(|rejection| match rejection {
             TarEntryRejection::Absolute => format!("refusing absolute tar entry: {entry}"),
             TarEntryRejection::OutsideBundle => format!("refusing tar entry outside {APP_BUNDLE_NAME}: {entry}"),

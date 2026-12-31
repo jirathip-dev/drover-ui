@@ -1,0 +1,15 @@
+about = "digest compare equals byte equality, URL normalization is idempotent"
+fix = "Kani found an input that breaks this law: fix crates/drover-client/src/cache.rs, not the proof. Add -Z concrete-playback --concrete-playback=print to the failing harness for the input"
+budget_secs = 180
+setup = ["rust"]
+paths = [
+    "crates/drover-client/Cargo.toml",
+    "crates/drover-client/src/**",
+    "crates/drover-protocol/src/**",
+    "Cargo.toml",
+    "Cargo.lock",
+]
+run = "{tool:kani} kani -p drover-client -j 4 --output-format terse --harness cache::kani_proofs::"
+
+[law]
+holds = ["crates/drover-client/src/cache_kani.rs"]

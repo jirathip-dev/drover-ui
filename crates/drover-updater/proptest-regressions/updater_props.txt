@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5227204abc3203d579f84bdf6959c6343fb9c3b0719ecd14d73443f09d68c9cc # shrinks to [a, b, c] = [(0, 0, 0, Prerelease([Text("rc"), Number(2)])), (0, 0, 0, Prerelease([Text("rc"), Number(100)])), (0, 0, 0, Stable)], meta = ""
+cc 4439c4585d2818c148798753f2942a6c1987003913ccc22338ced4f1054fe617 # shrinks to entries = ["Drover.app "]

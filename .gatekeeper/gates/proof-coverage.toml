@@ -1,0 +1,6 @@
+about = "every file of Kani proofs is held by exactly one law gate, and Kani selects every proof in it when that gate runs"
+fix = "Add the file to [law] holds and its module to --harness in the matching .gatekeeper/gates/law-*.toml, with the owner's Law: trailer, or remove the entry whose proofs are gone. A proof that Kani does not select is off: look for a cfg on it or its module"
+budget_secs = 400
+setup = ["node", "rust"]
+paths = ["crates/**/*.rs", "crates/**/Cargo.toml", "Cargo.toml", "Cargo.lock", ".gatekeeper/gates/law-*.toml", "scripts/check-proofs*.mjs"]
+run = "KANI={tool:kani} node --test scripts/check-proofs.test.mjs && KANI={tool:kani} node scripts/check-proofs.mjs"

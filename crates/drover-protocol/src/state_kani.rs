@@ -143,7 +143,8 @@ fn verify_connection_state_machine_laws() {
 }
 
 #[kani::proof]
-fn verify_board_state_error_and_retention_laws() {
+#[kani::unwind(5)]
+fn verify_board_state_error_clear_bumps_revision_once() {
     let had_error: bool = kani::any();
     let init_rev: u64 = kani::any();
     let mut state = BoardState {
@@ -155,16 +156,23 @@ fn verify_board_state_error_and_retention_laws() {
     let clear = state.reduce(ReducerAction::ErrorCleared);
     assert_eq!(clear.changed, had_error);
     assert!(state.last_error.is_none());
-    if had_error {
-        assert_eq!(state.revision, init_rev.saturating_add(1));
-    } else {
-        assert_eq!(state.revision, init_rev);
-    }
+    assert_eq!(state.revision, init_rev.saturating_add(u64::from(had_error)));
+    std::mem::forget(state);
+}
 
+#[kani::proof]
+#[kani::unwind(2)]
+fn verify_board_state_retention_cap_is_never_zero() {
+    let init_rev: u64 = kani::any();
     let requested: usize = kani::any();
+    let mut state = BoardState {
+        revision: init_rev,
+        ..BoardState::default()
+    };
     state.set_max_retained_events(requested);
-    assert!(state.max_retained_events() >= 1);
     assert_eq!(state.max_retained_events(), requested.max(1));
+    assert_eq!(state.revision, init_rev);
+    std::mem::forget(state);
 }
 
 #[kani::proof]

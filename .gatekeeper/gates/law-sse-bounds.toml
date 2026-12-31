@@ -1,0 +1,14 @@
+about = "empty chunks do nothing, buffer stays within its limit"
+fix = "Kani found an input that breaks this law: fix SseParser in crates/drover-protocol/src/sse.rs, not the proof. Add -Z concrete-playback --concrete-playback=print to the failing harness for the input"
+budget_secs = 240
+setup = ["rust"]
+paths = [
+    "crates/drover-protocol/Cargo.toml",
+    "crates/drover-protocol/src/**",
+    "Cargo.toml",
+    "Cargo.lock",
+]
+run = "{tool:kani} kani -p drover-protocol -j 4 --output-format terse --harness sse::kani_proofs::"
+
+[law]
+holds = ["crates/drover-protocol/src/sse_kani.rs"]

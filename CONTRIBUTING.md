@@ -37,6 +37,15 @@ they may only shrink: run `./.gatekeeper/run baseline core/arch` after making on
 
 Use Node 22 or newer. For interaction and screenshot checks see [Client parity](docs/parity.md).
 
+### Laws and property tests
+
+- Kani proofs live in `crates/*/src/*_kani.rs`. Each file is held by one `.gatekeeper/gates/law-*.toml` gate, and
+  `local/proof-coverage` asks Kani which proofs each gate selects and fails when a proof is missing, for example because
+  a `cfg` turns it off. Run one law with `./.gatekeeper/run check --gate local/law-sse-bounds`. Changing a law or a proof needs the owner's decision in a
+  `Law:` commit trailer.
+- Property tests use proptest and are named `prop_*`. Run them with `./.gatekeeper/run check --gate rust/proptest`, and
+  commit the `proptest-regressions` file a failure writes.
+
 ## Rules of the code
 
 - Keep wire models and reducers in `crates/drover-protocol`, view rules in `crates/drover-presentation`, transport in

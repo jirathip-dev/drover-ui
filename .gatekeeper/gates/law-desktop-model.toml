@@ -1,0 +1,21 @@
+about = "modal keys, quota bounds, preferences, lightbox wrap"
+fix = "Kani found an input that breaks this law: fix the function the harness calls, not the proof. Add -Z concrete-playback --concrete-playback=print to the failing harness for the input"
+budget_secs = 400
+setup = ["rust"]
+paths = [
+    "crates/drover-desktop-assets/Cargo.toml",
+    "crates/drover-desktop-assets/src/**",
+    "crates/drover-presentation/Cargo.toml",
+    "crates/drover-presentation/src/**",
+    "crates/drover-desktop/Cargo.toml",
+    "crates/drover-desktop/src/**",
+    "crates/drover-updater/src/**",
+    "crates/drover-client/src/**",
+    "crates/drover-protocol/src/**",
+    "Cargo.toml",
+    "Cargo.lock",
+]
+run = "{tool:kani} kani -p drover-desktop-assets -j 4 --output-format terse --harness keys::kani_proofs:: && {tool:kani} kani -p drover-presentation -j 4 --output-format terse --harness kani_proofs:: && {tool:kani} kani -p drover-desktop --no-default-features --bins -j 4 --output-format terse --harness model::config::kani_proofs:: --harness model::controller::kani_proofs::"
+
+[law]
+holds = ["crates/drover-desktop-assets/src/keys_kani.rs", "crates/drover-presentation/src/presentation_kani.rs", "crates/drover-desktop/src/model/config_kani.rs", "crates/drover-desktop/src/model/controller_kani.rs"]

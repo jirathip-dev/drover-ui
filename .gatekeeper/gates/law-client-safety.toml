@@ -1,0 +1,15 @@
+about = "URL segments, percent encoding, truncation and retry/stop classes never allow injection, panics or contradictions"
+fix = "Kani found an input that breaks this law: fix crates/drover-client/src/client.rs or error.rs, not the proof. Add -Z concrete-playback --concrete-playback=print to the failing harness for the input"
+budget_secs = 180
+setup = ["rust"]
+paths = [
+    "crates/drover-client/Cargo.toml",
+    "crates/drover-client/src/**",
+    "crates/drover-protocol/src/**",
+    "Cargo.toml",
+    "Cargo.lock",
+]
+run = "{tool:kani} kani -p drover-client -j 4 --output-format terse --harness client::kani_proofs:: --harness error::kani_proofs::"
+
+[law]
+holds = ["crates/drover-client/src/client_kani.rs", "crates/drover-client/src/error_kani.rs"]

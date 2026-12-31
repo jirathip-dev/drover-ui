@@ -23,6 +23,7 @@ reqwest = { workspace = true, features = ["native-tls"] }
 
 [dev-dependencies]
 axum.workspace = true
+proptest.workspace = true
 
 [lints]
 workspace = true

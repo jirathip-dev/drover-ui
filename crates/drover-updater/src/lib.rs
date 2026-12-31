@@ -1,3 +1,4 @@
+mod semver_order;
 mod updater;
 mod updater_swap;
 
@@ -7,6 +8,8 @@ mod bug_tests;
 #[allow(dead_code, reason = "shared harness: each test target uses a subset")]
 #[path = "../../drover-protocol/src/sim.rs"]
 mod sim;
+#[cfg(test)]
+mod updater_props;
 #[cfg(test)]
 mod updater_security_tests;
 #[cfg(test)]
