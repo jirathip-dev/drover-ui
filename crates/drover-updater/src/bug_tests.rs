@@ -146,11 +146,9 @@ impl IconTools {
     }
 }
 
-#[test]
-fn bug_122_an_icon_without_its_own_dark_and_light_artwork_never_ships() {
+fn check_only_its_own_artwork_ships(light: &str) {
     let tools = IconTools::new();
-    let states = ["light", "dark", "missing"];
-    for (light, dark) in states.iter().flat_map(|light| states.map(|dark| (*light, dark))) {
+    for dark in ["light", "dark", "missing"] {
         let resources = tools.dir.join(format!("{light}-{dark}"));
         let built = tools.run("macos-app-icon.sh", light, dark, &[&resources]);
         let good = (light, dark) == ("light", "dark");
@@ -160,6 +158,21 @@ fn bug_122_an_icon_without_its_own_dark_and_light_artwork_never_ships() {
         assert_eq!(said.contains("missing an appearance"), !good, "{light}/{dark}: {said}");
     }
     drop(fs::remove_dir_all(&tools.dir));
+}
+
+#[test]
+fn bug_122_an_icon_without_its_own_dark_artwork_never_ships() {
+    check_only_its_own_artwork_ships("light");
+}
+
+#[test]
+fn bug_122_an_icon_with_dark_artwork_in_light_never_ships() {
+    check_only_its_own_artwork_ships("dark");
+}
+
+#[test]
+fn bug_122_an_icon_without_light_artwork_never_ships() {
+    check_only_its_own_artwork_ships("missing");
 }
 
 fn approved_artwork() -> [Vec<u8>; 2] {
@@ -227,10 +240,10 @@ fn assert_approved_artwork(resources: &Path, validated: &Path) {
     assert_eq!(check_catalog_artwork(&catalog), Ok(()));
 }
 
-#[test]
-fn bug_122_dark_references_to_missing_or_wrong_artwork_are_refused() {
-    const REFERENCE: &str = r#""appearance" : "dark", "value" : "dark.png""#;
-    const COPY: &str = r#"cp "$dark_png" "$icon/Assets/dark.png""#;
+const REFERENCE: &str = r#""appearance" : "dark", "value" : "dark.png""#;
+const COPY: &str = r#"cp "$dark_png" "$icon/Assets/dark.png""#;
+
+fn check_dark_references<const N: usize>(edits: [(&str, String, bool, Result<(), String>); N]) {
     let tools = IconTools::new();
     let checkout = tools.dir.join("checkout");
     fs::create_dir_all(checkout.join("scripts")).expect("create checkout");
@@ -241,22 +254,7 @@ fn bug_122_dark_references_to_missing_or_wrong_artwork_are_refused() {
         (source.matches(REFERENCE).count(), source.matches(COPY).count()),
         (1, 1)
     );
-    let light_as = |name: &str| format!("{COPY}\ncp \"$light_png\" \"$icon/Assets/{name}\"");
-    let unapproved = |name: &str| Err(format!("dark references unapproved {name}"));
-    let missing = |name: &str| Err(format!("dark references missing {name}"));
-    for (name, copy, builds, verdict) in [
-        ("dark.png", COPY.to_owned(), true, Ok(())),
-        ("dark.jpg", COPY.to_owned(), false, missing("dark.jpg")),
-        ("Dark.png", COPY.to_owned(), false, missing("Dark.png")),
-        (
-            "dark.old.png",
-            light_as("dark.old.png"),
-            false,
-            unapproved("dark.old.png"),
-        ),
-        ("light.png", COPY.to_owned(), false, unapproved("light.png")),
-        ("dark.png", light_as("dark.png"), true, unapproved("dark.png")),
-    ] {
+    for (name, copy, builds, verdict) in edits {
         let reference = REFERENCE.replace("dark.png", name);
         fs::write(&script, source.replace(REFERENCE, &reference).replace(COPY, &copy)).expect("write script");
         let resources = tools.dir.join("resources");
@@ -268,6 +266,32 @@ fn bug_122_dark_references_to_missing_or_wrong_artwork_are_refused() {
         fs::remove_dir_all(&resources).expect("clear resources");
     }
     drop(fs::remove_dir_all(&tools.dir));
+}
+
+#[test]
+fn bug_122_dark_references_to_missing_artwork_are_refused() {
+    let missing = |name: &str| Err(format!("dark references missing {name}"));
+    check_dark_references([
+        ("dark.png", COPY.to_owned(), true, Ok(())),
+        ("dark.jpg", COPY.to_owned(), false, missing("dark.jpg")),
+        ("Dark.png", COPY.to_owned(), false, missing("Dark.png")),
+    ]);
+}
+
+#[test]
+fn bug_122_dark_references_to_wrong_artwork_are_refused() {
+    let light_as = |name: &str| format!("{COPY}\ncp \"$light_png\" \"$icon/Assets/{name}\"");
+    let unapproved = |name: &str| Err(format!("dark references unapproved {name}"));
+    check_dark_references([
+        (
+            "dark.old.png",
+            light_as("dark.old.png"),
+            false,
+            unapproved("dark.old.png"),
+        ),
+        ("light.png", COPY.to_owned(), false, unapproved("light.png")),
+        ("dark.png", light_as("dark.png"), true, unapproved("dark.png")),
+    ]);
 }
 
 #[test]

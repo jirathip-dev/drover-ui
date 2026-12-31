@@ -241,8 +241,7 @@ const PROSE_AFTER_A_DIFF: [&str; 21] = [
     "- Verify the result",
 ];
 
-#[test]
-fn bug_199_a_git_diff_in_a_message_is_one_block_and_the_prose_around_it_stays_prose() {
+fn check_a_git_diff_is_one_block_between_prose(lane: bool) {
     let (mut after_hunk, mut after_header, mut after_blank) = (0, 0, 0);
     cases(0x0199_D1FF, 300, |case, rng| {
         let mut raw = String::from("before\n");
@@ -272,15 +271,23 @@ fn bug_199_a_git_diff_in_a_message_is_one_block_and_the_prose_around_it_stays_pr
             expected.push(("diff", drawn.to_owned()));
             expected.push((kind, shown.to_owned()));
         }
-        for lane in [true, false] {
-            let blocks: Vec<_> = parse(&raw, lane).iter().map(|b| (b.kind, b.text())).collect();
-            assert_eq!(blocks, expected, "case {case} lane {lane}");
-        }
+        let blocks: Vec<_> = parse(&raw, lane).iter().map(|b| (b.kind, b.text())).collect();
+        assert_eq!(blocks, expected, "case {case} lane {lane}");
     });
     assert!(
         after_hunk > 20 && after_header > 20 && after_blank > 20,
         "{after_hunk} after a hunk, {after_header} after a header, {after_blank} after a blank line"
     );
+}
+
+#[test]
+fn bug_199_a_git_diff_in_lane_activity_is_one_block_and_the_prose_around_it_stays_prose() {
+    check_a_git_diff_is_one_block_between_prose(true);
+}
+
+#[test]
+fn bug_199_a_git_diff_in_issue_text_is_one_block_and_the_prose_around_it_stays_prose() {
+    check_a_git_diff_is_one_block_between_prose(false);
 }
 
 #[test]
