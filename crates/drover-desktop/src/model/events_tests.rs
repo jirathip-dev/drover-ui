@@ -112,6 +112,7 @@ impl Board {
         );
         let url = rt.block_on(spawn_test_router(app));
         let (backend, mut rx, mut ui) = connect_test_backend(&url);
+        backend.shorten_search_pause(10);
         let board = rt.block_on(wait_for_session_board(
             &mut rx,
             &ui,

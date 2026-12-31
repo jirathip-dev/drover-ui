@@ -1,6 +1,5 @@
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -46,6 +45,11 @@ pub(super) fn repo_root() -> PathBuf {
         .and_then(Path::parent)
         .expect("workspace root")
         .to_path_buf()
+}
+
+pub(super) fn path_with_stubs(tools: &str) -> String {
+    let stubs = repo_root().join("crates/drover-updater/src/stubs").join(tools);
+    format!("{}:{}", stubs.display(), std::env::var("PATH").unwrap_or_default())
 }
 
 fn write_fake_app(app_dir: &Path, marker: &str) {
@@ -1295,68 +1299,6 @@ async fn install_commits_and_cleans_backup_after_replacement_acknowledges_startu
     drop(fs::remove_dir_all(&fx.dir));
 }
 
-fn write_mock_gh(bin_dir: &Path) {
-    let gh_path = bin_dir.join("gh");
-    let script = r#"#!/usr/bin/env bash
-set -euo pipefail
-state="${MOCK_GH_STATE:?}"
-if [[ "${1:-}" != "release" ]]; then
-  echo "unexpected gh command: $*" >&2
-  exit 2
-fi
-sub="${2:-}"
-shift 2
-
-case "$sub" in
-  view)
-    if [[ "${MOCK_GH_FAIL_VIEW:-0}" == "1" ]]; then
-      echo "HTTP 500: internal server error" >&2
-      exit 1
-    fi
-    if [[ ! -f "$state/exists" ]]; then
-      echo "release not found" >&2
-      exit 1
-    fi
-    if [[ -f "$state/SHA256SUMS" ]]; then
-      echo "true"
-    else
-      echo "false"
-    fi
-    ;;
-  download)
-    if [[ "${MOCK_GH_FAIL_DOWNLOAD:-0}" == "1" ]]; then
-      echo "HTTP 502: bad gateway" >&2
-      exit 1
-    fi
-    out=""
-    clobber="0"
-    while (($#)); do
-      case "$1" in
-        -O|--output) out="$2"; shift ;;
-        --clobber) clobber="1" ;;
-      esac
-      shift
-    done
-    if [[ -z "$out" ]]; then
-      echo "missing -O output path" >&2
-      exit 2
-    fi
-    if [[ -e "$out" && "$clobber" != "1" ]]; then
-      echo "file already exists: $out" >&2
-      exit 1
-    fi
-    cp "$state/SHA256SUMS" "$out"
-    ;;
-  *)
-    echo "unexpected gh release subcommand: $sub" >&2
-    exit 2
-    ;;
-esac
-"#;
-    fs::write(&gh_path, script).expect("write mock gh");
-    fs::set_permissions(&gh_path, fs::Permissions::from_mode(0o755)).expect("chmod mock gh");
-}
-
 fn run_merge_script(
     path_env: &str,
     state_dir: &Path,
@@ -1387,10 +1329,7 @@ fn run_merge_script(
 #[test]
 fn release_checksum_merge_preserves_entries_web_then_macos_and_rerun() {
     let dir = fresh_temp_dir("merge-web-first");
-    let bin_dir = dir.join("bin");
-    fs::create_dir_all(&bin_dir).expect("bin dir");
-    write_mock_gh(&bin_dir);
-    let path_env = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap_or_default());
+    let path_env = path_with_stubs("release");
 
     let web_v1 = format!("{}  drover-ui-dist.tar.gz\n", "a".repeat(64));
     let web_v2 = format!("{}  drover-ui-dist.tar.gz\n", "b".repeat(64));
@@ -1432,10 +1371,7 @@ fn release_checksum_merge_preserves_entries_web_then_macos_and_rerun() {
 #[test]
 fn release_checksum_merge_preserves_entries_macos_then_web_and_rerun() {
     let dir = fresh_temp_dir("merge-macos-first");
-    let bin_dir = dir.join("bin");
-    fs::create_dir_all(&bin_dir).expect("bin dir");
-    write_mock_gh(&bin_dir);
-    let path_env = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap_or_default());
+    let path_env = path_with_stubs("release");
 
     let web_v1 = format!("{}  drover-ui-dist.tar.gz\n", "a".repeat(64));
     let macos_v1 = format!(
@@ -1497,10 +1433,7 @@ fn release_checksum_merge_preserves_entries_macos_then_web_and_rerun() {
 #[test]
 fn release_checksum_merge_fails_loudly_on_unexpected_gh_errors() {
     let dir = fresh_temp_dir("merge-gh-errors");
-    let bin_dir = dir.join("bin");
-    fs::create_dir_all(&bin_dir).expect("bin dir");
-    write_mock_gh(&bin_dir);
-    let path_env = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap_or_default());
+    let path_env = path_with_stubs("release");
 
     let state = dir.join("state");
     fs::create_dir_all(&state).expect("state");

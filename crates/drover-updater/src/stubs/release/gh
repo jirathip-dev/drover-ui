@@ -1,0 +1,55 @@
+#!/bin/bash
+set -euo pipefail
+state="${MOCK_GH_STATE:?}"
+if [[ "${1:-}" != "release" ]]; then
+  echo "unexpected gh command: $*" >&2
+  exit 2
+fi
+sub="${2:-}"
+shift 2
+
+case "$sub" in
+  view)
+    if [[ "${MOCK_GH_FAIL_VIEW:-0}" == "1" ]]; then
+      echo "HTTP 500: internal server error" >&2
+      exit 1
+    fi
+    if [[ ! -f "$state/exists" ]]; then
+      echo "release not found" >&2
+      exit 1
+    fi
+    if [[ -f "$state/SHA256SUMS" ]]; then
+      echo "true"
+    else
+      echo "false"
+    fi
+    ;;
+  download)
+    if [[ "${MOCK_GH_FAIL_DOWNLOAD:-0}" == "1" ]]; then
+      echo "HTTP 502: bad gateway" >&2
+      exit 1
+    fi
+    out=""
+    clobber="0"
+    while (($#)); do
+      case "$1" in
+        -O|--output) out="$2"; shift ;;
+        --clobber) clobber="1" ;;
+      esac
+      shift
+    done
+    if [[ -z "$out" ]]; then
+      echo "missing -O output path" >&2
+      exit 2
+    fi
+    if [[ -e "$out" && "$clobber" != "1" ]]; then
+      echo "file already exists: $out" >&2
+      exit 1
+    fi
+    cp "$state/SHA256SUMS" "$out"
+    ;;
+  *)
+    echo "unexpected gh release subcommand: $sub" >&2
+    exit 2
+    ;;
+esac

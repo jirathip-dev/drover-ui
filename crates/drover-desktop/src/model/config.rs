@@ -433,4 +433,29 @@ mod tests {
             assert_eq!(prefs, once);
         }
     }
+
+    #[test]
+    fn prefs_that_cannot_be_flushed_never_replace_the_saved_ones() {
+        let dir = std::env::temp_dir().join(format!("drover-desktop-prefs-flush-{}", std::process::id()));
+        let path = dir.join("prefs.json");
+        let named = |actor: &str| Prefs {
+            actor: actor.to_owned(),
+            ..Prefs::default()
+        };
+        save_prefs(&path, &named("saved")).expect("save prefs");
+        assert_eq!(load_prefs(&path), named("saved"));
+
+        let next = PREFS_TMP_SEQ.load(Ordering::Relaxed);
+        for seq in next..next + 256 {
+            let temp = path.with_file_name(format!(".prefs.json.{}.{seq}.tmp", std::process::id()));
+            std::os::unix::fs::symlink("/dev/null", temp).expect("plant temp");
+        }
+        let unflushable = std::fs::File::create("/dev/null").expect("open").sync_all();
+        let refused = save_prefs(&path, &named("lost"));
+        assert_eq!(refused, unflushable.map_err(|err| err.to_string()));
+        assert!(refused.is_err());
+        assert!(std::fs::symlink_metadata(&path).expect("prefs").is_file());
+        assert_eq!(load_prefs(&path), named("saved"));
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
 }

@@ -296,6 +296,7 @@ pub(crate) struct DesktopBackend {
     done_hours: Arc<AtomicU64>,
     next_job_run_id: AtomicU64,
     job_run_hold_timeout_ms: AtomicU64,
+    search_pause_ms: AtomicU64,
     older_events_turn: Arc<AtomicU64>,
     update_installing: Arc<AtomicBool>,
     tx: mpsc::UnboundedSender<SessionEvent>,
@@ -327,6 +328,7 @@ impl DesktopBackend {
             done_hours: Arc::new(AtomicU64::new(normalize_done_hours(done_hours))),
             next_job_run_id: AtomicU64::new(0),
             job_run_hold_timeout_ms: AtomicU64::new(hold_ms),
+            search_pause_ms: AtomicU64::new(SEARCH_PAUSE_MS),
             older_events_turn: Arc::default(),
             update_installing: Arc::new(AtomicBool::new(false)),
             tx,
@@ -401,10 +403,11 @@ impl DesktopBackend {
     ) {
         let turn = self.cancel_older_events();
         let turns = Arc::clone(&self.older_events_turn);
+        let pause = Duration::from_millis(self.search_pause_ms.load(Ordering::SeqCst));
         self.spawn_ctx(move |ctx| async move {
             let wanted = || ctx.is_current() && turns.load(Ordering::SeqCst) == turn;
             if scope.is_search() {
-                tokio::time::sleep(Duration::from_millis(SEARCH_PAUSE_MS)).await;
+                tokio::time::sleep(pause).await;
             }
             let fetched = fetch_older_events(&ctx.session, &scope, before_seq, fallback_limit, &wanted).await;
             let Some(fetched) = fetched.filter(|_| wanted()) else {
@@ -1026,9 +1029,5 @@ async fn fetch_issue_events(ctx: &SessionCtx, repo: &str, issue: u64) -> (Vec<Ev
 }
 
 #[cfg(test)]
-impl DesktopBackend {
-    pub(crate) fn set_job_run_hold_timeout(&self, timeout: Duration) {
-        let ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
-        self.job_run_hold_timeout_ms.store(ms, Ordering::SeqCst);
-    }
-}
+#[path = "backend_timing.rs"]
+mod timing;

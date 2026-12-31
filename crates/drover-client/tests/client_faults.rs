@@ -1,6 +1,7 @@
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -213,9 +214,12 @@ async fn a_post_cut_off_before_or_during_the_reply_is_never_resent() {
 async fn a_get_that_times_out_is_not_retried() {
     let hits = Arc::new(AtomicUsize::new(0));
     let served = Arc::clone(&hits);
-    let stall = get(move || {
+    let stall = get(move || async move {
         served.fetch_add(1, Ordering::SeqCst);
-        std::future::pending::<Response>()
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_millis(990)).await;
+        tokio::time::resume();
+        std::future::pending::<Response>().await
     });
     let url = serve_health(Router::new().route("/api/v1/health", stall)).await;
     let mut config = ClientConfig::new(url);

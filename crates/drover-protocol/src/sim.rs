@@ -43,3 +43,19 @@ pub(crate) fn cases(seed: u64, count: usize, mut body: impl FnMut(usize, &mut Sp
         body(case, &mut rng);
     }
 }
+
+pub(crate) fn check_all<T: Sync>(cases: &[T], check: impl Fn(usize, &T) + Sync) {
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..workers.min(cases.len()) {
+            scope.spawn(|| {
+                loop {
+                    let case = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(input) = cases.get(case) else { break };
+                    check(case, input);
+                }
+            });
+        }
+    });
+}

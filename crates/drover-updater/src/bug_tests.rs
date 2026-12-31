@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use super::sim::{SplitMix64, cases};
+use super::sim::{SplitMix64, cases, check_all};
 use super::updater::{GitHubRelease, SHA256SUMS_ASSET, collect_desktop_releases};
-use super::updater_tests::{fresh_temp_dir, release_at, repo_root};
+use super::updater_tests::{fresh_temp_dir, path_with_stubs, release_at, repo_root};
 
 #[test]
 fn bug_123_the_newest_desktop_release_wins_in_every_api_order() {
@@ -56,48 +56,6 @@ fn bug_123_the_newest_desktop_release_wins_in_every_api_order() {
     });
 }
 
-const XCRUN: &str = r#"#!/usr/bin/env bash
-set -euo pipefail
-tool="$1"; shift
-case "$tool" in
-  actool)
-    icon="$1"
-    while (($#)); do [[ "$1" != --compile ]] || out="$2"; shift; done
-    tar -C "$icon" -cf "$STUB_OFFERED" icon.json Assets
-    python3 -I - "$icon" <<'PY'
-import json, os, sys
-layer = json.load(open(sys.argv[1] + "/icon.json"))["groups"][0]["layers"][0]
-wanted = {s["value"] for s in layer["image-name-specializations"]}
-absent = wanted - set(os.listdir(sys.argv[1] + "/Assets"))
-if absent:
-    sys.exit(f"actool: no such artwork: {sorted(absent)}")
-PY
-    cp "$STUB_OFFERED" "$out/Assets.car"
-    ;;
-  assetutil)
-    cp "$2" "$STUB_VALIDATED"
-    tar -xOf "$2" icon.json > "$STUB_VALIDATED.json"
-    python3 -I - "$STUB_VALIDATED.json" <<'PY'
-import json, os, sys
-layer = json.load(open(sys.argv[1]))["groups"][0]["layers"][0]
-art = {s.get("appearance", "light"): os.path.splitext(s["value"])[0] for s in layer["image-name-specializations"]}
-rows = [{"SchemaVersion": 2}]
-for appearance, key in (("NSAppearanceNameAqua", "light"), ("NSAppearanceNameDarkAqua", "dark")):
-    name = os.environ.get("STUB_" + key.upper()) or art.get(key)
-    if name and name != "missing":
-        layers = [{"Name": "AppIcon_Assets/" + name}]
-        rows.append({"AssetType": "IconGroup", "Appearance": appearance, "Layers": layers})
-print(json.dumps(rows))
-PY
-    ;;
-  *) echo "unexpected xcrun $tool" >&2; exit 2 ;;
-esac
-"#;
-const WRITE_LAST_ARG: &str = "#!/usr/bin/env bash\necho stub > \"${@: -1}\"\n";
-const SIPS: &str = "#!/usr/bin/env bash\ncp \"$4\" \"${@: -1}\"\n";
-const ICONUTIL: &str = "#!/usr/bin/env bash\ncat \"$3\"/*.png > \"${@: -1}\"\n";
-const DITTO: &str = "#!/usr/bin/env bash\ncp -R \"$1\" \"$2\"\n";
-
 struct IconTools {
     dir: PathBuf,
     path: String,
@@ -106,21 +64,10 @@ struct IconTools {
 impl IconTools {
     fn new() -> Self {
         let dir = fresh_temp_dir("macos-icon");
-        let bin = dir.join("bin");
-        fs::create_dir_all(&bin).expect("create stub bin");
-        for (name, script) in [
-            ("xcrun", XCRUN),
-            ("sips", SIPS),
-            ("iconutil", ICONUTIL),
-            ("hdiutil", WRITE_LAST_ARG),
-            ("ditto", DITTO),
-        ] {
-            let stub = bin.join(name);
-            fs::write(&stub, script).expect("write stub");
-            fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("chmod stub");
+        Self {
+            dir,
+            path: path_with_stubs("macos"),
         }
-        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-        Self { dir, path }
     }
 
     fn run(&self, script: impl AsRef<Path>, light: &str, dark: &str, args: &[&Path]) -> Output {
@@ -147,8 +94,8 @@ impl IconTools {
 }
 
 fn check_only_its_own_artwork_ships(light: &str) {
-    let tools = IconTools::new();
-    for dark in ["light", "dark", "missing"] {
+    check_all(&["light", "dark", "missing"], |_, &dark| {
+        let tools = IconTools::new();
         let resources = tools.dir.join(format!("{light}-{dark}"));
         let built = tools.run("macos-app-icon.sh", light, dark, &[&resources]);
         let good = (light, dark) == ("light", "dark");
@@ -156,8 +103,8 @@ fn check_only_its_own_artwork_ships(light: &str) {
         assert_eq!(built.status.success(), good, "{light}/{dark}: {said}");
         assert_eq!(resources.join("Assets.car").exists(), good, "{light}/{dark}");
         assert_eq!(said.contains("missing an appearance"), !good, "{light}/{dark}: {said}");
-    }
-    drop(fs::remove_dir_all(&tools.dir));
+        drop(fs::remove_dir_all(&tools.dir));
+    });
 }
 
 #[test]
@@ -243,35 +190,38 @@ fn assert_approved_artwork(resources: &Path, validated: &Path) {
 const REFERENCE: &str = r#""appearance" : "dark", "value" : "dark.png""#;
 const COPY: &str = r#"cp "$dark_png" "$icon/Assets/dark.png""#;
 
-fn check_dark_references<const N: usize>(edits: [(&str, String, bool, Result<(), String>); N]) {
-    let tools = IconTools::new();
-    let checkout = tools.dir.join("checkout");
-    fs::create_dir_all(checkout.join("scripts")).expect("create checkout");
-    symlink(repo_root().join("apple"), checkout.join("apple")).expect("link artwork");
-    let script = checkout.join("scripts/macos-app-icon.sh");
+fn check_dark_references(edits: &[(&str, String, bool, Result<(), String>)]) {
     let source = fs::read_to_string(repo_root().join("scripts/macos-app-icon.sh")).expect("read script");
     assert_eq!(
         (source.matches(REFERENCE).count(), source.matches(COPY).count()),
         (1, 1)
     );
-    for (name, copy, builds, verdict) in edits {
+    check_all(edits, |_, (name, copy, builds, verdict)| {
+        let tools = IconTools::new();
+        let checkout = tools.dir.join("checkout");
+        fs::create_dir_all(checkout.join("scripts")).expect("create checkout");
+        symlink(repo_root().join("apple"), checkout.join("apple")).expect("link artwork");
+        let script = checkout.join("scripts/macos-app-icon.sh");
         let reference = REFERENCE.replace("dark.png", name);
-        fs::write(&script, source.replace(REFERENCE, &reference).replace(COPY, &copy)).expect("write script");
+        fs::write(&script, source.replace(REFERENCE, &reference).replace(COPY, copy)).expect("write script");
         let resources = tools.dir.join("resources");
         let built = tools.run(&script, "", "", &[&resources]);
         let said = String::from_utf8_lossy(&built.stderr);
-        assert_eq!(built.status.success(), builds, "{name}: {said}");
-        assert_eq!(resources.join("Assets.car").exists(), builds, "{name}");
-        assert_eq!(check_catalog_artwork(&tools.dir.join("offered.car")), verdict, "{name}");
-        fs::remove_dir_all(&resources).expect("clear resources");
-    }
-    drop(fs::remove_dir_all(&tools.dir));
+        assert_eq!(built.status.success(), *builds, "{name}: {said}");
+        assert_eq!(resources.join("Assets.car").exists(), *builds, "{name}");
+        assert_eq!(
+            check_catalog_artwork(&tools.dir.join("offered.car")),
+            *verdict,
+            "{name}"
+        );
+        drop(fs::remove_dir_all(&tools.dir));
+    });
 }
 
 #[test]
 fn bug_122_dark_references_to_missing_artwork_are_refused() {
     let missing = |name: &str| Err(format!("dark references missing {name}"));
-    check_dark_references([
+    check_dark_references(&[
         ("dark.png", COPY.to_owned(), true, Ok(())),
         ("dark.jpg", COPY.to_owned(), false, missing("dark.jpg")),
         ("Dark.png", COPY.to_owned(), false, missing("Dark.png")),
@@ -282,7 +232,7 @@ fn bug_122_dark_references_to_missing_artwork_are_refused() {
 fn bug_122_dark_references_to_wrong_artwork_are_refused() {
     let light_as = |name: &str| format!("{COPY}\ncp \"$light_png\" \"$icon/Assets/{name}\"");
     let unapproved = |name: &str| Err(format!("dark references unapproved {name}"));
-    check_dark_references([
+    check_dark_references(&[
         (
             "dark.old.png",
             light_as("dark.old.png"),
@@ -294,34 +244,43 @@ fn bug_122_dark_references_to_wrong_artwork_are_refused() {
     ]);
 }
 
+const ARCHIVE: &str = "Drover-build-test-aarch64.app.tar.gz";
+
+fn package_app(tools: &IconTools, dark: &str) -> (Output, PathBuf) {
+    let binary = tools.dir.join("drover-desktop");
+    let out = tools.dir.join("out");
+    fs::write(&binary, "#!/bin/sh\n").expect("write binary");
+    let flag = Path::new;
+    let args = [
+        flag("--binary"),
+        &binary,
+        flag("--tag"),
+        flag("build-test"),
+        flag("--out-dir"),
+        &out,
+    ];
+    (tools.run("package-macos-app.sh", "", dark, &args), out.join(ARCHIVE))
+}
+
+fn check_an_app_without_dark_artwork_is_refused() {
+    let tools = IconTools::new();
+    let (refused, archive) = package_app(&tools, "missing");
+    assert!(!refused.status.success());
+    assert!(!archive.exists());
+    drop(fs::remove_dir_all(&tools.dir));
+}
+
 #[test]
 fn bug_122_the_packaged_app_names_the_catalog_with_the_dark_icon() {
     let tools = IconTools::new();
-    let binary = tools.dir.join("drover-desktop");
-    fs::write(&binary, "#!/bin/sh\n").expect("write binary");
-    let package = |dark: &str, out: &Path| {
-        let flag = Path::new;
-        let args = [
-            flag("--binary"),
-            &binary,
-            flag("--tag"),
-            flag("build-test"),
-            flag("--out-dir"),
-            out,
-        ];
-        tools.run("package-macos-app.sh", "", dark, &args)
-    };
-    let archive = "Drover-build-test-aarch64.app.tar.gz";
-    let refused = tools.dir.join("refused");
-    assert!(!package("missing", &refused).status.success());
-    assert!(!refused.join(archive).exists());
-
-    let out = tools.dir.join("out");
-    let packed = package("", &out);
+    let (packed, archive) = std::thread::scope(|scope| {
+        scope.spawn(check_an_app_without_dark_artwork_is_refused);
+        package_app(&tools, "")
+    });
     assert!(packed.status.success(), "{}", String::from_utf8_lossy(&packed.stderr));
     let unpacked = Command::new("tar")
         .arg("-xzf")
-        .arg(out.join(archive))
+        .arg(archive)
         .arg("-C")
         .arg(&tools.dir)
         .status()
@@ -372,7 +331,7 @@ const XCODE_STUBS: &str = r#"
 xcodebuild() { :; }
 realpath() {
   local real
-  real=$(command realpath "$1")
+  real=$(cd -P "$1" && pwd)
   printf '%s\n' "/Applications${real#"$APPS"}"
 }
 "#;
@@ -387,14 +346,23 @@ fn bug_193_the_newest_released_xcode_is_picked_whatever_is_installed() {
     let step = step.split("\n      - ").next().expect("step body");
     let root = fresh_temp_dir("xcodes").canonicalize().expect("real temp dir");
     let (mut none, mut prerelease, mut picked) = (0, 0, 0);
+    let mut machines = Vec::new();
     cases(0x0193_0A99, 48, |case, rng| {
         let apps = root.join(format!("case {case} beta Release_Candidate $HOME [a-z]"));
         let installed = install_xcodes(rng, &apps);
+        match installed.iter().rfind(|(_, released)| *released) {
+            Some(_) => picked += 1,
+            None if installed.is_empty() => none += 1,
+            None => prerelease += 1,
+        }
+        machines.push((apps, installed));
+    });
+    check_all(&machines, |case, (apps, installed)| {
         let env = apps.join("env");
         let run = Command::new("bash")
             .args(["-e", "-c"])
             .arg(format!("{XCODE_STUBS}{}", step.replace("/Applications", "\"$APPS\"")))
-            .env("APPS", &apps)
+            .env("APPS", apps)
             .env("GITHUB_ENV", &env)
             .output()
             .expect("run the step");
@@ -406,15 +374,12 @@ fn bug_193_the_newest_released_xcode_is_picked_whatever_is_installed() {
             "case {case} {installed:?}: {said}"
         );
         if let Some((name, _)) = newest {
-            picked += 1;
             let chosen = fs::read_to_string(&env).expect("read chosen Xcode");
             let expected = format!("DEVELOPER_DIR=/Applications/{name}/Contents/Developer\n");
             assert_eq!(chosen, expected, "case {case} {installed:?}");
         } else if installed.is_empty() {
-            none += 1;
             assert!(said.contains("::error::no Xcode installed"), "case {case}: {said}");
         } else {
-            prerelease += 1;
             assert!(said.contains("::error::only prerelease Xcodes"), "case {case}: {said}");
         }
     });

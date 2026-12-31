@@ -537,6 +537,15 @@ fn create_private(path: &Path) -> io::Result<File> {
 }
 
 fn write_json_atomic_private(path: &Path, value: &impl Serialize, uid: u32) -> Result<(), String> {
+    write_json_atomic_private_with(path, value, uid, File::sync_all)
+}
+
+fn write_json_atomic_private_with(
+    path: &Path,
+    value: &impl Serialize,
+    uid: u32,
+    flush: impl FnOnce(&File) -> io::Result<()>,
+) -> Result<(), String> {
     if exists(path) {
         verify_file(path, uid)?;
     }
@@ -545,7 +554,7 @@ fn write_json_atomic_private(path: &Path, value: &impl Serialize, uid: u32) -> R
     let tmp = tmp_path.display();
     let mut file = create_private(&tmp_path).map_err(|e| format!("creating {tmp}: {e}"))?;
     file.write_all(&bytes)
-        .and_then(|()| file.sync_all())
+        .and_then(|()| flush(&file))
         .map_err(|e| format!("writing {tmp}: {e}"))
         .and_then(|()| fs::rename(&tmp_path, path).map_err(|e| format!("committing {}: {e}", path.display())))
         .inspect_err(|_| drop(fs::remove_file(&tmp_path)))
@@ -565,3 +574,7 @@ pub(crate) fn probe_effective_uid(dir: &Path) -> Result<u32, String> {
 #[cfg(kani)]
 #[path = "updater_swap_kani.rs"]
 mod kani_proofs;
+
+#[cfg(test)]
+#[path = "updater_swap_tests.rs"]
+mod tests;

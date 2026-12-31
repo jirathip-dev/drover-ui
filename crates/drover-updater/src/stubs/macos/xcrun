@@ -1,0 +1,36 @@
+#!/bin/bash
+set -euo pipefail
+tool="$1"; shift
+case "$tool" in
+  actool)
+    icon="$1"
+    while (($#)); do [[ "$1" != --compile ]] || out="$2"; shift; done
+    tar -C "$icon" -cf "$STUB_OFFERED" icon.json Assets
+    python3 -I - "$icon" <<'PY'
+import json, os, sys
+layer = json.load(open(sys.argv[1] + "/icon.json"))["groups"][0]["layers"][0]
+wanted = {s["value"] for s in layer["image-name-specializations"]}
+absent = wanted - set(os.listdir(sys.argv[1] + "/Assets"))
+if absent:
+    sys.exit(f"actool: no such artwork: {sorted(absent)}")
+PY
+    cp "$STUB_OFFERED" "$out/Assets.car"
+    ;;
+  assetutil)
+    cp "$2" "$STUB_VALIDATED"
+    tar -xOf "$2" icon.json > "$STUB_VALIDATED.json"
+    python3 -I - "$STUB_VALIDATED.json" <<'PY'
+import json, os, sys
+layer = json.load(open(sys.argv[1]))["groups"][0]["layers"][0]
+art = {s.get("appearance", "light"): os.path.splitext(s["value"])[0] for s in layer["image-name-specializations"]}
+rows = [{"SchemaVersion": 2}]
+for appearance, key in (("NSAppearanceNameAqua", "light"), ("NSAppearanceNameDarkAqua", "dark")):
+    name = os.environ.get("STUB_" + key.upper()) or art.get(key)
+    if name and name != "missing":
+        layers = [{"Name": "AppIcon_Assets/" + name}]
+        rows.append({"AssetType": "IconGroup", "Appearance": appearance, "Layers": layers})
+print(json.dumps(rows))
+PY
+    ;;
+  *) echo "unexpected xcrun $tool" >&2; exit 2 ;;
+esac

@@ -1,4 +1,5 @@
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use drover_protocol::{BoardSnapshot, BoardState, ConnectionState, EventRecord, EventsQuery};
@@ -8,7 +9,7 @@ use crate::Tone;
 use crate::board::DIFF_LINE_LIMIT;
 use crate::events::{EventLoad, EventScope, EventsEnd, PAGE_MAX, PAGES_PER_LOAD, SCREENFUL};
 use crate::repos::RepoFilter;
-use crate::sim::{SplitMix64, cases};
+use crate::sim::{SplitMix64, cases, check_all};
 use crate::toast::{ToastCause, ToastSlot};
 use crate::transcript::{Block, Line, parse, patch};
 
@@ -179,8 +180,8 @@ impl WrittenDiff {
 
 #[test]
 fn bug_116_totals_describe_the_whole_patch_whatever_part_is_drawn() {
-    let (mut whole, mut shortened) = (0, 0);
-    cases(0x0116_D1FF, 40, |case, rng| {
+    let mut diffs = Vec::new();
+    cases(0x0116_D1FF, 40, |_, rng| {
         let mut diff = WrittenDiff {
             from_git: rng.chance(2, 3),
             ..WrittenDiff::default()
@@ -188,6 +189,11 @@ fn bug_116_totals_describe_the_whole_patch_whatever_part_is_drawn() {
         for _ in 0..=rng.below(40) {
             diff.file(rng);
         }
+        diffs.push(diff);
+    });
+    let whole = diffs.iter().filter(|diff| diff.lines <= DIFF_LINE_LIMIT).count();
+    let shortened = diffs.len() - whole;
+    check_all(&diffs, |case, diff| {
         let shown = patch(&diff.text);
         let files = diff.file_starts.len();
         let noun = if files == 1 { "file" } else { "files" };
@@ -201,11 +207,9 @@ fn bug_116_totals_describe_the_whole_patch_whatever_part_is_drawn() {
         let files_drawn = diff.file_starts.iter().filter(|&&at| at < drawn.len()).count();
         let notice = shown.summary.notice();
         if diff.lines <= DIFF_LINE_LIMIT {
-            whole += 1;
             assert_eq!(notice, None, "case {case}");
             return;
         }
-        shortened += 1;
         let of_lines = format!("{} of {} lines", drawn.len(), diff.lines);
         let expected = if files_drawn < files {
             format!("Showing {files_drawn} of {files} files, {of_lines}")
@@ -243,7 +247,8 @@ const PROSE_AFTER_A_DIFF: [&str; 21] = [
 
 fn check_a_git_diff_is_one_block_between_prose(lane: bool) {
     let (mut after_hunk, mut after_header, mut after_blank) = (0, 0, 0);
-    cases(0x0199_D1FF, 300, |case, rng| {
+    let mut messages = Vec::new();
+    cases(0x0199_D1FF, 300, |_, rng| {
         let mut raw = String::from("before\n");
         let mut expected = vec![("text", "before".to_owned())];
         for _ in 0..=rng.below(2) {
@@ -271,8 +276,11 @@ fn check_a_git_diff_is_one_block_between_prose(lane: bool) {
             expected.push(("diff", drawn.to_owned()));
             expected.push((kind, shown.to_owned()));
         }
-        let blocks: Vec<_> = parse(&raw, lane).iter().map(|b| (b.kind, b.text())).collect();
-        assert_eq!(blocks, expected, "case {case} lane {lane}");
+        messages.push((raw, expected));
+    });
+    check_all(&messages, |case, (raw, expected)| {
+        let blocks: Vec<_> = parse(raw, lane).iter().map(|b| (b.kind, b.text())).collect();
+        assert_eq!(&blocks, expected, "case {case} lane {lane}");
     });
     assert!(
         after_hunk > 20 && after_header > 20 && after_blank > 20,
@@ -506,20 +514,25 @@ fn load_older(log: &[EventRecord], load: &mut EventLoad, check: impl Fn(&EventsQ
 
 #[test]
 fn bug_129_each_load_adds_a_screenful_or_says_why_and_skips_no_match() {
-    let mut limited = 0;
-    cases(0x0129_E7E7, 60, |case, rng| {
+    let limited = AtomicUsize::new(0);
+    let mut loads = Vec::new();
+    cases(0x0129_E7E7, 60, |_, rng| {
         let log = event_log(rng);
-        let (scope, filter, group, search) = event_scope(rng);
+        let scope = event_scope(rng);
+        let cursor = rng.chance(1, 2).then(|| log.first().map_or(1, |ev| ev.seq + 1));
+        loads.push((log, scope, cursor));
+    });
+    check_all(&loads, |case, (log, (scope, filter, group, search), cursor)| {
+        let mut cursor = *cursor;
         let matching: Vec<i64> = log.iter().filter(|ev| scope.matches(ev)).map(|ev| ev.seq).collect();
         let label = format!("case {case}: {filter:?} {group} {search}");
         assert_eq!(scope.is_search(), !search.is_empty(), "{label}");
         let mut seen: Vec<i64> = Vec::new();
-        let mut cursor = rng.chance(1, 2).then(|| log.first().map_or(1, |ev| ev.seq + 1));
         loop {
             let mut load = EventLoad::new(scope.clone(), cursor, SCREENFUL);
-            let rows = load_older(&log, &mut load, |query| {
+            let rows = load_older(log, &mut load, |query| {
                 assert_eq!(query.repo.as_deref(), filter.repo(), "{label}");
-                let kinds: &[&str] = match group {
+                let kinds: &[&str] = match *group {
                     "merges" => &["merged"],
                     "housekeep" => &["housekeep"],
                     _ => &[],
@@ -531,7 +544,7 @@ fn bug_129_each_load_adds_a_screenful_or_says_why_and_skips_no_match() {
             match load.end().unwrap() {
                 EventsEnd::History => break,
                 EventsEnd::PageLimit { reached } => {
-                    limited += 1;
+                    limited.fetch_add(1, Ordering::Relaxed);
                     assert_eq!(Some(reached), load.cursor().map(|seq| seq * 10), "{label}");
                 }
                 end => {
@@ -544,5 +557,6 @@ fn bug_129_each_load_adds_a_screenful_or_says_why_and_skips_no_match() {
         }
         assert_eq!(seen, matching, "{label}");
     });
+    let limited = limited.into_inner();
     assert!(limited > 5, "{limited} loads reached the page limit");
 }

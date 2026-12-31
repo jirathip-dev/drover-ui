@@ -200,3 +200,22 @@ fn load_rejects_each_mismatched_envelope_field_independently() {
         fs::remove_dir_all(dir).ok();
     }
 }
+
+#[test]
+fn a_file_that_cannot_be_flushed_never_replaces_the_saved_one() {
+    let path = test_cache_path("flush.json");
+    replace_file(&path, b"saved").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"saved");
+
+    let next = TEMP_SEQ.load(Ordering::Relaxed);
+    for seq in next..next + 256 {
+        let temp = path.with_file_name(format!(".flush.json.{}.{seq}.tmp", std::process::id()));
+        std::os::unix::fs::symlink("/dev/null", temp).unwrap();
+    }
+    let unflushable = fs::File::create("/dev/null").unwrap().sync_all().unwrap_err();
+    let refused = replace_file(&path, b"lost").unwrap_err();
+    assert_eq!(refused.raw_os_error(), unflushable.raw_os_error());
+    assert!(fs::symlink_metadata(&path).unwrap().is_file());
+    assert_eq!(fs::read(&path).unwrap(), b"saved");
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
