@@ -187,3 +187,7 @@ impl PushAlert {
 #[cfg(test)]
 #[path = "push_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "push_props.rs"]
+mod props;

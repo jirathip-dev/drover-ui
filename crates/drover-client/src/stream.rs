@@ -514,3 +514,7 @@ impl Delivery<'_> {
 #[cfg(test)]
 #[path = "stream_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "stream_props.rs"]
+mod props;

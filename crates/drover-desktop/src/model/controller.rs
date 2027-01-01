@@ -10,8 +10,10 @@ use drover_presentation::{
     events::{EventScope, EventsEnd},
     fleet::{self, PullRow},
     forge::{self, ForgeItem},
+    older::{is_log_full, keeps_trimmed},
     repos::{RepoFilter, RepoView},
     run::RunBinding,
+    step_index,
     toast::{Toast, ToastCause, ToastSlot},
     transcript::{self, Patch, safe_link},
 };
@@ -703,6 +705,8 @@ impl UiState {
         if changed {
             self.events_scope = scope;
             self.reset_event_pagination();
+            let full = self.events_scope.is_everything() && self.unfiltered_events_at_ceiling(&self.board);
+            self.end_of_events(full, full);
             self.events_fallback_limit = self.baseline_fallback_limit_for_active_filter();
         }
         changed
@@ -804,8 +808,7 @@ impl UiState {
     }
 
     fn unfiltered_events_at_ceiling(&self, board: &BoardState) -> bool {
-        let max = self.prefs.max_paginated_events;
-        max > 0 && board.max_events > 0 && board.snapshot.events.len() >= max.max(board.max_events)
+        is_log_full(board, self.prefs.max_paginated_events)
     }
 
     fn on_live_events_trimmed(&mut self, next: &BoardState, next_min: i64) {
@@ -822,7 +825,8 @@ impl UiState {
         if trimmed.is_empty() {
             return;
         }
-        if self.repo_older_events.is_empty() && self.events_cursor.is_none() && self.events_loading_before.is_none() {
+        let loaded = self.events_cursor.is_some() || !self.repo_older_events.is_empty();
+        if !keeps_trimmed(self.is_loading_older_events(), loaded) {
             self.end_of_events(false, false);
             return;
         }
@@ -1917,20 +1921,6 @@ impl UiState {
             actor: self.effective_actor().to_owned(),
             ..SettingsSheetState::default()
         }));
-    }
-}
-
-const fn step_index(index: usize, len: usize, delta: isize) -> usize {
-    if len == 0 {
-        return 0;
-    }
-    let cur = if index < len { index } else { index % len };
-    if delta < 0 {
-        if cur == 0 { len - 1 } else { cur - 1 }
-    } else if cur + 1 == len {
-        0
-    } else {
-        cur + 1
     }
 }
 

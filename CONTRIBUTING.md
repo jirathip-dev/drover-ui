@@ -45,6 +45,11 @@ Use Node 22 or newer. For interaction and screenshot checks see [Client parity](
   `Law:` commit trailer.
 - Property tests use proptest and are named `prop_*`. Run them with `./.gatekeeper/run check --gate rust/proptest`, and
   commit the `proptest-regressions` file a failure writes.
+- `crates/drover-ffi/tests/swift.rs` sends every record and enum variant through the generated Swift bindings and back. It
+  runs with `--all-features`, as the gates do, and needs `swiftc` from Xcode or a Swift toolchain. A new exported type or
+  variant goes in the list in `crates/drover-ffi/tests/shapes.rs`; the test compares that list with the UniFFI metadata.
+- A crate that also builds for WebAssembly registers them under two lines, `#[cfg(test)]` and
+  `#[cfg(not(target_arch = "wasm32"))]`. cargo-mutants reads `cfg(all(test, ...))` as app code and would mutate the tests.
 
 ### Bug tests and mutants
 

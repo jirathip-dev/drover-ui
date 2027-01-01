@@ -1,5 +1,5 @@
 use drover_protocol::icons::Icon;
-use drover_protocol::{BoardSnapshot, ConnectionState, LaneInfo, NeedItem, NeedKind};
+use drover_protocol::{BoardSnapshot, BoardState, ConnectionState, LaneInfo, NeedItem, NeedKind};
 
 use super::fleet::{self, LaneRow};
 use super::pets::{self, Act, Picture};
@@ -10,6 +10,12 @@ const MOST_CELLS: usize = 24;
 const WHOLE_FLEET: &str = "*";
 const APPROVAL: &str = "approval:";
 const LIFTS: [i32; 4] = [0, -8, 4, -4];
+
+/// Whether `board` is live and its last read worked. Each client also checks that the read is under [`fleet::STALE_SECONDS`] old.
+#[must_use]
+pub fn is_up_to_date(board: &BoardState) -> bool {
+    board.connection == ConnectionState::Live && !board.stale && board.last_error.is_none()
+}
 
 /// Where the numbers on the screen come from. Only `Live` may say that all is good.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

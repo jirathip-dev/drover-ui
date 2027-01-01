@@ -6,8 +6,8 @@ use drover_presentation::repos::RepoView;
 use serde_json::{Value, json};
 
 use super::super::{
-    FetchedOlderEvents, OlderEventsResponse, apply_fetched_older_events, fetch_issue_events, fetch_older_events,
-    fetch_older_events_page, is_issue_history_event,
+    FetchedOlderEvents, OlderAsk, OlderEventsResponse, apply_fetched_older_events, fetch_issue_events,
+    fetch_older_events, fetch_older_events_page, is_issue_history_event,
 };
 use super::backend_bench::{Bench, Server, event};
 
@@ -125,7 +125,14 @@ fn apply(bench: &Bench, case: Applied) -> (OlderEventsResponse, usize) {
         fallback_limit: case.fallback,
         failed: case.failed.then(|| "busy".to_owned()),
     };
-    let work = apply_fetched_older_events(&ctx, case.scope, case.before, case.generation, case.max, fetched);
+    let ask = OlderAsk {
+        scope: case.scope,
+        before_seq: case.before,
+        history_gen: case.generation,
+        max: case.max,
+        held: Vec::new(),
+    };
+    let work = apply_fetched_older_events(&ctx, ask, fetched);
     let resp = bench.within(work);
     let held = ctx.session.store.lock().snapshot.events.len();
     (resp, held)

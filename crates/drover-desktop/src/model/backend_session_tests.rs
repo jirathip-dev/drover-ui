@@ -131,6 +131,36 @@ fn a_cancelled_load_reports_nothing() {
     assert_eq!((resp.page.len(), resp.failed), (100, None));
 }
 
+#[test]
+fn bug_189_a_page_joins_the_board_that_trimmed_while_it_was_out() {
+    let server = Server::default();
+    server.json("GET /events", &event_rows(60));
+    let mut bench = Bench::open(server);
+    bench.pending();
+    let store = Arc::clone(&bench.backend.session_ctx().session.store);
+    store.lock().set_max_events(60);
+    let generation = store.lock().events_history_gen;
+    let page = "GET /events?limit=150&before_seq=200";
+    let row = |seq| json!({"seq": seq, "ts": seq, "repo": "atlas", "kind": "tick"});
+    bench.server.json(page, &(50..200).rev().map(row).collect());
+    bench.server.hold(page);
+    bench
+        .backend
+        .load_older_events(EventScope::default(), 200, 10_000, generation, 0);
+    bench.within(bench.server.entered.notified());
+    bench.server.json("GET /events", &event_rows(65));
+    bench.backend.refresh();
+    bench.refreshed();
+    let held = || store.lock().snapshot.events.iter().map(|ev| ev.seq).collect::<Vec<_>>();
+    assert_eq!(held(), (205..265).rev().collect::<Vec<_>>());
+    bench.server.let_go();
+    let BackendEvent::OlderEventsLoaded(resp) = bench.reported() else {
+        panic!("a page of events");
+    };
+    assert!(!resp.stale && !resp.exhausted);
+    assert_eq!(held(), (50..265).rev().collect::<Vec<_>>());
+}
+
 fn log_reader(bench: &Bench) -> UiState {
     let mut ui = UiState::new(Prefs::default(), LaunchOverrides::default(), None);
     ui.board = bench.backend.session_ctx().session.store.lock().clone();

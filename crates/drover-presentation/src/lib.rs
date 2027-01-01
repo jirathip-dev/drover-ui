@@ -9,6 +9,7 @@ mod highlight;
 mod inflate;
 pub mod look;
 pub mod machines;
+pub mod older;
 pub mod ops;
 pub mod overview;
 pub mod pet_file;
@@ -82,6 +83,22 @@ const fn duration_parts(secs: u64) -> [(u64, char); 2] {
         60..3600 => [(secs / 60, 'm'), (secs % 60, 's')],
         3600..86_400 => [(secs / 3600, 'h'), (secs % 3600 / 60, 'm')],
         _ => [(secs / 86_400, 'd'), (secs % 86_400 / 3600, 'h')],
+    }
+}
+
+/// The next picture to show out of `len`, going round at both ends.
+#[must_use]
+pub const fn step_index(index: usize, len: usize, delta: isize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let cur = if index < len { index } else { index % len };
+    if delta < 0 {
+        if cur == 0 { len - 1 } else { cur - 1 }
+    } else if cur + 1 == len {
+        0
+    } else {
+        cur + 1
     }
 }
 
@@ -510,13 +527,25 @@ pub fn ops_summary(label: &str, res: &Value) -> String {
 mod kani_proofs;
 
 #[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod ask_props;
+#[cfg(test)]
 mod ask_tests;
 #[cfg(test)]
 mod board_tests;
 #[cfg(test)]
 mod bug_tests;
 #[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod bundle_props;
+#[cfg(test)]
 mod event_kind_tests;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod events_props;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod fleet_props;
 #[cfg(test)]
 mod fleet_tests;
 #[cfg(test)]
@@ -532,19 +561,39 @@ mod label_tests;
 #[cfg(test)]
 mod markdown_tests;
 #[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod older_props;
+#[cfg(test)]
 mod ops_tests;
 #[cfg(test)]
+mod pet_fixtures;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod pet_props;
+#[cfg(test)]
 mod pet_zip_tests;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod prop_boards;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod queue_props;
 #[cfg(test)]
 mod rails_tests;
 #[cfg(test)]
 mod record_tests;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod signal_props;
 #[cfg(test)]
 #[allow(dead_code, reason = "shared harness: each test target uses a subset")]
 #[path = "../../drover-protocol/src/sim.rs"]
 mod sim;
 #[cfg(test)]
 mod test_board;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod transcript_props;
 #[cfg(test)]
 mod verdict_tests;
 #[cfg(test)]

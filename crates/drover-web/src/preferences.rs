@@ -52,6 +52,15 @@ pub fn hours(value: &str) -> u64 {
         _ => 24,
     }
 }
+pub(crate) fn snooze_minutes(value: &str) -> u32 {
+    value.parse::<u32>().unwrap_or(15).clamp(1, 1440)
+}
+pub(crate) fn snoozed_until(now: i64, minutes: u32) -> i64 {
+    now.saturating_add(i64::from(minutes) * 60).saturating_mul(1000)
+}
+pub(crate) fn is_snoozed(until: Option<i64>, now: i64) -> bool {
+    until.is_some_and(|until| until > now.saturating_mul(1000))
+}
 
 #[cfg(test)]
 mod tests {

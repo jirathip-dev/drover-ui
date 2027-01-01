@@ -18,6 +18,7 @@ use crate::model::config::{Tab, normalize_done_hours};
 use crate::model::controller::{JOB_RUN_HOLD_TIMEOUT, Mutation, OlderEventsResponse, UiState};
 use crate::model::fmt::board::is_verdict_event_kind;
 use crate::model::fmt::{Tone, ops_summary};
+use crate::model::older_events::{FetchedOlderEvents, OlderAsk};
 use crate::model::pets::ReadPet;
 use crate::model::updater::{
     AvailableUpdate, UpdateState, UpdaterConfig, check_for_update, install_and_relaunch_update, map_check_outcome,
@@ -406,17 +407,25 @@ impl DesktopBackend {
         let turn = self.cancel_older_events();
         let turns = Arc::clone(&self.older_events_turn);
         let pause = Duration::from_millis(self.search_pause_ms.load(Ordering::SeqCst));
+        let held = OlderAsk::rows_to_hold(&scope, &self.session_ctx().session.store.lock());
+        let ask = OlderAsk {
+            scope,
+            before_seq,
+            history_gen,
+            max: max_paginated_events,
+            held,
+        };
         self.spawn_ctx(move |ctx| async move {
             let wanted = || ctx.is_current() && turns.load(Ordering::SeqCst) == turn;
-            if scope.is_search() {
+            if ask.scope.is_search() {
                 tokio::time::sleep(pause).await;
             }
-            let fetched = fetch_older_events(&ctx.session, &scope, before_seq, fallback_limit, &wanted).await;
+            let fetched = fetch_older_events(&ctx.session, &ask.scope, ask.before_seq, fallback_limit, &wanted).await;
             let Some(fetched) = fetched.filter(|_| wanted()) else {
                 return;
             };
-            let resp = apply_fetched_older_events(&ctx, scope, before_seq, history_gen, max_paginated_events, fetched);
-            ctx.send(BackendEvent::OlderEventsLoaded(resp.await));
+            let resp = apply_fetched_older_events(&ctx, ask, fetched).await;
+            ctx.send(BackendEvent::OlderEventsLoaded(resp));
         });
     }
 
@@ -829,14 +838,6 @@ struct FetchedOlderPage {
     fallback_limit: Option<usize>,
 }
 
-struct FetchedOlderEvents {
-    page: Vec<EventRecord>,
-    end: EventsEnd,
-    cursor: Option<i64>,
-    fallback_limit: Option<usize>,
-    failed: Option<String>,
-}
-
 fn issue_events_query(repo: &str, before_seq: Option<i64>) -> EventsQuery {
     EventsQuery {
         repo: Some(repo.to_owned()),
@@ -937,55 +938,17 @@ async fn fetch_older_events_page(
 
 async fn apply_fetched_older_events(
     ctx: &SessionCtx,
-    scope: EventScope,
-    before_seq: i64,
-    history_gen: u64,
-    max_paginated_events: usize,
+    ask: OlderAsk,
     fetched: FetchedOlderEvents,
 ) -> OlderEventsResponse {
-    let ended = fetched.end == EventsEnd::History;
-    let failed_empty = fetched.failed.is_some() && fetched.page.is_empty();
-    let (stale, exhausted, cap_reached) = if failed_empty || !scope.is_everything() {
-        let stale = ctx.session.store.lock().events_history_gen != history_gen;
-        (stale, ended && !stale, false)
-    } else {
+    let placed = if fetched.joins_board(&ask.scope) {
         let callbacks = ctx.callbacks();
-        let page_applied = ctx.session.store.update(&callbacks, |guard| {
-            let oldest = guard.snapshot.events.iter().map(|ev| ev.seq).min();
-            let moved = oldest.is_some_and(|oldest| match fetched.fallback_limit {
-                Some(_) => fetched
-                    .page
-                    .iter()
-                    .map(|ev| ev.seq)
-                    .max()
-                    .is_some_and(|max| max.saturating_add(1) < oldest),
-                None => oldest > before_seq,
-            });
-            if moved || guard.events_history_gen != history_gen {
-                return (false, None);
-            }
-            let outcome = guard.apply_older_events_page(&fetched.page, max_paginated_events);
-            (outcome.changed, Some(outcome))
-        });
-        let outcome = page_applied.await;
-        outcome.map_or((true, false, false), |o| (false, o.exhausted || ended, o.cap_reached))
+        let merged = ctx.session.store.update(&callbacks, |guard| fetched.merge(guard, &ask));
+        merged.await
+    } else {
+        fetched.keep_aside(&ctx.session.store.lock(), &ask)
     };
-    OlderEventsResponse {
-        scope,
-        before_seq,
-        history_gen,
-        stale,
-        exhausted,
-        cap_reached,
-        next_fallback_limit: fetched.fallback_limit,
-        cursor: fetched.cursor,
-        reached: match fetched.end {
-            EventsEnd::PageLimit { reached } => Some(reached),
-            _ => None,
-        },
-        page: fetched.page,
-        failed: fetched.failed,
-    }
+    fetched.answer(ask, placed)
 }
 
 fn is_issue_history_event(ev: &EventRecord) -> bool {

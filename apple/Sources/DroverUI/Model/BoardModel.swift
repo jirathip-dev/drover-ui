@@ -213,31 +213,10 @@ public final class BoardModel {
         }
     }
 
-    private struct PagedEventEntry {
-        let event: FfiEventRecord
-        var order: UInt64
-    }
-
-    private struct InFlightOlderEventsRequest {
-        let token: UInt64
-        let generation: UInt64
-        let filter: EventsFilterKey
-        var lostCoverage: Bool = false
-    }
-
-    private var liveRetainedEvents: [Int64: FfiEventRecord] = [:]
-    private var pagedEvents: [Int64: PagedEventEntry] = [:]
-    private var pagedEventOrder: UInt64 = 0
-    private var liveWindowOldestSeq: Int64?
-    private var liveWindowNewestSeq: Int64?
-    private var unfilteredCoverageOldestSeq: Int64?
-    private var eventCursors: [EventsFilterKey: Int64] = [:]
-    private var eventHistoryEpoch: UInt64 = 0
+    private var history: EventHistory
     private var olderEventsRequestToken: UInt64 = 0
-    private var loadedEventsFilter = EventsFilterKey(
-        view: FfiRepoView(filter: .active, repos: [], lanes: []), group: nil, search: ""
-    )
-    private var inFlightOlderEvents: InFlightOlderEventsRequest?
+    /// The request token of the load that is out.
+    private var inFlightOlderEvents: UInt64?
     private var snoozedUntil: [String: Date] = [:]
     private var askImageCache: [String: Data] = [:]
     /// The pet on show in Add a pet, before anybody agreed to it.
@@ -250,7 +229,6 @@ public final class BoardModel {
     /// Changes when a missing picture is worth another try.
     private(set) var petRound = 0
     private let maxRetainedEvents: Int
-    private let maxPagedEvents: Int
 
     public var hasPendingConnect: Bool { pendingConnectAttempt != nil }
 
@@ -291,7 +269,7 @@ public final class BoardModel {
         self.reconnectSleep = reconnectSleep
         self.toastSleep = toastSleep
         self.maxRetainedEvents = max(1, maxRetainedEvents)
-        self.maxPagedEvents = max(1, maxPagedEvents)
+        self.history = EventHistory(maxLive: self.maxRetainedEvents, maxPaged: max(1, maxPagedEvents))
         self.notifications.setMaxSeenEventSeqs(min(self.notifications.maxSeenEventSeqs, self.maxRetainedEvents))
         self.serviceFactory = serviceFactory
         self.preferences = preferencesStore.load()
@@ -479,26 +457,17 @@ public final class BoardModel {
         }
     }
 
-    public var allEvents: [FfiEventRecord] {
-        var bySeq = pagedEvents.mapValues(\.event)
-        for (seq, ev) in liveRetainedEvents { bySeq[seq] = ev }
-        return bySeq.values.sorted { $0.seq > $1.seq }
-    }
+    public var allEvents: [FfiEventRecord] { history.all }
 
     public var eventKinds: [String] {
         ["important", "asks", "merges", "checks", "lanes", "queue"]
     }
 
-    /// Events matching the current filter, down to where that filter has read the log without gaps.
-    /// Rows another filter loaded from further back stay out until this one reaches them.
-    public var filteredEvents: [FfiEventRecord] {
-        let filter = eventsFilter
-        let floor = coverageFloor(for: filter)
-        return allEvents.filter { ev in
-            if let floor, ev.seq < floor { return false }
-            return filter.matches(ev)
-        }
-    }
+    /// Events matching the current filter, down to where that filter has read the log, whole but for `eventsGap`.
+    public var filteredEvents: [FfiEventRecord] { history.rows(for: eventsFilter) }
+
+    /// The newest event that left the list to make room for older ones, or `nil` while the list is whole.
+    public var eventsGap: Int64? { history.gap }
 
     var eventsFilter: EventsFilterKey {
         EventsFilterKey(
@@ -514,27 +483,26 @@ public final class BoardModel {
     }
 
     private func wantsOlderEvents(shown: Int, nearEnd: Bool) -> Bool {
-        service != nil && !isLoadingOlderEvents && liveWindowOldestSeq != nil
+        service != nil && !isLoadingOlderEvents && history.liveOldest != nil
             && eventsLoadByThemselves(end: eventsEnd, shown: UInt64(shown), nearEnd: nearEnd)
-    }
-
-    private func coverageFloor(for filter: EventsFilterKey) -> Int64? {
-        [liveWindowOldestSeq, eventCursors[filter], unfilteredCoverageOldestSeq].compactMap { $0 }.min()
     }
 
     /// Ignores the load still running for the previous filter.
     private func leaveEventsFilter() {
-        let filter = eventsFilter
-        guard filter != loadedEventsFilter else { return }
-        loadedEventsFilter = filter
+        if history.show(eventsFilter) { cancelOlderEvents() }
+    }
+
+    /// Lets go of the older events, so that the list is whole again from its newest one.
+    public func restartEvents() {
+        history.startOver()
         cancelOlderEvents()
-        eventCursors = eventCursors.filter { $0.key.search.isEmpty || $0.key == filter }
     }
 
     private func cancelOlderEvents() {
         olderEventsRequestToken &+= 1
         inFlightOlderEvents = nil
         isLoadingOlderEvents = false
+        history.endLoad()
         eventsEnd = .more
     }
 
@@ -681,108 +649,19 @@ public final class BoardModel {
     }
 
     private func resetEventHistory() {
-        eventHistoryEpoch &+= 1
-        inFlightOlderEvents?.lostCoverage = true
+        history.reset()
+        forgetEventHistory()
+    }
+
+    private func forgetEventHistory() {
         eventsEnd = .more
-        liveRetainedEvents = [:]
-        pagedEvents = [:]
-        pagedEventOrder = 0
-        liveWindowOldestSeq = nil
-        liveWindowNewestSeq = nil
-        unfilteredCoverageOldestSeq = nil
-        eventCursors = [:]
         notifications.resetEventDeduplication()
     }
 
     private func mergeLiveEvents(_ events: [FfiEventRecord]) {
-        guard !events.isEmpty else {
-            if !liveRetainedEvents.isEmpty || !pagedEvents.isEmpty
-                || liveWindowOldestSeq != nil || liveWindowNewestSeq != nil
-            {
-                resetEventHistory()
-            }
-            return
-        }
-        let seqs = events.map(\.seq)
-        guard let nextMin = seqs.min(), let nextMax = seqs.max() else { return }
-
-        if let oldest = liveWindowOldestSeq, let newest = liveWindowNewestSeq {
-            // If the live window jumped past our observed range without overlap (e.g. >80 events
-            // elapsed while offline) or the server's newest sequence rewound below our observed
-            // newest sequence (including overlapping rewinds like 1...100 -> 1...20), discard
-            // prior history so `allEvents` never displays stale events or an unfillable hole and
-            // "Load older" walks continuously back from `nextMin`.
-            let jumpedForward = newest < Int64.max && nextMin > newest + 1
-            let rewound = nextMax < newest
-            if jumpedForward || rewound {
-                resetEventHistory()
-                liveWindowOldestSeq = nextMin
-                liveWindowNewestSeq = nextMax
-            } else {
-                liveWindowOldestSeq = min(oldest, nextMin)
-                liveWindowNewestSeq = max(newest, nextMax)
-            }
-        } else {
-            liveWindowOldestSeq = nextMin
-            liveWindowNewestSeq = nextMax
-        }
-
-        for ev in events {
-            liveRetainedEvents[ev.seq] = ev
-        }
-        trimLiveRetainedEventsIfNeeded()
-    }
-
-    private func trimLiveRetainedEventsIfNeeded() {
-        guard liveRetainedEvents.count > maxRetainedEvents else { return }
-        let keepSeqs = liveRetainedEvents.keys.sorted(by: >).prefix(maxRetainedEvents)
-        guard let floorSeq = keepSeqs.last else { return }
-        var evicted: [FfiEventRecord] = []
-        liveRetainedEvents = liveRetainedEvents.filter { seq, event in
-            if seq >= floorSeq {
-                return true
-            }
-            if pagedEvents[seq] == nil {
-                evicted.append(event)
-            }
-            return false
-        }
-        if let oldest = liveWindowOldestSeq, oldest < floorSeq {
-            liveWindowOldestSeq = floorSeq
-            unfilteredCoverageOldestSeq = nil
-        }
-        guard !evicted.isEmpty else { return }
-        unfilteredCoverageOldestSeq = nil
-        for key in Array(eventCursors.keys) {
-            if evicted.contains(where: { key.matches($0) }) {
-                eventCursors.removeValue(forKey: key)
-                if key == loadedEventsFilter { eventsEnd = .more }
-            }
-        }
-        if let inFlight = inFlightOlderEvents,
-            evicted.contains(where: { inFlight.filter.matches($0) })
-        {
-            inFlightOlderEvents?.lostCoverage = true
-        }
-    }
-
-    private func trimPagedEventsIfNeeded(activeFilter: EventsFilterKey) {
-        guard pagedEvents.count > maxPagedEvents else { return }
-        // Evict the least-recently-fetched paged events so the newly fetched page for any filter
-        // (even when switching from older sparse history to newer history) is always retained.
-        let removeCount = pagedEvents.count - maxPagedEvents
-        let evicted = pagedEvents.values
-            .sorted { $0.order < $1.order }
-            .prefix(removeCount)
-        for entry in evicted {
-            pagedEvents.removeValue(forKey: entry.event.seq)
-        }
-        unfilteredCoverageOldestSeq = nil
-        for key in Array(eventCursors.keys) where key != activeFilter {
-            if evicted.contains(where: { key.matches($0.event) }) {
-                eventCursors.removeValue(forKey: key)
-            }
-        }
+        let epoch = history.epoch
+        if history.take(events) { eventsEnd = .more }
+        if history.epoch != epoch { forgetEventHistory() }
     }
 
     public func start() async {
@@ -1672,8 +1551,8 @@ public final class BoardModel {
     public func loadOlderEventsIfNeeded(nearEnd: Bool) async {
         let shown = filteredEvents.count
         guard wantsOlderEvents(shown: shown, nearEnd: nearEnd) else { return }
-        // A full cache would drop newer rows of this list to make room, so past it only a tap loads more.
-        guard shown < Int(eventsScreenful()) || pagedEvents.count < maxPagedEvents else { return }
+        // Past a full cache the newest older rows make room, so only a tap loads more.
+        guard shown < Int(eventsScreenful()) || history.pagedCount < history.maxPaged else { return }
         await loadOlderEvents()
     }
 
@@ -1681,30 +1560,30 @@ public final class BoardModel {
     public func loadOlderEvents() async {
         guard let captured = service, !isLoadingOlderEvents else { return }
         let gen = generation
-        let historyEpoch = eventHistoryEpoch
+        let historyEpoch = history.epoch
         olderEventsRequestToken &+= 1
         let requestToken = olderEventsRequestToken
         let filter = eventsFilter
-        let oldest = coverageFloor(for: filter)
         let loader = EventLoader(
             view: filter.view,
             group: filter.group,
             search: filter.search,
-            beforeSeq: oldest,
-            page: UInt32(min(Int(eventsScreenful()), maxPagedEvents))
+            beforeSeq: history.beginLoad(),
+            page: UInt32(min(Int(eventsScreenful()), history.maxPaged))
         )
         isLoadingOlderEvents = true
         eventsEnd = .more
-        inFlightOlderEvents = InFlightOlderEventsRequest(token: requestToken, generation: gen, filter: filter)
+        inFlightOlderEvents = requestToken
         defer {
-            if generation == gen, inFlightOlderEvents?.token == requestToken {
+            if generation == gen, inFlightOlderEvents == requestToken {
                 inFlightOlderEvents = nil
                 isLoadingOlderEvents = false
+                history.endLoad()
             }
         }
         func isCurrent() -> Bool {
-            isCurrentConnection(captured, generation: gen) && eventHistoryEpoch == historyEpoch
-                && inFlightOlderEvents?.token == requestToken
+            isCurrentConnection(captured, generation: gen) && history.epoch == historyEpoch
+                && inFlightOlderEvents == requestToken
         }
         do {
             if !filter.search.isEmpty {
@@ -1718,8 +1597,7 @@ public final class BoardModel {
                     kinds: request.kinds
                 )
                 guard isCurrent() else { return }
-                keepOlderEvents(loader.accept(page: page), readTo: loader.cursor(), from: oldest, filter: filter)
-                if inFlightOlderEvents?.lostCoverage == true { return }
+                guard history.keep(loader.accept(page: page), readTo: loader.cursor()) else { return }
             }
             if isCurrent() { eventsEnd = loader.end() ?? .more }
         } catch {
@@ -1727,26 +1605,6 @@ public final class BoardModel {
             eventsEnd = .failed
             showToast(error.localizedDescription, tone: .bad, cause: .boardRead)
         }
-    }
-
-    private func keepOlderEvents(
-        _ events: [FfiEventRecord], readTo cursor: Int64?, from oldest: Int64?, filter: EventsFilterKey
-    ) {
-        for ev in events {
-            pagedEventOrder &+= 1
-            pagedEvents[ev.seq] = PagedEventEntry(event: ev, order: pagedEventOrder)
-        }
-        if inFlightOlderEvents?.lostCoverage != true, let cursor {
-            eventCursors[filter] = min(eventCursors[filter] ?? cursor, cursor)
-            if filter.isEverything {
-                if let existing = unfilteredCoverageOldestSeq {
-                    unfilteredCoverageOldestSeq = min(existing, cursor)
-                } else if oldest == liveWindowOldestSeq {
-                    unfilteredCoverageOldestSeq = cursor
-                }
-            }
-        }
-        trimPagedEventsIfNeeded(activeFilter: filter)
     }
 
     public func runOp(_ op: FleetOpKind, repo: String? = nil) async {

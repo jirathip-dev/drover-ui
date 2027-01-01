@@ -1,9 +1,6 @@
 use super::*;
+use crate::pet_fixtures::{pet_zip, zip};
 use crate::pets;
-
-#[path = "pet_fixtures.rs"]
-mod fixtures;
-use fixtures::{pet_zip, zip};
 
 fn png(wide: u32, high: u32) -> Vec<u8> {
     [

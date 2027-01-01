@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 3c115e3e4bdbcd62e5e14a625bd1e64331706f52bfbabb761a2c8c6a9ca6aabb # shrinks to total = 114, window = 3, max_events = 20, trace = [Grow(0), Grow(0), Grow(0), Grow(0), Grow(0), Begin, Page, Page, Begin, Grow(1), Page]
+cc 3a9d0f35575fb1a669b4a71aa57794c66b776b260bef423be3558628a9978981 # shrinks to total = 58, window = 16, max_events = 20, trace = [Grow(3), Show(EventScope { repos: RepoView { repo: None, hidden: {}, none_active: false }, group: "merges", search: "" }), Begin, Grow(2), Fail, Grow(1)]

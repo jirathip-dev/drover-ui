@@ -415,10 +415,7 @@ impl DroverApp {
     }
 
     fn fresh(&self) -> bool {
-        let b = &self.ui.board;
-        b.connection == drover_client::ConnectionState::Live
-            && !b.stale
-            && b.last_error.is_none()
+        drover_presentation::overview::is_up_to_date(&self.ui.board)
             && self.last_snapshot.is_some_and(|t| t.elapsed() < snapshot_lifetime())
     }
 

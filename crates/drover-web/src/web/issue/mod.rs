@@ -29,17 +29,11 @@ impl Target {
 
 fn move_top(a: App, target: Target) {
     let (repo, n) = (target.repo(), target.n);
-    let mut ordered = a.read_untracked(|s| {
-        let active = s.queue.iter().filter(|q| q.repo == repo && !q.stage.is_terminal());
-        active.map(|q| (q.position, q.issue)).collect::<Vec<_>>()
-    });
-    ordered.sort_unstable();
-    if !ordered.iter().any(|(_, i)| *i == n) {
+    let order = a.board.with_untracked(|board| board.move_to_top_order(&repo, n));
+    if order.is_empty() {
         a.message("Issue left the queue", Tone::Bad);
         return;
     }
-    let others = ordered.into_iter().map(|(_, i)| i).filter(|i| *i != n);
-    let order = std::iter::once(n).chain(others).collect::<Vec<_>>();
     a.action(
         async move { api().queue_reorder(&repo, &order, Some("ui")).await },
         "Moved to top",

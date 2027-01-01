@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {page,state,button,click,snap,wait,close,tab,item,tick,repos,main,modal} from '../../../../../scripts/browser/kit.mjs';
+import {mock,domain} from '../../../../../scripts/mock-board.mjs';
+import {browser,width,mobile,tabButton,page,state,button,click,snap,wait,close,tab,item,tick,repos,main,modal} from '../../../../../scripts/browser/kit.mjs';
 
 export const history=async()=>{
   const group=name=>click(name,main.locator('[aria-label="Event groups"]'));
@@ -47,3 +48,27 @@ export const history=async()=>{
   await page.locator('#search').fill('');await repos();await click('All repos',modal);
   state.board.events=live;delete state.log;await tab('Queue');await tick();
 };
+
+const trims=async()=>{
+  const view=await browser.newPage({viewport:{width,height:mobile?844:900},isMobile:mobile,hasTouch:mobile,deviceScaleFactor:1});
+  view.setDefaultTimeout(5000);
+  const s=await mock(view),first=s.board.events[0],row=seq=>({...first,seq,kind:'update-failed',data:{title:'Row '+seq}});
+  const seqs=()=>view.locator('main .item .headline').evaluateAll(rows=>rows.map(el=>Number(el.textContent.split(' ')[1])));
+  const until=async done=>{for(let tries=0;tries<250;tries++){if(await done())return;await view.waitForTimeout(20);}throw Error('the event list stood still');};
+  s.log={total:90000,event:seq=>row(seq)};
+  s.board.events=Array.from({length:2000},(_,n)=>row(90000-n));
+  await view.goto(domain);await tabButton(view,'Events').click();await until(async()=>(await seqs()).length===2000);
+  for(let round=1;round<=3;round++){
+    const before=await seqs(),newest=before[0],oldest=before.at(-1);
+    let release;s.requests.length=0;s.holdEvents=new Promise(done=>{release=done;});
+    await view.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+    await until(()=>s.requests.some(r=>r.includes('before_seq='+oldest)));
+    s.board.events=Array.from({length:250},(_,n)=>row(newest+5-n));
+    await view.evaluate(()=>window.mockStream.dispatchEvent(new Event('update')));await until(async()=>(await seqs())[0]===newest+5);
+    delete s.holdEvents;release();await until(async()=>(await seqs()).at(-1)<=oldest-100);
+    const shown=await seqs();
+    assert(shown.every((seq,n)=>n===0||shown[n-1]===seq+1),'a live trim must leave no hole and no repeat');
+  }
+  assert.deepEqual(s.errors,[]);await view.close();
+};
+export const parts={events:[trims]};

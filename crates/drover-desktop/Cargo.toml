@@ -34,6 +34,7 @@ tray-icon = { workspace = true, optional = true }
 [dev-dependencies]
 axum.workspace = true
 futures-util.workspace = true
+proptest.workspace = true
 
 [lints]
 workspace = true

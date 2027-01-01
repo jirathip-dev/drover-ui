@@ -2,11 +2,10 @@ use super::{
     App, ForgeItem, Icon, Sheet, Tab, api, clipboard, empty, ev, fleet, fmt, forge_url, icon, link, listen, model, now,
     opens, pressed, pull_tag, rich, short_sha, soft, spawn_local, state_end, state_word, tone,
 };
-use drover_client::{
-    BoardSnapshot, BoardState, ClientError, DEFAULT_MAX_PAGINATED_EVENTS, EventRecord, EventsQuery, merge_events,
-};
+use drover_client::{ClientError, EventRecord, EventsQuery};
 use drover_presentation::signal;
-use fmt::events::{EventLoad, EventScope, EventsEnd, SEARCH_PAUSE_MS};
+use fmt::events::{EventLoad, EventScope, SEARCH_PAUSE_MS};
+use fmt::older::OlderEvents;
 use leptos::prelude::*;
 use model::EventFilter;
 use std::time::Duration;
@@ -14,102 +13,26 @@ use std::time::Duration;
 const PAGE: usize = 100;
 const NEAR_END: i32 = 800;
 
-#[derive(Debug, Clone, Default)]
-pub(super) struct OlderEvents {
-    scope: EventScope,
-    rows: Vec<EventRecord>,
-    cursor: Option<i64>,
-    end: EventsEnd,
-    busy: bool,
-    turn: u64,
-}
-
-impl OlderEvents {
-    fn show(&mut self, scope: EventScope) {
-        *self = Self {
-            scope,
-            turn: self.turn.wrapping_add(1),
-            ..Self::default()
-        };
-    }
-
-    pub(super) fn restart(&mut self) {
-        self.show(self.scope.clone());
-    }
-
-    pub(super) fn at_risk(&self, board: &BoardState, incoming: usize) -> Vec<EventRecord> {
-        let events = &board.snapshot.events;
-        if board.max_events == 0 || events.len() + incoming <= board.max_events {
-            return Vec::new();
-        }
-        events.iter().filter(|e| self.scope.matches(e)).cloned().collect()
-    }
-
-    pub(super) fn keep_dropped(&mut self, mut at_risk: Vec<EventRecord>, board: &BoardSnapshot) {
-        let oldest = board.events.last().map_or(i64::MIN, |e| e.seq);
-        at_risk.retain(|e| e.seq < oldest);
-        if at_risk.is_empty() {
-            return;
-        }
-        if self.scope.is_everything() {
-            if self.end == EventsEnd::History {
-                self.end = EventsEnd::More;
-            }
-        } else if self.cursor.is_some() || self.busy {
-            self.keep(&at_risk);
-        }
-    }
-
-    fn keep(&mut self, rows: &[EventRecord]) {
-        self.rows = merge_events(&self.rows, rows);
-        if self.rows.len() >= DEFAULT_MAX_PAGINATED_EVENTS {
-            self.rows.truncate(DEFAULT_MAX_PAGINATED_EVENTS);
-            self.end = EventsEnd::Full;
-        }
-    }
-
-    fn shown(&self, board: &BoardSnapshot) -> Vec<EventRecord> {
-        let live: Vec<_> = board.events.iter().filter(|e| self.scope.matches(e)).cloned().collect();
-        if self.rows.is_empty() {
-            live
-        } else {
-            merge_events(&live, &self.rows)
-        }
-    }
-
-    fn find(&self, seq: i64) -> Option<EventRecord> {
-        self.rows.iter().find(|e| e.seq == seq).cloned()
-    }
-
-    fn before(&self, board: &BoardSnapshot) -> Option<i64> {
-        board.events.last().map(|e| e.seq).into_iter().chain(self.cursor).min()
-    }
-
-    fn wants_more(&self, board: &BoardSnapshot, shown: usize, near_end: bool) -> bool {
-        !self.busy && self.before(board).is_some() && self.end.loads_by_itself(shown, near_end)
-    }
-}
-
 pub(super) fn page(a: App) -> impl IntoView {
     let filter = RwSignal::new(EventFilter::All);
     let chip = |group: EventFilter| pressed(group.label(), move || filter.get() == group, move || filter.set(group));
     let scope = Memo::new(move |_| a.read(|s| EventScope::new(a.repo_view(s), filter.get().label(), &a.query.get())));
-    Effect::new(move |_| a.older.update(|older| older.show(scope.get())));
+    Effect::new(move |_| show(a, scope.get()));
     Effect::new(move |_| {
         a.older.track();
         a.board.track();
         request_animation_frame(move || follow(a));
     });
     listen(ev::scroll, move |_| follow(a));
-    on_cleanup(move || a.older.update(|older| older.show(EventScope::default())));
+    on_cleanup(move || show(a, EventScope::default()));
     view! {
         <div class="chips" aria-label="Event groups">{EventFilter::ALL.into_iter().map(chip).collect_view()}</div>
         {move||a.read(|s|a.older.with(|older|{
-            let current=scope.with(|scope|*scope==older.scope);
+            let current=scope.with(|scope|scope==older.scope());
             let rows=if current{older.shown(s)}else{Vec::new()};
             if !rows.is_empty(){
                 soft(rows.iter().map(|e|row(a,e,s.fetched_at)).collect()).into_any()
-            }else if !current||older.busy||older.wants_more(s,0,false){
+            }else if !current||older.is_busy()||older.wants_more(s,0,false){
                 empty("Loading older events…")
             }else if a.repo_view(s).none_active(){
                 ().into_any()
@@ -117,10 +40,10 @@ pub(super) fn page(a: App) -> impl IntoView {
                 empty("No matching events")
             }
         }))}
-        {move||a.older.with(|older|older.end.note(now()).map(|note|view!{<p class="empty" role="status">{note}</p>}))}
-        {move||a.older.with(|older|older.end.can_load().then(||{
-            let label=if older.busy{"Loading older events…"}else{older.end.button()};
-            view!{<button class="more" disabled=older.busy on:click=move|_|load(a)>{label}</button>}
+        {move||a.older.with(|older|older.end().note(now()).map(|note|view!{<p class="empty" role="status">{note}</p>}))}
+        {move||a.older.with(|older|older.end().can_load().then(||{
+            let label=if older.is_busy(){"Loading older events…"}else{older.end().button()};
+            view!{<button class="more" disabled=older.is_busy() on:click=move|_|load(a)>{label}</button>}
         }))}
     }
 }
@@ -134,6 +57,11 @@ pub(super) async fn fetch(repo: String, limit: usize) -> Result<Vec<EventRecord>
     api().events(&query).await
 }
 
+fn show(a: App, scope: EventScope) {
+    a.board
+        .with_untracked(|board| a.older.update(|older| older.show(scope, board)));
+}
+
 fn near_end() -> bool {
     document()
         .document_element()
@@ -143,7 +71,7 @@ fn near_end() -> bool {
 fn follow(a: App) {
     let wanted = a.tab.get_untracked() == Tab::Events
         && a.older.with_untracked(|older| {
-            !older.busy && a.read_untracked(|s| older.wants_more(s, older.shown(s).len(), near_end()))
+            !older.is_busy() && a.read_untracked(|s| older.wants_more(s, older.shown(s).len(), near_end()))
         });
     if wanted {
         load(a);
@@ -151,29 +79,26 @@ fn follow(a: App) {
 }
 
 fn load(a: App) {
-    let before = a.older.with_untracked(|older| {
-        let free = !older.busy && older.end.can_load();
-        a.read_untracked(|s| older.before(s)).filter(|_| free)
+    let begun = a.older.try_maybe_update(|older| {
+        let load = a.read_untracked(|s| older.begin(s, PAGE));
+        (
+            load.is_some(),
+            load.map(|load| (load, older.scope().is_search(), older.turn())),
+        )
     });
-    let Some(before) = before else {
+    let Some((load, searching, turn)) = begun.flatten() else {
         return;
     };
-    a.older.update(|older| {
-        older.busy = true;
-        older.end = EventsEnd::More;
-    });
-    let (scope, turn) = a.older.with_untracked(|older| (older.scope.clone(), older.turn));
-    let pause = if scope.is_search() { SEARCH_PAUSE_MS } else { 0 };
-    let load = EventLoad::new(scope, Some(before), PAGE);
+    let pause = if searching { SEARCH_PAUSE_MS } else { 0 };
     set_timeout(move || spawn_local(run(a, load, turn)), Duration::from_millis(pause));
 }
 
 async fn run(a: App, mut load: EventLoad, turn: u64) {
-    let current = move || a.older.with_untracked(|older| older.turn == turn);
-    while let Some(query) = load.request() {
-        if !current() {
-            return;
-        }
+    let current = move || a.older.with_untracked(|older| older.turn() == turn);
+    while current() {
+        let Some(query) = a.older.with_untracked(|older| older.next_page(&load)) else {
+            return a.older.update(|older| older.finish(load.end().unwrap_or_default()));
+        };
         let result = api().events(&query).await;
         if !current() {
             return;
@@ -182,36 +107,18 @@ async fn run(a: App, mut load: EventLoad, turn: u64) {
             Ok(page) => receive(a, &mut load, page),
             Err(e) => {
                 a.read_failed(&e);
-                return a.older.update(|older| {
-                    older.busy = false;
-                    older.end = EventsEnd::Failed;
-                });
+                return a.older.update(OlderEvents::fail);
             }
         }
     }
-    a.older.update(|older| {
-        older.busy = false;
-        if older.end != EventsEnd::Full {
-            older.end = load.end().unwrap_or_default();
-        }
-    });
 }
 
 fn receive(a: App, load: &mut EventLoad, page: Vec<EventRecord>) {
     let rows = load.accept(page);
-    if a.older.with_untracked(|older| older.scope.is_everything()) {
-        let full = a.board.try_update(|b| {
-            b.apply_older_events_page(&rows, DEFAULT_MAX_PAGINATED_EVENTS)
-                .cap_reached
-        });
-        if full.unwrap_or_default() {
-            a.older.update(|older| older.end = EventsEnd::Full);
-        }
+    if a.older.with_untracked(|older| older.scope().is_everything()) {
+        a.board.update(|b| a.older.update(|older| older.join(b, &rows)));
     } else {
-        a.older.update(|older| {
-            older.cursor = load.cursor();
-            older.keep(&rows);
-        });
+        a.older.update(|older| older.add(load.cursor(), &rows));
     }
 }
 

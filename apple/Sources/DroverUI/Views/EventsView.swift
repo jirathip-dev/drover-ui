@@ -34,8 +34,10 @@ internal struct EventsView: View {
 
                 if !events.isEmpty {
                     let early = events[max(0, events.count - 10)].seq
+                    let belowGap = model.eventsGap.flatMap { gap in events.first { $0.seq < gap }?.seq }
                     LazyVStack(spacing: 0) {
                         ForEach(events) { ev in
+                            if ev.seq == belowGap { gapRow }
                             EventRowCard(event: ev, model: model, last: ev.id == events.last?.id) {
                                 model.selectedEvent = ev
                             }
@@ -81,6 +83,19 @@ internal struct EventsView: View {
     private func fill(nearEnd: Bool) {
         guard model.selectedTab == .events else { return }
         Task { await model.loadOlderEventsIfNeeded(nearEnd: nearEnd) }
+    }
+
+    /// Stands where newer events made room for older ones, so the rows around it do not read as one unbroken log.
+    private var gapRow: some View {
+        VStack(spacing: 6) {
+            Text("Event limit reached. Some events are missing here.")
+                .font(.footnote).foregroundStyle(look.palette.mute)
+            Button("Back to newest") { model.restartEvents() }
+                .mono(12, .semibold).foregroundStyle(look.palette.link).buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .overlay(alignment: .bottom) { RowRule() }
     }
 
     private func olderEvents(_ end: FfiEventsEnd) -> some View {

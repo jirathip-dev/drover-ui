@@ -1,5 +1,10 @@
 use super::inflate::inflate;
 
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "inflate_props.rs"]
+mod props;
+
 const END: usize = 256;
 const LENGTHS: [(usize, u32); 29] = [
     (3, 0),

@@ -1,10 +1,13 @@
 use super::shell::{focus_search, normalize_jobs_route};
 use super::{
-    BTreeMap, BoardSnapshot, ClientError, ReducerAction, Tab, Tone, api, build, confirm, events, fleet, fmt, hash,
-    load, now, pets, pets_page, pref, save, spawn_local,
+    BTreeMap, BoardSnapshot, ClientError, ReducerAction, Tab, Tone, api, build, confirm, fleet, fmt, hash, load, now,
+    pets, pets_page, pref, save, spawn_local,
 };
-use crate::preferences::{hours, scheme};
+use crate::builds::Builds;
+use crate::preferences::{hours, scheme, snooze_minutes};
 use drover_client::{BoardState, ConnectionState};
+use drover_presentation::older::OlderEvents;
+use drover_presentation::overview;
 use drover_presentation::repos::{RepoFilter, RepoView};
 use drover_presentation::toast::{ToastCause, ToastSlot};
 use leptos::prelude::*;
@@ -34,7 +37,7 @@ pub(super) struct AppState {
     pub(super) snooze_minutes: RwSignal<u32>,
     pub(super) appearance: RwSignal<String>,
     pub(super) gallery: RwSignal<Option<(Vec<String>, usize)>>,
-    pub(super) older: RwSignal<events::OlderEvents>,
+    pub(super) older: RwSignal<OlderEvents>,
     pub(super) pets: pets::Gallery,
     pub(super) shown: RwSignal<Option<pets_page::Shown>>,
     pub(super) jobs: RwSignal<HashSet<String>>,
@@ -44,7 +47,7 @@ pub(super) struct AppState {
     pub(super) queued_only: RwSignal<bool>,
     pub(super) epics: RwSignal<bool>,
     pub(super) new_build: RwSignal<bool>,
-    pub(super) build_ids: RwSignal<[Option<String>; 3]>,
+    pub(super) build_ids: RwSignal<Builds>,
     pub(super) drafts: RwSignal<BTreeMap<String, String>>,
     pub(super) board: RwSignal<BoardState>,
     pub(super) tab: RwSignal<Tab>,
@@ -74,7 +77,7 @@ impl AppState {
         }
         Box::leak(Box::new(Self {
             snoozed: RwSignal::new(serde_json::from_str(&load("ask-snooze")).unwrap_or_default()),
-            snooze_minutes: RwSignal::new(load("snooze-mins").parse::<u32>().unwrap_or(15).clamp(1, 1440)),
+            snooze_minutes: RwSignal::new(snooze_minutes(&load("snooze-mins"))),
             appearance: RwSignal::new(scheme(&load("scheme")).to_string()),
             epics: pref("epic-group", false),
             tab: RwSignal::new(tab),
@@ -100,8 +103,8 @@ impl AppState {
         self.board.with_untracked(|b| b.events_history_gen)
     }
     pub(super) fn recent(&self) -> bool {
-        let live = |b: &BoardState| b.connection == ConnectionState::Live && !b.stale && b.last_error.is_none();
-        self.clock.get().saturating_sub(self.fresh_at.get()) <= fleet::STALE_SECONDS && self.board.with(live)
+        self.clock.get().saturating_sub(self.fresh_at.get()) <= fleet::STALE_SECONDS
+            && self.board.with(overview::is_up_to_date)
     }
     pub(super) fn can_leave(&'static self) -> bool {
         if self.sheets.with_untracked(Vec::is_empty) {
@@ -237,7 +240,7 @@ impl AppState {
             .with_untracked(|b| self.older.with_untracked(|older| older.at_risk(b, snap.events.len())));
         self.reduce(ReducerAction::SnapshotReceived(snap));
         if previous != self.generation() {
-            self.older.update(events::OlderEvents::restart);
+            self.older.update(OlderEvents::restart);
         } else if !at_risk.is_empty() {
             self.older
                 .update(|older| self.read_untracked(|s| older.keep_dropped(at_risk, s)));
@@ -280,10 +283,8 @@ impl AppState {
     }
     pub(super) fn switch_image(&self, direction: isize) {
         self.gallery.update(|g| {
-            if let Some((images, index)) = g
-                && !images.is_empty()
-            {
-                *index = (*index + images.len()).saturating_add_signed(direction) % images.len();
+            if let Some((images, index)) = g {
+                *index = fmt::step_index(*index, images.len(), direction);
             }
         });
     }

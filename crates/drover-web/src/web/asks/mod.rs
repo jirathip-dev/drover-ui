@@ -1,4 +1,5 @@
 use super::{App, BTreeMap, Icon, ReducerAction, Tone, api, fmt, icon, now, rich, save, selected};
+use crate::preferences::{is_snoozed, snoozed_until};
 use drover_client::AskRecord;
 use leptos::prelude::*;
 
@@ -9,8 +10,7 @@ pub(super) fn snooze(a: App, change: impl FnOnce(&mut BTreeMap<String, i64>)) {
     });
 }
 fn postpone(a: App, id: &str) {
-    let seconds = i64::from(a.snooze_minutes.get_untracked()) * 60;
-    let deadline = now().saturating_add(seconds).saturating_mul(1000);
+    let deadline = snoozed_until(now(), a.snooze_minutes.get_untracked());
     snooze(a, |m| m.extend([(id.to_owned(), deadline)]));
 }
 fn answer(a: App, id: String, value: String) {
@@ -80,10 +80,10 @@ pub(super) fn banner(a: App) -> impl IntoView {
     let asks = Memo::new(move |_| a.board.with(|b| b.open_asks().into_iter().cloned().collect::<Vec<_>>()));
     let visible = Memo::new(move |_| {
         let until = a.snoozed.get();
-        let now = a.clock.get().saturating_mul(1000);
+        let now = a.clock.get();
         asks.get()
             .into_iter()
-            .filter(|v| until.get(&v.id).is_none_or(|t| *t <= now))
+            .filter(|v| !is_snoozed(until.get(&v.id).copied(), now))
             .collect::<Vec<_>>()
     });
     view! {<For each=move||visible.get() key=|v| (v.id.clone(),v.question.clone(),v.options.clone(),v.images.clone()) children=move|v|card(a,&v)/>

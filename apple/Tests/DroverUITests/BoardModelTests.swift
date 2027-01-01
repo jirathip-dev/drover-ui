@@ -831,7 +831,7 @@ final class ControlledBoardService: BoardService, @unchecked Sendable {
     #expect(service.subscribeCount == 3)
 }
 
-private func makeEvent(seq: Int64, repo: String = "drover-ui", kind: String = "checks") -> FfiEventRecord {
+func makeEvent(seq: Int64, repo: String = "drover-ui", kind: String = "checks") -> FfiEventRecord {
     FfiEventRecord(
         seq: seq,
         ts: FixtureData.now - (1_100 - seq),
@@ -849,7 +849,7 @@ private func nextTestStateRevision() -> UInt64 {
     UInt64(testStateRevisionCounter.next()) + 1_000
 }
 
-private func makeStateWithEvents(_ events: [FfiEventRecord], revision: UInt64? = nil) -> FfiBoardState {
+func makeStateWithEvents(_ events: [FfiEventRecord], revision: UInt64? = nil) -> FfiBoardState {
     let base = FixtureData.initialState.snapshot
     return FfiBoardState(
         revision: revision ?? nextTestStateRevision(),
@@ -1517,7 +1517,7 @@ final class TestReconnectClock: @unchecked Sendable {
     #expect(model.repoFilter == .active)
 }
 
-@Test @MainActor func liveWindowTrimInvalidatesAffectedPaginationCursorsWithoutSkippingHistory() async throws {
+@Test @MainActor func liveWindowTrimKeepsPaginationCursorsWithoutSkippingHistory() async throws {
     let fullArchive = (1...270).reversed().map { seq -> FfiEventRecord in
         let repo = (seq <= 50 && seq % 5 == 0) ? "anvil" : "drover-ui"
         return makeEvent(seq: Int64(seq), repo: repo, kind: "checks")
@@ -1535,7 +1535,7 @@ final class TestReconnectClock: @unchecked Sendable {
         credentials: MemoryCredentials(),
         preferencesStore: MemoryPreferences(),
         maxRetainedEvents: 100,
-        maxPagedEvents: 100
+        maxPagedEvents: 200
     )
     model.repoFilter = .all
     await model.start()
@@ -1562,9 +1562,10 @@ final class TestReconnectClock: @unchecked Sendable {
     }
     #expect(model.snapshot.events.map(\.seq).min() == 171)
 
-    // Next unfiltered pagination MUST request before_seq=171 (not stale 71) so 121...170 are not skipped.
+    // The trimmed 121...170 stay in the list, so the next unfiltered pagination goes on from 71.
+    #expect(model.filteredEvents.map(\.seq) == Array((71...270).reversed()))
     await model.loadOlderEvents()
-    #expect(service.fetchedBeforeSeqs.last == 171)
+    #expect(service.fetchedBeforeSeqs.last == 71)
     for seq in Int64(121)...Int64(170) {
         #expect(model.allEvents.contains(where: { $0.seq == seq }))
     }
@@ -2408,20 +2409,16 @@ private final class SlidingEventsHttpServer: @unchecked Sendable {
     #expect(server.recordedBeforeSeqs == [101])
     #expect(model.allEvents.map(\.seq) == Array((51...200).reversed()))
 
-    // Defense-in-depth: even if Rust holds a wider window than Swift's cap,
-    // `BoardModel.allEvents` must never reintroduce events evicted by Swift's retention trim.
+    // Even if Rust holds a wider window than Swift's cap, Swift trims its live rows to that cap, and the
+    // trimmed rows stay above the loaded page, so the list has no hole.
     client.setMaxRetainedEvents(maxEvents: 5_000)
     await model.refresh()
     #expect(client.state().snapshot.events.map(\.seq) == Array((101...240).reversed()))
-    #expect(model.allEvents.map(\.seq) == Array((141...240).reversed()) + Array((51...100).reversed()))
-    #expect(!model.allEvents.contains(where: { $0.seq >= 101 && $0.seq <= 140 }))
+    #expect(model.filteredEvents.map(\.seq) == Array((51...240).reversed()))
 
-    // Pagination after trim resumes from the trimmed live floor (141) to recover 91...140 without skipping.
+    // Pagination after the trim goes on below the loaded page.
     await model.loadOlderEvents()
-    #expect(server.recordedBeforeSeqs == [101, 141])
-    for seq in Int64(101)...Int64(140) {
-        #expect(model.allEvents.contains(where: { $0.seq == seq }))
-    }
+    #expect(server.recordedBeforeSeqs == [101, 51])
 }
 
 @Test @MainActor func overlappingServerRewindAndEmptyHistoryResetBoardModelEvents() async throws {
@@ -3273,7 +3270,7 @@ private final class PaginationGate: @unchecked Sendable {
 
 @Test @MainActor func oldServerPaginationCompletionNeverCorruptsReplacementSessionBookkeeping() async throws {
     // Exercise both orderings of stale Server A pagination cleanup relative to Server B's live retention trim:
-    // (1) Server B trims first, then Server A finishes -> must NOT clear Server B's `lostCoverage` flag.
+    // (1) Server B trims first, then Server A finishes -> must NOT end Server B's load.
     // (2) Server A finishes first, then Server B trims -> must NOT clear Server B's active filter before trim.
     for releaseOldBeforeNewTrim in [false, true] {
         let initialWindow = (91...100).reversed().map { makeEvent(seq: Int64($0)) }
@@ -3308,7 +3305,7 @@ private final class PaginationGate: @unchecked Sendable {
             credentials: MemoryCredentials(),
             preferencesStore: MemoryPreferences(),
             maxRetainedEvents: 10,
-            maxPagedEvents: 60,
+            maxPagedEvents: 100,
             serviceFactory: { _ in serviceB }
         )
         await model.start()
@@ -3346,23 +3343,23 @@ private final class PaginationGate: @unchecked Sendable {
             await pushLiveTrimOnB()
         } else {
             // Trigger Server B's live eviction first, then finish stale Server A pagination;
-            // Server A's defer must NOT clear Server B's `lostCoverage` flag or `isLoadingOlderEvents`.
+            // Server A's defer must NOT clear Server B's `isLoadingOlderEvents`.
             await pushLiveTrimOnB()
             gateA.release()
             await oldTask.value
             #expect(model.isLoadingOlderEvents)
         }
 
-        // 4. Now complete Server B's in-flight pagination; because coverage was lost during its flight,
-        // it must NOT record cursor 41 and skip the evicted 91...95 window.
+        // 4. Now complete Server B's in-flight pagination; 91...95, trimmed during its flight, stay in the list.
         gateB.release()
         await newTask.value
         #expect(!model.isLoadingOlderEvents)
+        #expect(model.filteredEvents.map(\.seq) == Array((41...105).reversed()))
 
-        // 5. Next pagination on Server B must resume from the trimmed live floor (96), not skip to 41.
+        // 5. Next pagination on Server B must go on from 41, down to the end of the log.
         serviceB.setEventsHandler(nil)
         await model.loadOlderEvents()
-        #expect(serviceB.fetchedBeforeSeqs == [91, 96])
+        #expect(serviceB.fetchedBeforeSeqs == [91, 41, 1])
     }
 }
 

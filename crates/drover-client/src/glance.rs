@@ -334,3 +334,7 @@ fn warnings(board: &BoardSnapshot) -> u64 {
 #[cfg(test)]
 #[path = "glance_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "glance_props.rs"]
+mod props;

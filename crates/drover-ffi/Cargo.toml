@@ -36,6 +36,7 @@ uniffi.workspace = true
 [dev-dependencies]
 axum.workspace = true
 futures-util.workspace = true
+proptest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 # Identical to workspace lints except `unsafe_code = "deny"` (not `forbid`) because UniFFI's scaffolding expands

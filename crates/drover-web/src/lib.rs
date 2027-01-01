@@ -1,5 +1,10 @@
 #[cfg(any(target_arch = "wasm32", test))]
+mod builds;
+#[cfg(any(target_arch = "wasm32", test))]
 mod preferences;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod web_props;
 
 #[cfg(target_arch = "wasm32")]
 mod web;

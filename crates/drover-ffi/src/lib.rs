@@ -20,6 +20,8 @@ pub mod toast;
 mod runtime;
 #[cfg(test)]
 mod sample_tests;
+#[cfg(test)]
+mod wire_props;
 
 pub use client::DroverFfiClient;
 pub use error::FfiError;

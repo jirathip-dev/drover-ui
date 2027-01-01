@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use drover_client::{EventRecord, EventsQuery};
 use drover_presentation::events::{self, EventLoad, EventScope, EventsEnd};
+use drover_presentation::older;
 
 use crate::models::{FfiEventRecord, to_u64};
 use crate::repos::FfiRepoView;
@@ -140,6 +141,13 @@ pub fn events_note(end: FfiEventsEnd, now: i64) -> Option<String> {
     end.note(now)
 }
 
+/// Whether a list keeps events that live updates trimmed, because a load is out or its older rows go on below them.
+#[uniffi::export]
+#[must_use]
+pub fn events_keep_trimmed(loading: bool, loaded: bool) -> bool {
+    older::keeps_trimmed(loading, loaded)
+}
+
 /// Matches one load aims for.
 #[uniffi::export]
 #[must_use]
@@ -230,5 +238,8 @@ mod tests {
         assert!(event_has_text(&row(1, "merged", "{}"), "Atlas#4"));
         assert!(!event_has_text(&row(1, "merged", "{}"), "absent"));
         assert_eq!(events_search_pause_ms(), 300);
+        let keeps = |(loading, loaded)| events_keep_trimmed(loading, loaded);
+        let cases = [(false, false), (true, false), (false, true)];
+        assert_eq!(cases.map(keeps), [false, true, true]);
     }
 }
