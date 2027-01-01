@@ -337,6 +337,7 @@ fn the_window_is_as_tall_as_its_content() {
     near(height(&groups(3)), 224.0);
     near(height(&groups(4)), 262.5);
 
+    near(menu_height(), 115.0);
     let short = panel(&busy_board(0, 0));
     near(short.height(true), MENU_TOP + menu_height() + MENU_PAD * 2.0);
     let tall = panel(&busy_board(3, 5));

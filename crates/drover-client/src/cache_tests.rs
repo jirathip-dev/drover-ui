@@ -219,3 +219,15 @@ fn a_file_that_cannot_be_flushed_never_replaces_the_saved_one() {
     assert_eq!(fs::read(&path).unwrap(), b"saved");
     fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn digests_differ_even_when_their_differences_cancel_out() {
+    for (a, b, same) in [
+        ("ab", "ab", true),
+        ("ab", "ba", false),
+        ("ab", "abc", false),
+        ("", "", true),
+    ] {
+        assert_eq!(constant_time_eq(a.as_bytes(), b.as_bytes()), same, "{a} {b}");
+    }
+}

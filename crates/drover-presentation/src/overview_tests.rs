@@ -326,3 +326,31 @@ fn a_widget_keeps_the_stage_of_a_lane_that_needs_you() {
     let view = Overview::new(&s);
     assert_eq!(view.pictures().count(), view.lanes.len() + view.items.len());
 }
+
+#[test]
+fn a_pet_says_what_its_lane_waits_for() {
+    let elsewhere = json!({"name": "lane-9", "repo": "ledger", "issue": 1, "role": "impl", "state": "working"});
+    let loose = json!({"name": "lane-8", "repo": "atlas", "role": "impl", "state": "working"});
+    let mut whole_repo = ask(1);
+    whole_repo["issue"] = Value::Null;
+    let s = board(
+        vec![
+            lane(1, "impl", "working"),
+            lane(2, "rev", "rate-limited"),
+            elsewhere,
+            loose,
+        ],
+        vec![ask(1), whole_repo],
+    );
+    let view = Overview::new(&s);
+    let pets: Vec<_> = view.lanes.iter().map(|pet| (pet.spoken.as_str(), pet.needs)).collect();
+    assert_eq!(
+        pets,
+        [
+            ("atlas#1, needs you", true),
+            ("atlas#2, rate limited", false),
+            ("ledger#1, working", false),
+            ("atlas, lane-8, working", false),
+        ]
+    );
+}

@@ -25,12 +25,13 @@ paths = [
     "crates/drover-client/src/http_native.rs",
     "crates/drover-client/src/push.rs",
     "crates/drover-client/src/stream.rs",
-    "crates/drover-protocol/src/icons.rs",
-    "crates/drover-protocol/src/models.rs",
-    "crates/drover-protocol/src/models/**",
-    "crates/drover-protocol/src/sse.rs",
-    "crates/drover-protocol/src/state.rs",
+    "crates/drover-protocol/src/**",
     "crates/drover-ffi/src/**",
+    "crates/drover-presentation/src/**",
+    "crates/drover-sha256/src/**",
+    "crates/drover-updater/src/**",
+    "crates/drover-desktop-assets/src/**",
+    "crates/drover-desktop/src/model/**",
 ]
 cap_secs = 18000
 

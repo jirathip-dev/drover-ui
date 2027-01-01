@@ -298,6 +298,7 @@ pub(crate) struct DesktopBackend {
     job_run_hold_timeout_ms: AtomicU64,
     search_pause_ms: AtomicU64,
     older_events_turn: Arc<AtomicU64>,
+    updater: UpdaterConfig,
     update_installing: Arc<AtomicBool>,
     tx: mpsc::UnboundedSender<SessionEvent>,
     rx: Mutex<Option<mpsc::UnboundedReceiver<SessionEvent>>>,
@@ -330,6 +331,7 @@ impl DesktopBackend {
             job_run_hold_timeout_ms: AtomicU64::new(hold_ms),
             search_pause_ms: AtomicU64::new(SEARCH_PAUSE_MS),
             older_events_turn: Arc::default(),
+            updater: UpdaterConfig::production(),
             update_installing: Arc::new(AtomicBool::new(false)),
             tx,
             rx: Mutex::new(Some(rx)),
@@ -724,9 +726,9 @@ impl DesktopBackend {
     }
 
     pub(crate) fn check_for_updates(&self, silent: bool) {
-        let tx = self.tx.clone();
+        let (tx, updater) = (self.tx.clone(), self.updater.clone());
         self.runtime.spawn(async move {
-            let outcome = check_for_update(&UpdaterConfig::production()).await;
+            let outcome = check_for_update(&updater).await;
             if let Some(state) = map_check_outcome(outcome, silent) {
                 send_event(&tx, 0, BackendEvent::UpdateStateChanged(state));
             }
@@ -795,14 +797,6 @@ impl DesktopBackend {
             ctx.session.store.watch(ctx.watch_options(), &ctx.callbacks()).await;
         });
         *handle_guard = Some(handle);
-    }
-}
-
-impl Drop for DesktopBackend {
-    fn drop(&mut self) {
-        if let Some(handle) = lock_unpoisoned(&self.watch_handle).take() {
-            handle.abort();
-        }
     }
 }
 

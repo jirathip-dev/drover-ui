@@ -179,6 +179,8 @@ fn the_page_limit_says_how_far_back_it_looked() {
     assert_eq!(note, "Searched back 2h. Older events may match.");
     assert!(!note.contains("No older events"));
     assert_eq!(limit.button(), "Search further back");
+    assert_eq!(EventsEnd::Failed.button(), "Retry loading older events");
+    assert_eq!(EventsEnd::More.button(), "Load older events");
     assert_eq!(EventsEnd::More.note(0), None);
     let unknown = EventsEnd::PageLimit { reached: 0 };
     assert_eq!(unknown.note(9).as_deref(), Some("Older events may match."));

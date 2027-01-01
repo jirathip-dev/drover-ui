@@ -18,6 +18,10 @@ def sample(name, outcome):
     return {"id": name, "outcome": outcome}
 
 
+def load(name):
+    return tomllib.loads((ROOT / name).read_text(encoding="utf-8"))
+
+
 def report(*gates, host="ci"):
     return {"jobs": [{"host": {"kind": host}, "gates": gates}]}
 
@@ -353,10 +357,19 @@ class Workflows(unittest.TestCase):
             text = (WORKFLOWS / name).read_text(encoding="utf-8")
             self.assertEqual(text.count("run: python3 -B ci/github_gate.py\n"), 1, name)
 
-    def test_a_change_to_any_crate_runs_the_ui_checks(self):
-        def load(name):
-            return tomllib.loads((ROOT / name).read_text(encoding="utf-8"))
+    def test_linux_tests_checks_every_crate_that_triggers_it(self):
+        gate = load(".gatekeeper/gates/linux-tests.toml")
+        crates = {path.split("/")[1] for path in gate["paths"] if path.startswith("crates/")}
+        commands = [command.split() for command in gate["run"].split(" && ")]
+        checked = [
+            {crate for flag, crate in zip(words, words[1:]) if flag == "-p"}
+            for words in commands
+            if "--tests" in words
+        ]
+        self.assertEqual(crates, set().union(*checked))
+        self.assertIn({"drover-desktop-assets"}, checked)
 
+    def test_a_change_to_any_crate_runs_the_ui_checks(self):
         paths = load(".gatekeeper/gates/ui-checks.toml")["paths"]
         trees = [path.removesuffix("**") for path in paths if path.endswith("/**")]
         crates = load("Cargo.toml")["workspace"]["members"]

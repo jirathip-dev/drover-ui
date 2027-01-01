@@ -1,4 +1,4 @@
-use std::cmp::Reverse;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{HashMap, HashSet};
 
 use super::git_diff::{hunk_counts, is_meta_header, starts_file};
@@ -260,14 +260,12 @@ pub fn workflow_steps(q: &QueueEntry) -> Vec<WorkflowStep> {
         .enumerate()
         .map(|(idx, (id, _))| {
             let done_explicit = q.workflow.done.iter().any(|d| d.eq_ignore_ascii_case(id));
-            let state = if q.stage == IssueStage::Merged || done_explicit {
-                StepState::Done
-            } else if active_idx == Some(idx) || (q.stage == IssueStage::Fix && *id == "impl") {
-                StepState::Active
-            } else if active_idx.is_some_and(|cur| idx < cur) {
-                StepState::Done
-            } else {
-                StepState::Todo
+            let state = match active_idx.map(|active| idx.cmp(&active)) {
+                _ if q.stage == IssueStage::Merged || done_explicit => StepState::Done,
+                Some(Ordering::Equal) => StepState::Active,
+                Some(Ordering::Less) => StepState::Done,
+                None if q.stage == IssueStage::Fix && *id == "impl" => StepState::Active,
+                _ => StepState::Todo,
             };
             WorkflowStep { id, state }
         })

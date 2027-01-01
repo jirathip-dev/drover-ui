@@ -186,3 +186,51 @@ fn drover_has_the_sheepdog_until_another_pet_is_chosen() {
         ("clawd", Some("/api/v1/pets/clawd/sheet?v=1"))
     );
 }
+
+fn dot([red, green, blue]: [u8; 3]) -> Stance {
+    let mut pixels = vec![0; 192 * 208 * 4];
+    pixels[..4].copy_from_slice(&[red, green, blue, 255]);
+    Stance::read(&pixels, &[0, 0, 0, SOLID], false)
+}
+
+#[test]
+fn a_picture_is_dark_by_the_brightness_people_see() {
+    for (color, dark) in [
+        ([240, 0, 0], false),
+        ([200, 0, 0], true),
+        ([100, 100, 0], false),
+        ([100, 50, 0], true),
+        ([0, 100, 0], true),
+        ([0, 110, 100], false),
+        ([0, 50, 100], true),
+        ([0, 0, 255], true),
+    ] {
+        let stance = dot(color);
+        assert_eq!((stance.dark, stance.naps), (dark, false), "{color:?}");
+    }
+}
+
+#[test]
+fn a_pet_away_from_the_edges_is_measured_by_its_width_too() {
+    let wide = Stance::read(&cell(200, [10, 189, 100, 120]), &[], false);
+    assert!(near(wide.fit, 1.06 / (179.0 / 192.0)));
+    assert!(Stance::read(&[], &[0, 0, 0, SOLID + 1], false).naps);
+    assert_eq!(pose(Act::Waiting, true, 500).hop.to_bits(), 0);
+}
+
+#[test]
+fn an_agent_comes_from_the_lane_before_its_account() {
+    let lane = |acp: &str, account: &str| LaneInfo {
+        acp: Some(acp.into()),
+        account: Some(account.into()),
+        ..LaneInfo::default()
+    };
+    for (acp, account, want) in [
+        (" codex-acp ", "claude/work", Some("codex-acp")),
+        (" ", " claude /work", Some("claude")),
+        ("", "claude", None),
+        ("", "/work", None),
+    ] {
+        assert_eq!(agent(&lane(acp, account)), want, "{acp} {account}");
+    }
+}

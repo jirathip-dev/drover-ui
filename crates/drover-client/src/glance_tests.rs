@@ -324,6 +324,15 @@ fn pictures_stay_small_and_leave_with_their_lane() {
 }
 
 #[test]
+fn a_push_before_the_first_board_reaches_widgets() {
+    let scratch = Scratch::new("first-push");
+    let pushed = counters(1, 5, 6);
+    assert_eq!(FleetSnapshot::record_push(&scratch.file(), pushed, NOW), Ok(true));
+    let shared = FleetSnapshot::load(&scratch.file()).map(|shared| shared.counters);
+    assert_eq!(shared, Some(pushed));
+}
+
+#[test]
 fn pushed_counters_reach_widgets_and_outlive_a_board_that_lacks_them() {
     let scratch = Scratch::new("pushed");
     publish(&scratch, &busy_board(NOW));

@@ -1,0 +1,6 @@
+about = "every issue that a commit of the change names has a linked bug test that runs (bug_<n>_<law>) or a seed (bug-<n>.toml), or a commit says with a reason that the issue is no bug, and no bug loses its last test or seed"
+fix = "Add a test named bug_<n>_<law> that fails without the fix, or a bug-<n>.toml seed. If issue <n> has no bug or repro label, add the trailer `Not-a-bug: #<n> <what the work is>` to a commit. A test that is commented out, quoted, ignored or skipped does not count, nor does a test in a file that no mod, Cargo target, Swift test target or gate command runs, nor a seed without a whole number in `seed`. Nor does a test that the check cannot be sure of: a Node hook or helper it cannot read, a Python class that is not a top-level unittest.TestCase, an #if it does not know, or a gate command that filters tests. When you rename or remove the last test of a bug, put another test or seed in its place"
+budget_secs = 60
+cache = false
+setup = ["node", "rust"]
+run = "node --test scripts/check-bug-links.test.mjs scripts/bug-links/declared.test.mjs scripts/bug-links/rust.test.mjs scripts/bug-links/tree.test.mjs && node scripts/check-bug-links.mjs {--base}"

@@ -18,6 +18,8 @@ pub mod stream;
 pub mod toast;
 
 mod runtime;
+#[cfg(test)]
+mod sample_tests;
 
 pub use client::DroverFfiClient;
 pub use error::FfiError;

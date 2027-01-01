@@ -101,6 +101,9 @@ pub fn event_group_kinds(group: &str) -> Option<Vec<String>> {
 mod sim;
 
 #[cfg(test)]
+mod label_tests;
+
+#[cfg(test)]
 mod parity {
     #[test]
     fn exact_groups_name_every_kind_they_match() {

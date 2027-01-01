@@ -1642,7 +1642,7 @@ impl UiState {
             self.dismiss();
             return;
         }
-        while self.sheet.is_some() && !self.has_edits() {
+        while self.sheet.as_ref().is_some_and(|sheet| !self.is_sheet_edited(sheet)) {
             self.close_sheet();
         }
         if self.sheet.is_some() {

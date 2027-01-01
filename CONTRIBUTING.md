@@ -46,6 +46,23 @@ Use Node 22 or newer. For interaction and screenshot checks see [Client parity](
 - Property tests use proptest and are named `prop_*`. Run them with `./.gatekeeper/run check --gate rust/proptest`, and
   commit the `proptest-regressions` file a failure writes.
 
+### Bug tests and mutants
+
+- Every fixed bug keeps a test named after its issue: `bug_<number>_<what_it_checks>` in Rust, Swift (`@Test`) or a Node
+  test name, `test_bug_<number>_<what_it_checks>` in a Python `TestCase`, or a `bug-<number>.toml` seed.
+  `local/bug-links` reads the issues that the commits of a branch name, as `(#<number>)` in the subject or
+  `Fixes #<number>` in the body, and fails for each one without such a test.
+- Only a test that runs counts: not one that is commented out, quoted, ignored, or skipped, even on a condition or by a
+  `setUp` or hook. Its file must be registered: a Rust file through its `mod` lines from a target that Cargo tests on
+  macOS or Linux, a Swift file in a `testTarget`, and a Node or Python file in the `run` command of a gate. A Node test
+  counts at the top level of its file or of a `describe`, with its options written in place. A seed is valid TOML with a
+  top-level `seed`, a whole number from 0 to 2^64 - 1, and may hold more keys. A change may rename or move a bug's last
+  test, but not remove it without another test or seed in its place.
+- When an issue is not a bug, say so in a commit: `Not-a-bug: #<number> <reason>`. The reason stays in the history.
+- All Rust that tests can run without a browser or a window is listed under `[rust.mutants]` in `.gatekeeper/config.toml`
+  and has no surviving mutant. The whole list runs on GitHub every Sunday, split over jobs by `scripts/mutants-shard.mjs`.
+  To check one file run `cargo mutants --file <path>`.
+
 ## Rules of the code
 
 - Keep wire models and reducers in `crates/drover-protocol`, view rules in `crates/drover-presentation`, transport in

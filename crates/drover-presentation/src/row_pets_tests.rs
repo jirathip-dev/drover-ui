@@ -318,6 +318,23 @@ fn a_bundle_member_checks_with_its_bundle() {
 }
 
 #[test]
+fn a_held_bundle_member_says_so_because_its_row_does_not() {
+    let mut s: BoardSnapshot = serde_json::from_str(include_str!("../../../design/bundles.json")).unwrap();
+    let items = s.status.iter_mut().flat_map(|status| &mut status.queue_items);
+    items
+        .filter_map(|item| item.batch.as_mut())
+        .for_each(|batch| batch.state = "waiting".into());
+    for q in &mut s.queue {
+        q.waiting = Some("held behind #8".into());
+    }
+    for (issue, agent) in [(5, "Drover, held"), (9, "Drover")] {
+        let q = s.queue.iter().find(|q| q.issue == issue).unwrap();
+        let pet = queue(&s, q, &bundles::row_status(&s, q, false, true)).unwrap();
+        assert_eq!((pet.mark, pet.agent.as_str()), (Some(Mark::Held), agent), "{issue}");
+    }
+}
+
+#[test]
 fn the_pet_says_a_state_only_when_the_row_does_not() {
     let name = |entry: Value| queue_pet(&board(json!([]), json!([entry]))).unwrap().agent;
     assert_eq!(name(entry("review")), "Drover, waiting");

@@ -25,7 +25,7 @@ impl<'a> Bits<'a> {
     }
 
     fn take(&mut self, count: u32) -> Option<usize> {
-        (0..count).try_fold(0, |value, at| Some(value | (self.bit()? << at)))
+        (0..count).try_fold(0, |value, at| Some(value + (self.bit()? << at)))
     }
 
     fn stored(&mut self) -> Option<&'a [u8]> {
@@ -108,16 +108,16 @@ fn dynamic(bits: &mut Bits<'_>) -> Option<(Codes, Codes)> {
         lengths.extend(std::iter::repeat_n(value, times));
     }
     let (literals, distances) = lengths.split_at_checked(literal_count)?;
-    let complete = lengths.len() == total && literals.get(END_OF_BLOCK).is_some_and(|l| *l > 0);
-    complete.then_some((Codes::new(literals)?, Codes::new(distances)?))
+    (lengths.len() == total).then_some((Codes::new(literals)?, Codes::new(distances)?))
 }
 
 fn span(symbol: usize, step: usize, least: usize, bits: &mut Bits<'_>) -> Option<usize> {
-    if symbol < 2 * step {
-        return Some(symbol + least);
-    }
-    let extra = u32::try_from(symbol / step - 1).ok()?;
-    Some(((step + symbol % step) << extra) + least + bits.take(extra)?)
+    let (group, place) = (symbol / step, symbol % step);
+    let Some(extra) = group.checked_sub(1) else {
+        return Some(place + least);
+    };
+    let extra = u32::try_from(extra).ok()?;
+    Some(((step + place) << extra) + least + bits.take(extra)?)
 }
 
 fn length(symbol: usize, bits: &mut Bits<'_>) -> Option<usize> {

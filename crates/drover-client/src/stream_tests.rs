@@ -6,7 +6,7 @@ use axum::body::{Body, Bytes};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::get;
-use futures_util::stream;
+use futures_util::{StreamExt, stream};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::time::timeout;
@@ -16,7 +16,7 @@ use crate::client::ClientConfig;
 use crate::sim::cases;
 
 #[derive(Default)]
-struct Recorder(Mutex<Vec<BoardState>>);
+struct Recorder(Mutex<Vec<BoardState>>, AtomicU64);
 
 impl StreamCallbacks for Recorder {
     fn on_state(&self, state: BoardState) {
@@ -24,7 +24,9 @@ impl StreamCallbacks for Recorder {
     }
     fn on_connection(&self, _: ConnectionState) {}
     fn on_event(&self, _: SseEvent) {}
-    fn on_end(&self, _: Option<ClientError>) {}
+    fn on_end(&self, _: Option<ClientError>) {
+        self.1.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 fn offline_client() -> DroverClient {
@@ -146,6 +148,65 @@ fn setup_gaps_from_a_superseded_fetch_never_replace_newer_ones() {
     assert_eq!(setup_repo().as_deref(), Some("fresh"));
 }
 
+#[test]
+fn an_optimistic_write_discards_the_refresh_in_flight() {
+    let path = std::env::temp_dir().join("drover-client-stream-test-unused.json");
+    let store = BoardStore::open(offline_client(), Some(SnapshotCache::new(path)));
+    assert!(store.cache().is_some());
+    let run = store.begin_refresh();
+    assert!(store.is_current(&run));
+    store.supersede_refreshes();
+    assert!(!store.is_current(&run));
+}
+
+#[tokio::test]
+async fn a_watch_stops_changing_the_board_once_the_token_rotates() {
+    let store = BoardStore::open(offline_client(), None);
+    let sink = Recorder::default();
+    let watch = Watch {
+        store: &store,
+        epoch: store.client.auth_epoch(),
+        options: WatchOptions::default,
+        callbacks: &sink,
+    };
+    assert!(watch.is_live() && store.is_authorized(watch.epoch));
+    assert!(watch.connection_changed(ConnectionState::Live).await);
+    assert_eq!(store.client().bearer_token(), None);
+    store.client.set_bearer_token(Some("rotated".into()));
+    assert_eq!(store.client().bearer_token().as_deref(), Some("rotated"));
+    assert!(!watch.is_live() && !store.is_authorized(watch.epoch));
+    assert!(!watch.connection_changed(ConnectionState::Offline).await);
+    assert_eq!(store.lock().connection, ConnectionState::Live);
+    assert_eq!(lock_unpoisoned(&sink.0).len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_stream_says_why_and_ends_only_when_refused() {
+    let network = |offline: bool| ClientError::Network {
+        message: "unreachable".into(),
+        offline,
+    };
+    for (outcome, connection, goes_on) in [
+        (Ok(()), ConnectionState::Reconnecting, true),
+        (Err(http(503)), ConnectionState::Reconnecting, true),
+        (Err(network(false)), ConnectionState::Reconnecting, true),
+        (Err(network(true)), ConnectionState::Offline, true),
+        (Err(http(401)), ConnectionState::Disconnected, false),
+    ] {
+        let store = BoardStore::open(offline_client(), None);
+        let sink = Recorder::default();
+        let watch = Watch {
+            store: &store,
+            epoch: store.client.auth_epoch(),
+            options: WatchOptions::default,
+            callbacks: &sink,
+        };
+        assert_eq!(watch.settle(outcome.clone()).await, goes_on, "{outcome:?}");
+        assert_eq!(store.lock().connection, connection, "{outcome:?}");
+        assert_eq!(sink.1.load(Ordering::SeqCst), u64::from(!goes_on), "{outcome:?}");
+    }
+}
+
 #[tokio::test]
 async fn deliveries_run_in_ticket_order() {
     let queue: &'static DeliveryQueue = Box::leak(Box::default());
@@ -235,4 +296,27 @@ async fn stream_refusals_read_the_whole_error_body_up_to_the_cap() {
     assert_eq!(read(6).await, b"012345");
     assert_eq!(read(4).await, b"0123");
     assert_eq!(read(64).await, b"0123456789");
+}
+
+#[tokio::test]
+async fn a_full_error_body_does_not_wait_for_more() {
+    let endless = || async {
+        let first = stream::iter([Ok::<Bytes, Infallible>(Bytes::from("0123"))]);
+        Response::new(Body::from_stream(first.chain(stream::pending())))
+    };
+    let client = serve(Router::new().route("/api/v1/health", get(endless))).await;
+    let sent = client.request(reqwest::Method::GET, "/health").send().await;
+    let resp = sent.unwrap_or_else(|err| panic!("{err}"));
+    let read = read_refusal_body(resp, 4, Duration::from_secs(600));
+    assert_eq!(timeout(Duration::from_secs(2), read).await.as_deref(), Ok(&b"0123"[..]));
+}
+
+#[tokio::test]
+async fn a_redirect_is_never_followed() {
+    let moved = || async { (StatusCode::TEMPORARY_REDIRECT, [("location", "/api/v1/elsewhere")]) };
+    let app = Router::new()
+        .route("/api/v1/health", get(moved))
+        .route("/api/v1/elsewhere", get(|| async { "followed" }));
+    let sent = serve(app).await.request(reqwest::Method::GET, "/health").send().await;
+    assert_eq!(sent.map(|resp| resp.status().as_u16()).ok(), Some(307));
 }

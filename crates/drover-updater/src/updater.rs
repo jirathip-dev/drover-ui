@@ -39,7 +39,7 @@ const STARTUP_ACK_WAIT: AckWait = AckWait {
     poll: Duration::from_millis(100),
 };
 
-fn build_env(raw: Option<&'static str>) -> Option<&'static str> {
+pub(crate) fn build_env(raw: Option<&'static str>) -> Option<&'static str> {
     raw.map(str::trim).filter(|value| !value.is_empty())
 }
 
@@ -524,7 +524,7 @@ struct GitHubCompareResponse {
     behind_by: u64,
 }
 
-fn is_safe_git_ref_bytes(bytes: &[u8]) -> bool {
+pub(crate) fn is_safe_git_ref_bytes(bytes: &[u8]) -> bool {
     bytes.len() <= 128
         && bytes.first().is_some_and(|&b| b != b'-')
         && !bytes.windows(2).any(|w| w == b"..")
@@ -803,7 +803,7 @@ fn extract_verified_app(archive_path: &Path, stage_dir: &Path) -> Result<PathBuf
     Ok(staged_app)
 }
 
-fn relaunch_app_bundle(live_app: &Path, tx_id: &str, ack_token: &str) -> Result<(), String> {
+pub(crate) fn relaunch_app_bundle(live_app: &Path, tx_id: &str, ack_token: &str) -> Result<(), String> {
     if !cfg!(target_os = "macos") {
         return Err("relaunching .app bundles is only supported on macOS".to_owned());
     }

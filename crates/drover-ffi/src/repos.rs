@@ -112,6 +112,7 @@ mod tests {
                     s.lanes.iter().cloned().map(Into::into).collect(),
                 );
                 assert_eq!(native.notice(), shared.notice(), "{filter:?}");
+                assert_eq!(native.shows_all(), shared.shows_all(), "{filter:?}");
                 assert_eq!(native.shows(None), shared.shows(""), "{filter:?}");
                 for repo in ["atlas", "beta", "idle", "ledger", "unlisted"] {
                     assert_eq!(native.shows(Some(repo.into())), shared.shows(repo), "{filter:?} {repo}");

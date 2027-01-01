@@ -5,14 +5,14 @@ apple/Tests/DroverUITests/FormattingAndAlertsTests.swift 794
 apple/Tests/DroverUITests/PushTests.swift 691
 crates/drover-client/src/client.rs 830
 crates/drover-client/tests/main.rs 1465
-crates/drover-desktop/src/model/backend.rs 1033
+crates/drover-desktop/src/model/backend.rs 1027
 crates/drover-desktop/src/model/controller.rs 1987
 crates/drover-desktop/src/model/tests.rs 6317
 crates/drover-desktop/src/ui/menubar.rs 825
 crates/drover-desktop/src/ui/mod.rs 617
 crates/drover-desktop/src/ui/style.rs 603
 crates/drover-ffi/tests/roundtrip.rs 1500
-crates/drover-presentation/src/board.rs 774
+crates/drover-presentation/src/board.rs 772
 crates/drover-presentation/src/fleet.rs 826
 crates/drover-protocol/src/state.rs 607
 crates/drover-protocol/src/state_tests.rs 1068

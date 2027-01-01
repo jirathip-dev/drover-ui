@@ -299,7 +299,7 @@ fn whitespace_around_a_bundle_name_is_part_of_the_name() {
 
 proptest! {
     #[test]
-    fn prop_an_update_is_offered_only_for_a_strictly_newer_version(
+    fn bug_203_prop_an_update_is_offered_only_for_a_strictly_newer_version(
         [a, b, c] in versions(),
         meta in "(\\+[a-z0-9]{1,4})?",
     ) {

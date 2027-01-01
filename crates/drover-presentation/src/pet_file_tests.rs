@@ -42,6 +42,13 @@ fn every_picture_form_that_drover_takes_is_known() {
     ] {
         assert_eq!(size(&picture), Some((1536, 1872)), "{picture:?}");
     }
+    for unsigned in [
+        webp(b"VP8 ", &[0, 0, 0, 0x9d, 1, 0x2b, 0, 6, 0x50, 7]),
+        webp(b"VP8L", &[&[0x2e][..], &lossless].concat()),
+        webp(b"VP8Z", &[0; 10]),
+    ] {
+        assert_eq!(size(&unsigned), None, "{unsigned:?}");
+    }
 }
 
 #[test]

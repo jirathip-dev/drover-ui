@@ -52,7 +52,7 @@ pub(super) fn path_with_stubs(tools: &str) -> String {
     format!("{}:{}", stubs.display(), std::env::var("PATH").unwrap_or_default())
 }
 
-fn write_fake_app(app_dir: &Path, marker: &str) {
+pub(super) fn write_fake_app(app_dir: &Path, marker: &str) {
     let macos = app_dir.join("Contents").join("MacOS");
     fs::create_dir_all(&macos).expect("create Contents/MacOS");
     fs::write(

@@ -1,6 +1,9 @@
 pub mod keys;
 pub mod theme;
 
+#[cfg(test)]
+mod asset_tests;
+
 use serde::{Deserialize, Serialize};
 
 /// Active top-level navigation tab matching the Web UI tab bar.

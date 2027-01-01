@@ -188,10 +188,10 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
 
     for (&ki, &wi) in K.iter().zip(schedule.iter()) {
         let s1 = ve.rotate_right(6) ^ ve.rotate_right(11) ^ ve.rotate_right(25);
-        let ch = (ve & vf) ^ ((!ve) & vg);
+        let ch = vg ^ (ve & (vf ^ vg));
         let t1 = vh.wrapping_add(s1).wrapping_add(ch).wrapping_add(ki).wrapping_add(wi);
         let s0 = va.rotate_right(2) ^ va.rotate_right(13) ^ va.rotate_right(22);
-        let maj = (va & vb) ^ (va & vc) ^ (vb & vc);
+        let maj = vb ^ ((va ^ vb) & (vb ^ vc));
         let t2 = s0.wrapping_add(maj);
 
         [va, vb, vc, vd, ve, vf, vg, vh] = [t1.wrapping_add(t2), va, vb, vc, vd.wrapping_add(t1), ve, vf, vg];
@@ -201,3 +201,6 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
         *s = s.wrapping_add(dv);
     }
 }
+
+#[cfg(test)]
+mod sha256_tests;

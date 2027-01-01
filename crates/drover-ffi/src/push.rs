@@ -388,6 +388,23 @@ mod tests {
         assert_eq!(keep_fleet_picture(&file, &pet.picture, pet.row, b"png"), Ok(()));
         assert_eq!(fleet_picture(&file, &pet.picture, pet.row), Some(b"png".to_vec()));
         assert!(keep_fleet_picture(&file, &pet.picture, pet.row, &[]).is_err());
+        let other = FfiPicture {
+            id: "other".into(),
+            sheet: None,
+        };
+        assert_eq!(fleet_picture(&file, &other, pet.row), None);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_first_push_is_shown_once_it_has_a_time() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("drover-ffi-first-push-{}", std::process::id()));
+        let file = dir.join("fleet.json").display().to_string();
+        for (at, updated_at) in [(0, None), (1, Some(1))] {
+            record_fleet_push(&file, FfiFleetCounters::default(), at)?;
+            assert_eq!(fleet_glance(&file, 60).map(|shown| shown.updated_at), updated_at);
+        }
         std::fs::remove_dir_all(dir)?;
         Ok(())
     }

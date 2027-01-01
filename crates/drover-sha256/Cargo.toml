@@ -8,7 +8,6 @@ publish.workspace = true
 autotests = false
 
 [lib]
-test = false
 doctest = false
 
 [lints]

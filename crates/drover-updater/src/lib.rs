@@ -5,9 +5,21 @@ mod updater_swap;
 #[cfg(test)]
 mod bug_tests;
 #[cfg(test)]
+mod fake_site;
+#[cfg(test)]
+mod install_tests;
+#[cfg(test)]
+mod release_check_tests;
+#[cfg(test)]
+mod release_rule_tests;
+#[cfg(test)]
+mod signature_tests;
+#[cfg(test)]
 #[allow(dead_code, reason = "shared harness: each test target uses a subset")]
 #[path = "../../drover-protocol/src/sim.rs"]
 mod sim;
+#[cfg(test)]
+mod state_tests;
 #[cfg(test)]
 mod updater_props;
 #[cfg(test)]

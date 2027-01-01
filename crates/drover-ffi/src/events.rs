@@ -215,6 +215,8 @@ mod tests {
     fn the_page_limit_is_not_the_end_of_history() {
         let limit = EventsEnd::PageLimit { reached: 1_000 };
         assert!(events_can_load(limit) && !events_load_by_themselves(limit, 0, true));
+        assert!(!events_can_load(EventsEnd::History));
+        assert_eq!(events_screenful(), to_u64(events::SCREENFUL));
         assert!(events_load_by_themselves(
             EventsEnd::More,
             events_screenful() - 1,

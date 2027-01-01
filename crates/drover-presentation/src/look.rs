@@ -77,11 +77,12 @@ impl TabBar {
     pub fn scrolled(self, offset: f64, furthest: f64) -> Self {
         let offset = offset.min(furthest).max(0.0);
         let under_title = offset > TITLE_FADE_FROM;
-        if (offset - self.last).abs() < JITTER {
+        let moved = offset - self.last;
+        if moved.abs() < JITTER {
             return Self { under_title, ..self };
         }
         Self {
-            small: offset > self.last && offset > SHRINK_FROM,
+            small: moved >= JITTER && offset > SHRINK_FROM,
             under_title,
             last: offset,
         }
@@ -138,6 +139,9 @@ mod tests {
             (&[30.0, 60.0], true, true),
             (&[30.0, 60.0, 57.0], true, true),
             (&[30.0, 60.0, 50.0], false, true),
+            (&[30.0, 60.0, 54.0], false, true),
+            (&[30.0, 40.0], false, true),
+            (&[5.0], false, true),
             (&[300.0, 280.0, 290.0], true, true),
             (&[300.0, 0.0], false, false),
         ] {

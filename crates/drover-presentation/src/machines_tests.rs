@@ -116,6 +116,7 @@ fn slot_counts_cover_any_number_of_machines() -> Checked {
             {"runs_on": {"place": "cloud", "name": "Boat"}, "active": 3, "max": 3},
             {"runs_on": {"place": "edge", "name": "Rack 9"}, "active": 0, "max": 1},
             {"runs_on": {"place": "cloud", "name": "Off"}, "active": 0, "max": 0},
+            {"runs_on": {"place": "host", "name": "Old"}, "active": 1, "max": 0},
             {"active": 1, "max": 1}
         ]
     }))?;
@@ -128,6 +129,7 @@ fn slot_counts_cover_any_number_of_machines() -> Checked {
             ("checks Mini 2/3", Tone::Muted),
             ("checks Boat 3/3", Tone::Accent),
             ("checks Rack 9 0/1", Tone::Muted),
+            ("checks Old 1/0", Tone::Muted),
         ]
     );
     let older: StatusSnapshot = serde_json::from_value(json!({"heavy_in_flight": 1, "heavy_cap": 2}))?;

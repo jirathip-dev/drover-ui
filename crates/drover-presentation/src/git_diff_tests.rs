@@ -373,3 +373,11 @@ fn a_patch_ends_where_its_format_ends() {
         assert_patch_end(own, after);
     }
 }
+
+#[test]
+fn a_path_without_prefixes_is_one_path_when_both_halves_match() {
+    for (paths, lines) in [("x x", 2), ("s p.sh s p.sh", 2), ("x.sh y.sh", 0), ("x.sh x.shy", 0)] {
+        let header = format!("diff --git {paths}");
+        assert_eq!(patch_len(&[&header, "index 1..2 100644"]), lines, "{paths}");
+    }
+}

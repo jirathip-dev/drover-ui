@@ -149,7 +149,7 @@ impl UpdateLock {
             .metadata()
             .map_err(|e| format!("inspecting update lock {shown}: {e}"))?;
         let on_disk = verify_file(&lock_file, uid)?;
-        if opened.dev() != on_disk.dev() || opened.ino() != on_disk.ino() {
+        if !is_same_file(&opened, &on_disk) {
             return Err(format!("{shown} changed concurrently while opening"));
         }
         match file.try_lock() {
@@ -300,7 +300,7 @@ impl PendingAppSwap {
         self.clear_markers();
     }
 
-    fn recover(mut self) -> Result<bool, String> {
+    fn recover(mut self, rename_fn: Rename<'_>) -> Result<bool, String> {
         let Some((live_exists, backup_exists)) = self.probe_bundles() else {
             return Ok(false);
         };
@@ -330,9 +330,9 @@ impl PendingAppSwap {
             .paths
             .canonical_parent
             .join(format!(".drover-failed-{}", self.record.tx_id));
-        let restored = self.restore_backup(Some(&failed_app), &|from, to| fs::rename(from, to));
+        let restored = self.restore_backup(Some(&failed_app), rename_fn);
         if restored.is_err() && live_exists && !exists(live_app) {
-            drop(fs::rename(&failed_app, live_app));
+            drop(rename_fn(&failed_app, live_app));
         }
         restored.map(|()| true)
     }
@@ -471,7 +471,7 @@ pub(crate) fn recover_interrupted_swaps_locked(paths: &InstallPaths, lock: &Upda
                 uid: lock.uid,
                 had_live: true,
             };
-            recovered += usize::from(swap.recover()?);
+            recovered += usize::from(swap.recover(&|from, to| fs::rename(from, to))?);
         }
     }
     Ok(recovered)
@@ -488,6 +488,10 @@ fn read_tx_record(paths: &InstallPaths, tx_id: &str, uid: u32) -> Option<SwapTra
             && record.ack_token_sha256.len() == SHA256_HEX_LEN
             && record.ack_token_sha256.bytes().all(|b| b.is_ascii_hexdigit())
     })
+}
+
+fn is_same_file(a: &Metadata, b: &Metadata) -> bool {
+    a.dev() == b.dev() && a.ino() == b.ino()
 }
 
 fn exists(path: &Path) -> bool {

@@ -59,5 +59,24 @@ assert(
 );
 assert(jobs.full.includes('\n        run: python3 -B ci/github_gate.py\n'), 'nightly.yml full does not run every regular gate');
 assert(jobs.nightly.includes('\n        run: ./.gatekeeper/run check --ci --nightly\n'), 'nightly.yml nightly does not run the nightly gates');
+const matrix = "    strategy:\n      fail-fast: false\n      matrix:\n        shard: ${{ fromJSON(needs.commit.outputs.shards) }}\n";
+assert(jobs.nightly.includes(`\n${matrix}`), 'nightly.yml nightly does not run once for each shard, or one red shard stops the others');
+assert(jobs.commit.includes('\n      shards: ${{ steps.tested.outputs.shards }}\n'), 'nightly.yml commit does not hand out the shards');
+const sharded = jobs.commit.match(/\n {10}read -r today weekday <<< "\$\(date -u '\+%F %u'\)"\n {10}echo "today=\$today" >> "\$GITHUB_OUTPUT"\n {10}if \[ "\$weekday" = 7 \]; then shards='(\[[\d, ]+\])'; else shards='\[1\]'; fi\n {10}echo "shards=\$shards" >> "\$GITHUB_OUTPUT"\n/);
+assert(sharded, 'nightly.yml commit does not split the Sunday mutants into shards and keep one job on other days');
+const shards = JSON.parse(sharded[1]);
+assert.deepEqual(shards, shards.map((_, at) => at + 1), 'nightly.yml Sunday shards are not numbered 1, 2, 3, so some mutants never run');
+assert.equal(workflow.match(/\bdate -u\b/g).length, 1, 'nightly.yml reads the clock more than once, so its jobs can disagree on the day');
+assert(jobs.commit.includes('\n      today: ${{ steps.tested.outputs.today }}\n'), 'nightly.yml commit does not hand out the day it read');
+assert(jobs.nightly.includes('\n    env:\n      GATEKEEPER_TODAY: ${{ needs.commit.outputs.today }}\n'), 'nightly.yml nightly does not give every shard the day of the commit job');
+assert.equal(workflow.match(/GATEKEEPER_TODAY/g).length - head.match(/GATEKEEPER_TODAY/g).length, 1, 'nightly.yml sets GATEKEEPER_TODAY again, so a shard can skip its mutants');
+const steps = [
+  'run: node scripts/mutants-shard.mjs ${{ matrix.shard }} ${{ strategy.job-total }}\n',
+  'if: matrix.shard == 1\n',
+  'run: ./.gatekeeper/run check --ci --nightly\n',
+  'if: matrix.shard > 1\n',
+  'run: ./.gatekeeper/run check --ci --nightly --gate rust/mutants\n',
+].map((step) => jobs.nightly.indexOf(`\n        ${step}`));
+assert(steps.every((at, i) => at > (steps[i - 1] ?? 0)), 'nightly.yml nightly does not pick its shard first, then run every nightly gate on shard 1 and rust/mutants on the others');
 assert(jobs.nightly.includes('GITHUB_STEP_SUMMARY'), 'nightly.yml does not print the tested branch and commit in the job summary');
-console.log(`nightly: ${timeout} s job, ${cap} s mutants cap, cron ${crons.join(', ')} UTC on staging, pinned tools`);
+console.log(`nightly: ${timeout} s job, ${cap} s mutants cap on each of ${shards.length} Sunday shards, cron ${crons.join(', ')} UTC on staging, pinned tools`);

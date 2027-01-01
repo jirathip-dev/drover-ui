@@ -63,7 +63,6 @@ fn row(s: &BoardSnapshot, q: &QueueEntry) -> TestRow {
         machine,
         signal: Signal {
             label: format!("{}, running", stage.label),
-            word: None,
             ..stage
         },
         phase: work::phase(STAGE),

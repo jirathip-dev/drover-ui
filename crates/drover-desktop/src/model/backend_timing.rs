@@ -3,6 +3,11 @@ use std::time::Duration;
 
 use super::{DesktopBackend, SEARCH_PAUSE_MS};
 
+mod backend_bench;
+mod backend_command_tests;
+mod backend_history_tests;
+mod backend_session_tests;
+
 impl DesktopBackend {
     pub(crate) fn set_job_run_hold_timeout(&self, timeout: Duration) {
         let ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);

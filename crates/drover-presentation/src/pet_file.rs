@@ -80,7 +80,7 @@ fn unpack(zip: &[u8], entry: &Entry<'_>, max: usize) -> Option<Vec<u8>> {
 }
 
 fn number<'a>(bytes: impl Iterator<Item = &'a u8>) -> u32 {
-    bytes.fold(0, |sum, byte| (sum << 8) | u32::from(*byte))
+    bytes.fold(0, |sum, byte| sum * 256 + u32::from(*byte))
 }
 
 fn size(picture: &[u8]) -> Option<(u32, u32)> {

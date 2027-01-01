@@ -114,11 +114,10 @@ pub fn humanize(name: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     let mut chars = text.chars();
-    match chars.next() {
-        Some(first) if !text.starts_with("APNs") => first.to_uppercase().chain(chars).collect(),
-        Some(_) => text,
-        None => "Unknown".to_owned(),
-    }
+    chars.next().map_or_else(
+        || "Unknown".to_owned(),
+        |first| first.to_uppercase().chain(chars).collect(),
+    )
 }
 
 fn went_wrong(kind: &str) -> bool {

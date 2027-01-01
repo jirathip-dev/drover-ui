@@ -13,13 +13,29 @@ pub(crate) use drover_updater as updater;
 #[cfg(test)]
 mod bug_tests;
 #[cfg(test)]
+mod config_tests;
+#[cfg(test)]
 mod events_tests;
 #[cfg(test)]
+mod input_tests;
+#[cfg(test)]
+mod issue_tests;
+#[cfg(test)]
+mod job_tests;
+#[cfg(test)]
+mod log_tests;
+#[cfg(test)]
 mod menubar_tests;
+#[cfg(test)]
+mod pet_sheet_tests;
 #[cfg(test)]
 mod pets_tests;
 #[cfg(test)]
 mod repo_filter_tests;
+#[cfg(test)]
+mod sheet_tests;
+#[cfg(test)]
+mod test_kit;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -182,6 +182,10 @@ fn rows_leave_the_shared_status_to_the_heading() -> Checked {
     let member = s.queue.iter_mut().find(|q| q.issue == 5).ok_or("no #5")?;
     member.stage = IssueStage::Fix;
     assert_eq!(row_status(&s, entry(&s, 5)?, false, true).label, "Fixing");
+    let member = s.queue.iter_mut().find(|q| q.issue == 5).ok_or("no #5")?;
+    member.stage = IssueStage::ReadyToMerge;
+    let landing = row_status(&s, entry(&s, 5)?, false, true);
+    assert_eq!((landing.label.as_str(), landing.word), ("Ready to merge", None));
     Ok(())
 }
 
@@ -224,6 +228,10 @@ fn headings_follow_the_state_and_leave_out_what_is_missing() -> Checked {
     item(&mut s, 5)?.check = None;
     let bundle = bundles(&s).pop().ok_or("no bundle")?;
     assert_eq!(bundle.heading(3, s.fetched_at).label, "Bundle of 3 · checking");
+    restate(&mut s, |b| b.since = Some(0));
+    let undated = bundles(&s).pop().ok_or("no bundle")?;
+    assert_eq!(undated.heading(3, s.fetched_at).label, "Bundle of 3 · checking");
+    assert_eq!(undated.heading(3, 60).spoken, "Bundle of 3 pull requests, checking");
     s.status
         .iter_mut()
         .flat_map(|st| &mut st.repos)
@@ -294,6 +302,10 @@ fn issue_detail_names_the_other_pull_requests() -> Checked {
         Some(&["atlas#40".to_owned(), "PR #60 · atlas#41".to_owned()][..])
     );
     assert_eq!(companions(&s, entry(&s, 9)?), Vec::<String>::new());
+    let member = s.queue.iter_mut().find(|q| q.issue == 5).ok_or("no #5")?;
+    member.pr_number = None;
+    let mut named = companions(&s, entry(&s, 10)?).into_iter();
+    assert_eq!(named.next().as_deref(), Some("#5 · Follow the selected lane"));
     Ok(())
 }
 

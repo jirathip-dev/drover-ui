@@ -1,5 +1,5 @@
-about = "GitHub's push, pull request and nightly events choose the right range and a full check that left out a code gate is red, and local/ui-checks covers every workspace crate"
-fix = "Keep ci/github_gate.py and its tests in step, and run it from ci.yml and nightly.yml, and keep every crate in the paths of ui-checks.toml"
+about = "GitHub's push, pull request and nightly events choose the right range and a full check that left out a code gate is red, and local/ui-checks covers every workspace crate, and local/linux-tests checks every crate that triggers it"
+fix = "Keep ci/github_gate.py and its tests in step, and run it from ci.yml and nightly.yml, and keep every crate in the paths of ui-checks.toml, and give every crate in the paths of linux-tests.toml a -p in its run"
 budget_secs = 20
-paths = ["ci/github_gate.py", "ci/tests/**", "Cargo.toml", ".gatekeeper/gates/ui-checks.toml", ".github/workflows/ci.yml", ".github/workflows/nightly.yml"]
+paths = ["ci/github_gate.py", "ci/tests/**", "Cargo.toml", ".gatekeeper/gates/ui-checks.toml", ".gatekeeper/gates/linux-tests.toml", ".github/workflows/ci.yml", ".github/workflows/nightly.yml"]
 run = "python3 -B -m unittest discover -s ci/tests -p 'test_*.py'"

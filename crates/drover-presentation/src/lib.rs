@@ -510,8 +510,42 @@ pub fn ops_summary(label: &str, res: &Value) -> String {
 mod kani_proofs;
 
 #[cfg(test)]
+mod ask_tests;
+#[cfg(test)]
+mod board_tests;
+#[cfg(test)]
 mod bug_tests;
+#[cfg(test)]
+mod event_kind_tests;
+#[cfg(test)]
+mod fleet_tests;
+#[cfg(test)]
+mod forge_tests;
+#[cfg(test)]
+mod gate_report_tests;
+#[cfg(test)]
+mod highlight_tests;
+#[cfg(test)]
+mod inflate_form_tests;
+#[cfg(test)]
+mod label_tests;
+#[cfg(test)]
+mod markdown_tests;
+#[cfg(test)]
+mod ops_tests;
+#[cfg(test)]
+mod pet_zip_tests;
+#[cfg(test)]
+mod rails_tests;
+#[cfg(test)]
+mod record_tests;
 #[cfg(test)]
 #[allow(dead_code, reason = "shared harness: each test target uses a subset")]
 #[path = "../../drover-protocol/src/sim.rs"]
 mod sim;
+#[cfg(test)]
+mod test_board;
+#[cfg(test)]
+mod verdict_tests;
+#[cfg(test)]
+mod work_tests;

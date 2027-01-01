@@ -253,6 +253,23 @@ mod tests {
     }
 
     #[test]
+    fn a_different_folder_is_a_replacement_only_when_both_are_known() {
+        let at = |cwd: &str| LaneInfo {
+            cwd: cwd.into(),
+            ..lane("running", 100)
+        };
+        for (bound, seen, replaced) in [
+            ("/w/a", "/w/b", true),
+            ("/w/a", "/w/a", false),
+            ("", "/w/a", false),
+            ("/w/a", "", false),
+        ] {
+            let run = RunBinding::bind(&[at(bound)], "drv-1");
+            assert_eq!(run.replaced_in(&[at(seen)]), replaced, "{bound} {seen}");
+        }
+    }
+
+    #[test]
     fn a_stale_snapshot_binding_rejects_a_replacement_during_refresh() {
         let seen = lane("running", 100);
         let mut run = RunBinding::of(&seen);

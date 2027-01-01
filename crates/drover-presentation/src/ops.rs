@@ -182,7 +182,7 @@ pub fn metric_trend(metric: &JobMetric) -> MetricTrend {
     let moved = number(&metric.value)
         .zip(number(&metric.prev_value))
         .filter(|(value, prev)| (value - prev).abs() > f64::EPSILON);
-    let rose = moved.map_or(!higher_better, |(value, prev)| value > prev);
+    let rose = moved.map_or(!higher_better, |(value, prev)| (value - prev).is_sign_positive());
     let slipped = metric.slipped || (moved.is_some() && rose != higher_better);
     let (tone, arrow) = match (slipped, moved) {
         (false, None) => (Tone::Muted, ""),
