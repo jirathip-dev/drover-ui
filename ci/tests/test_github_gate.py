@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import tomllib
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -357,17 +358,30 @@ class Workflows(unittest.TestCase):
             text = (WORKFLOWS / name).read_text(encoding="utf-8")
             self.assertEqual(text.count("run: python3 -B ci/github_gate.py\n"), 1, name)
 
-    def test_linux_tests_checks_every_crate_that_triggers_it(self):
-        gate = load(".gatekeeper/gates/linux-tests.toml")
-        crates = {path.split("/")[1] for path in gate["paths"] if path.startswith("crates/")}
-        commands = [command.split() for command in gate["run"].split(" && ")]
-        checked = [
-            {crate for flag, crate in zip(words, words[1:]) if flag == "-p"}
-            for words in commands
-            if "--tests" in words
-        ]
-        self.assertEqual(crates, set().union(*checked))
-        self.assertIn({"drover-desktop-assets"}, checked)
+    def run_linux_tests(self, broken=""):
+        with tempfile.TemporaryDirectory() as tmp:
+            ran = Path(tmp) / "ran"
+            cargo = Path(tmp) / "cargo"
+            cargo.write_text('#!/bin/sh\necho "$*" >> "$RAN"\n[ "$*" != "$BROKEN" ]\n', encoding="utf-8")
+            cargo.chmod(0o755)
+            env = {"PATH": f"{tmp}:{os.environ['PATH']}", "RAN": str(ran), "BROKEN": broken}
+            run = load(".gatekeeper/gates/linux-tests.toml")["run"]
+            code = subprocess.run(["sh", "-c", run], env=env, check=False).returncode
+            return code, ran.read_text(encoding="utf-8").splitlines()
+
+    def test_bug_179_linux_tests_compiles_every_crate_alone_with_and_without_its_dev_dependencies(self):
+        paths = load(".gatekeeper/gates/linux-tests.toml")["paths"]
+        crates = {path.split("/")[1] for path in paths if path.startswith("crates/")}
+        code, ran = self.run_linux_tests()
+        check = "check --locked --target x86_64-unknown-linux-gnu"
+        roots = {"--lib": "src/lib.rs", "--bins": "src/main.rs", "--tests": "Cargo.toml"}
+        built = [(crate, kind) for crate in crates for kind, root in roots.items() if (ROOT / "crates" / crate / root).exists()]
+        self.assertTrue({("drover-release", "--lib"), ("drover-release", "--bins")} <= set(built))
+        alone = [f"{check} {kind} -p {crate}" for crate, kind in built]
+        self.assertEqual((code, sorted(ran)), (0, sorted(alone)))
+        with ThreadPoolExecutor() as pool:
+            for broken, (code, _) in zip(alone, pool.map(self.run_linux_tests, alone)):
+                self.assertNotEqual(code, 0, broken)
 
     def test_a_change_to_any_crate_runs_the_ui_checks(self):
         paths = load(".gatekeeper/gates/ui-checks.toml")["paths"]

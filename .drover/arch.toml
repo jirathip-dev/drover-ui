@@ -29,6 +29,12 @@ mods = ["drover_updater"]
 may_use = ["sha256"]
 
 [[layer]]
+name = "release"
+paths = ["crates/drover-release/src/**"]
+mods = ["drover_release"]
+may_use = []
+
+[[layer]]
 name = "desktop-assets"
 paths = ["crates/drover-desktop-assets/src/**"]
 mods = ["drover_desktop_assets"]

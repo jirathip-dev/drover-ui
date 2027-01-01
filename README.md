@@ -71,7 +71,7 @@ build and reloads itself ([docs/releases.md](docs/releases.md)). Or run from a c
 drover serve --bind 127.0.0.1:7780 --ui-dir ./dist   # open http://127.0.0.1:7780/
 curl -s http://127.0.0.1:7780/api/v1/status          # the same API the board reads
 curl -sN http://127.0.0.1:7780/api/v1/stream         # the live event stream behind it
-node scripts/check-ui.mjs && node --test scripts/ui.test.mjs   # the UI checks and tests
+node scripts/check-ui.mjs && node --test scripts/ui.test.mjs scripts/release-scripts.test.mjs   # the UI checks and tests
 ```
 
 Fleet opens first. It shows one pet for each working lane and what needs you.

@@ -523,6 +523,20 @@ reduced state or cache. Sequence checks, state reduction, and cache persistence 
 
 - `BoardListener::on_end` — Emitted once if the stream terminates permanently (`401`, `403`, `404`, `BadUrl`, `Local`, or panic).
 
+## [`crates/drover-release/src/command.rs`](../crates/drover-release/src/command.rs)
+
+**`run`**
+
+`cask` exits with 3, not 0, when the published cask stays, so `scripts/bump-homebrew-cask.sh` can tell a kept cask from
+a written one. Any other exit code stops the release.
+
+`cask` refuses a tag with other characters than letters, digits, `.`, `_` and `-`, a commit that is not 40 hex digits and
+a DMG checksum that is not 64, before it reads or writes anything. The published tag is repaired only at the commit it was
+published from: the one its cask records, else the one in a `build-<sha>` name. A git tag can move, so it never stands in
+for that commit, and a milestone cask that records none is replaced only by a newer milestone. `merge-checksums` reads
+file names as the updater does, without every leading `*` and one `./`. It refuses a new manifest that is empty, has a
+malformed line or names a file twice, and leaves the destination as it was.
+
 ## [`crates/drover-updater/src/updater.rs`](../crates/drover-updater/src/updater.rs)
 
 **`map_check_outcome`**

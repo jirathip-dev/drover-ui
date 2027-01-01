@@ -24,7 +24,7 @@ rustup target add wasm32-unknown-unknown
 cargo install --locked wasm-bindgen-cli@0.2.130
 scripts/build-web.sh
 node scripts/check-ui.mjs
-node --test scripts/ui.test.mjs
+node --test scripts/ui.test.mjs scripts/release-scripts.test.mjs
 cargo nextest run --workspace
 ```
 

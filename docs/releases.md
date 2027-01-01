@@ -92,6 +92,12 @@ serialized `homebrew-tap` job (`scripts/bump-homebrew-cask.sh`) that enforces fo
 brew install --cask jirathip-dev/tap/drover
 ```
 
+The icon check, the checksum merge and the cask order are functions of `crates/drover-release`, and the scripts call its
+command through `scripts/drover-release.sh`. That runs the build named by `DROVER_RELEASE`, or builds the checkout
+without the signing, GitHub and Homebrew credentials of its caller. A
+release job builds it in a step without secrets before its first script, from a checkout that keeps no token. A retry of a
+commit from before the command skips that step, because the scripts of that commit do not call it.
+
 `Drover.app` includes a pure-Rust Zed-style self-updater (zero Sparkle / Objective-C dependencies) that checks
 `build-<sha7>` GitHub Releases, newest `published_at` first and ignoring `v*` milestones (verifying commit ancestry / semver ordering so downgrades are refused), verifies `SHA256SUMS` and Developer
 ID code signatures + bundle identifier (failing closed), swaps `Drover.app` under a cross-process lock with verified

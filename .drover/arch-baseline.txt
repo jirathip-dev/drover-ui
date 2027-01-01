@@ -17,5 +17,4 @@ crates/drover-presentation/src/fleet.rs 826
 crates/drover-protocol/src/state.rs 607
 crates/drover-protocol/src/state_tests.rs 1068
 crates/drover-updater/src/updater.rs 942
-crates/drover-updater/src/updater_security_tests.rs 731
-crates/drover-updater/src/updater_tests.rs 1545
+crates/drover-updater/src/updater_tests.rs 1359

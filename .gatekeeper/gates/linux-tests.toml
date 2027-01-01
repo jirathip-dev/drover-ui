@@ -1,6 +1,12 @@
-about = "The tests of the rust/mutants crates compile for Linux on their own, so a dependency feature that only the macOS graph turns on cannot break the Sunday nightly run"
+about = "Each of the rust/mutants crates compiles for Linux on its own, once without and once with its dev-dependencies, so a dependency feature that only the macOS graph turns on cannot break the Sunday nightly run"
 fix = "Declare the missing feature in that crate's own Cargo.toml: on macOS native-tls turns on extra tokio features that Linux does not have"
 budget_secs = 240
 setup = ["rust"]
-paths = ["crates/drover-client/**", "crates/drover-ffi/**", "crates/drover-protocol/**", "crates/drover-presentation/**", "crates/drover-sha256/**", "crates/drover-updater/**", "crates/drover-desktop/**", "crates/drover-desktop-assets/**", "Cargo.toml", "Cargo.lock"]
-run = "cargo check --locked --target x86_64-unknown-linux-gnu --tests -p drover-client -p drover-ffi -p drover-protocol -p drover-presentation -p drover-sha256 && cargo check --locked --target x86_64-unknown-linux-gnu --tests -p drover-updater && cargo check --locked --target x86_64-unknown-linux-gnu --tests -p drover-desktop-assets && cargo check --locked --target x86_64-unknown-linux-gnu --tests -p drover-desktop"
+paths = ["crates/drover-client/**", "crates/drover-ffi/**", "crates/drover-protocol/**", "crates/drover-presentation/**", "crates/drover-sha256/**", "crates/drover-updater/**", "crates/drover-release/**", "crates/drover-desktop/**", "crates/drover-desktop-assets/**", "Cargo.toml", "Cargo.lock"]
+run = """
+check() { cargo check --locked --target x86_64-unknown-linux-gnu "$@"; }
+for crate in drover-client drover-ffi drover-protocol drover-presentation drover-sha256 drover-updater drover-release drover-desktop-assets; do
+    check --lib -p "$crate" && check --tests -p "$crate" || exit 1
+done
+check --bins -p drover-release && check --bins -p drover-desktop && check --tests -p drover-desktop
+"""

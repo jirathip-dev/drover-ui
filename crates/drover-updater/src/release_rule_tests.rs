@@ -193,6 +193,8 @@ fn a_checksum_line_is_a_full_digest_and_a_name() {
         (format!("{digest}  app.dmg"), Some("app.dmg")),
         (format!(" {upper} *app.dmg\r"), Some("app.dmg")),
         (format!("{digest}\t./app.dmg"), Some("app.dmg")),
+        (format!("{digest} **app.dmg"), Some("app.dmg")),
+        (format!("{digest} **./app.dmg"), Some("app.dmg")),
         (format!("{digest}  my app.dmg"), Some("my app.dmg")),
         (format!("{}  app.dmg", &digest[1..]), None),
         (format!("{digest}a  app.dmg"), None),

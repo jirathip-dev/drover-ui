@@ -1069,6 +1069,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "drover-release"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde_json",
+]
+
+[[package]]
 name = "drover-sha256"
 version = "0.1.0"
 

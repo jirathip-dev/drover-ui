@@ -4,10 +4,23 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use axum::response::sse::Event;
-use drover_client::{BoardState, BoardStore, ClientConfig, ConnectionState, DroverClient, SseEvent, WatchOptions};
+use drover_client::{
+    BoardState, BoardStore, ClientConfig, ConnectionState, DroverClient, MIN_RETRY_MS, SseEvent, WatchOptions,
+};
 use tokio::sync::mpsc;
 
 use crate::{ChannelSink, Signal, mock, watch_board};
+
+pub(crate) async fn next_signal(rx: &mut mpsc::UnboundedReceiver<Signal>) -> Option<Signal> {
+    let signal = rx.recv().await;
+    if matches!(signal, Some(Signal::Conn(ConnectionState::Reconnecting))) {
+        tokio::task::yield_now().await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_millis(MIN_RETRY_MS)).await;
+        tokio::time::resume();
+    }
+    signal
+}
 
 fn spawn_watch(
     client: &DroverClient,
@@ -55,8 +68,13 @@ async fn reconnects_without_an_event_id_send_no_resume_header() {
     let (url, mock_state) = mock::start_mock().await;
     mock_state.empty_first_stream.store(true, Ordering::SeqCst);
     mock_state.silent_after_first_stream.store(true, Ordering::SeqCst);
-    let (_rx, handle) = spawn_watch(&client_with_retry(&url, 100), BoardState::default());
-    wait_for_hits(&mock_state.stream_hits, 2).await;
+    let (mut rx, handle) = spawn_watch(&client_with_retry(&url, 100), BoardState::default());
+    let reconnects = async {
+        while mock_state.stream_hits.load(Ordering::SeqCst) < 2 {
+            next_signal(&mut rx).await.unwrap();
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), reconnects).await.unwrap();
     handle.abort();
     assert_eq!(*mock_state.last_event_ids.lock().await, [None, None]);
 }

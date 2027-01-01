@@ -52,11 +52,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.SHA }}
+          persist-credentials: false
       - name: package
         run: |
           bash scripts/package-web-dist.sh --source-dir . --out-dir .
           cp SHA256SUMS.web SHA256SUMS
           cat SHA256SUMS
+      - name: Build drover-release
+        # The release scripts call it; building here keeps the secrets of later steps from build scripts.
+        env:
+          GH_TOKEN: ""
+        # A release commit older than the command has scripts that do not call it.
+        run: |
+          [ -f scripts/drover-release.sh ] || exit 0
+          cargo build --release --locked -p drover-release
+          echo "DROVER_RELEASE=$PWD/target/release/drover-release" >> "$GITHUB_ENV"
       - name: publish
         run: |
           s=$(printf %.7s "$SHA")
@@ -385,6 +395,13 @@ jobs:
             *"${DROVER_BUILD_SHA:0:7}"*) ;;
             *) echo "unexpected --version output: $said" >&2; exit 1 ;;
           esac
+      - name: Build drover-release
+        # The release scripts call it; building here keeps the secrets of later steps from build scripts.
+        # A release commit older than the command has scripts that do not call it.
+        run: |
+          [ -f scripts/drover-release.sh ] || exit 0
+          cargo build --release --locked -p drover-release
+          echo "DROVER_RELEASE=$PWD/target/release/drover-release" >> "$GITHUB_ENV"
       - name: Select Xcode
         # scripts/macos-app-icon.sh compiles the light/dark Icon Composer AppIcon, which needs
         # Xcode 26+ actool; pick the newest installed Xcode, as testflight.yml does.
@@ -494,6 +511,11 @@ jobs:
           persist-credentials: false
       - name: Fetch release tags for ordering verification
         run: git fetch --tags origin
+      - name: Build drover-release
+        # The release scripts call it; building here keeps the secrets of later steps from build scripts.
+        run: |
+          cargo build --release --locked -p drover-release
+          echo "DROVER_RELEASE=$PWD/target/release/drover-release" >> "$GITHUB_ENV"
       - name: Bump Homebrew Cask with forward-ordering guard
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}

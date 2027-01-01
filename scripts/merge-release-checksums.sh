@@ -73,37 +73,6 @@ if [[ "$has_sums" == "true" ]]; then
     fi
 fi
 
-merged_tmp="$tmp_dir/SHA256SUMS.merged"
-if [[ -f "$existing_path" ]]; then
-    awk '
-        NR == FNR {
-            if (NF >= 2) {
-                name = $2
-                sub(/^\*/, "", name)
-                sub(/^\.\//, "", name)
-                replace[name] = 1
-                print
-            }
-            next
-        }
-        NF >= 2 {
-            name = $2
-            sub(/^\*/, "", name)
-            sub(/^\.\//, "", name)
-            if (!(name in replace)) {
-                print
-            }
-        }
-    ' "$new_sums" "$existing_path" | sort -k2,2 > "$merged_tmp"
-else
-    awk 'NF' "$new_sums" | sort -k2,2 > "$merged_tmp"
-fi
-
-if [[ ! -s "$merged_tmp" ]]; then
-    echo "merge-release-checksums.sh: merged SHA256SUMS is empty" >&2
-    exit 1
-fi
-
-out_dir="${out_path%/*}"
-[[ "$out_dir" == "$out_path" || -d "$out_dir" ]] || mkdir -p "$out_dir"
-mv "$merged_tmp" "$out_path"
+merge=(merge-checksums "$out_path" "$new_sums")
+[[ ! -f "$existing_path" ]] || merge+=("$existing_path")
+bash "$(dirname "${BASH_SOURCE[0]}")/drover-release.sh" "${merge[@]}"

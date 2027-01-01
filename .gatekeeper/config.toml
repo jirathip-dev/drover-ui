@@ -30,6 +30,10 @@ paths = [
     "crates/drover-presentation/src/**",
     "crates/drover-sha256/src/**",
     "crates/drover-updater/src/**",
+    "crates/drover-release/src/cask.rs",
+    "crates/drover-release/src/catalog.rs",
+    "crates/drover-release/src/checksums.rs",
+    "crates/drover-release/src/command.rs",
     "crates/drover-desktop-assets/src/**",
     "crates/drover-desktop/src/model/**",
 ]

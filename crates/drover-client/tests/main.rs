@@ -270,7 +270,7 @@ async fn watch_board_reconnects_resumes_with_last_event_id_and_caches_snapshot()
     let mut saw_tick_event = false;
     let mut saw_second_snapshot = false;
     tokio::time::timeout(Duration::from_secs(15), async {
-        while let Some(sig) = watch.rx.recv().await {
+        while let Some(sig) = stream_faults::next_signal(&mut watch.rx).await {
             match sig {
                 Signal::Conn(ConnectionState::Reconnecting) => saw_reconnect = true,
                 Signal::Event(SseEvent::Update { reason, .. }) if reason == "tick" => saw_tick_event = true,
@@ -318,7 +318,7 @@ async fn watch_board_refreshes_on_reconnect_without_initial_update_event() {
     let mut update_events = 0_usize;
     let mut recovered_snapshot = false;
     tokio::time::timeout(Duration::from_secs(15), async {
-        while let Some(sig) = watch.rx.recv().await {
+        while let Some(sig) = stream_faults::next_signal(&mut watch.rx).await {
             match sig {
                 Signal::Conn(ConnectionState::Reconnecting) => saw_reconnect = true,
                 Signal::Conn(ConnectionState::Live) if saw_reconnect => saw_live_after_reconnect = true,
@@ -369,7 +369,7 @@ async fn watch_board_refreshes_on_initial_silent_stream_after_failed_startup() {
     let mut update_events = 0_usize;
     let mut populated = false;
     tokio::time::timeout(Duration::from_secs(15), async {
-        while let Some(sig) = watch.rx.recv().await {
+        while let Some(sig) = stream_faults::next_signal(&mut watch.rx).await {
             match sig {
                 Signal::Event(SseEvent::Update { .. }) => update_events += 1,
                 Signal::State(st)
@@ -580,7 +580,7 @@ async fn watch_board_refreshes_on_reconnect_even_when_stream_is_silent() {
     let mut events_after_reconnect = 0_usize;
     let mut saw_fresh_snapshot = false;
     tokio::time::timeout(Duration::from_secs(15), async {
-        while let Some(sig) = rx.recv().await {
+        while let Some(sig) = stream_faults::next_signal(&mut rx).await {
             match sig {
                 Signal::Conn(ConnectionState::Reconnecting) => saw_reconnect = true,
                 Signal::Conn(ConnectionState::Live) if saw_reconnect => saw_live_after_reconnect = true,
@@ -631,7 +631,7 @@ async fn watch_board_reconnects_and_recovers_after_transient_update_refresh_erro
     let mut saw_live_after_reconnect = false;
     let mut recovered = false;
     tokio::time::timeout(Duration::from_secs(15), async {
-        while let Some(sig) = rx.recv().await {
+        while let Some(sig) = stream_faults::next_signal(&mut rx).await {
             match sig {
                 Signal::Conn(ConnectionState::Reconnecting) => saw_reconnecting = true,
                 Signal::Conn(ConnectionState::Live) if saw_reconnecting => saw_live_after_reconnect = true,

@@ -78,18 +78,6 @@ fi
 # Verify the compiled catalog maps the dark system appearance to the dark artwork and the light
 # appearance to the light artwork.
 xcrun assetutil --info "$compiled/Assets.car" > "$tmp/info.json"
-python3 -I - "$tmp/info.json" <<'EOF'
-import json, sys
-rows = json.load(open(sys.argv[1]))[1:]
-groups = {
-    r.get("Appearance"): {layer.get("Name") for layer in r.get("Layers", [])}
-    for r in rows
-    if r.get("AssetType") == "IconGroup"
-}
-want = {"NSAppearanceNameAqua": "AppIcon_Assets/light", "NSAppearanceNameDarkAqua": "AppIcon_Assets/dark"}
-bad = [f"{ap} -> {sorted(groups.get(ap, []))} (want {name})" for ap, name in want.items() if name not in groups.get(ap, set())]
-if bad:
-    sys.exit("macos-app-icon.sh: compiled AppIcon is missing an appearance: " + "; ".join(bad))
-EOF
+bash "$root/scripts/drover-release.sh" icon-catalog "$tmp/info.json"
 cp "$compiled/Assets.car" "$resources/Assets.car"
 echo "macos-app-icon.sh: wrote Drover.icns and Assets.car (AppIcon light + dark) to $resources"
