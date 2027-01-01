@@ -11,14 +11,12 @@ ffi_remote! {
 }
 
 /// Milliseconds a toast of `tone` stays before it dismisses itself, as on Web and desktop.
-#[uniffi::export]
 #[must_use]
 pub fn toast_timeout_ms(tone: FfiTone) -> u64 {
     u64::try_from(toast::toast_timeout(tone.into()).as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Whether a board in this state makes a toast with this cause stale, as on Web and desktop.
-#[uniffi::export]
 #[must_use]
 pub fn toast_clears_on_recovery(
     cause: FfiToastCause,

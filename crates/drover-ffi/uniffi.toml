@@ -1,3 +1,76 @@
 # DroverUI supplies `errorDescription` from `ffi_error_text`; the generated one prints the raw Swift enum (#121).
 [bindings.swift]
 omit_localized_error_conformance = true
+
+# These types cross as JSON; `uniffi-bindgen wire` writes their Swift side.
+[bindings.swift.custom_types.FfiActivityToken]
+lift = "try fromWire({})"
+lower = "toWire({})"
+
+[bindings.swift.custom_types.FfiApnsEnv]
+lift = "try fromWire({})"
+lower = "toWire({})"
+
+[bindings.swift.custom_types.FfiApnsRegistration]
+lift = "try fromWire({})"
+lower = "toWire({})"
+
+[bindings.swift.custom_types.FfiBoardState]
+lift = "try fromWire({})"
+lower = "toWire({})"
+
+[bindings.swift.custom_types.FfiConnectionState]
+lift = "try fromWire({})"
+lower = "toWire({})"
+
+[bindings.swift.custom_types.FfiEventRecord]
+lift = "try fromWire({})"
+lower = "toWire({})"
+
+[bindings.swift.custom_types.FfiEventsEnd]
+lift = "try fromWire({})"
+lower = "toWire({})"
+
+[bindings.swift.custom_types.FfiEventsRequest]
+lift = "try fromWire({})"
+lower = "toWire({})"
+
+[bindings.swift.custom_types.FfiHiddenRepos]
+lift = "try fromWire({})"
+lower = "toWire({})"
+
+[bindings.swift.custom_types.FfiLaneInfo]
+lift = "try fromWire({})"
+lower = "toWire({})"
+
+[bindings.swift.custom_types.FfiPicture]
+lift = "try fromWire({})"
+lower = "toWire({})"
+
+[bindings.swift.custom_types.FfiPushStatus]
+lift = "try fromWire({})"
+lower = "toWire({})"
+
+[bindings.swift.custom_types.FfiRepoFilter]
+lift = "try fromWire({})"
+lower = "toWire({})"
+
+[bindings.swift.custom_types.FfiRepoStatus]
+lift = "try fromWire({})"
+lower = "toWire({})"
+
+[bindings.swift.custom_types.FfiServerConfig]
+lift = "try fromWire({})"
+lower = "toWire({})"
+
+[bindings.swift.custom_types.FfiShelfPet]
+lift = "try fromWire({})"
+lower = "toWire({})"
+
+[bindings.swift.custom_types.FfiStance]
+lift = "try fromWire({})"
+lower = "toWire({})"
+
+[bindings.swift.custom_types.FfiStreamEvent]
+lift = "try fromWire({})"
+lower = "toWire({})"

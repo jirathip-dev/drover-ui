@@ -209,7 +209,9 @@ public final class BoardModel {
         func matches(_ event: FfiEventRecord) -> Bool {
             guard view.shows(repo: event.repo) else { return false }
             if let group, !eventInGroup(kind: event.kind, dataJson: event.dataJson, group: group) { return false }
-            return search.isEmpty || eventHasText(event: event, search: search)
+            return search.isEmpty || eventHasText(
+                repo: event.repo, issue: event.issue, kind: event.kind, actor: event.actor, dataJson: event.dataJson,
+                search: search)
         }
     }
 

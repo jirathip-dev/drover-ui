@@ -1,6 +1,7 @@
 target/
 apple/DroverFFI/DroverFFIRust.xcframework/
 apple/DroverFFI/Sources/DroverFFI/drover_ffi.swift
+apple/DroverFFI/Sources/DroverFFI/drover_ffi_wire.swift
 apple/.build/
 apple/DroverFFI/.build/
 apple/.swiftpm/

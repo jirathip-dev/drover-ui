@@ -19,6 +19,7 @@ use drover_ffi::presentation::*;
 use drover_ffi::push::*;
 use drover_ffi::repos::*;
 use drover_ffi::toast::*;
+use drover_ffi::wire::{Wire, receive, send};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use uniffi::{Lift, Lower};
@@ -75,17 +76,18 @@ impl Made for bool {
     }
 }
 
-impl Made for f64 {
-    fn made(tape: &mut Tape) -> Self {
-        Self::from(tape.any::<i32>()) / 8.0
-    }
+macro_rules! floats {
+    ($($number:ident from $bits:ident)+) => {$(
+        impl Made for $number {
+            fn made(tape: &mut Tape) -> Self {
+                let value = Self::from_bits(tape.any::<$bits>());
+                if value.is_finite() { value } else { Self::MIN_POSITIVE }
+            }
+        }
+    )+};
 }
 
-impl Made for f32 {
-    fn made(tape: &mut Tape) -> Self {
-        Self::from(tape.any::<i16>()) / 8.0
-    }
-}
+floats! { f32 from u32 f64 from u64 }
 
 impl Made for String {
     fn made(tape: &mut Tape) -> Self {
@@ -106,6 +108,17 @@ impl<T: Made> Made for Option<T> {
     }
 }
 
+fn sent<T: Wire + Debug + PartialEq>(value: &T) -> Result<Vec<u8>, TestCaseError> {
+    let sent = send(value);
+    let back = receive::<T>(&sent);
+    prop_assert_eq!(back.as_ref(), Ok(value));
+    Ok(sent)
+}
+
+fn same<T: Wire + PartialEq>(sent: &[u8], back: &[u8]) -> bool {
+    receive::<T>(back).is_ok_and(|back| receive(sent) == Ok(back))
+}
+
 fn lowered<T: Lower<UniFfiTag> + Lift<UniFfiTag> + Clone + Debug + PartialEq>(
     value: &T,
 ) -> Result<Vec<u8>, TestCaseError> {
@@ -118,11 +131,17 @@ fn lowered<T: Lower<UniFfiTag> + Lift<UniFfiTag> + Clone + Debug + PartialEq>(
     Ok(sent)
 }
 
+fn identical(sent: &[u8], back: &[u8]) -> bool {
+    sent == back
+}
+
 type Maker = fn(&mut Tape) -> Result<Vec<u8>, TestCaseError>;
 
 pub struct Shape {
     pub name: &'static str,
     pub variants: &'static [&'static str],
+    pub by_uniffi: bool,
+    pub crossed: fn(&[u8], &[u8]) -> bool,
     makers: &'static [Maker],
 }
 
@@ -134,33 +153,63 @@ impl Shape {
     }
 }
 
-macro_rules! shapes {
-    (
-        records { $($record:ident { $($field:ident),+ })+ }
-        enums { $($choice:ident [ $($variant:ident $({ $($part:tt),+ })?),+ ])+ }
-    ) => {
-        $(impl Made for $record {
+macro_rules! made {
+    (record $name:ident { $($field:ident),+ }) => {
+        impl Made for $name {
             fn made(tape: &mut Tape) -> Self {
                 Self { $($field: tape.any()),+ }
             }
-        })+
-        $(impl Made for $choice {
+        }
+    };
+    (choice $name:ident [ $($variant:ident $({ $($part:tt),+ })?),+ ]) => {
+        impl Made for $name {
             fn made(tape: &mut Tape) -> Self {
                 let makers: &[fn(&mut Tape) -> Self] = &[$(|_tape| Self::$variant $({ $($part: _tape.any()),+ })?),+];
                 makers[tape.below(makers.len())](tape)
             }
-        })+
+        }
+    };
+}
+
+macro_rules! shapes {
+    (
+        records { $($record:ident { $($field:ident),+ })+ }
+        enums { $($choice:ident [ $($variant:ident $({ $($part:tt),+ })?),+ ])+ }
+        uniffi_record $kept:ident { $($kept_field:ident),+ }
+        uniffi_enum $error:ident [ $($case:ident { $($case_part:ident),+ }),+ ]
+    ) => {
+        $(made! { record $record { $($field),+ } })+
+        $(made! { choice $choice [ $($variant $({ $($part),+ })?),+ ] })+
+        made! { record $kept { $($kept_field),+ } }
         pub const SHAPES: &[Shape] = &[
             $(Shape {
                 name: stringify!($record),
                 variants: &[],
-                makers: &[|tape| lowered(&tape.any::<$record>())],
+                by_uniffi: false,
+                crossed: same::<$record>,
+                makers: &[|tape| sent(&tape.any::<$record>())],
             },)+
             $(Shape {
                 name: stringify!($choice),
                 variants: &[$(stringify!($variant)),+],
-                makers: &[$(|_tape| lowered(&$choice::$variant $({ $($part: _tape.any()),+ })?)),+],
+                by_uniffi: false,
+                crossed: same::<$choice>,
+                makers: &[$(|_tape| sent(&$choice::$variant $({ $($part: _tape.any()),+ })?)),+],
             },)+
+            Shape {
+                name: stringify!($kept),
+                variants: &[],
+                by_uniffi: true,
+                crossed: identical,
+                makers: &[|tape| lowered(&tape.any::<$kept>())],
+            },
+            Shape {
+                name: stringify!($error),
+                variants: &[$(stringify!($case)),+],
+                by_uniffi: true,
+                crossed: identical,
+                makers: &[$(|tape| lowered(&$error::$case { $($case_part: tape.any()),+ })),+],
+            },
         ];
     };
 }
@@ -227,7 +276,6 @@ records {
     FfiOfferText { detail, accept, refuse }
     FfiOverview { loaded, fetched_at, lanes, more, columns, pet_size, row_height, quiet, items, unread }
     FfiPatch { files, additions, deletions, files_shown, lines, lines_shown, totals, notice, block }
-    FfiPetFile { id, name, picture }
     FfiPetSettings { agents, shelf }
     FfiPetWords { title, agents_title, shelf_title, add, remove, remove_hint, add_hint, made_by_others,
         too_large, max_bytes }
@@ -280,8 +328,6 @@ enums {
     FfiApnsEnv [ Sandbox, Production ]
     FfiConnectionState [ Disconnected, Connecting, Live, Reconnecting, Offline ]
     FfiDeepLink [ Ask { id }, Status, Lanes, Fleet ]
-    FfiError [ Http { status, message }, Network { message, offline }, Decode { message }, BadUrl { url }, Local
-        { message }, Cache { message } ]
     FfiEventsEnd [ More, PageLimit { reached }, Failed, History, Full ]
     FfiForgeItem [ Issue, Pull, Diff ]
     FfiIcon [ Pull, Branch, Queue, Events, Lanes, Ops, Alert, Check, Claude, Codex, Gemini, Provider, Refresh,
@@ -302,6 +348,9 @@ enums {
     FfiTone [ Ok, Need, Bad, Accent, Blue, Pink, Purple, Cyan, Muted ]
     FfiWorkflowStateKind [ Done, Active, Fail, Todo ]
 }
+uniffi_record FfiPetFile { id, name, picture }
+uniffi_enum FfiError [ Http { status, message }, Network { message, offline }, Decode { message }, BadUrl { url }, Local
+        { message }, Cache { message } ]
 }
 
 proptest! {
@@ -310,6 +359,11 @@ proptest! {
         for shape in SHAPES {
             let values = shape.each_variant(&bytes)?;
             prop_assert_eq!(values.len(), shape.variants.len().max(1), "{}", shape.name);
+            for value in values {
+                prop_assert!((shape.crossed)(&value, &value), "{}", shape.name);
+                let json = serde_json::from_slice::<serde_json::Value>(&value).is_ok();
+                prop_assert_eq!(json, !shape.by_uniffi, "{}", shape.name);
+            }
         }
     }
 }

@@ -407,6 +407,31 @@ Refreshes the full board snapshot from HTTP, reduces it into the store's state, 
 
 Shares `DroverClient::next_refresh_seq` with manual refreshes so delayed responses never overwrite newer data.
 
+## [`crates/drover-ffi/src/calls.rs`](../crates/drover-ffi/src/calls.rs)
+
+UniFFI writes about 60 million rustc instructions of glue for each type and each function it exports, and every check of
+the workspace waits for them (#208). So a new function goes in the `shared_calls!` or `client_calls!` list, and Swift gets
+it under the same name with the same types. Swift sends the arguments as a JSON array, in the order of the list.
+
+Keep a function on `#[uniffi::export]` only when JSON cannot carry it well:
+
+- It takes or gives an object, a callback or an `FfiError`.
+- It takes or gives bytes, such as a picture.
+- A list calls it for each event, such as `event_has_text`. It then takes plain values, not a record.
+
+A type that such a function needs goes in `boundary!` and in `uniffi.toml`.
+
+## [`crates/drover-ffi/src/wire.rs`](../crates/drover-ffi/src/wire.rs)
+
+- `Wire` — A record is a JSON array of its fields in the order of the declaration, without names. That makes a board read
+  about twice as fast in Swift as UniFFI's own records. A case is its name, and an enum with values in any case is an array
+  of the name and the values. Both sides come from the same build, so nothing may save this JSON or send it elsewhere.
+
+- A finite number comes back with the same bits. `serde_json` needs `float_roundtrip` for that, and an `f32` is read from
+  its digits, because rounding to `f64` first can give its neighbour.
+
+- `| value` after a field's type — The default that the Swift initializer gives the field.
+
 ## [`crates/drover-ffi/src/client.rs`](../crates/drover-ffi/src/client.rs)
 
 **`refresh`**

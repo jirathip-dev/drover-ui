@@ -28,7 +28,7 @@ now has a folder, and each parity feature a file.
 | Files | Why |
 |---|---|
 | `lib.rs` of `drover-client`, `drover-ffi` and `drover-presentation`, `model/mod.rs` | Changes are mostly one `mod` or `pub use` line for each feature. A split would only move the list. |
-| `drover-ffi/src/models.rs`, `presentation.rs` | One record for each type that crosses to Swift. #208 plans to replace these records, so a split now would be thrown away. |
+| `drover-ffi/src/models.rs`, `presentation.rs` | One record for each type that crosses to Swift. #208 moved them from UniFFI to JSON and kept one list of fields for each. |
 | `drover-client/src/client.rs`, `stream.rs`, `cache.rs`, `error.rs`, `drover-ffi/src/client.rs`, `drover-desktop/src/model/backend.rs` | No conflict and no held pull request after 23 December, although features kept changing them. |
 | `drover-client/tests/main.rs`, `tests/mock.rs`, `drover-ffi/tests/roundtrip.rs` | All conflicts are from 20 and 21 December. New features already add test files of their own. |
 | `drover-desktop/src/model/config.rs`, `fmt.rs`, `drover-protocol/src/icons.rs`, `icons_tests.rs` | One list each, of settings, exports or icons. #147 removed the second icon list, which had conflicted. |

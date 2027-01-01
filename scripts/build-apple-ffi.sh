@@ -2,6 +2,7 @@
 # Builds drover-ffi for Apple and writes the `DroverFFI` Swift package artifacts into apple/DroverFFI:
 #   DroverFFIRust.xcframework         static library for macOS (arm64 + x86_64), iOS device, and iOS Simulator (arm64)
 #   Sources/DroverFFI/drover_ffi.swift UniFFI 0.33 Swift 6 bindings generated from the same build
+#   Sources/DroverFFI/drover_ffi_wire.swift the `Codable` types and functions that cross as JSON
 # Both outputs are generated (git-ignored); rerun after any change to the Rust crates it builds.
 #
 # Usage: scripts/build-apple-ffi.sh [--release] [--platforms macos,ios,ios-sim]
@@ -19,7 +20,7 @@ while (($#)); do
     case "$1" in
         --release) profile=release; cargo_profile=(--release) ;;
         --platforms) platforms="${2:?--platforms needs a list}"; shift ;;
-        -h | --help) sed -n '2,9p' "$0"; exit 0 ;;
+        -h | --help) sed -n '2,10p' "$0"; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -63,6 +64,7 @@ cargo build -p drover-ffi --lib ${cargo_profile[@]+"${cargo_profile[@]}"}
 echo "==> Swift 6 bindings"
 cargo run -q -p drover-ffi --features bindgen --bin uniffi-bindgen -- generate \
     --library "$root/target/$profile/libdrover_ffi.dylib" --language swift --out-dir "$work/gen"
+cargo run -q -p drover-ffi --features bindgen --bin uniffi-bindgen -- wire "$work/gen/drover_ffi_wire.swift"
 cp "$work/gen/drover_ffiFFI.h" "$work/headers/"
 cp "$work/gen/drover_ffiFFI.modulemap" "$work/headers/module.modulemap"
 
@@ -81,5 +83,5 @@ echo "==> DroverFFIRust.xcframework"
 rm -rf "$pkg/DroverFFIRust.xcframework"
 mkdir -p "$pkg/Sources/DroverFFI"
 xcodebuild -create-xcframework "${libraries[@]}" -output "$pkg/DroverFFIRust.xcframework" >/dev/null
-cp "$work/gen/drover_ffi.swift" "$pkg/Sources/DroverFFI/drover_ffi.swift"
+cp "$work/gen/drover_ffi.swift" "$work/gen/drover_ffi_wire.swift" "$pkg/Sources/DroverFFI/"
 echo "==> $pkg ready (host $host)"

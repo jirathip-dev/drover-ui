@@ -1,8 +1,11 @@
 uniffi::setup_scaffolding!();
 
 #[macro_use]
+pub mod wire;
+#[macro_use]
 pub mod models;
 pub mod bundles;
+pub mod calls;
 pub mod client;
 pub mod error;
 pub mod events;
@@ -48,7 +51,6 @@ pub fn event_in_group(kind: &str, data_json: &str, group: &str) -> bool {
 }
 
 /// Icon, title and reference of one event, shared by list rows and detail views.
-#[uniffi::export]
 #[must_use]
 pub fn event_row(event: models::FfiEventRecord, issue_title: &str) -> models::FfiEventRow {
     drover_presentation::signal::event_row(&event.into(), Some(issue_title)).into()

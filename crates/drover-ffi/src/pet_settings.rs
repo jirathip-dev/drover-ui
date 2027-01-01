@@ -42,13 +42,16 @@ ffi_remote! {
         pub name: String,
         pub in_drover: bool,
     }
+}
 
-    /// A pet read from a zip file on this device; see [`PetFile`].
-    pub struct FfiPetFile = PetFile {
-        pub id: String,
-        pub name: String,
-        pub picture: Vec<u8>,
-    }
+/// A pet read from a zip file on this device; see [`PetFile`]. Its picture crosses as bytes, not as JSON.
+pub type FfiPetFile = PetFile;
+
+#[uniffi::remote(Record)]
+pub struct FfiPetFile {
+    pub id: String,
+    pub name: String,
+    pub picture: Vec<u8>,
 }
 
 ffi_record! {
@@ -60,23 +63,23 @@ ffi_record! {
     }
 }
 
-/// The words of the Pets screens, and the largest file they take.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiPetWords {
-    pub title: String,
-    pub agents_title: String,
-    pub shelf_title: String,
-    pub add: String,
-    pub remove: String,
-    pub remove_hint: String,
-    pub add_hint: String,
-    pub made_by_others: String,
-    pub too_large: String,
-    pub max_bytes: u64,
+ffi_struct! {
+    /// The words of the Pets screens, and the largest file they take.
+    pub struct FfiPetWords {
+        pub title: String,
+        pub agents_title: String,
+        pub shelf_title: String,
+        pub add: String,
+        pub remove: String,
+        pub remove_hint: String,
+        pub add_hint: String,
+        pub made_by_others: String,
+        pub too_large: String,
+        pub max_bytes: u64,
+    }
 }
 
 /// The words of the Pets screens, as on Web and desktop.
-#[uniffi::export]
 #[must_use]
 pub fn pet_words() -> FfiPetWords {
     FfiPetWords {
@@ -94,21 +97,18 @@ pub fn pet_words() -> FfiPetWords {
 }
 
 /// The agent on show: the one picked, or the first when that one is gone.
-#[uniffi::export]
 #[must_use]
 pub fn pet_agent(settings: &FfiPetSettings, picked: &str) -> Option<FfiAgentPet> {
     settings.agent(picked).cloned()
 }
 
 /// The question before `id` is removed, or `None` when it cannot be removed.
-#[uniffi::export]
 #[must_use]
 pub fn pet_removal(settings: &FfiPetSettings, id: &str) -> Option<FfiRemoval> {
     settings.removal(id)
 }
 
 /// What to say below a pet on show.
-#[uniffi::export]
 #[must_use]
 pub fn pet_offer_text(offer: &FfiOffer) -> FfiOfferText {
     offer.text().into()
@@ -136,6 +136,13 @@ impl DroverFfiClient {
 
 #[uniffi::export]
 impl DroverFfiClient {
+    /// Sends a pet file. `id` is the pet's own id when [`read_pet_file`] could read it.
+    pub async fn add_pet_file(&self, id: Option<String>, zip: Vec<u8>) -> Result<FfiShelfPet, FfiError> {
+        self.add_pet(PetSource::File { id, zip }).await
+    }
+}
+
+impl DroverFfiClient {
     /// Gives an agent another pet, for every device of this Drover.
     pub async fn choose_pet(&self, agent: String, pet: String) -> Result<(), FfiError> {
         self.mutate(
@@ -149,11 +156,6 @@ impl DroverFfiClient {
     /// Lets Drover fetch a pet. It has the pet from then on, until [`Self::remove_pet`].
     pub async fn add_pet_link(&self, link: String) -> Result<FfiShelfPet, FfiError> {
         self.add_pet(PetSource::Link(link)).await
-    }
-
-    /// Sends a pet file. `id` is the pet's own id when [`read_pet_file`] could read it.
-    pub async fn add_pet_file(&self, id: Option<String>, zip: Vec<u8>) -> Result<FfiShelfPet, FfiError> {
-        self.add_pet(PetSource::File { id, zip }).await
     }
 
     /// Removes an added pet. Its agents go back to their default pet.

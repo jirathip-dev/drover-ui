@@ -99,6 +99,34 @@ impl DroverFfiClient {
         self.store.cache().map_or(Ok(()), SnapshotCache::clear)
     }
 
+    /// Starts a reconnecting SSE subscription on `/api/v1/stream`, delivering reduced state updates to `listener`.
+    pub fn subscribe(
+        &self,
+        done_hours: u64,
+        events_limit: u32,
+        listener: Arc<dyn BoardListener>,
+    ) -> Result<Arc<Subscription>, FfiError> {
+        let _guard = self.store.lock();
+        let options = watch_options(done_hours, events_limit);
+        let subscription = Subscription::start(self.store.clone(), options, listener)?;
+        let mut subscriptions = self.subscriptions.lock().unwrap_or_else(PoisonError::into_inner);
+        subscriptions.retain(|weak| weak.strong_count() > 0);
+        subscriptions.push(Arc::downgrade(&subscription));
+        Ok(subscription)
+    }
+
+    /// `GET /api/v1/asks/{id}/images/{name}`.
+    pub async fn ask_image(&self, id: String, name: String) -> Result<Vec<u8>, FfiError> {
+        self.call(async move |c| c.ask_image(&id, &name).await, list).await
+    }
+
+    /// The picture at a pet's `sheet` path.
+    pub async fn pet_sheet(&self, sheet: String) -> Result<Vec<u8>, FfiError> {
+        self.call(async move |c| c.pet_sheet(&sheet).await, list).await
+    }
+}
+
+impl DroverFfiClient {
     /// Fetches a full board snapshot, applies it to the state reducer, updates the offline cache, and returns the state.
     pub async fn refresh(&self, done_hours: u64, events_limit: u32) -> Result<FfiBoardState, FfiError> {
         let store = self.store.clone();
@@ -121,22 +149,6 @@ impl DroverFfiClient {
                 .map_err(|err| local(format!("commit board refresh: {err}")))
         })
         .await
-    }
-
-    /// Starts a reconnecting SSE subscription on `/api/v1/stream`, delivering reduced state updates to `listener`.
-    pub fn subscribe(
-        &self,
-        done_hours: u64,
-        events_limit: u32,
-        listener: Arc<dyn BoardListener>,
-    ) -> Result<Arc<Subscription>, FfiError> {
-        let _guard = self.store.lock();
-        let options = watch_options(done_hours, events_limit);
-        let subscription = Subscription::start(self.store.clone(), options, listener)?;
-        let mut subscriptions = self.subscriptions.lock().unwrap_or_else(PoisonError::into_inner);
-        subscriptions.retain(|weak| weak.strong_count() > 0);
-        subscriptions.push(Arc::downgrade(&subscription));
-        Ok(subscription)
     }
 
     /// `GET /api/v1/health`.
@@ -181,16 +193,6 @@ impl DroverFfiClient {
     pub async fn asks(&self, repo: Option<String>, open: bool) -> Result<Vec<FfiAskRecord>, FfiError> {
         self.call(async move |c| c.asks(repo.as_deref(), open).await, list)
             .await
-    }
-
-    /// `GET /api/v1/asks/{id}/images/{name}`.
-    pub async fn ask_image(&self, id: String, name: String) -> Result<Vec<u8>, FfiError> {
-        self.call(async move |c| c.ask_image(&id, &name).await, list).await
-    }
-
-    /// The picture at a pet's `sheet` path.
-    pub async fn pet_sheet(&self, sheet: String) -> Result<Vec<u8>, FfiError> {
-        self.call(async move |c| c.pet_sheet(&sheet).await, list).await
     }
 
     /// `GET /api/v1/events`.

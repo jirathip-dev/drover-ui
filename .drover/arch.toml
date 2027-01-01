@@ -69,7 +69,7 @@ paths = [
     "ci/**/*.py",
     "dist/board.css",
 ]
-exclude = ["apple/DroverFFI/Sources/DroverFFI/drover_ffi.swift"]
+exclude = ["apple/DroverFFI/Sources/DroverFFI/drover_ffi.swift", "apple/DroverFFI/Sources/DroverFFI/drover_ffi_wire.swift"]
 max_file_lines = 600
 
 [comments]

@@ -4,5 +4,6 @@ test_tool = "nextest"
 additional_cargo_test_args = ["--max-fail=1:immediate"]
 # Kani-only code (cfg(kani)) never builds under cargo test, so every mutant in it would survive.
 # Every proof lives in a *_kani.rs file, so one glob covers them and a [law] gate can hold the proof without the code.
-# The uniffi-bindgen binary only forwards to UniFFI's CLI and is built with the bindgen feature, never under tests.
+# The uniffi-bindgen binary forwards to UniFFI's CLI and writes the Swift side of the JSON types. Only tests with the
+# bindgen feature build it, and cargo-mutants runs without it.
 exclude_globs = ["crates/**/*_kani.rs", "crates/drover-ffi/src/bin/**"]

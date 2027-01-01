@@ -20,7 +20,6 @@ ffi_record! {
 }
 
 /// The status line of a bundle, with the count of `shown` members when a filter hides the others.
-#[uniffi::export]
 #[must_use]
 pub fn bundle_heading(bundle: &FfiBundle, shown: u64, now: i64) -> FfiBundleHeading {
     bundle.heading(shown, now).into()
@@ -36,13 +35,20 @@ ffi_remote! {
 }
 
 /// One line of the grouped queue. `Row` points back at the slot it was made from.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FfiQueueLine {
     Section { title: String, count: u64 },
     Epic { slug: String, visible: u64, folded: bool },
     Bundle { key: String, shown: u64, indented: bool },
     Row { index: u64, epic: bool, bundle: bool },
 }
+
+wire_enum!(FfiQueueLine {
+    Section { title: String, count: u64 },
+    Epic { slug: String, visible: u64, folded: bool },
+    Bundle { key: String, shown: u64, indented: bool },
+    Row { index: u64, epic: bool, bundle: bool },
+});
 
 impl From<Placed> for FfiQueueLine {
     fn from(line: Placed) -> Self {
@@ -71,7 +77,6 @@ impl From<Placed> for FfiQueueLine {
 }
 
 /// Group visible rows, work in progress first, with the same sections, epics and bundles as Web and desktop.
-#[uniffi::export]
 #[must_use]
 pub fn queue_lines(slots: &[FfiQueueSlot], folded: &[String]) -> Vec<FfiQueueLine> {
     let lines = rails::arrange(slots, |slug| folded.iter().any(|name| name == slug));

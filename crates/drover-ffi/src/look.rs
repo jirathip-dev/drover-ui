@@ -14,18 +14,18 @@ ffi_remote! {
     }
 }
 
-/// The soft surfaces of one color mode, shared with Web and desktop.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiSoftLook {
-    pub raised: Vec<FfiShadow>,
-    pub sunk: Vec<FfiShadow>,
-    pub card_radius: i16,
-    pub control_radius: i16,
-    pub field_radius: i16,
+ffi_struct! {
+    /// The soft surfaces of one color mode, shared with Web and desktop.
+    pub struct FfiSoftLook {
+        pub raised: Vec<FfiShadow>,
+        pub sunk: Vec<FfiShadow>,
+        pub card_radius: i16,
+        pub control_radius: i16,
+        pub field_radius: i16,
+    }
 }
 
 /// Shadows and corner radii of cards, buttons and the search field.
-#[uniffi::export]
 #[must_use]
 pub fn soft_look(dark: bool) -> FfiSoftLook {
     FfiSoftLook {
@@ -38,14 +38,12 @@ pub fn soft_look(dark: bool) -> FfiSoftLook {
 }
 
 /// Icon and label of a queue stage, as on Web and desktop.
-#[uniffi::export]
 #[must_use]
 pub fn stage_signal(stage: FfiIssueStage) -> crate::models::FfiSignal {
     drover_presentation::signal::stage(drover_client::IssueStage::from(stage).as_str()).into()
 }
 
 /// The color of a remaining quota percentage, as on Web and desktop.
-#[uniffi::export]
 #[must_use]
 pub fn quota_tone(left_pct: u32) -> FfiTone {
     drover_presentation::quota_tone(left_pct).into()

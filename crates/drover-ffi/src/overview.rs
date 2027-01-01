@@ -33,7 +33,7 @@ ffi_remote! {
 }
 
 ffi_record! {
-    @build [Debug, Clone, Copy, PartialEq, Eq, uniffi::Record]
+    @build [Debug, Clone, Copy, PartialEq, Eq]
     /// The badge of a [`Mark`], and whether the pet beside it is pale.
     pub FfiMarkLook from |v: FfiMark| {
         pub icon: FfiIcon = v.icon().into(),
@@ -43,7 +43,6 @@ ffi_record! {
 }
 
 /// How to draw a mark, as on Web and desktop.
-#[uniffi::export]
 #[must_use]
 pub fn mark_look(mark: FfiMark) -> FfiMarkLook {
     mark.into()
@@ -61,7 +60,6 @@ ffi_remote! {
 }
 
 /// The row pet of a lane on a sample board, which has no presentation of its own.
-#[uniffi::export]
 #[must_use]
 pub fn row_pet_sample(lane: FfiLaneInfo) -> Option<FfiRowPet> {
     let board = BoardSnapshot::default();
@@ -71,7 +69,6 @@ pub fn row_pet_sample(lane: FfiLaneInfo) -> Option<FfiRowPet> {
 }
 
 /// The row pet of an issue on a sample board. `lanes` are the lanes of the issue.
-#[uniffi::export]
 #[must_use]
 pub fn queue_pet_sample(entry: FfiQueueEntry, lanes: Vec<FfiLaneInfo>) -> Option<FfiRowPet> {
     let entry = QueueEntry {
@@ -169,14 +166,12 @@ ffi_remote! {
 }
 
 /// The headline for this moment. Only a fresh board can be good.
-#[uniffi::export]
 #[must_use]
 pub fn overview_headline(screen: &FfiOverview, fresh: bool, connection: FfiConnectionState, now: i64) -> FfiHeadline {
     screen.headline(Link::new(fresh, connection.into()), now)
 }
 
 /// The Fleet screen of a sample board, which has no presentation of its own.
-#[uniffi::export]
 #[must_use]
 pub fn overview_sample(lanes: Vec<FfiLaneInfo>, asks: Vec<FfiAskRecord>, now: i64) -> FfiOverview {
     Overview::new(&BoardSnapshot {
@@ -189,21 +184,18 @@ pub fn overview_sample(lanes: Vec<FfiLaneInfo>, asks: Vec<FfiAskRecord>, now: i6
 }
 
 /// The frame to show after `ms`, as on Web and desktop. Only the pet of a row has a `mark`.
-#[uniffi::export(default(mark = None))]
 #[must_use]
 pub fn pet_pose(act: FfiAct, moving: bool, ms: u64, mark: Option<FfiMark>) -> FfiPose {
     row_pets::pose(act, mark, moving, ms)
 }
 
 /// The frame that a picture can show in place of `pose`.
-#[uniffi::export]
 #[must_use]
 pub fn pet_shown(stance: FfiStance, pose: FfiPose) -> FfiPose {
     stance.shown(pose)
 }
 
 /// Rows of a picture of this size, or `None` when it is not a pet picture.
-#[uniffi::export]
 #[must_use]
 pub fn pet_sheet_rows(width: u32, height: u32) -> Option<u32> {
     pets::sheet_rows(width, height)
@@ -217,7 +209,6 @@ pub fn pet_stance(cell: &[u8], nap: &[u8]) -> FfiStance {
 }
 
 /// Size of a pet drawn at `size` points.
-#[uniffi::export]
 #[must_use]
 pub fn pet_place(stance: FfiStance, size: f32) -> FfiPlaced {
     stance.place(size)

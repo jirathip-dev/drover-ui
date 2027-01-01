@@ -102,61 +102,47 @@ impl From<FfiEventRecord> for EventRecord {
 /// Whether an event's repo, issue, kind, actor or payload contains `search`.
 #[uniffi::export]
 #[must_use]
-pub fn event_has_text(event: &FfiEventRecord, search: &str) -> bool {
-    events::event_has_text(
-        &event.repo,
-        event.issue,
-        &event.kind,
-        &event.actor,
-        &event.data_json,
-        search,
-    )
+pub fn event_has_text(repo: &str, issue: Option<u64>, kind: &str, actor: &str, data_json: &str, search: &str) -> bool {
+    events::event_has_text(repo, issue, kind, actor, data_json, search)
 }
 
 /// Whether a list showing `shown` events loads older ones without a tap.
-#[uniffi::export]
 #[must_use]
 pub fn events_load_by_themselves(end: FfiEventsEnd, shown: u64, near_end: bool) -> bool {
     end.loads_by_itself(usize::try_from(shown).unwrap_or(usize::MAX), near_end)
 }
 
 /// Whether the load button can still find older events.
-#[uniffi::export]
 #[must_use]
 pub fn events_can_load(end: FfiEventsEnd) -> bool {
     end.can_load()
 }
 
 /// Label of the load button.
-#[uniffi::export]
 #[must_use]
 pub fn events_button(end: FfiEventsEnd) -> String {
     end.button().to_owned()
 }
 
 /// Line above the load button, such as how far back a load looked.
-#[uniffi::export]
 #[must_use]
 pub fn events_note(end: FfiEventsEnd, now: i64) -> Option<String> {
     end.note(now)
 }
 
 /// Whether a list keeps events that live updates trimmed, because a load is out or its older rows go on below them.
-#[uniffi::export]
 #[must_use]
 pub fn events_keep_trimmed(loading: bool, loaded: bool) -> bool {
     older::keeps_trimmed(loading, loaded)
 }
 
 /// Matches one load aims for.
-#[uniffi::export]
 #[must_use]
 pub fn events_screenful() -> u64 {
     to_u64(events::SCREENFUL)
 }
 
 /// Milliseconds to wait before a search loads older events.
-#[uniffi::export]
 #[must_use]
 pub fn events_search_pause_ms() -> u64 {
     events::SEARCH_PAUSE_MS
@@ -235,8 +221,8 @@ mod tests {
             events_note(limit, 8_200).as_deref(),
             Some("Searched back 2h. Older events may match.")
         );
-        assert!(event_has_text(&row(1, "merged", "{}"), "Atlas#4"));
-        assert!(!event_has_text(&row(1, "merged", "{}"), "absent"));
+        let has = |search| event_has_text("atlas", Some(4), "merged", "drover", "{}", search);
+        assert!(has("Atlas#4") && !has("absent"));
         assert_eq!(events_search_pause_ms(), 300);
         let keeps = |(loading, loaded)| events_keep_trimmed(loading, loaded);
         let cases = [(false, false), (true, false), (false, true)];

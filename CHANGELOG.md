@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Read a board on iPhone, iPad and the Apple Mac app in about half the time. The data now crosses from the shared core as
+  JSON, which also makes a check of the whole workspace about a fifth faster (#208).
 - Keep loading older events on a busy board, on Web, desktop and Apple. A live update that arrived during a load threw
   the page away or sent the list back to its start. A whole log that reached its limit also stays full after you look at
   another filter, so it no longer offers a load that cannot add anything. On Apple, going on past a full list now says

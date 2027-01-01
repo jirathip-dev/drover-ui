@@ -11,7 +11,7 @@ ffi_remote! {
     pub enum FfiRepoFilter = RepoFilter {
         Active,
         All,
-        One(String),
+        One(name: String),
     }
 
     /// How many paused repositories are hidden, and the action that shows them; see [`HiddenRepos`].
@@ -23,14 +23,12 @@ ffi_remote! {
 }
 
 /// Name of the current choice, as on Web and desktop.
-#[uniffi::export]
 #[must_use]
 pub fn repo_filter_label(filter: &FfiRepoFilter) -> String {
     filter.label().to_owned()
 }
 
 /// What a fleet action covers under this choice, as on Web and desktop.
-#[uniffi::export]
 #[must_use]
 pub fn repo_filter_scope(filter: &FfiRepoFilter) -> String {
     filter.action_scope().to_owned()

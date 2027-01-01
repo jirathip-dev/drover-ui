@@ -11,28 +11,38 @@ pub(crate) fn to_u64(value: usize) -> u64 {
 }
 
 macro_rules! ffi_remote {
-    (@item $(#[$meta:meta])* pub struct $name:ident = $src:path { $($body:tt)+ }) => {
+    (@item $(#[$meta:meta])* pub struct $name:ident = $src:path { $(pub $f:ident : $ty:ty),+ $(,)? }) => {
         $(#[$meta])*
         pub type $name = $src;
-        #[uniffi::remote(Record)]
-        pub struct $name { $($body)+ }
+        wire_record!($name { $($f: $ty),+ });
     };
     (@item $(#[$meta:meta])* pub enum $name:ident = $src:path { $($body:tt)+ }) => {
         $(#[$meta])*
         pub type $name = $src;
-        #[uniffi::remote(Enum)]
-        pub enum $name { $($body)+ }
+        wire_enum!($name { $($body)+ });
     };
     ($( $(#[$meta:meta])* pub $shape:ident $name:ident = $src:path { $($body:tt)+ } )+) => {
         $( ffi_remote!(@item $(#[$meta])* pub $shape $name = $src { $($body)+ }); )+
     };
 }
 
+macro_rules! ffi_struct {
+    ($(#[$meta:meta])* pub struct $name:ident {
+        $( $(#[$doc:meta])* pub $f:ident : $ty:ty ),+ $(,)?
+    }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct $name { $( $(#[$doc])* pub $f: $ty ),+ }
+        wire_record!($name { $($f: $ty),+ });
+    };
+}
+
 macro_rules! ffi_unit_enum {
     ($(#[$meta:meta])* $name:ident from $src:path { $($variant:ident),+ $(,)? }) => {
         $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum $name { $($variant),+ }
+        wire_enum!($name { $($variant),+ });
         impl From<$src> for $name {
             fn from(v: $src) -> Self {
                 match v { $(<$src>::$variant => Self::$variant),+ }
@@ -111,13 +121,14 @@ macro_rules! ffi_record {
         $(#[$meta:meta])*
         $vis:vis $name:ident from |$v:ident: $src:ty|
         $(pre { $(let $bound:pat = $pexpr:expr;)+ })?
-        { $( $(#[$fmeta:meta])* $field_vis:vis $f:ident : $ty:ty $(=> $conv:ident)? $(= $e:expr)? ),+ $(,)? }
+        { $( $(#[$fmeta:meta])* $field_vis:vis $f:ident : $ty:ty $(| $default:tt)? $(=> $conv:ident)? $(= $e:expr)? ),+ $(,)? }
     ) => {
         $(#[$meta])*
         #[derive($($derive)+)]
         pub struct $name {
             $( $(#[$fmeta])* pub $f: $ty, )+
         }
+        wire_record!($name { $($f: $ty $(| $default)?),+ });
         impl From<$src> for $name {
             fn from($v: $src) -> Self {
                 $($(let $bound = $pexpr;)+)?
@@ -129,26 +140,27 @@ macro_rules! ffi_record {
         ffi_record!(@build [$($derive)+] $(#[$meta])* $vis $name from |v: $src| { $($body)+ });
     };
     (@float $($rest:tt)+) => {
-        ffi_record!(@build [Debug, Clone, PartialEq, uniffi::Record] $($rest)+);
+        ffi_record!(@build [Debug, Clone, PartialEq] $($rest)+);
     };
     ($($rest:tt)+) => {
-        ffi_record!(@build [Debug, Clone, PartialEq, Eq, uniffi::Record] $($rest)+);
+        ffi_record!(@build [Debug, Clone, PartialEq, Eq] $($rest)+);
     };
 }
 
-/// Connection configuration passed from Swift to construct a [`crate::client::DroverFfiClient`].
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiServerConfig {
-    /// Base URL of the Drover server (e.g. `https://drover.example.ts.net`).
-    pub base_url: String,
-    /// Optional bearer token sent via `Authorization: Bearer <token>`.
-    pub bearer_token: Option<String>,
-    /// Delay between SSE reconnect attempts in milliseconds (clamped to >= 100ms).
-    pub retry_ms: u64,
-    /// Request and SSE idle-read timeout in seconds.
-    pub timeout_secs: u64,
-    /// Optional path to a JSON file used as an atomic offline snapshot cache.
-    pub cache_path: Option<String>,
+ffi_struct! {
+    /// Connection configuration passed from Swift to construct a [`crate::client::DroverFfiClient`].
+    pub struct FfiServerConfig {
+        /// Base URL of the Drover server (e.g. `https://drover.example.ts.net`).
+        pub base_url: String,
+        /// Optional bearer token sent via `Authorization: Bearer <token>`.
+        pub bearer_token: Option<String>,
+        /// Delay between SSE reconnect attempts in milliseconds (clamped to >= 100ms).
+        pub retry_ms: u64,
+        /// Request and SSE idle-read timeout in seconds.
+        pub timeout_secs: u64,
+        /// Optional path to a JSON file used as an atomic offline snapshot cache.
+        pub cache_path: Option<String>,
+    }
 }
 
 ffi_remote! {
@@ -243,7 +255,7 @@ ffi_record! {
     FfiQueueEntry from |v: QueueEntry| {
         repo: String, issue: u64, position: i64, stage: FfiIssueStage => into, round: u32,
         blocked_by: Vec<u64>, lane: Option<String>, pr_number: Option<u64>, pr_url: Option<String>,
-        #[uniffi(default = false)] pr_draft: bool,
+        pr_draft: bool | false,
         issue_url: Option<String>, title: Option<String>, head_sha: Option<String>,
         failed_heads: Vec<String>, last_verdict: Option<String>, waiting: Option<String>,
         updated_at: i64, is_spike: bool = v.workflow.spike.is_some(),
@@ -270,7 +282,7 @@ ffi_record! {
         account: Option<String>, model: Option<String>, effort: Option<String>, since: Option<i64>,
         tok_s: Option<u64>, rss_bytes: Option<u64>, cpu_pct: Option<u64>, branch: Option<String>,
         pr_number: Option<u64>, is_live: bool = is_live,
-        #[uniffi(default = None)] model_name: Option<String>,
+        model_name: Option<String> | None,
     }
 }
 
@@ -351,7 +363,7 @@ ffi_record! {
         in_flight: u64 => u64, effective_cap: u64 => u64, configured_cap: u64 => u64,
         queued: u64 => u64, open_asks: u64 => u64,
         web_url: String, max_rounds: u32, heavy: bool,
-        #[uniffi(default = [])] external_prs: Vec<FfiExternalPrInfo> => vec,
+        external_prs: Vec<FfiExternalPrInfo> | [] => vec,
     }
 }
 
@@ -379,7 +391,7 @@ ffi_record! {
         repo: String, paused: bool, number: u64, title: String, body: String, state: String,
         labels: Vec<String>, url: String, queued: bool, stage: Option<FfiIssueStage> => opt,
         round: u32, pr_number: Option<u64>,
-        #[uniffi(default = false)] pr_draft: bool,
+        pr_draft: bool | false,
         lane: Option<String>, blocked_by: Vec<u64>, waiting: Option<String>,
     }
 }
@@ -469,7 +481,7 @@ ffi_record! {
         lanes: Vec<FfiLaneInfo> => vec, asks: Vec<FfiAskRecord>, events: Vec<FfiEventRecord> => vec,
         issues: Vec<FfiFleetIssue> => vec, setup: Option<FfiSetupSnapshot> => opt,
         jobs: Option<Vec<FfiJobRecord>> => opt_vec,
-        #[uniffi(default = None)] presentation: Option<crate::presentation::FfiPresentation> = presentation,
+        presentation: Option<crate::presentation::FfiPresentation> | None = presentation,
     }
 }
 

@@ -15,7 +15,7 @@ doctest = false
 
 [[bin]]
 name = "uniffi-bindgen"
-path = "src/bin/uniffi-bindgen.rs"
+path = "src/bin/uniffi-bindgen/main.rs"
 required-features = ["bindgen"]
 
 [[test]]
@@ -27,7 +27,7 @@ path = "tests/main.rs"
 bindgen = ["uniffi/cli"]
 
 [dependencies]
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 drover-client.workspace = true
 drover-presentation.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time"] }

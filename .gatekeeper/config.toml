@@ -50,7 +50,7 @@ paths = ["crates/**"]
 "crates/drover-protocol/src/**" = "public wire models, SSE parser and board reducer re-exported by drover-client"
 "crates/drover-presentation/src/**" = "public view rules consumed by drover-web, drover-ffi and drover-desktop"
 "crates/drover-client/src/**" = "public library API consumed by drover-ffi and wave 2 drover-desktop"
-"crates/drover-ffi/src/**" = "UniFFI 0.33 exports consumed from Swift 6 in wave 3 apple/"
+"crates/drover-ffi/src/**" = "UniFFI 0.33 exports, and the JSON types and calls that uniffi-bindgen turns into Swift, consumed in wave 3 apple/"
 
 [pin]
 version = "1.15.0"

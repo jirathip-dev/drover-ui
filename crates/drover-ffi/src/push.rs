@@ -107,11 +107,12 @@ ffi_record! {
     }
 }
 
-/// Outcome of publishing the board to the App Group; `glance` is `nil` until a board has loaded.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiFleetUpdate {
-    pub glance: Option<FfiFleetGlance>,
-    pub changed: bool,
+ffi_struct! {
+    /// Outcome of publishing the board to the App Group; `glance` is `nil` until a board has loaded.
+    pub struct FfiFleetUpdate {
+        pub glance: Option<FfiFleetGlance>,
+        pub changed: bool,
+    }
 }
 
 fn glance(snapshot: FleetSnapshot, now: i64) -> FfiFleetGlance {
@@ -139,7 +140,6 @@ fn crew(board: &BoardSnapshot) -> FleetCrew {
 }
 
 /// Reads the snapshot the app shared through its App Group, or `nil` when there is none.
-#[uniffi::export]
 #[must_use]
 pub fn fleet_glance(path: &str, now: i64) -> Option<FfiFleetGlance> {
     let shared = FleetSnapshot::load(Path::new(path))?;
@@ -147,7 +147,6 @@ pub fn fleet_glance(path: &str, now: i64) -> Option<FfiFleetGlance> {
 }
 
 /// Draws the counters of a Live Activity over the pets the app shared last. `path` is `nil` without an App Group.
-#[uniffi::export]
 #[must_use]
 pub fn fleet_watch_glance(path: Option<String>, counters: FfiFleetCounters, now: i64) -> FfiFleetGlance {
     let shared = path.and_then(|path| FleetSnapshot::load(Path::new(&path)));
@@ -172,33 +171,28 @@ fn source(picture: &FfiPicture) -> &str {
 }
 
 /// Whether the counters hold anything waiting on the owner.
-#[uniffi::export]
 #[must_use]
 pub fn fleet_needs_owner(counters: FfiFleetCounters) -> bool {
     counters.needs_owner()
 }
 
 /// Shares counters a Live Activity push delivered; returns whether widgets should reload.
-#[uniffi::export]
 pub fn record_fleet_push(path: &str, counters: FfiFleetCounters, at: i64) -> Result<bool, FfiError> {
     FleetSnapshot::record_push(Path::new(path), counters, at)
 }
 
 /// Removes the shared snapshot when the app leaves its server.
-#[uniffi::export]
 pub fn clear_fleet_snapshot(path: &str) -> Result<(), FfiError> {
     FleetSnapshot::clear(Path::new(path))
 }
 
 /// Parses a `drover://` link, or `nil` for anything the app does not open.
-#[uniffi::export]
 #[must_use]
 pub fn parse_deep_link(url: &str) -> Option<FfiDeepLink> {
     DeepLink::parse(url)
 }
 
 /// Parses a notification's `userInfo` JSON down to its link.
-#[uniffi::export]
 #[must_use]
 pub fn parse_push_alert(user_info: &str) -> Option<FfiPushAlert> {
     PushAlert::parse(user_info)
@@ -267,7 +261,9 @@ impl DroverFfiClient {
         };
         self.call(request, |reply| reply).await
     }
+}
 
+impl DroverFfiClient {
     /// `DELETE /api/v1/push/apns` for this device.
     pub async fn unregister_apns(&self, device_id: String) -> Result<bool, FfiError> {
         self.call(async move |c| c.unregister_apns(&device_id).await, |removed| removed)

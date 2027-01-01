@@ -28,24 +28,20 @@ ffi_record! {
         pub pulls: Vec<FfiPullRow> = fleet::pull_rows(s).into_iter().map(Into::into).collect(),
         pub epics: Vec<FfiEpicProgress> = epics(s),
         pub slots: Vec<FfiSlotCount> = slots.map(Into::into).collect(),
-        #[uniffi(default = [])]
-        pub bundles: Vec<FfiBundle> = bundles::bundles(s),
-        #[uniffi(default = None)]
-        pub overview: Option<FfiOverview> = Some(Overview::new(s)),
-        #[uniffi(default = None)]
-        pub pets: Option<FfiPetSettings> = PetSettings::new(s),
-        #[uniffi(default = [])]
-        pub tests: Vec<FfiTestRow> = testing::rows(s).into_iter().map(Into::into).collect(),
+        pub bundles: Vec<FfiBundle> | [] = bundles::bundles(s),
+        pub overview: Option<FfiOverview> | None = Some(Overview::new(s)),
+        pub pets: Option<FfiPetSettings> | None = PetSettings::new(s),
+        pub tests: Vec<FfiTestRow> | [] = testing::rows(s).into_iter().map(Into::into).collect(),
         /// The number on the Lanes tab: live agents and running checks together.
-        #[uniffi(default = 0)]
-        pub lanes_count: u64 = to_u64(testing::lanes_count(s)),
+        pub lanes_count: u64 | 0 = to_u64(testing::lanes_count(s)),
     }
 }
-/// Epic header count: members merged out of every known member, open or closed.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiEpicProgress {
-    pub slug: String,
-    pub label: String,
+ffi_struct! {
+    /// Epic header count: members merged out of every known member, open or closed.
+    pub struct FfiEpicProgress {
+        pub slug: String,
+        pub label: String,
+    }
 }
 ffi_remote! {
     pub struct FfiEdge = fleet::Edge {
@@ -56,7 +52,6 @@ ffi_remote! {
 }
 
 /// Resolve the rail against the displayed order, including blank keys for headings.
-#[uniffi::export]
 #[must_use]
 pub fn queue_rails(keys: &[String], edges: &[FfiEdge], focus: Option<String>, compact: bool) -> Vec<FfiRailRow> {
     let focus = focus.filter(|key| !key.is_empty());
@@ -95,16 +90,11 @@ ffi_record! {
         pub verdicts: Vec<FfiVerdict> = verdicts.into_iter().take(6).map(Into::into).collect(),
         /// What the row shows: `status` without the parts its bundle heading already says.
         pub row_status: FfiQueueStatus = row_status.into(),
-        #[uniffi(default = None)]
-        pub bundle: Option<String> = bundles::bundle(s, q).map(|found| found.key),
-        #[uniffi(default = [])]
-        pub companions: Vec<String> = bundles::companions(s, q),
-        #[uniffi(default = None)]
-        pub alone_note: Option<String> = alone_note,
-        #[uniffi(default = None)]
-        pub alone_reason: Option<String> = alone_reason,
-        #[uniffi(default = None)]
-        pub pet: Option<FfiRowPet> = pet,
+        pub bundle: Option<String> | None = bundles::bundle(s, q).map(|found| found.key),
+        pub companions: Vec<String> | [] = bundles::companions(s, q),
+        pub alone_note: Option<String> | None = alone_note,
+        pub alone_reason: Option<String> | None = alone_reason,
+        pub pet: Option<FfiRowPet> | None = pet,
     }
 }
 ffi_record! {
@@ -121,7 +111,7 @@ ffi_record! {
         detail_only: bool,
         spoken: Option<String>,
         agent: bool,
-        #[uniffi(default = None)] full: Option<String>,
+        full: Option<String> | None,
     }
 }
 ffi_record! {
@@ -140,13 +130,11 @@ ffi_record! {
     }
 }
 /// Heading of the section for running checks on Lanes, as on Web and desktop.
-#[uniffi::export]
 #[must_use]
 pub fn testing_label() -> String {
     testing::LABEL.to_owned()
 }
 /// The model of a lane without a presentation record, by the same rule as the row.
-#[uniffi::export]
 #[must_use]
 pub fn lane_model(lane: &FfiLaneInfo) -> Option<FfiLaneField> {
     fleet::model_field(lane.model.as_deref(), lane.model_name.as_deref()).map(Into::into)
@@ -247,21 +235,18 @@ ffi_record! {
 }
 
 /// Shorten a pull request patch to the limit shared with the Web and desktop clients.
-#[uniffi::export]
 #[must_use]
 pub fn patch_view(raw: &str) -> FfiPatch {
     transcript::patch(raw).into()
 }
 
 /// Activity and structured prose share the same syntax colors as patches.
-#[uniffi::export]
 #[must_use]
 pub fn activity_blocks(raw: &str, lane: bool) -> Vec<FfiActivityBlock> {
     transcript::parse(raw, lane).into_iter().map(Into::into).collect()
 }
 
 /// Name and icon of a repository host, or `None` when the server names none.
-#[uniffi::export]
 #[must_use]
 pub fn repo_host(provider: &str) -> Option<FfiBadge> {
     machines::repo_host(provider).map(Into::into)
@@ -275,20 +260,17 @@ ffi_record! {
 }
 
 /// Answer buttons with the same outgoing choices as the Web and desktop ask cards.
-#[uniffi::export]
 #[must_use]
 pub fn ask_buttons(ask: &FfiAskRecord) -> Vec<FfiAskButton> {
     let picks = drover_presentation::ask_buttons(ask);
     picks.into_iter().map(Into::into).collect()
 }
 /// True when `ask` is an approval card whose typed reply is revision feedback.
-#[uniffi::export]
 #[must_use]
 pub fn ask_is_approval(ask: &FfiAskRecord) -> bool {
     drover_presentation::is_approval_ask(ask)
 }
 /// Resolves a typed reply with the shared revision prefix, or `None` when there is nothing to send.
-#[uniffi::export]
 pub fn ask_text_answer(ask: &FfiAskRecord, draft: &str) -> Result<Option<String>, FfiError> {
     drover_presentation::resolve_ask_text_reply(Some(ask), draft).map_err(local)
 }

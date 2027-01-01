@@ -49,14 +49,12 @@ pub(crate) fn lane_infos(lanes: Vec<FfiLaneInfo>) -> Vec<LaneInfo> {
 }
 
 /// Binds to `lane` as the user saw it.
-#[uniffi::export]
 #[must_use]
 pub fn run_bind_lane(lane: FfiLaneInfo) -> FfiRunBinding {
     RunBinding::of(&lane_info(lane))
 }
 
 /// Follows `run` into a newer lane list, marking it replaced once another run owns the name.
-#[uniffi::export]
 #[must_use]
 pub fn run_observe(mut run: FfiRunBinding, lanes: Vec<FfiLaneInfo>) -> FfiRunBinding {
     run.observe(&lane_infos(lanes));
@@ -64,7 +62,6 @@ pub fn run_observe(mut run: FfiRunBinding, lanes: Vec<FfiLaneInfo>) -> FfiRunBin
 }
 
 /// The bound run in `lanes`, or `nil` when it is gone or replaced.
-#[uniffi::export]
 #[must_use]
 pub fn run_current(run: &FfiRunBinding, lanes: Vec<FfiLaneInfo>) -> Option<FfiLaneInfo> {
     let infos = lane_infos(lanes.clone());
@@ -74,28 +71,24 @@ pub fn run_current(run: &FfiRunBinding, lanes: Vec<FfiLaneInfo>) -> Option<FfiLa
 }
 
 /// True when another run owns the bound name in `lanes`.
-#[uniffi::export]
 #[must_use]
 pub fn run_replaced(run: &FfiRunBinding, lanes: Vec<FfiLaneInfo>) -> bool {
     run.replaced_in(&lane_infos(lanes))
 }
 
 /// True when `lanes` still shows the bound run running exactly as last observed.
-#[uniffi::export]
 #[must_use]
 pub fn run_controllable_as_seen(run: &FfiRunBinding, lanes: Vec<FfiLaneInfo>) -> bool {
     run.controllable_as_seen(&lane_infos(lanes))
 }
 
 /// Notice to show instead of sending stop or kill when the run changed since the user last confirmed it.
-#[uniffi::export]
 #[must_use]
 pub fn run_unconfirmed_notice(run: &FfiRunBinding) -> Option<String> {
     run.unconfirmed_notice()
 }
 
 /// Marks the run's current state as seen by the user.
-#[uniffi::export]
 #[must_use]
 pub fn run_acknowledge(mut run: FfiRunBinding) -> FfiRunBinding {
     run.acknowledge();
@@ -112,7 +105,6 @@ ffi_remote! {
 }
 
 /// Browser URL for an issue, a PR or its full diff, mapping Anvil API and loopback URLs onto the Anvil UI reachable from `page_host`.
-#[uniffi::export]
 #[must_use]
 #[expect(clippy::too_many_arguments, reason = "flat FFI signature mirrors ForgeLink fields")]
 pub fn forge_url(
