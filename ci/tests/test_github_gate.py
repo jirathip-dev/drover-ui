@@ -352,7 +352,14 @@ class Summary(unittest.TestCase):
         self.assertFalse(full(*FULL, sample("rust/clippy", {"failed": {"exit": 1}})))
 
 
+COLD_PROPTEST_SECS = 134
+
+
 class Workflows(unittest.TestCase):
+    def test_bug_219_the_property_tests_have_twice_the_time_of_a_cold_swift_build(self):
+        budgets = load(".gatekeeper/config.toml")["budgets"]
+        self.assertGreaterEqual(budgets.get("rust/proptest", 0), 2 * COLD_PROPTEST_SECS)
+
     def test_ci_and_nightly_run_the_routing(self):
         for name in ("ci.yml", "nightly.yml"):
             text = (WORKFLOWS / name).read_text(encoding="utf-8")

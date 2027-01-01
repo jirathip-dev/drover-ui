@@ -41,6 +41,7 @@ cap_secs = 18000
 
 [budgets]
 "rust/mutants" = 18300
+"rust/proptest" = 300
 
 [rust.proptest]
 paths = ["crates/**"]

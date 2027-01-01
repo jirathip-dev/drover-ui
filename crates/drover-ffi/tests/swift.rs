@@ -13,6 +13,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::thread::available_parallelism;
 
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -188,7 +189,9 @@ impl Bridge {
         fs::write(folder.join("cross.swift"), switch()).unwrap();
         let beside = library.parent().unwrap();
         run(Command::new("swiftc")
-            .args(["-swift-version", "6", "-parse-as-library", "-I"])
+            .args(["-swift-version", "6", "-parse-as-library"])
+            .arg(format!("-j{}", available_parallelism().unwrap()))
+            .arg("-I")
             .arg(folder)
             .args(["drover_ffi.swift", "drover_ffi_wire.swift", "cross.swift"].map(|file| folder.join(file)))
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/bridge.swift"))
